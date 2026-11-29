@@ -69,3 +69,50 @@ def test_outline_edge_cases_and_python_rg_context(tmp_path: Path) -> None:
     py_rg = _rg_python("NEEDLE", str(plain), None, 10, True, 1)
     assert "LINE_2" in py_rg and "NEEDLE" in py_rg and "LINE_4" in py_rg
     assert "LINE_1" not in py_rg and "LINE_5" not in py_rg
+
+
+def test_go_rust_java_outline(tmp_path: Path) -> None:
+    go = tmp_path / "server.go"
+    go.write_text(
+        "package main\n\n"
+        "type ID string\n\n"
+        "type Server struct {\n    port int\n}\n\n"
+        "func (s *Server) Start() error {\n    return nil\n}\n\n"
+        "func main() {\n    println(1)\n}\n",
+        encoding="utf-8",
+    )
+    go_out = outline(go)
+    assert "L3-3: type ID" in go_out
+    assert "L5-7: type Server struct" in go_out
+    assert "L9-11: func (s *Server) Start" in go_out
+    assert "L13-15: func main" in go_out
+
+    rs = tmp_path / "lib.rs"
+    rs.write_text(
+        "pub struct Config {\n    pub port: u16,\n}\n\n"
+        "impl Config {\n    pub fn new(port: u16) -> Self {\n        Self { port }\n    }\n}\n\n"
+        "pub async fn run() {\n    println!(\"ok\");\n}\n",
+        encoding="utf-8",
+    )
+    rs_out = outline(rs)
+    assert "L1-3: struct Config" in rs_out
+    assert "L5-9: impl Config" in rs_out
+    assert "L6-8:   fn new" in rs_out
+    assert "L11-13: fn run" in rs_out
+
+    java = tmp_path / "App.java"
+    java.write_text(
+        "public class App {\n"
+        "    private static final int MAX = 10;\n"
+        "    public App() {\n    }\n"
+        "    public String greet(String name) {\n"
+        "        return \"hi \" + name;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    java_out = outline(java)
+    assert "L1-8: class App" in java_out
+    assert "L3-4:   method App()" in java_out
+    assert "L5-7:   method greet()" in java_out
+    assert "MAX" not in java_out
