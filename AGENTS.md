@@ -21,8 +21,8 @@
    - `uv run python scripts/gen_index.py` (refresh `docs/SYMBOL_INDEX.md` when symbols/files change)
 3. **Visual Verification (Mandatory for features & user-facing fixes)**: For any `webapp/` change or user-facing web/API flow (skip pure docs or internal refactors), unit tests and CI are not sufficient proof. Before merging, build `webapp/dist`, run real `quartz web`, exercise the actual feature in `invisible_playwright_mcp`, take screenshots (`browser_take_screenshot`), inspect them visually with `view_image(...)`, and attach screenshot proof with `attach_file(...)`.
 4. **Version & Commit**: For `feat/`, `fix/`, `perf/`, `refactor/`, bump version via `uv run python scripts/bump_version.py <X.Y.Z>` (minor for `feat`, patch for `fix`/`perf`/`refactor`; skip for `chore/` or docs). Use Conventional Commits (`feat: ...`, `fix: ...`, `perf: ...`, `refactor: ...`).
-5. **PR & CI**: `git push -u origin <branch>` -> `gh pr create --title "..." --body "..."` -> `gh pr checks --watch`.
-6. **Merge & Post-merge**: Merge once CI and visual verification are clean: `gh pr merge --squash --delete-branch && git checkout main && git pull`.
+5. **PR**: `git push -u origin <branch>` -> `gh pr create --title "..." --body "..."` (GitHub CI runs on `main` after merge).
+6. **Merge & Post-merge**: Merge once local verification and visual verification are clean: `gh pr merge --squash --delete-branch && git checkout main && git pull`.
    - If `webapp/` changed: `cd webapp && npm run build && npm run android:apk`; attach `webapp/android/app/build/outputs/apk/debug/quartz-v*.apk` using `attach_file(...)`.
    - If `src/quartz/` changed: remind user to run `systemctl --user restart quartz-web`.
 - **Docs-only fast track**: Direct commits + push to `main` are allowed for `AGENTS.md` / `README.md` / prompt templates.
