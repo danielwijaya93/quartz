@@ -178,6 +178,8 @@ class Session:
         self.origin = ORIGIN_CLI
         self.name: str | None = None
         self.rich_ui: bool | None = None
+        self.progress_every: int | None = None
+        self.background_check_every: int | None = None
         self._persisted_count = 0
         self._persisted_refs: list[dict[str, Any]] = []
         self._pending_meta: dict[str, Any] | None = None
@@ -265,6 +267,26 @@ class Session:
         flag = bool(enabled)
         self.rich_ui = flag
         self._update_meta_field("rich_ui", flag)
+
+    def set_progress_every(self, value: int | None) -> None:
+        """Persist or clear this session's progress_every override in meta and JSONL."""
+        if value is not None:
+            from quartz.settings import validate_progress_every
+
+            if isinstance(value, bool) or not isinstance(value, int) or not validate_progress_every(value):
+                raise ValueError("progress_every must be an integer between 0 and 1,000.")
+        self.progress_every = value
+        self._update_meta_field("progress_every", value)
+
+    def set_background_check_every(self, value: int | None) -> None:
+        """Persist or clear this session's background_check_every override in meta and JSONL."""
+        if value is not None:
+            from quartz.settings import validate_background_check_every
+
+            if isinstance(value, bool) or not isinstance(value, int) or not validate_background_check_every(value):
+                raise ValueError("background_check_every must be an integer between 0 and 86,400.")
+        self.background_check_every = value
+        self._update_meta_field("background_check_every", value)
 
     def set_name(self, name: str) -> str | None:
         """Set or clear this session's human-readable name in meta and JSONL."""
@@ -552,6 +574,20 @@ class Session:
                 session.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
                 raw_rich_ui = record.get("rich_ui")
                 session.rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
+                raw_progress = record.get("progress_every")
+                if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):
+                    from quartz.settings import validate_progress_every
+
+                    session.progress_every = raw_progress if validate_progress_every(raw_progress) else None
+                else:
+                    session.progress_every = None
+                raw_bg = record.get("background_check_every")
+                if isinstance(raw_bg, int) and not isinstance(raw_bg, bool):
+                    from quartz.settings import validate_background_check_every
+
+                    session.background_check_every = raw_bg if validate_background_check_every(raw_bg) else None
+                else:
+                    session.background_check_every = None
             elif rec_type == "message" and isinstance(record.get("message"), dict):
                 messages.append(record["message"])
                 ui_meta = record.get("ui_meta")
@@ -589,6 +625,10 @@ class Session:
     ) -> tuple[Session, list[dict[str, Any]]]:
         src, messages = cls.load(source_id, sessions_dir=sessions_dir)
         forked = cls.create(cwd, sessions_dir=src.sessions_dir, origin=src.origin)
+        if src.progress_every is not None:
+            forked.set_progress_every(src.progress_every)
+        if src.background_check_every is not None:
+            forked.set_background_check_every(src.background_check_every)
         if messages:
             forked._ensure_meta_written()
             rec: dict[str, Any] = {"type": "compaction", "messages": messages}

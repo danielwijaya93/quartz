@@ -45,6 +45,10 @@ export interface QuartzApi {
   setSandbox: (enabled: boolean) => void;
   /** Toggle Rich UI for the active session. */
   setRichUi: (enabled: boolean, systemPromptAppend?: string) => void;
+  /** Set or clear per-session progress_every (null inherits global). */
+  setProgressEvery: (value: number | null) => void;
+  /** Set or clear per-session background_check_every (null inherits global). */
+  setBackgroundCheckEvery: (value: number | null) => void;
   respondPermission: (requestId: string, decision: PermissionDecision) => void;
   /** Persist an OpenUI surface's form state onto the row that rendered it. */
   setFormState: (id: string, formState: Record<string, unknown>) => void;
@@ -318,6 +322,14 @@ export function useQuartz(
     connectionRef.current?.sendSetRichUi(enabled, systemPromptAppend);
   }, []);
 
+  const setProgressEvery = React.useCallback((value: number | null) => {
+    connectionRef.current?.sendSetProgressEvery(value);
+  }, []);
+
+  const setBackgroundCheckEvery = React.useCallback((value: number | null) => {
+    connectionRef.current?.sendSetBackgroundCheckEvery(value);
+  }, []);
+
   const respondPermission = React.useCallback(
     (requestId: string, decision: PermissionDecision) => {
       connectionRef.current?.sendPermissionResponse(requestId, decision);
@@ -384,6 +396,8 @@ export function useQuartz(
       trustProject,
       setSandbox,
       setRichUi,
+      setProgressEvery,
+      setBackgroundCheckEvery,
       respondPermission,
       setFormState,
       clearBgFailed,
@@ -411,6 +425,8 @@ export function useQuartz(
       trustProject,
       setSandbox,
       setRichUi,
+      setProgressEvery,
+      setBackgroundCheckEvery,
       respondPermission,
       setFormState,
       clearBgFailed,

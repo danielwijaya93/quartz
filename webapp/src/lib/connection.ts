@@ -406,6 +406,14 @@ export class Connection {
     });
   }
 
+  sendSetProgressEvery(value: number | null): boolean {
+    return this.send({ type: "set_progress_every", value });
+  }
+
+  sendSetBackgroundCheckEvery(value: number | null): boolean {
+    return this.send({ type: "set_background_check_every", value });
+  }
+
   sendPermissionResponse(
     requestId: string,
     decision: "allow_once" | "allow_session" | "reject",
