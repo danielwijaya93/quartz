@@ -322,7 +322,11 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         background_check_every = resolve_interval(
             options.background_check_every,
             headless=options.headless,
-            default=settings.background_check_every,
+            default=(
+                active_session.background_check_every
+                if active_session.background_check_every is not None
+                else settings.background_check_every
+            ),
         )
         # The worker owns the clock, so tell it once here; a restart re-applies it.
         kernel.configure(
@@ -366,7 +370,11 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             progress_every=resolve_every(
                 options.progress_every,
                 headless=options.headless,
-                default=settings.progress_every,
+                default=(
+                    active_session.progress_every
+                    if active_session.progress_every is not None
+                    else settings.progress_every
+                ),
             ),
             background_check_every=background_check_every,
             notifications=settings.notifications,

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Button, Chip, cn } from "@heroui/react";
-import { GitBranch, PanelLeft, Shield } from "lucide-react";
-import { RichUiToggle } from "./RichUiToggle";
+import { GitBranch, PanelLeft } from "lucide-react";
+import { SessionConfigControl } from "./SessionConfigControl";
 import { WatcherControl, type WatcherConfigUpdate } from "./WatcherControl";
 import type { ConnectionStatus } from "@/lib/connection";
 import type { RichUiMode } from "@/lib/richUi";
@@ -26,6 +26,8 @@ export const HeaderBar = React.memo(function HeaderBar({
   richUiMode,
   onRichUiModeChange,
   onToggleSandbox,
+  onSetProgressEvery,
+  onSetBackgroundCheckEvery,
   turnRunning = false,
   sidebarOpen,
   onToggleSidebar,
@@ -42,6 +44,10 @@ export const HeaderBar = React.memo(function HeaderBar({
   onRichUiModeChange: (mode: RichUiMode) => void;
   /** Toggles the OS sandbox for the current session. */
   onToggleSandbox?: () => void;
+  /** Set or clear per-session progress_every (null inherits global). */
+  onSetProgressEvery?: (value: number | null) => void;
+  /** Set or clear per-session background_check_every (null inherits global). */
+  onSetBackgroundCheckEvery?: (value: number | null) => void;
   /** Whether a turn is currently running (disables sandbox toggling). */
   turnRunning?: boolean;
   sidebarOpen: boolean;
@@ -112,57 +118,6 @@ export const HeaderBar = React.memo(function HeaderBar({
               </Chip>
             </li>
           ) : null}
-          <li className="flex min-w-0 shrink-0">
-            {(() => {
-              const sandboxed = Boolean(session.sandboxed);
-              const chip = (
-                <Chip
-                  size="sm"
-                  variant="soft"
-                  color={sandboxed ? "success" : "danger"}
-                  title={
-                    turnRunning
-                      ? "Cannot toggle sandbox while a turn is running"
-                      : sandboxed
-                        ? "Kernel is running inside OS sandbox — click to disable"
-                        : "OS sandbox is off — click to enable"
-                  }
-                  className={cn(
-                    sandboxed ? "bg-surface-secondary/50" : "bg-danger/10",
-                    onToggleSandbox && !turnRunning && "cursor-pointer transition-colors hover:opacity-85",
-                    turnRunning && "cursor-not-allowed opacity-60",
-                  )}
-                >
-                  <Shield
-                    aria-hidden="true"
-                    className={cn("size-3 shrink-0 sm:mr-1", sandboxed ? "text-success" : "text-danger")}
-                  />
-                  <span
-                    className={cn(
-                      "hidden text-[11px] font-medium sm:inline",
-                      sandboxed ? "text-foreground/85" : "text-danger",
-                    )}
-                  >
-                    {sandboxed ? "Sandboxed" : "Sandbox Off"}
-                  </span>
-                </Chip>
-              );
-              return onToggleSandbox ? (
-                <button
-                  type="button"
-                  disabled={turnRunning}
-                  onClick={onToggleSandbox}
-                  aria-pressed={sandboxed}
-                  aria-label={sandboxed ? "Sandbox enabled — click to disable" : "Sandbox disabled — click to enable"}
-                  className="inline-flex shrink-0 items-center rounded-md focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none disabled:cursor-not-allowed"
-                >
-                  {chip}
-                </button>
-              ) : (
-                chip
-              );
-            })()}
-          </li>
         </ul>
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
@@ -187,7 +142,22 @@ export const HeaderBar = React.memo(function HeaderBar({
             />
           ) : null}
           {tileControls}
-          <RichUiToggle mode={richUiMode} onChange={onRichUiModeChange} />
+          <SessionConfigControl
+            sandboxed={Boolean(session.sandboxed)}
+            onToggleSandbox={onToggleSandbox}
+            turnRunning={turnRunning}
+            richUiMode={richUiMode}
+            onRichUiModeChange={onRichUiModeChange}
+            progressEvery={session.progressEvery ?? session.globalProgressEvery ?? 5}
+            progressEveryOverride={session.progressEveryOverride ?? null}
+            globalProgressEvery={session.globalProgressEvery ?? 5}
+            onSetProgressEvery={onSetProgressEvery}
+            backgroundCheckEvery={session.backgroundCheckEvery ?? session.globalBackgroundCheckEvery ?? 300}
+            backgroundCheckEveryOverride={session.backgroundCheckEveryOverride ?? null}
+            globalBackgroundCheckEvery={session.globalBackgroundCheckEvery ?? 300}
+            onSetBackgroundCheckEvery={onSetBackgroundCheckEvery}
+            onOpenSettings={onOpenSettings}
+          />
         </div>
       </div>
     </header>

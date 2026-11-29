@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictInt, TypeAdapter
 
 
 class _WireModel(BaseModel):
@@ -124,6 +124,16 @@ class SetRichUiFrame(_WireModel):
     )
 
 
+class SetProgressEveryFrame(_WireModel):
+    type: Literal["set_progress_every"]
+    value: StrictInt | None = None
+
+
+class SetBackgroundCheckEveryFrame(_WireModel):
+    type: Literal["set_background_check_every"]
+    value: StrictInt | None = None
+
+
 class PermissionResponseFrame(_WireModel):
     type: Literal["permission_response"]
     request_id: str = Field(default="", alias="requestId")
@@ -168,6 +178,8 @@ ClientFrame = Annotated[
     | TrustProjectFrame
     | SetSandboxFrame
     | SetRichUiFrame
+    | SetProgressEveryFrame
+    | SetBackgroundCheckEveryFrame
     | PermissionResponseFrame
     | ActiveSessionDismissFrame
     | ActiveSessionsClearReadFrame
@@ -189,6 +201,8 @@ CLIENT_FRAME_TYPES: frozenset[str] = frozenset(
         "trust_project",
         "set_sandbox",
         "set_rich_ui",
+        "set_progress_every",
+        "set_background_check_every",
         "permission_response",
         "active_session_dismiss",
         "active_sessions_clear_read",
