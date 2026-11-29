@@ -727,7 +727,8 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
             message.contextPct !== undefined ||
             message.maxContextTokens !== undefined ||
             message.cacheHitPct !== undefined ||
-            message.totalCostUsd !== undefined
+            message.totalCostUsd !== undefined ||
+            message.gitBranch !== undefined
               ? {
                   ...state.session,
                   ...(message.contextPct !== undefined ? { contextPct: message.contextPct } : {}),
@@ -736,6 +737,7 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
                     : {}),
                   ...(message.cacheHitPct !== undefined ? { cacheHitPct: message.cacheHitPct } : {}),
                   ...(message.totalCostUsd !== undefined ? { totalCostUsd: message.totalCostUsd } : {}),
+                  ...(message.gitBranch !== undefined ? { gitBranch: message.gitBranch } : {}),
                 }
               : state.session,
         },

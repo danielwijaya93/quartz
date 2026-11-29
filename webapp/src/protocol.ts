@@ -263,6 +263,7 @@ export type ServerMessage =
       maxContextTokens?: number;
       cacheHitPct?: number;
       totalCostUsd?: number;
+      gitBranch?: string | null;
       error?: string;
     }
   | {

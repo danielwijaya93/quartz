@@ -220,6 +220,9 @@ def resolve_cwd(raw: object, fallback: Path) -> Path:
     return candidate if candidate.is_dir() else fallback
 
 
+_UNSET: Any = object()
+
+
 def _turn_end_frame(
     outcome: TurnOutcome,
     *,
@@ -227,6 +230,7 @@ def _turn_end_frame(
     max_context_tokens: int | None = None,
     cache_hit_pct: float | None = None,
     total_cost_usd: float | None = None,
+    git_branch: str | None = _UNSET,
 ) -> Frame:
     frame: Frame = {
         "type": "turn_end",
@@ -244,6 +248,8 @@ def _turn_end_frame(
         frame["cacheHitPct"] = cache_hit_pct
     if total_cost_usd is not None:
         frame["totalCostUsd"] = total_cost_usd
+    if git_branch is not _UNSET:
+        frame["gitBranch"] = git_branch
     if outcome.error is not None:
         frame["error"] = str(outcome.error) or outcome.error.__class__.__name__
     return frame
