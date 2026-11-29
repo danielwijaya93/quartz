@@ -24,6 +24,8 @@ const stableActions = {
   trustProject: vi.fn(),
   setSandbox: vi.fn(),
   setRichUi: vi.fn(),
+  setProgressEvery: vi.fn(),
+  setBackgroundCheckEvery: vi.fn(),
   respondPermission: vi.fn(),
   setFormState: vi.fn(),
   clearBgFailed: vi.fn(),

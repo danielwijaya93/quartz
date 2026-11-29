@@ -83,6 +83,16 @@ export interface SetRichUiFrame {
   systemPromptAppend?: string | null;
 }
 
+export interface SetProgressEveryFrame {
+  type: "set_progress_every";
+  value?: number | null;
+}
+
+export interface SetBackgroundCheckEveryFrame {
+  type: "set_background_check_every";
+  value?: number | null;
+}
+
 export interface PermissionResponseFrame {
   type: "permission_response";
   requestId?: string;
@@ -127,6 +137,8 @@ export type GeneratedClientFrame =
   | TrustProjectFrame
   | SetSandboxFrame
   | SetRichUiFrame
+  | SetProgressEveryFrame
+  | SetBackgroundCheckEveryFrame
   | PermissionResponseFrame
   | ActiveSessionDismissFrame
   | ActiveSessionsClearReadFrame

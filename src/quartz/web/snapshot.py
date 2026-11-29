@@ -104,6 +104,7 @@ def build_session_snapshot(
         for tc_id, meta in raw_cell_meta.items()
         if isinstance(meta, dict) and isinstance(meta.get("files"), list) and meta["files"]
     }
+    loaded_settings = load_settings()
     return {
         "type": "session_state",
         "sessionId": runtime.active_session.id,
@@ -130,8 +131,14 @@ def build_session_snapshot(
         "richUi": (
             runtime.active_session.rich_ui
             if getattr(runtime.active_session, "rich_ui", None) is not None
-            else load_settings().rich_ui
+            else loaded_settings.rich_ui
         ),
+        "progressEvery": int(getattr(runtime, "progress_every", loaded_settings.progress_every)),
+        "backgroundCheckEvery": int(getattr(runtime, "background_check_every", loaded_settings.background_check_every)),
+        "progressEveryOverride": getattr(runtime.active_session, "progress_every", None),
+        "backgroundCheckEveryOverride": getattr(runtime.active_session, "background_check_every", None),
+        "globalProgressEvery": loaded_settings.progress_every,
+        "globalBackgroundCheckEvery": loaded_settings.background_check_every,
         "pendingPermission": pending_permission,
     }
 

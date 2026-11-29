@@ -37,6 +37,8 @@ export interface SessionTileHandle {
   newSession: (cwd?: string) => void;
   setSandbox: (enabled: boolean) => void;
   setRichUi: (enabled: boolean) => void;
+  setProgressEvery: (value: number | null) => void;
+  setBackgroundCheckEvery: (value: number | null) => void;
   runCommand: (name: string, arg?: string) => void;
   dismissActiveSession: (sessionId: string) => void;
   clearReadActiveSessions: () => void;
@@ -166,6 +168,8 @@ export const SessionTile = React.memo(function SessionTile({
     trustProject: qTrustProject,
     setSandbox: qSetSandbox,
     setRichUi: qSetRichUi,
+    setProgressEvery: qSetProgressEvery,
+    setBackgroundCheckEvery: qSetBackgroundCheckEvery,
     respondPermission: qRespondPermission,
     setFormState: qSetFormState,
     clearBgFailed: qClearBgFailed,
@@ -300,6 +304,8 @@ export const SessionTile = React.memo(function SessionTile({
       newSession: qNewSession,
       setSandbox: qSetSandbox,
       setRichUi: handleSetRichUi,
+      setProgressEvery: qSetProgressEvery,
+      setBackgroundCheckEvery: qSetBackgroundCheckEvery,
       runCommand: handleRunCommand,
       dismissActiveSession: qDismissActiveSession,
       clearReadActiveSessions: qClearReadActiveSessions,
