@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
+import re
 import tempfile
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,28 @@ def save_mcp_tool_cache(
         _write_mcp_json(path, existing)
     except Exception:
         logger.debug("Failed to save MCP tool cache", exc_info=True)
+
+
+def invalidate_mcp_tool_cache(server: str, cache_path: Path | None = None) -> None:
+    """Remove cached tool entries for `server` so the next lookup refreshes from the server."""
+    path = cache_path or default_mcp_cache_path()
+    existing = load_mcp_tool_cache(path)
+    if server not in existing:
+        return
+    del existing[server]
+    try:
+        _write_mcp_json(path, existing)
+    except Exception:
+        logger.debug("Failed to invalidate MCP tool cache", exc_info=True)
+
+
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env_vars(value: str, env: Mapping[str, str] | None = None) -> str:
+    """Expand `${VAR}` placeholders from `env` (defaulting to `os.environ`)."""
+    source = os.environ if env is None else env
+    return _ENV_VAR_RE.sub(lambda m: source.get(m.group(1), m.group(0)), value)
 
 
 def load_raw_mcp_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -291,6 +315,39 @@ class _MCPServerProxy:
         return f"<MCPServer {self._server!r}>"
 
 
+_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any:
+    """Return an httpx2 AsyncBaseTransport that retries transient HTTP errors."""
+    import httpx2
+
+    class _RetryTransport(httpx2.AsyncBaseTransport):
+        def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+            self._inner = inner
+
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            for attempt in range(max_retries + 1):
+                try:
+                    response = await self._inner.handle_async_request(request)
+                except (httpx2.ConnectError, httpx2.ReadTimeout):
+                    if attempt >= max_retries:
+                        raise
+                    await asyncio.sleep(base_delay * (2**attempt))
+                    continue
+
+                if response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= max_retries:
+                    return response
+                await response.aclose()
+                await asyncio.sleep(base_delay * (2**attempt))
+            return await self._inner.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
+    return _RetryTransport(httpx2.AsyncHTTPTransport())
+
+
 class MCPManager:
     """Lazy-connecting MCP client exposed as `mcp` inside the Python REPL."""
 
@@ -347,7 +404,9 @@ class MCPManager:
 
                 merged_env = os.environ.copy()
                 if isinstance(spec.get("env"), dict):
-                    merged_env.update({str(k): str(v) for k, v in spec["env"].items()})
+                    merged_env.update(
+                        {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
+                    )
 
                 params = StdioServerParameters(
                     command=str(spec["command"]),
@@ -360,33 +419,51 @@ class MCPManager:
                     stdio_client(params, errlog=errlog)
                 )
             elif "url" in spec:
+                import httpx2
                 from mcp.client.streamable_http import streamable_http_client
+
+                from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
 
                 headers: dict[str, str] = {}
                 if isinstance(spec.get("headers"), dict):
-                    headers.update({str(k): str(v) for k, v in spec["headers"].items()})
-                if spec.get("x-api-key"):
-                    headers.setdefault("x-api-key", str(spec["x-api-key"]))
-
-                http_client = None
-                if headers:
-                    import httpx2
-
-                    http_client = await stack.enter_async_context(
-                        httpx2.AsyncClient(
-                            headers=headers,
-                            timeout=httpx2.Timeout(30.0, read=300.0),
-                        )
+                    headers.update(
+                        {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
                     )
+                if spec.get("x-api-key"):
+                    headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
+
+                url = str(spec["url"])
+                auth = None
+                if not server_uses_static_auth(spec) and spec.get("oauth", True) is not False:
+                    auth = build_oauth_provider(server, url)
+
+                http_client = await stack.enter_async_context(
+                    httpx2.AsyncClient(
+                        headers=headers or None,
+                        auth=auth,
+                        transport=_build_retry_transport(),
+                        timeout=httpx2.Timeout(30.0, read=300.0),
+                    )
+                )
 
                 streams = await stack.enter_async_context(
-                    streamable_http_client(str(spec["url"]), http_client=http_client)
+                    streamable_http_client(url, http_client=http_client)
                 )
                 read_stream, write_stream = streams[0], streams[1]
             else:
                 raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
 
-            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            async def _on_message(message: Any) -> None:
+                root_msg = getattr(message, "root", message)
+                if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
+                    invalidate_mcp_tool_cache(server)
+
+            session_kwargs: dict[str, Any] = {}
+            if "message_handler" in inspect.signature(ClientSession).parameters:
+                session_kwargs["message_handler"] = _on_message
+            session = await stack.enter_async_context(
+                ClientSession(read_stream, write_stream, **session_kwargs)
+            )
             await session.initialize()
             self._stacks[server] = stack
             self._sessions[server] = session

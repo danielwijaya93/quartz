@@ -16,6 +16,7 @@ from quartz.mcp.client import (
     remove_mcp_server,
     set_mcp_server_enabled,
 )
+from quartz.mcp.oauth import delete_mcp_auth, login_mcp_server
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -194,6 +195,33 @@ async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
         await areload_runtime_mcp(rt)
         return CommandResult.text(f"Saved MCP server '{name}'.")
 
+    if action == "login":
+        if not rest:
+            return CommandResult.error("Usage: /mcp login <name>")
+        name = rest[0]
+        servers = load_raw_mcp_config(cfg_path)
+        spec = servers.get(name)
+        if spec is None:
+            return CommandResult.error(f"MCP server '{name}' not found.")
+        if "url" not in spec:
+            return CommandResult.error(f"MCP server '{name}' is not an HTTP server.")
+        try:
+            await login_mcp_server(name, spec)
+        except Exception as exc:
+            return CommandResult.error(f"OAuth login failed for '{name}': {exc}")
+        await areload_runtime_mcp(rt)
+        return CommandResult.text(f"Logged in to MCP server '{name}'.")
+
+    if action == "logout":
+        if not rest:
+            return CommandResult.error("Usage: /mcp logout <name>")
+        name = rest[0]
+        removed = delete_mcp_auth(name)
+        await areload_runtime_mcp(rt)
+        if not removed:
+            return CommandResult.text(f"No stored OAuth credentials for '{name}'.")
+        return CommandResult.text(f"Logged out of MCP server '{name}'.")
+
     return CommandResult.error(
-        "Unknown /mcp action. Use: list, enable, disable, remove, or add."
+        "Unknown /mcp action. Use: list, enable, disable, remove, add, login, or logout."
     )

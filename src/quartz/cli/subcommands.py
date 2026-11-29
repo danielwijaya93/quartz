@@ -10,6 +10,7 @@ lazy so a user who never runs `quartz web` never loads them.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import errno
 import os
 import re
@@ -29,6 +30,7 @@ from quartz.mcp.client import (
     remove_mcp_server,
     set_mcp_server_enabled,
 )
+from quartz.mcp.oauth import delete_mcp_auth, has_mcp_tokens, login_mcp_server
 from quartz.providers.registry import PROVIDERS
 from quartz.tui.render import console
 
@@ -106,6 +108,13 @@ def _handle_mcp_cli(argv: list[str]) -> None:
         p.add_argument("names", nargs="*", help=f"Server name(s) to {verb}")
         p.add_argument("--all", action="store_true", help=f"{verb.capitalize()} all configured servers")
 
+    login_p = sub.add_parser("login", help="Authenticate with an HTTP MCP server via OAuth")
+    login_p.add_argument("name", help="Server name to authenticate")
+    login_p.add_argument("--no-browser", action="store_true", help="Print auth URL without opening browser")
+
+    logout_p = sub.add_parser("logout", help="Remove stored OAuth tokens for an MCP server")
+    logout_p.add_argument("name", help="Server name to log out")
+
     args = parser.parse_args(argv)
     cfg_path = default_mcp_config_path()
 
@@ -126,6 +135,8 @@ def _handle_mcp_cli(argv: list[str]) -> None:
             extras: list[str] = []
             if spec.get("headers") or spec.get("x-api-key"):
                 extras.append("headers")
+            if has_mcp_tokens(name):
+                extras.append("oauth")
             if spec.get("env"):
                 extras.append("env")
             extra_str = f" [dim]({', '.join(extras)})[/dim]" if extras else ""
@@ -183,6 +194,37 @@ def _handle_mcp_cli(argv: list[str]) -> None:
 
         saved_path = add_mcp_server(args.name, spec, cfg_path)
         console.print(f"[green]Saved MCP server '{args.name}' to {saved_path}[/green]")
+        return
+
+    if args.action == "login":
+        servers = load_raw_mcp_config(cfg_path)
+        target_spec = servers.get(args.name)
+        if target_spec is None:
+            console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
+            sys.exit(1)
+        if "url" not in target_spec:
+            console.print(f"[red]MCP server '{args.name}' is not an HTTP server.[/red]")
+            sys.exit(2)
+        try:
+            asyncio.run(
+                login_mcp_server(
+                    args.name,
+                    target_spec,
+                    open_browser=not args.no_browser,
+                    on_auth_url=lambda u: console.print(f"[cyan]Open this URL to authorize:[/cyan] {u}"),
+                )
+            )
+        except Exception as exc:
+            console.print(f"[red]OAuth login failed for '{args.name}': {escape(str(exc))}[/red]")
+            sys.exit(1)
+        console.print(f"[green]Logged in to MCP server '{args.name}'[/green]")
+        return
+
+    if args.action == "logout":
+        if delete_mcp_auth(args.name):
+            console.print(f"[green]Logged out of MCP server '{args.name}'[/green]")
+        else:
+            console.print(f"[dim]No stored OAuth credentials for '{args.name}'[/dim]")
 
 
 # -- web ---------------------------------------------------------------
