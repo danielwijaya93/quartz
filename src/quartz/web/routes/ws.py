@@ -34,6 +34,8 @@ from quartz.web.schemas import (
     NotificationsReadFrame,
     PermissionResponseFrame,
     PromptFrame,
+    SetBackgroundCheckEveryFrame,
+    SetProgressEveryFrame,
     SetRichUiFrame,
     SetSandboxFrame,
     SteerFrame,
@@ -279,6 +281,24 @@ async def _dispatch(
                 else:
                     prompt = manager.rich_ui_prompt
             await session.aset_rich_ui(frame.enabled, prompt)
+            session.emit(await session.asnapshot())
+
+        elif isinstance(frame, SetProgressEveryFrame):
+            session = await _ensure_conn_session(manager, conn, push, app)
+            try:
+                await session.aset_progress_every(frame.value)
+            except ValueError as exc:
+                _err(push, str(exc))
+                return
+            session.emit(await session.asnapshot())
+
+        elif isinstance(frame, SetBackgroundCheckEveryFrame):
+            session = await _ensure_conn_session(manager, conn, push, app)
+            try:
+                await session.aset_background_check_every(frame.value)
+            except ValueError as exc:
+                _err(push, str(exc))
+                return
             session.emit(await session.asnapshot())
 
         elif isinstance(frame, PermissionResponseFrame):
