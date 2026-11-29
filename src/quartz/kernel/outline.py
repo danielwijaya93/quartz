@@ -46,8 +46,34 @@ def _py_symbols(source: str) -> list[tuple[str, str, int, int, int]]:
     return entries
 
 
-def _ts_block_end(lines: list[str], start_idx: int) -> int:
-    """Estimate 1-based end line of a JS/TS declaration via brace balancing."""
+_GO_DECL_RE = re.compile(
+    r"^(?:func\s+(?:\((?P<recv>[^)]+)\)\s+)?(?P<fname>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|type\s+(?P<tname>[A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]+\])?\s+(?P<tkind>struct|interface)?)"
+)
+_RUST_DECL_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:(?:async|unsafe|const)\s+)*"
+    r"(?:(?P<kind>fn|struct|enum|trait|mod|type)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<impl>impl)(?:<[^>]*>)?\s+(?P<impl_target>[A-Za-z_][A-Za-z0-9_:<>,\s]*?)(?:\s*\{|\s+where\b))"
+)
+_JAVA_TYPE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?:(?:public|protected|private|abstract|static|final|sealed|non-sealed)\s+)*"
+    r"(?P<kind>@?interface|class|enum|record)\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
+)
+_JAVA_METHOD_RE = re.compile(
+    r"^(?P<indent>[ \t]+)"
+    r"(?:(?:public|protected|private|static|final|abstract|synchronized|default|native)\s+)+"
+    r"(?:<[^>]+>\s+)?"
+    r"(?:[A-Za-z_$][\w$.<>\[\]]*\s+)?"
+    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\("
+)
+_JAVA_CONTROL_KW = frozenset({"if", "for", "while", "switch", "catch", "return", "new", "throw"})
+
+
+def _brace_block_end(lines: list[str], start_idx: int) -> int:
+    """Estimate 1-based end line of a brace-delimited declaration."""
     depth = 0
     seen_brace = False
     for idx in range(start_idx, len(lines)):
@@ -80,8 +106,77 @@ def _ts_symbols(source: str) -> list[tuple[str, str, int, int, int]]:
             continue
         kind = m.group("kind") or m.group("fkind") or "const"
         start = idx + 1
-        end = _ts_block_end(lines, idx)
+        end = _brace_block_end(lines, idx)
         entries.append((name, f"{kind} {name}", start, end, 0))
+    return entries
+
+
+def _go_symbols(source: str) -> list[tuple[str, str, int, int, int]]:
+    lines = source.splitlines()
+    entries: list[tuple[str, str, int, int, int]] = []
+    for idx, line in enumerate(lines):
+        m = _GO_DECL_RE.match(line)
+        if not m:
+            continue
+        start = idx + 1
+        if m.group("fname"):
+            name = m.group("fname")
+            recv = m.group("recv")
+            display = f"func ({recv.strip()}) {name}" if recv else f"func {name}"
+            end = _brace_block_end(lines, idx)
+        else:
+            name = m.group("tname")
+            tkind = m.group("tkind")
+            display = f"type {name} {tkind}" if tkind else f"type {name}"
+            end = _brace_block_end(lines, idx) if "{" in line else start
+        entries.append((name, display, start, end, 0))
+    return entries
+
+
+def _rust_symbols(source: str) -> list[tuple[str, str, int, int, int]]:
+    lines = source.splitlines()
+    entries: list[tuple[str, str, int, int, int]] = []
+    for idx, line in enumerate(lines):
+        m = _RUST_DECL_RE.match(line)
+        if not m:
+            continue
+        indent = len(m.group("indent").expandtabs(4))
+        if indent > 4:
+            continue
+        depth = 1 if indent > 0 else 0
+        if m.group("impl"):
+            target = " ".join(m.group("impl_target").split())
+            name = target
+            display = f"impl {target}"
+        else:
+            kind = m.group("kind")
+            name = m.group("name")
+            display = f"{kind} {name}"
+        start = idx + 1
+        end = _brace_block_end(lines, idx)
+        entries.append((name, display, start, end, depth))
+    return entries
+
+
+def _java_symbols(source: str) -> list[tuple[str, str, int, int, int]]:
+    lines = source.splitlines()
+    entries: list[tuple[str, str, int, int, int]] = []
+    for idx, line in enumerate(lines):
+        tm = _JAVA_TYPE_RE.match(line)
+        if tm:
+            indent = len(tm.group("indent").expandtabs(4))
+            if indent <= 4:
+                name = tm.group("name")
+                kind = tm.group("kind")
+                depth = 1 if indent > 0 else 0
+                entries.append((name, f"{kind} {name}", idx + 1, _brace_block_end(lines, idx), depth))
+            continue
+        mm = _JAVA_METHOD_RE.match(line)
+        if mm:
+            indent = len(mm.group("indent").expandtabs(4))
+            name = mm.group("name")
+            if indent <= 8 and name not in _JAVA_CONTROL_KW:
+                entries.append((name, f"method {name}()", idx + 1, _brace_block_end(lines, idx), 1))
     return entries
 
 
@@ -91,6 +186,12 @@ def _extract_symbols(path: Path, source: str) -> list[tuple[str, str, int, int, 
         return _py_symbols(source)
     if suffix in _TS_EXTENSIONS:
         return _ts_symbols(source)
+    if suffix == ".go":
+        return _go_symbols(source)
+    if suffix == ".rs":
+        return _rust_symbols(source)
+    if suffix == ".java":
+        return _java_symbols(source)
     return []
 
 
