@@ -287,6 +287,23 @@ describe("turn lifecycle", () => {
     ]);
     expect(resumed.turnRunning).toBe(true);
     expect(resumed.turnId).toBe("t3");
+    expect(resumed.rows.some((r) => r.kind === "turn_end" && r.status === "waiting_permission")).toBe(false);
+
+    const resolved = fold([
+      { type: "turn_start", turnId: "t4" },
+      {
+        type: "permission_request",
+        requestId: "req-1",
+        tool: "bash",
+        command: "ls",
+        cwd: "/tmp",
+        scope: "command",
+      },
+      { type: "turn_end", status: "waiting_permission", tokens: 0, elapsedMs: 0 },
+      { type: "permission_resolved", requestId: "req-1", decision: "allow_once" },
+    ]);
+    expect(resolved.session.pendingPermission).toBeNull();
+    expect(resolved.rows.some((r) => r.kind === "turn_end" && r.status === "waiting_permission")).toBe(false);
   });
 });
 

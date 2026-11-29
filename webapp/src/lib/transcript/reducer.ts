@@ -527,6 +527,23 @@ function withLiveText(state: TranscriptState, streamingText: string | undefined)
 
 /* ------------------------------------------------------------------ reducer */
 
+function clearWaitingPermissionRows(state: TranscriptState): TranscriptState {
+  const hasWaiting = state.rows.some(
+    (row) => row.kind === "turn_end" && row.status === "waiting_permission",
+  );
+  if (!hasWaiting) return state;
+  const rows: Row[] = [];
+  const seen = new Set(state.seen);
+  for (const row of state.rows) {
+    if (row.kind === "turn_end" && row.status === "waiting_permission") {
+      seen.delete(row.id);
+    } else {
+      rows.push(row);
+    }
+  }
+  return { ...state, rows, seen };
+}
+
 export function reduce(state: TranscriptState, message: ServerMessage): TranscriptState {
   switch (message.type) {
     case "session_state": {
@@ -578,16 +595,17 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
     }
 
     case "turn_start": {
+      const next = clearWaitingPermissionRows(state);
       // A mid-turn reconnect (`session_state` with `turnRunning: true` followed by
       // `turn_start`) attaches to the live row opened by `withLiveText` instead of
       // splitting the answer into two assistant rows.
-      const reattaching = state.turnRunning && state.turnId === null;
+      const reattaching = next.turnRunning && next.turnId === null;
       return {
-        ...state,
+        ...next,
         turnId: message.turnId,
         turnRunning: true,
         status: null,
-        openRowId: reattaching ? state.openRowId : null,
+        openRowId: reattaching ? next.openRowId : null,
         // A new turn starts clean; only a fatal error latches across turns.
       };
     }
@@ -656,10 +674,12 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
         },
       });
 
-    case "permission_resolved":
-      return state.session.pendingPermission?.requestId === message.requestId
-        ? patchSession(state, { pendingPermission: null })
-        : state;
+    case "permission_resolved": {
+      const cleared = clearWaitingPermissionRows(state);
+      return cleared.session.pendingPermission?.requestId === message.requestId
+        ? patchSession(cleared, { pendingPermission: null })
+        : cleared;
+    }
 
     case "bg_count":
       return patchSession(state, { bgCount: Math.max(0, message.count) });
