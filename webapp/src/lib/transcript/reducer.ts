@@ -23,6 +23,7 @@ import {
   type AssistantRow,
   type Row,
   type RowKind,
+  type SteeringRow,
   type ToolRow,
   type TranscriptState,
   type UserRow,
@@ -61,6 +62,19 @@ export function addUserPrompt(
   const trimmed = text.trim();
   if (!trimmed && images.length === 0) return state;
   const row: UserRow = { kind: "user", id: `${LOCAL_PREFIX}user-${makeId("u")}`, text: trimmed, images };
+  return appendRow(state, row);
+}
+
+/** Echo a steering message immediately with `pending` status until the server confirms delivery. */
+export function addPendingSteering(state: TranscriptState, text: string): TranscriptState {
+  const trimmed = text.trim();
+  if (!trimmed) return state;
+  const row: SteeringRow = {
+    kind: "steering",
+    id: `${LOCAL_PREFIX}steering-${makeId("s")}`,
+    text: trimmed,
+    status: "pending",
+  };
   return appendRow(state, row);
 }
 
@@ -653,12 +667,26 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
       return appendRow(nextState, { kind: "bash_notice", id: makeId("bash"), text: message.text });
     }
 
-    case "steering":
+    case "steering": {
+      let idx = state.rows.findIndex(
+        (r) => r.kind === "steering" && r.status === "pending" && r.text === message.text,
+      );
+      if (idx === -1) {
+        idx = state.rows.findIndex((r) => r.kind === "steering" && r.status === "pending");
+      }
+      if (idx !== -1) {
+        const nextRows = [...state.rows];
+        const existing = nextRows[idx] as SteeringRow;
+        nextRows[idx] = { ...existing, text: message.text, status: "delivered" };
+        return { ...state, rows: nextRows };
+      }
       return appendRow(state, {
         kind: "steering",
         id: makeId("steering"),
         text: message.text,
+        status: "delivered",
       });
+    }
 
     case "compaction":
       return appendRow(state, {
@@ -671,10 +699,21 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
         tokensAfter: message.tokensAfter,
       });
 
-    case "turn_end":
+    case "turn_end": {
+      const hasPendingSteering = state.rows.some(
+        (r) => r.kind === "steering" && r.status === "pending",
+      );
+      const settledRows = hasPendingSteering
+        ? state.rows.map((r) =>
+            r.kind === "steering" && r.status === "pending"
+              ? { ...r, status: "undelivered" as const }
+              : r,
+          )
+        : state.rows;
       return appendRow(
         {
           ...state,
+          rows: settledRows,
           turnId: null,
           turnRunning: false,
           status: null,
@@ -706,6 +745,7 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
           ...(message.error === undefined ? {} : { error: message.error }),
         },
       );
+    }
 
     case "error":
       return {

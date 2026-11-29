@@ -562,4 +562,46 @@ describe("Composer", () => {
     expect(stopBtn.textContent).toBe("");
     expect(stopBtn.className).toContain("shrink-0");
   });
+
+  it("toggles between Steer and Queue mode while a turn is running", async () => {
+    const user = userEvent.setup();
+    const onSteer = vi.fn();
+    const onEnqueue = vi.fn();
+    setup({ turnRunning: true, onSteer, onEnqueue });
+
+    await user.click(screen.getByRole("button", { name: "Queue" }));
+    const textarea = screen.getByRole("textbox", { name: "Queue for after this turn" });
+    await user.type(textarea, "next step{Enter}");
+
+    expect(onEnqueue).toHaveBeenCalledWith("next step", []);
+    expect(onSteer).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+    await user.type(screen.getByRole("textbox", { name: "Steer the running turn" }), "urgent{Enter}");
+    expect(onSteer).toHaveBeenCalledWith("urgent");
+  });
+
+  it("renders QueuedTray with Edit, Steer, and Remove actions", async () => {
+    const user = userEvent.setup();
+    const onRemoveQueued = vi.fn();
+    const onSteerQueued = vi.fn();
+    setup({
+      turnRunning: true,
+      onEnqueue: vi.fn(),
+      onRemoveQueued,
+      onSteerQueued,
+      queuedMessages: [
+        { id: "q-1", text: "first follow up", images: [] },
+        { id: "q-2", text: "second follow up", images: [] },
+      ],
+    });
+
+    expect(screen.getByText("Queued for next turn (2 — will send together)")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Send now as steer" })[0]!);
+    expect(onSteerQueued).toHaveBeenCalledWith("q-1");
+
+    await user.click(screen.getAllByRole("button", { name: "Edit queued message" })[1]!);
+    expect(onRemoveQueued).toHaveBeenCalledWith("q-2");
+    expect(screen.getByRole("textbox", { name: "Steer the running turn" })).toHaveValue("second follow up");
+  });
 });
