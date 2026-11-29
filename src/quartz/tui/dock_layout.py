@@ -279,6 +279,8 @@ def format_divider_fragments(
     aborting: bool,
     show_thinking: bool,
     show_details: bool,
+    submit_mode: str = "steer",
+    queued_count: int = 0,
 ) -> StyleAndTextTuples:
     """Format the horizontal divider rule with contextual key hints."""
     toggles: list[str] = []
@@ -287,12 +289,14 @@ def format_divider_fragments(
     if show_details:
         toggles.append("details")
     toggle_hint = f" · {'+'.join(toggles)} on" if toggles else ""
+    queue_hint = f" · {queued_count} queued" if queued_count > 0 else ""
     if aborting:
         hint = f" Aborting...{toggle_hint}"
     elif running:
-        hint = f" Esc to abort · Enter to steer{toggle_hint}"
+        mode_hint = "Enter to queue (Ctrl+Q: steer)" if submit_mode == "queue" else "Enter to steer (Ctrl+Q: queue)"
+        hint = f" Esc to abort · {mode_hint}{queue_hint}{toggle_hint}"
     else:
-        hint = f" /help for commands{toggle_hint}"
+        hint = f" /help for commands{queue_hint}{toggle_hint}" 
 
     if len(hint) >= width:
         return [("class:hint", hint[:width])]
