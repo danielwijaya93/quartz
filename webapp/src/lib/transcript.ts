@@ -11,6 +11,7 @@ export type {
   ErrorRow,
   GroupOptions,
   HarnessNotice,
+  QueuedMessage,
   Row,
   RowKind,
   SessionMeta,
@@ -33,6 +34,7 @@ export { EMPTY_SESSION, initialState } from "./transcript/types";
 export { parseHarnessNotice } from "./transcript/notices";
 
 export {
+  addPendingSteering,
   addUserPrompt,
   clearBgFailed,
   reduce,

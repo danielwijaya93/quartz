@@ -37,7 +37,8 @@ class SubmitAction(enum.Enum):
     IGNORE = "ignore"  # empty input
     RUN = "run"  # idle: start a turn or slash command
     RUN_LOCAL_COMMAND = "run_local_command"  # slash command while a turn runs
-    STEER = "steer"  # plain text while a turn runs
+    STEER = "steer"  # plain text while a turn runs (steer mode)
+    QUEUE = "queue"  # plain text while a turn runs (queue mode)
 
 
 @dataclass(frozen=True)
@@ -80,13 +81,15 @@ def decide_enter(ctx: InputContext, text_before_cursor: str) -> EnterAction:
     return EnterAction.SUBMIT
 
 
-def decide_submit(text: str, *, turn_running: bool) -> SubmitAction:
+def decide_submit(text: str, *, turn_running: bool, submit_mode: str = "steer") -> SubmitAction:
     if not text.strip():
         return SubmitAction.IGNORE
     if not turn_running:
         return SubmitAction.RUN
     # Slash commands are local inspection (e.g. /jobs, /help) and must not be
-    # steered into the running turn as a model message.
+    # steered or queued as a model message.
     if text.strip().startswith("/"):
         return SubmitAction.RUN_LOCAL_COMMAND
+    if submit_mode == "queue":
+        return SubmitAction.QUEUE
     return SubmitAction.STEER

@@ -32,6 +32,7 @@ def build_dock_key_bindings(
     exit_app: Callable[[], None],
     toggle_thinking: Callable[[], Any],
     toggle_details: Callable[[], Any],
+    toggle_submit_mode: Callable[[], Any] | None = None,
 ) -> KeyBindings:
     """Build keybindings active when the main dock input is focused (not inside a modal)."""
     kb = KeyBindings()
@@ -87,6 +88,13 @@ def build_dock_key_bindings(
         del event
         toggle_details()
 
+    if toggle_submit_mode is not None:
+
+        @kb.add("c-q", filter=not_modal)
+        def _(event: Any) -> None:
+            del event
+            toggle_submit_mode()
+
     return kb
 
 
@@ -102,6 +110,7 @@ def build_combined_key_bindings(
     exit_app: Callable[[], None],
     toggle_thinking: Callable[[], Any],
     toggle_details: Callable[[], Any],
+    toggle_submit_mode: Callable[[], Any] | None = None,
     get_modal: Callable[[], InlineModalState | None],
     close_modal: Callable[[str | None], None],
 ) -> KeyBindingsBase:
@@ -116,6 +125,7 @@ def build_combined_key_bindings(
         exit_app=exit_app,
         toggle_thinking=toggle_thinking,
         toggle_details=toggle_details,
+        toggle_submit_mode=toggle_submit_mode,
     )
     modal_kb = build_modal_key_bindings(get_modal, close_modal, in_modal)
     return merge_key_bindings([dock_kb, modal_kb])

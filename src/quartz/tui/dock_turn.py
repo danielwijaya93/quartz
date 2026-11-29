@@ -42,6 +42,7 @@ class DockHost(Protocol):
     _steering_queue: asyncio.Queue[str]
     _turn_running: bool
     _aborting: bool
+    _queued_prompts: list[str]
     _show_thinking: bool
     _show_details: bool
     _bg_count: int
@@ -59,6 +60,8 @@ class DockHost(Protocol):
     def _refresh_bg_count(self) -> None: ...
     def _invalidate(self) -> None: ...
     def _notify(self, title: str, body: str = "") -> None: ...
+    def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None: ...
+    async def _handle_submitted_idle(self, text: str) -> None: ...
     async def _execute_dock_turn(self) -> None: ...
 
 
@@ -119,8 +122,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         if hasattr(dock.rt.active_session, "record_steering") and dock.rt.messages:
             dock.rt.active_session.record_steering(len(dock.rt.messages) - 1)
         preview = msg[:60] + ("..." if len(msg) > 60 else "")
-        active_printer.block(Text(f"[steering] {preview}", style="cyan"))
+        active_printer.block(Text(f"[steered] {preview}", style="cyan"))
 
+    should_drain_queued = False
     try:
         view = make_turn_view(dock.rt, tracker=tracker, on_steering=_on_steering)
         outcome = await run_interactive_turn(
@@ -145,6 +149,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             )
             active_printer.block(Text(timing, style="dim"))
             dock._notify("Quartz: Turn finished", f"Completed in {outcome.elapsed_s:.1f}s")
+            should_drain_queued = True
     except asyncio.CancelledError:
         active_printer.block(Text("Aborted (Esc).", style="yellow"))
     finally:
@@ -156,7 +161,15 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._turn_task = None
         dock.set_live_renderable(None)
         dock._refresh_bg_count()
+        combined_queued: str | None = None
+        if should_drain_queued:
+            with dock._lock:
+                if dock._queued_prompts:
+                    combined_queued = "\n\n".join(dock._queued_prompts)
+                    dock._queued_prompts.clear()
         dock._invalidate()
+        if combined_queued:
+            dock._launch_worker(lambda: dock._handle_submitted_idle(combined_queued))
 
 
 async def run_bg_watcher_loop(dock: DockHost) -> None:
