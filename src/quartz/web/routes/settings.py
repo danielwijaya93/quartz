@@ -40,6 +40,25 @@ def _fail(error: str, status_code: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "error": error}, status_code=status_code)
 
 
+async def _sync_live_session_cadence(manager: Any, loaded: Any, touched_keys: set[str]) -> None:
+    if not any(
+        k in {"reset", "progress", "progress_every", "bg", "background", "background_check_every"}
+        for k in touched_keys
+    ):
+        return
+    for ws in manager.all_sessions():
+        if not ws.built:
+            continue
+        rt = ws.runtime
+        if getattr(rt.active_session, "progress_every", None) is None:
+            rt.progress_every = 0 if rt.headless else loaded.progress_every
+        if getattr(rt.active_session, "background_check_every", None) is None:
+            eff_bg = 0 if rt.headless else loaded.background_check_every
+            rt.background_check_every = eff_bg
+            rt.kernel.configure(background_check_every=eff_bg)
+        ws.emit(await ws.asnapshot())
+
+
 def _broadcast_loaded_settings(manager: Any, loaded: Any, *, watcher_changed: bool = False) -> None:
     manager.broadcast_settings_state(
         notifications=loaded.notifications,
@@ -141,6 +160,7 @@ def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
         )
         watcher_changed = any(k == "reset" or k.startswith("watcher") for k in touched_keys)
         _broadcast_loaded_settings(manager, loaded, watcher_changed=watcher_changed)
+        await _sync_live_session_cadence(manager, loaded, touched_keys)
         current = manager.current_session
         return JSONResponse({
             "ok": True,

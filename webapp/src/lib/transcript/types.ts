@@ -164,6 +164,12 @@ export interface SessionMeta {
   gitBranch?: string | null;
   sandboxed?: boolean;
   richUi?: boolean;
+  progressEvery?: number;
+  backgroundCheckEvery?: number;
+  progressEveryOverride?: number | null;
+  backgroundCheckEveryOverride?: number | null;
+  globalProgressEvery?: number;
+  globalBackgroundCheckEvery?: number;
   pendingPermission?: PendingPermission | null;
   watcher?: WatcherState | null;
 }

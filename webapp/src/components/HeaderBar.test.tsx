@@ -70,7 +70,7 @@ describe("HeaderBar", () => {
     expect(props.onToggleSidebar).toHaveBeenCalled();
   });
 
-  it("renders the git branch chip and sandbox toggle visibly on mobile", () => {
+  it("renders the git branch chip and session config trigger", () => {
     renderHeader({
       session: { ...SESSION, gitBranch: "feat/p0-ui", sandboxed: true },
       onToggleSandbox: vi.fn(),
@@ -80,27 +80,30 @@ describe("HeaderBar", () => {
     expect(branchChip.closest("li")).not.toHaveClass("hidden");
     expect(screen.getByText("feat/p0-ui")).toBeInTheDocument();
 
-    const sandboxBtn = screen.getByRole("button", { name: "Sandbox enabled — click to disable" });
-    expect(sandboxBtn.closest("li")).not.toHaveClass("hidden");
-    expect(screen.getByText("Sandboxed")).toHaveClass("hidden", "sm:inline");
+    const sessionBtn = screen.getByRole("button", { name: "Session configuration" });
+    expect(sessionBtn).toBeInTheDocument();
+    expect(screen.getByText("Session")).toHaveClass("hidden", "sm:inline");
   });
 
-  it("shows Sandbox Off in red without strikethrough when sandbox is off and toggles on click", async () => {
+  it("shows Sandbox Off on trigger when sandbox is off and toggles inside session popover", async () => {
     const user = userEvent.setup();
     const onToggleSandbox = vi.fn();
     renderHeader({ session: { ...SESSION, sandboxed: false }, onToggleSandbox });
 
-    const btn = screen.getByRole("button", { name: "Sandbox disabled — click to enable" });
-    expect(btn).toHaveAttribute("aria-pressed", "false");
-    const label = screen.getByText("Sandbox Off");
-    expect(label).toHaveClass("text-danger");
-    expect(label).not.toHaveClass("line-through");
+    const trigger = screen.getByRole("button", { name: "Session configuration" });
+    expect(trigger).toHaveTextContent("Sandbox Off");
+    expect(trigger).toHaveClass("text-danger");
 
-    await user.click(btn);
+    await user.click(trigger);
+    const sandboxSwitch = screen.getByRole("switch", { name: "OS Sandbox" });
+    expect(sandboxSwitch).toHaveAttribute("aria-checked", "false");
+
+    await user.click(sandboxSwitch);
     expect(onToggleSandbox).toHaveBeenCalledTimes(1);
   });
 
-  it("shows Sandboxed without strikethrough when sandbox is on and disables toggle during a turn", () => {
+  it("disables OS Sandbox switch inside session popover while a turn is running", async () => {
+    const user = userEvent.setup();
     const onToggleSandbox = vi.fn();
     renderHeader({
       session: { ...SESSION, sandboxed: true },
@@ -108,12 +111,49 @@ describe("HeaderBar", () => {
       turnRunning: true,
     });
 
-    const btn = screen.getByRole("button", { name: "Sandbox enabled — click to disable" });
-    expect(btn).toHaveAttribute("aria-pressed", "true");
-    expect(btn).toBeDisabled();
-    const label = screen.getByText("Sandboxed");
-    expect(label).not.toHaveClass("line-through");
-    expect(label).not.toHaveClass("text-danger");
+    await user.click(screen.getByRole("button", { name: "Session configuration" }));
+    const sandboxSwitch = screen.getByRole("switch", { name: "OS Sandbox" });
+    expect(sandboxSwitch).toHaveAttribute("aria-checked", "true");
+    expect(sandboxSwitch).toBeDisabled();
+  });
+
+  it("supports Rich UI, progress_every, and background_check_every presets and reset inside session popover", async () => {
+    const user = userEvent.setup();
+    const onRichUiModeChange = vi.fn();
+    const onSetProgressEvery = vi.fn();
+    const onSetBackgroundCheckEvery = vi.fn();
+    renderHeader({
+      session: {
+        ...SESSION,
+        sandboxed: true,
+        progressEvery: 3,
+        progressEveryOverride: 3,
+        globalProgressEvery: 5,
+        backgroundCheckEvery: 300,
+        backgroundCheckEveryOverride: null,
+        globalBackgroundCheckEvery: 300,
+      },
+      richUiMode: "markdown",
+      onRichUiModeChange,
+      onSetProgressEvery,
+      onSetBackgroundCheckEvery,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Session configuration" }));
+    expect(screen.getByRole("dialog", { name: "Session configuration" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("switch", { name: "Rich UI" }));
+    expect(onRichUiModeChange).toHaveBeenCalledWith("rich");
+
+    expect(screen.getByText("Custom (3)")).toBeInTheDocument();
+    expect(screen.getByText("Global (5m)")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Reset Progress updates to global default" }));
+    expect(onSetProgressEvery).toHaveBeenCalledWith(null);
+
+    const bgGroup = screen.getByRole("group", { name: "Background check" });
+    await user.click(bgGroup.querySelectorAll("button")[1]!);
+    expect(onSetBackgroundCheckEvery).toHaveBeenCalledWith(60);
   });
 
   it("renders simplified watcher pill without 'Watch' or Pause button and portals settings dialog", async () => {
@@ -149,14 +189,5 @@ describe("HeaderBar", () => {
     );
   });
 
-  it("shows 'Sandbox Off' without strikethrough when sandbox is disabled", () => {
-    renderHeader({
-      session: { ...SESSION, sandboxed: false },
-      onToggleSandbox: vi.fn(),
-    });
-    const label = screen.getByText("Sandbox Off");
-    expect(label).toBeInTheDocument();
-    expect(label).not.toHaveClass("line-through");
-    expect(screen.queryByText("Sandboxed")).not.toBeInTheDocument();
-  });
+
 });
