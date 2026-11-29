@@ -63,7 +63,7 @@ Turn lifecycle:
 | `bash_notice` | `text: str` | A harness notice: a finished job (`[bash-done …]`) or one still running past the status-check period (`[bash-status pid elapsed]`). Both arrive here, unchanged. |
 | `steering` | `text: str` |
 | `compaction` | `summary: str`, `messagesBefore: int`, `messagesAfter: int`, `tokensBefore: int`, `tokensAfter: int` |
-| `turn_end` | `status: "ok" \| "aborted" \| "interrupted" \| "error"`, `tokens: int`, `elapsedMs: int`, `error?: str` |
+| `turn_end` | `status: "ok" \| "aborted" \| "interrupted" \| "error"`, `tokens: int`, `elapsedMs: int`, `gitBranch?: str \| null`, `error?: str` |
 | `idle_session_prompt` | `sessionId: str`, `cwd: str`, `idleSeconds: int` |
 | `idle_session_resolved` | `sessionId: str`, `action: "keep" \| "close"` |
 | `error` | `message: str`, `fatal: bool` |
