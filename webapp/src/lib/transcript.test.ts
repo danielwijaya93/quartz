@@ -305,6 +305,38 @@ describe("turn lifecycle", () => {
     expect(resolved.session.pendingPermission).toBeNull();
     expect(resolved.rows.some((r) => r.kind === "turn_end" && r.status === "waiting_permission")).toBe(false);
   });
+
+  it("updates session.gitBranch on turn_end when provided", () => {
+    const base = {
+      ...initialState,
+      session: { ...initialState.session, gitBranch: "feat/demo" },
+    };
+    const switched = reduce(base, {
+      type: "turn_end",
+      status: "ok",
+      tokens: 10,
+      elapsedMs: 50,
+      gitBranch: "main",
+    });
+    expect(switched.session.gitBranch).toBe("main");
+
+    const unchanged = reduce(switched, {
+      type: "turn_end",
+      status: "ok",
+      tokens: 10,
+      elapsedMs: 50,
+    });
+    expect(unchanged.session.gitBranch).toBe("main");
+
+    const cleared = reduce(unchanged, {
+      type: "turn_end",
+      status: "ok",
+      tokens: 10,
+      elapsedMs: 50,
+      gitBranch: null,
+    });
+    expect(cleared.session.gitBranch).toBeNull();
+  });
 });
 
 describe("system rows", () => {

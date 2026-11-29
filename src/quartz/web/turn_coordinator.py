@@ -20,7 +20,7 @@ from quartz.web.attachments import AttachedFileRegistry
 from quartz.web.bg_watcher import BackgroundEventWatcher
 from quartz.web.bridge import Frame, WebObserver
 from quartz.web.sink_hub import SinkHub
-from quartz.web.snapshot import _turn_end_frame
+from quartz.web.snapshot import _git_branch, _turn_end_frame
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -254,6 +254,7 @@ class TurnCoordinator:
                 max_context_tokens=max_ctx,
                 cache_hit_pct=cache_hit_pct,
                 total_cost_usd=total_cost_usd,
+                git_branch=_git_branch(rt.cwd),
             )
         )
 
