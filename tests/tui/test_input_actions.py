@@ -88,3 +88,30 @@ def test_dock_input_context_and_ctrl_c(tmp_path) -> None:  # type: ignore[no-unt
         dock._turn_running = True
         dock.submit_input("steer me")
         assert dock._steering_queue.get_nowait() == "steer me"
+
+
+def test_decide_submit_queue_mode():
+    assert decide_submit("follow up", turn_running=True, submit_mode="queue") is SubmitAction.QUEUE
+    assert decide_submit("steer me", turn_running=True, submit_mode="steer") is SubmitAction.STEER
+    assert decide_submit("/jobs", turn_running=True, submit_mode="queue") is SubmitAction.RUN_LOCAL_COMMAND
+
+
+def test_divider_shows_submit_mode_and_queued_count():
+    from quartz.tui.dock_layout import format_divider_fragments
+
+    steer_text = "".join(
+        t for _, t in format_divider_fragments(
+            width=120, running=True, aborting=False, show_thinking=False, show_details=False,
+            submit_mode="steer", queued_count=0,
+        )
+    )
+    assert "Enter to steer (Ctrl+Q: queue)" in steer_text
+
+    queue_text = "".join(
+        t for _, t in format_divider_fragments(
+            width=120, running=True, aborting=False, show_thinking=False, show_details=False,
+            submit_mode="queue", queued_count=2,
+        )
+    )
+    assert "Enter to queue (Ctrl+Q: steer)" in queue_text
+    assert "2 queued" in queue_text

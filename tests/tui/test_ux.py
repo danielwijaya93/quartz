@@ -924,7 +924,7 @@ def test_turn_progress_tracker_interactive_steering() -> None:
     tracker.add_steering_message("Actually check logs")
     grp2 = tracker._render_group()
     plain_texts2 = [getattr(r, "plain", getattr(getattr(r, "text", None), "plain", "")) for r in grp2.renderables]
-    assert any("[steering] Actually check logs" in t for t in plain_texts2)
+    assert any("[steering · pending] Actually check logs" in t for t in plain_texts2)
     assert not any("▌ " in t for t in plain_texts2)
 
     # Steering drained

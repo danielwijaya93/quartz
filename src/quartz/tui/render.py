@@ -523,7 +523,7 @@ class TurnProgressTracker:
 
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
-            items.append(Text(f"[steering] {preview}", style="cyan"))
+            items.append(Text(f"[steering · pending] {preview}", style="cyan"))
 
         return Group(*items)
 

@@ -27,6 +27,11 @@ const stableActions = {
   respondPermission: vi.fn(),
   setFormState: vi.fn(),
   clearBgFailed: vi.fn(),
+  enqueuePrompt: vi.fn(),
+  removeQueuedMessage: vi.fn(),
+  clearQueuedMessages: vi.fn(),
+  sendQueuedNow: vi.fn(),
+  steerQueuedMessage: vi.fn(),
   dismissActiveSession: vi.fn(),
   clearReadActiveSessions: vi.fn(),
   markNotificationsRead: vi.fn(),
@@ -38,6 +43,7 @@ vi.mock("@/useQuartz", () => ({
   useQuartz: (): QuartzApi => ({
     state: currentState,
     status: "connected",
+    queuedMessages: [],
     ...stableActions,
   }),
 }));

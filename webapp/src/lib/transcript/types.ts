@@ -88,6 +88,13 @@ export interface SteeringRow {
   kind: "steering";
   id: string;
   text: string;
+  status?: "pending" | "delivered" | "undelivered";
+}
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  images: ImageAttachment[];
 }
 
 export interface CompactionRow {

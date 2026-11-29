@@ -92,6 +92,8 @@ class InteractiveDock:
         self._stop_event: asyncio.Event | None = None
         self._abort_event: asyncio.Event | None = None
         self._steering_queue: asyncio.Queue[str] = asyncio.Queue()
+        self._submit_mode: str = "steer"
+        self._queued_prompts: list[str] = []
 
         self._show_thinking = show_thinking
         self._show_details = show_details
@@ -156,6 +158,7 @@ class InteractiveDock:
             exit_app=self.exit,
             toggle_thinking=self.toggle_thinking,
             toggle_details=self.toggle_details,
+            toggle_submit_mode=self.toggle_submit_mode,
             get_modal=self._get_modal,
             close_modal=self._close_modal,
         )
@@ -223,6 +226,13 @@ class InteractiveDock:
 
     def toggle_details(self) -> bool:
         return self._toggle_flag("_show_details", "show_details")
+
+    def toggle_submit_mode(self) -> str:
+        with self._lock:
+            self._submit_mode = "queue" if self._submit_mode == "steer" else "steer"
+            mode = self._submit_mode
+        self._invalidate()
+        return mode
 
     def _has_modal(self) -> bool:
         with self._lock:
@@ -337,12 +347,16 @@ class InteractiveDock:
             aborting = self._aborting
             show_thinking = self._show_thinking
             show_details = self._show_details
+            submit_mode = getattr(self, "_submit_mode", "steer")
+            queued_count = len(getattr(self, "_queued_prompts", ()))
         return format_divider_fragments(
             width=self.terminal_width,
             running=running,
             aborting=aborting,
             show_thinking=show_thinking,
             show_details=show_details,
+            submit_mode=submit_mode,
+            queued_count=queued_count,
         )
 
     def _get_input_line_prefix(self, line_number: int, wrap_count: int) -> StyleAndTextTuples:
@@ -480,7 +494,9 @@ class InteractiveDock:
         else:
             text = override_text.strip()
 
-        action = decide_submit(text, turn_running=self.is_turn_running)
+        with self._lock:
+            submit_mode = getattr(self, "_submit_mode", "steer")
+        action = decide_submit(text, turn_running=self.is_turn_running, submit_mode=submit_mode)
         if action is SubmitAction.IGNORE:
             self._invalidate()
         elif action is SubmitAction.STEER:
@@ -489,6 +505,14 @@ class InteractiveDock:
                 tracker = self._active_tracker
             if tracker is not None:
                 tracker.add_steering_message(text)
+        elif action is SubmitAction.QUEUE:
+            with self._lock:
+                self._queued_prompts.append(text)
+                count = len(self._queued_prompts)
+            preview = text[:60] + ("..." if len(text) > 60 else "")
+            with contextlib.suppress(Exception):
+                _active_printer().block(Text(f"[queued #{count}] {preview}", style="dim"))
+            self._invalidate()
         elif action is SubmitAction.RUN_LOCAL_COMMAND:
             self._handle_local_command(text)
         else:

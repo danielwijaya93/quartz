@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button, cn } from "@heroui/react";
-import { ArrowUp, ChevronDown, CornerDownRight, Plus, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, Clock, CornerDownRight, Plus, Square } from "lucide-react";
 import { ContextRing } from "./ContextRing";
 import { formatEffortLabel } from "./composerHelpers";
 
@@ -9,6 +9,8 @@ export function ComposerToolbar({
   disabled,
   canSend,
   turnRunning,
+  sendMode = "steer",
+  onChangeSendMode,
   bgCount,
   bgFailed,
   model,
@@ -27,6 +29,8 @@ export function ComposerToolbar({
   disabled: boolean;
   canSend: boolean;
   turnRunning: boolean;
+  sendMode?: "steer" | "queue";
+  onChangeSendMode?: (mode: "steer" | "queue") => void;
   bgCount: number;
   bgFailed: number;
   model?: string;
@@ -129,6 +133,42 @@ export function ComposerToolbar({
             totalCostUsd={totalCostUsd}
           />
         ) : null}
+        {turnRunning && onChangeSendMode ? (
+          <div
+            role="group"
+            aria-label="Send mode while turn is running"
+            className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border/60 bg-surface-secondary/50 p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeSendMode("steer")}
+              aria-pressed={sendMode === "steer"}
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                sendMode === "steer"
+                  ? "bg-surface text-foreground shadow-xs"
+                  : "text-muted hover:text-foreground",
+              )}
+            >
+              <CornerDownRight aria-hidden="true" className="size-3" />
+              <span>Steer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeSendMode("queue")}
+              aria-pressed={sendMode === "queue"}
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                sendMode === "queue"
+                  ? "bg-surface text-foreground shadow-xs"
+                  : "text-muted hover:text-foreground",
+              )}
+            >
+              <Clock aria-hidden="true" className="size-3" />
+              <span>Queue</span>
+            </button>
+          </div>
+        ) : null}
         {turnRunning ? (
           <Button
             size="sm"
@@ -147,7 +187,13 @@ export function ComposerToolbar({
           variant={canSend ? "secondary" : "ghost"}
           isDisabled={!canSend}
           onPress={onSubmit}
-          aria-label={turnRunning ? "Steer the running turn" : "Send prompt"}
+          aria-label={
+            turnRunning
+              ? sendMode === "queue"
+                ? "Queue for next turn"
+                : "Steer the running turn"
+              : "Send prompt"
+          }
           className={cn(
             "size-8 shrink-0 rounded-full transition-all duration-150",
             canSend
@@ -156,7 +202,11 @@ export function ComposerToolbar({
           )}
         >
           {turnRunning ? (
-            <CornerDownRight aria-hidden="true" className="size-4" />
+            sendMode === "queue" ? (
+              <Clock aria-hidden="true" className="size-4" />
+            ) : (
+              <CornerDownRight aria-hidden="true" className="size-4" />
+            )
           ) : (
             <ArrowUp aria-hidden="true" className="size-4" />
           )}

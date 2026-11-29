@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
+  addPendingSteering,
   addUserPrompt,
   approxTokens,
   failedToolCount,
@@ -1762,5 +1763,21 @@ describe("diff parsing and turn elapsed time", () => {
         },
       ]),
     ).toBe("Ran 1 command · 1 failed · 1m 5s");
+  });
+});
+
+describe("pending steering lifecycle", () => {
+  it("resolves pending steering to delivered on steering frame and undelivered on turn_end", () => {
+    let state = reduce(initialState, { type: "turn_start", turnId: "t1" });
+    state = addPendingSteering(state, "use pytest");
+    expect(state.rows[0]).toMatchObject({ kind: "steering", text: "use pytest", status: "pending" });
+
+    state = reduce(state, { type: "steering", text: "use pytest" });
+    expect(state.rows).toHaveLength(1);
+    expect(state.rows[0]).toMatchObject({ kind: "steering", text: "use pytest", status: "delivered" });
+
+    state = addPendingSteering(state, "too late");
+    state = reduce(state, { type: "turn_end", status: "ok", tokens: 10, elapsedMs: 50 });
+    expect(state.rows[1]).toMatchObject({ kind: "steering", text: "too late", status: "undelivered" });
   });
 });

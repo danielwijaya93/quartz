@@ -17,8 +17,10 @@ import {
 import { FileMentionMenu } from "./composer/FileMentionMenu";
 import { SlashMenu } from "./composer/SlashMenu";
 import { useComposerKeyboard } from "./composer/useComposerKeyboard";
+import { QueuedTray } from "./composer/QueuedTray";
 import { useComposerMenus } from "./composer/useComposerMenus";
 import type { ConnectionStatus } from "@/lib/connection";
+import type { QueuedMessage } from "@/lib/transcript";
 import type { Command, ImageAttachment } from "@/protocol";
 
 export { MAX_FRAME_BYTES, formatEffortLabel, type AttachedFile };
@@ -40,8 +42,14 @@ export interface ComposerProps {
   bgFailed?: number;
   onOpenJobs?: () => void;
   onOpenModelPicker?: () => void;
+  queuedMessages?: readonly QueuedMessage[];
   onSubmit: (text: string, images: ImageAttachment[]) => void;
   onSteer: (text: string) => void;
+  onEnqueue?: (text: string, images: ImageAttachment[]) => void;
+  onRemoveQueued?: (id: string) => void;
+  onClearQueued?: () => void;
+  onSendQueuedNow?: () => void;
+  onSteerQueued?: (id: string) => void;
   onCancel: () => void;
   onRunCommand?: (name: string, arg?: string) => void;
   onOpenPalette: () => void;
@@ -74,10 +82,16 @@ export const Composer = React.memo(function Composer({
   totalCostUsd,
   bgCount = 0,
   bgFailed = 0,
+  queuedMessages = [],
   onOpenJobs,
   onOpenModelPicker,
   onSubmit,
   onSteer,
+  onEnqueue,
+  onRemoveQueued,
+  onClearQueued,
+  onSendQueuedNow,
+  onSteerQueued,
   onCancel,
   onRunCommand,
   onOpenPalette,
@@ -93,6 +107,7 @@ export const Composer = React.memo(function Composer({
   const [caretAtEnd, setCaretAtEnd] = React.useState(false);
   const [caretPos, setCaretPos] = React.useState(0);
   const [payloadError, setPayloadError] = React.useState<string | null>(null);
+  const [sendMode, setSendMode] = React.useState<"steer" | "queue">("steer");
   const localRef = React.useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = forwardedRef ?? localRef;
   const fileRef = React.useRef<HTMLInputElement | null>(null);
@@ -241,8 +256,27 @@ export const Composer = React.memo(function Composer({
       }
     }
     if (turnRunning) {
-      if (value === "") return;
-      onSteer(value);
+      if (sendMode === "queue" && onEnqueue) {
+        const fileBlocks = attachedFiles.map(
+          (file) => `[Attached file: ${file.name}]\n\`\`\`\n${file.content}\n\`\`\``,
+        );
+        const finalText = [value, ...fileBlocks].filter(Boolean).join("\n\n");
+        const frameBytes = new TextEncoder().encode(
+          JSON.stringify({ type: "prompt", text: finalText, images }),
+        ).length;
+        if (frameBytes > MAX_FRAME_BYTES) {
+          setPayloadError(
+            "Message and attachments exceed the 1 MiB limit — remove an attachment or shorten the text.",
+          );
+          return;
+        }
+        setPayloadError(null);
+        onEnqueue(finalText, images);
+        setHistory((prev) => [...prev, value].filter((entry) => entry !== ""));
+      } else {
+        if (value === "") return;
+        onSteer(value);
+      }
     } else {
       const fileBlocks = attachedFiles.map(
         (file) => `[Attached file: ${file.name}]\n\`\`\`\n${file.content}\n\`\`\``,
@@ -271,10 +305,12 @@ export const Composer = React.memo(function Composer({
     commands,
     images,
     inlineCommands,
+    onEnqueue,
     onRunCommand,
     onSteer,
     onSubmit,
     runInlineCommand,
+    sendMode,
     slashOpen,
     text,
     turnRunning,
@@ -329,7 +365,9 @@ export const Composer = React.memo(function Composer({
       ? "Disconnected — waiting for the server…"
       : "Blocked after an error — start a new session to continue"
     : turnRunning
-      ? "Steer the running turn…"
+      ? sendMode === "queue"
+        ? "Queue for after this turn…"
+        : "Steer the running turn…"
       : "Ask Quartz anything";
 
   return (
@@ -366,6 +404,24 @@ export const Composer = React.memo(function Composer({
         ) : null}
 
         <ComposerAlerts fatalError={fatalError} payloadError={payloadError} />
+
+        <QueuedTray
+          items={queuedMessages}
+          turnRunning={turnRunning}
+          onEdit={(item) => {
+            onRemoveQueued?.(item.id);
+            setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${item.text}` : item.text));
+            if (item.images.length > 0) {
+              setImages((prev) => [...prev, ...item.images]);
+            }
+            setCaretAtEnd(true);
+            textareaRef.current?.focus();
+          }}
+          onRemove={(id) => onRemoveQueued?.(id)}
+          onClear={onClearQueued}
+          onSendNow={onSendQueuedNow}
+          onSteerNow={onSteerQueued}
+        />
 
         <div className="rounded-2xl border border-border/70 bg-surface/70 px-3 pt-2 pb-1.5 shadow-xs transition-all duration-150 focus-within:border-foreground/25 focus-within:ring-1 focus-within:ring-foreground/10">
           <AttachmentStrip
@@ -404,7 +460,13 @@ export const Composer = React.memo(function Composer({
               if (files && files.length > 0) addFiles(files);
             }}
             placeholder={placeholder}
-            aria-label={turnRunning ? "Steer the running turn" : "Prompt quartz"}
+            aria-label={
+              turnRunning
+                ? sendMode === "queue"
+                  ? "Queue for after this turn"
+                  : "Steer the running turn"
+                : "Prompt quartz"
+            }
             enterKeyHint={isCoarsePointer() ? "enter" : "send"}
             spellCheck={false}
             autoCapitalize="off"
@@ -417,6 +479,8 @@ export const Composer = React.memo(function Composer({
             disabled={disabled}
             canSend={canSend}
             turnRunning={turnRunning}
+            sendMode={sendMode}
+            onChangeSendMode={onEnqueue ? setSendMode : undefined}
             bgCount={bgCount}
             bgFailed={bgFailed}
             model={model}

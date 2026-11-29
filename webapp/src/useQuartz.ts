@@ -5,11 +5,13 @@ import {
   type ConnectionStatus,
 } from "./lib/connection";
 import {
+  addPendingSteering,
   addUserPrompt,
   clearBgFailed as clearBgFailedState,
   initialState,
   reduce,
   setRowFormState,
+  type QueuedMessage,
   type TranscriptState,
 } from "./lib/transcript";
 import type {
@@ -23,8 +25,14 @@ import type {
 export interface QuartzApi {
   state: TranscriptState;
   status: ConnectionStatus;
+  queuedMessages: QueuedMessage[];
   prompt: (text: string, images: ImageAttachment[]) => void;
   steer: (text: string) => void;
+  enqueuePrompt: (text: string, images: ImageAttachment[]) => void;
+  removeQueuedMessage: (id: string) => void;
+  clearQueuedMessages: () => void;
+  sendQueuedNow: () => void;
+  steerQueuedMessage: (id: string) => void;
   cancel: () => void;
   runCommand: (name: string, arg?: string) => void;
   /** Start a fresh session. `cwd` is the folder the sidebar picked, if any. */
@@ -83,7 +91,12 @@ export function useQuartz(
 ): QuartzApi {
   const [state, setState] = React.useState<TranscriptState>(initialState);
   const [status, setStatus] = React.useState<ConnectionStatus>("disconnected");
+  const [queuedMessages, setQueuedMessages] = React.useState<QueuedMessage[]>([]);
 
+  const queuedRef = React.useRef<QueuedMessage[]>(queuedMessages);
+  queuedRef.current = queuedMessages;
+  const activeSessionIdRef = React.useRef<string>("");
+  const nextQueueIdRef = React.useRef<number>(1);
   const connectionRef = React.useRef<Connection | null>(null);
   // Read by the connection effect so a re-created connection (url change, remount)
   // inherits the current append instead of starting from an empty one.
@@ -149,7 +162,31 @@ export function useQuartz(
       if (pendingDeltas.length > 0) {
         flushPendingDeltas();
       }
+      if (message.type === "session_state") {
+        const nextId = message.sessionId;
+        if (activeSessionIdRef.current && activeSessionIdRef.current !== nextId) {
+          queuedRef.current = [];
+          setQueuedMessages([]);
+        }
+        activeSessionIdRef.current = nextId;
+      }
       setState((prev) => reduce(prev, message));
+      if (
+        message.type === "turn_end" &&
+        message.status !== "aborted" &&
+        message.status !== "error" &&
+        queuedRef.current.length > 0
+      ) {
+        const batch = queuedRef.current;
+        queuedRef.current = [];
+        setQueuedMessages([]);
+        const combinedText = batch.map((m) => m.text).filter(Boolean).join("\n\n");
+        const combinedImages = batch.flatMap((m) => m.images);
+        if (combinedText || combinedImages.length > 0) {
+          setState((prev) => addUserPrompt(prev, combinedText, combinedImages));
+          connection.sendPrompt(combinedText, combinedImages);
+        }
+      }
       onMessageRef.current?.(message);
     });
     const offStatus = connection.on("status", setStatus);
@@ -195,8 +232,53 @@ export function useQuartz(
   }, []);
 
   const steer = React.useCallback((text: string) => {
+    setState((prev) => addPendingSteering(prev, text));
     connectionRef.current?.sendSteer(text);
   }, []);
+
+  const enqueuePrompt = React.useCallback((text: string, images: ImageAttachment[]) => {
+    const trimmed = text.trim();
+    if (!trimmed && images.length === 0) return;
+    const id = `q-${nextQueueIdRef.current++}`;
+    const next = [...queuedRef.current, { id, text: trimmed, images }];
+    queuedRef.current = next;
+    setQueuedMessages(next);
+  }, []);
+
+  const removeQueuedMessage = React.useCallback((id: string) => {
+    const next = queuedRef.current.filter((m) => m.id !== id);
+    queuedRef.current = next;
+    setQueuedMessages(next);
+  }, []);
+
+  const clearQueuedMessages = React.useCallback(() => {
+    queuedRef.current = [];
+    setQueuedMessages([]);
+  }, []);
+
+  const sendQueuedNow = React.useCallback(() => {
+    const batch = queuedRef.current;
+    if (batch.length === 0) return;
+    queuedRef.current = [];
+    setQueuedMessages([]);
+    const combinedText = batch.map((m) => m.text).filter(Boolean).join("\n\n");
+    const combinedImages = batch.flatMap((m) => m.images);
+    if (combinedText || combinedImages.length > 0) {
+      prompt(combinedText, combinedImages);
+    }
+  }, [prompt]);
+
+  const steerQueuedMessage = React.useCallback(
+    (id: string) => {
+      const target = queuedRef.current.find((m) => m.id === id);
+      if (!target || !target.text.trim()) return;
+      const next = queuedRef.current.filter((m) => m.id !== id);
+      queuedRef.current = next;
+      setQueuedMessages(next);
+      steer(target.text);
+    },
+    [steer],
+  );
 
   const cancel = React.useCallback(() => {
     connectionRef.current?.sendCancel();
@@ -207,6 +289,8 @@ export function useQuartz(
   }, []);
 
   const newSession = React.useCallback((cwd?: string) => {
+    queuedRef.current = [];
+    setQueuedMessages([]);
     setState((prev) => ({
       ...initialState,
       session: prev.session,
@@ -285,8 +369,14 @@ export function useQuartz(
     () => ({
       state,
       status,
+      queuedMessages,
       prompt,
       steer,
+      enqueuePrompt,
+      removeQueuedMessage,
+      clearQueuedMessages,
+      sendQueuedNow,
+      steerQueuedMessage,
       cancel,
       runCommand,
       newSession,
@@ -306,8 +396,14 @@ export function useQuartz(
     [
       state,
       status,
+      queuedMessages,
       prompt,
       steer,
+      enqueuePrompt,
+      removeQueuedMessage,
+      clearQueuedMessages,
+      sendQueuedNow,
+      steerQueuedMessage,
       cancel,
       runCommand,
       newSession,

@@ -19,6 +19,8 @@ class FakeConnection {
     for (const listener of this.listeners.get(event) ?? []) listener(payload);
   }
   setSystemPromptAppend(): void {}
+  sendPrompt(): void {}
+  sendSteer(): void {}
   connect(): void {}
   close(): void {}
 }
@@ -96,5 +98,42 @@ describe("useQuartz streaming delta coalescing", () => {
     });
     expect(result.current.state.rows[1]).toMatchObject({ kind: "turn_end", status: "ok" });
     expect(result.current.state.turnRunning).toBe(false);
+  });
+
+  it("combines queued messages and sends them as one prompt on normal turn_end", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    const emit = (msg: ServerMessage) => latestConnection!.emit("message", msg);
+    const sendPrompt = vi.spyOn(latestConnection!, "sendPrompt");
+
+    act(() => {
+      emit({ type: "turn_start", turnId: "t1" });
+      result.current.enqueuePrompt("first part", []);
+      result.current.enqueuePrompt("second part", []);
+    });
+
+    expect(result.current.queuedMessages).toHaveLength(2);
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    act(() => {
+      emit({ type: "turn_end", status: "ok", tokens: 10, elapsedMs: 100 });
+    });
+
+    expect(result.current.queuedMessages).toHaveLength(0);
+    expect(sendPrompt).toHaveBeenCalledWith("first part\n\nsecond part", []);
+  });
+
+  it("keeps queued messages if the running turn was aborted", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    const emit = (msg: ServerMessage) => latestConnection!.emit("message", msg);
+    const sendPrompt = vi.spyOn(latestConnection!, "sendPrompt");
+
+    act(() => {
+      emit({ type: "turn_start", turnId: "t1" });
+      result.current.enqueuePrompt("hold on", []);
+      emit({ type: "turn_end", status: "aborted", tokens: 5, elapsedMs: 50 });
+    });
+
+    expect(result.current.queuedMessages).toHaveLength(1);
+    expect(sendPrompt).not.toHaveBeenCalled();
   });
 });
