@@ -227,7 +227,7 @@ function InteractiveJobsBody({
   onRunCommand?: (name: string, arg?: string) => void;
 }): React.ReactElement {
   const onKilled = React.useCallback(() => onRunCommand?.("jobs"), [onRunCommand]);
-  const { tails, busyPid, toggleTail, killJob } = useJobActions(onKilled);
+  const { tails, busyPid, killingPid, toggleTail, killJob } = useJobActions(onKilled);
 
   return (
     <ul className="divide-y divide-separator rounded-md border border-border">
@@ -261,7 +261,7 @@ function InteractiveJobsBody({
                   onPress={() => void killJob(pid)}
                 >
                   <Square aria-hidden="true" className="size-3" />
-                  Kill
+                  {killingPid === pid ? "Killing…" : "Kill"}
                 </Button>
               </div>
             </div>

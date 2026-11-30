@@ -71,4 +71,90 @@ describe("JobsTray", () => {
 
     vi.useRealTimers();
   });
+
+  it("shows Killing… while in flight, refreshes on completion, and surfaces errors", async () => {
+    const user = userEvent.setup();
+    let resolveKill!: (resp: Response) => void;
+    const killPromise = new Promise<Response>((resolve) => {
+      resolveKill = resolve;
+    });
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jobs: [{ pid: 77, command: "sleep 60", label: "sleep", elapsed_s: 12 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockReturnValueOnce(killPromise)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ jobs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    render(<JobsTray open onClose={vi.fn()} bgCount={1} />);
+    expect(await screen.findByText(/pid 77 · sleep/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Kill" }));
+    expect(screen.getByRole("button", { name: "Killing…" })).toBeDisabled();
+
+    await act(async () => {
+      resolveKill(
+        new Response(JSON.stringify({ pid: 77, killed: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    expect(await screen.findByText("No background jobs running.")).toBeInTheDocument();
+  });
+
+  it("shows an error alert when killing a job fails and reloads when bgCount changes", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jobs: [{ pid: 88, command: "sleep 60", label: "sleep", elapsed_s: 5 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "No active runtime" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jobs: [{ pid: 88, command: "sleep 60", label: "sleep", elapsed_s: 6 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ jobs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const { rerender } = render(<JobsTray open onClose={vi.fn()} bgCount={1} />);
+    expect(await screen.findByText(/pid 88 · sleep/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Kill" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No active runtime");
+
+    rerender(<JobsTray open onClose={vi.fn()} bgCount={0} />);
+    expect(await screen.findByText("No background jobs running.")).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
 });

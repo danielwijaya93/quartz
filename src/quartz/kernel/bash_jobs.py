@@ -139,6 +139,7 @@ class BashHandle:
             self._sandbox_child_pid = _read_bwrap_child_pid(bwrap_info_fds[0])
         self.pid = self._proc.pid
         self._task = asyncio.create_task(self._monitor())
+        self._escalate_task: asyncio.Task[None] | None = None
         self._status_task: asyncio.Task[None] | None = None
         if check_every and check_every > 0 and on_status_callback is not None:
             self._status_task = asyncio.create_task(self._status_loop())
@@ -272,6 +273,8 @@ class BashHandle:
         finally:
             if not waiter.done():
                 waiter.cancel()
+            if self._escalate_task is not None and not self._escalate_task.done():
+                self._escalate_task.cancel()
             if self._status_task is not None and not self._status_task.done():
                 self._status_task.cancel()
             self._flush_partial()

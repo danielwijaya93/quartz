@@ -255,8 +255,8 @@ class KernelClient(KernelClientTransport):
         return self._bash_manager.tail_job(pid, lines)
 
     async def akill_bash(self, pid: int, timeout: float = 5.0) -> bool:
-        del timeout
-        return self._bash_manager.kill_job(pid)
+        grace = min(1.5, max(0.2, timeout * 0.3))
+        return await self._bash_manager.akill_job(pid, grace=grace)
 
     def kill_bash(self, pid: int, timeout: float = 5.0) -> bool:
         del timeout

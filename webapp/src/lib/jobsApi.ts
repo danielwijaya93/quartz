@@ -31,8 +31,13 @@ export async function fetchAllJobs(): Promise<GlobalJobItem[]> {
 export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?: string) {
   const [tails, setTails] = React.useState<Record<string, string>>({});
   const [busyPid, setBusyPid] = React.useState<string | null>(null);
+  const [killingPid, setKillingPid] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
-  const clearTails = React.useCallback(() => setTails({}), []);
+  const clearTails = React.useCallback(() => {
+    setTails({});
+    setError(null);
+  }, []);
 
   const toggleTail = React.useCallback(
     async (pid: string): Promise<void> => {
@@ -68,17 +73,35 @@ export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?:
   const killJob = React.useCallback(
     async (pid: string): Promise<void> => {
       setBusyPid(pid);
+      setKillingPid(pid);
+      setError(null);
       try {
-        await authFetch(withSessionQuery(`/api/jobs/${encodeURIComponent(pid)}/kill`, sessionId), {
-          method: "POST",
-        });
+        const resp = await authFetch(
+          withSessionQuery(`/api/jobs/${encodeURIComponent(pid)}/kill`, sessionId),
+          {
+            method: "POST",
+          },
+        );
+        if (!resp.ok) {
+          let message = `Failed to kill job pid ${pid} (HTTP ${resp.status})`;
+          try {
+            const payload = (await resp.json()) as { error?: string };
+            if (payload.error) message = payload.error;
+          } catch {
+            // Keep HTTP status fallback.
+          }
+          setError(message);
+        }
         await onKilled?.();
+      } catch {
+        setError(`Failed to kill job pid ${pid}`);
       } finally {
+        setKillingPid(null);
         setBusyPid(null);
       }
     },
     [onKilled, sessionId],
   );
 
-  return { tails, busyPid, clearTails, toggleTail, killJob };
+  return { tails, busyPid, killingPid, error, clearTails, toggleTail, killJob };
 }
