@@ -1,114 +1,37 @@
 import * as React from "react";
 import { cn } from "@heroui/react";
 import { ArrowUpDown, Columns2, X } from "lucide-react";
-import type { ThreeTileOrientation, TileCount, TileDescriptor } from "@/lib/tiling";
-
-function LayoutGlyph({
-  count,
-  orientation,
-}: {
-  count: TileCount;
-  orientation: ThreeTileOrientation;
-}): React.ReactElement {
-  if (count === 1) {
-    return (
-      <span aria-hidden="true" className="grid size-3 grid-cols-1 gap-[1.5px]">
-        <span className="rounded-[1px] bg-current opacity-85" />
-      </span>
-    );
-  }
-  if (count === 2) {
-    return (
-      <span aria-hidden="true" className="grid h-2.5 w-3.5 grid-cols-2 gap-[1.5px]">
-        <span className="rounded-[1px] bg-current opacity-85" />
-        <span className="rounded-[1px] bg-current opacity-85" />
-      </span>
-    );
-  }
-  if (count === 3) {
-    return (
-      <span aria-hidden="true" className="grid h-2.5 w-3.5 grid-cols-2 grid-rows-2 gap-[1.5px]">
-        {orientation === "top" ? (
-          <>
-            <span className="col-span-2 rounded-[1px] bg-current opacity-85" />
-            <span className="rounded-[1px] bg-current opacity-85" />
-            <span className="rounded-[1px] bg-current opacity-85" />
-          </>
-        ) : (
-          <>
-            <span className="rounded-[1px] bg-current opacity-85" />
-            <span className="rounded-[1px] bg-current opacity-85" />
-            <span className="col-span-2 rounded-[1px] bg-current opacity-85" />
-          </>
-        )}
-      </span>
-    );
-  }
-  return (
-    <span aria-hidden="true" className="grid h-2.5 w-3.5 grid-cols-2 grid-rows-2 gap-[1.5px]">
-      <span className="rounded-[1px] bg-current opacity-85" />
-      <span className="rounded-[1px] bg-current opacity-85" />
-      <span className="rounded-[1px] bg-current opacity-85" />
-      <span className="rounded-[1px] bg-current opacity-85" />
-    </span>
-  );
-}
-
-const COUNT_LABELS: Record<TileCount, string> = {
-  1: "1 window (single focus)",
-  2: "2 windows (vertical split)",
-  3: "3 windows (1 wide + 2 vertical)",
-  4: "4 windows (2x2 grid)",
-};
+import type { ThreeTileOrientation, TileDescriptor } from "@/lib/tiling";
 
 /**
- * Compact desktop layout cycle button for HeaderBar (cycles 1 -> 2 -> 3 -> 4 -> 1).
+ * Desktop 3-pane orientation toggle for HeaderBar (shown only when 3 panes are open).
  */
 export function TileLayoutSwitcher({
   tiles,
   threeOrientation,
-  onSetCount,
   onFlipThree,
 }: {
   tiles: readonly TileDescriptor[];
   threeOrientation: ThreeTileOrientation;
-  onSetCount: (count: TileCount) => void;
   onFlipThree: () => void;
-}): React.ReactElement {
-  const count = tiles.length as TileCount;
-  const nextCount = ((count % 4) + 1) as TileCount;
-  const label = `Tile layout: ${COUNT_LABELS[count]} — click for ${nextCount}`;
+}): React.ReactElement | null {
+  if (tiles.length !== 3) return null;
 
   return (
-    <div className="flex items-center gap-1.5">
-      <button
-        type="button"
-        onClick={() => onSetCount(nextCount)}
-        aria-label={label}
-        title={label}
-        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-border/80 bg-surface-secondary/40 px-2 text-[11px] font-semibold tabular-nums text-foreground transition-colors hover:bg-surface-secondary focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
-      >
-        <LayoutGlyph count={count} orientation={threeOrientation} />
-        <span>{count}</span>
-      </button>
-
-      {count === 3 ? (
-        <button
-          type="button"
-          onClick={onFlipThree}
-          aria-label="Flip 3-tile horizontal pane position"
-          title={
-            threeOrientation === "top"
-              ? "Move wide pane to bottom"
-              : "Move wide pane to top"
-          }
-          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface-secondary/40 px-2 text-[11px] font-medium text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
-        >
-          <ArrowUpDown aria-hidden="true" className="size-3" />
-          <span className="hidden lg:inline">Flip</span>
-        </button>
-      ) : null}
-    </div>
+    <button
+      type="button"
+      onClick={onFlipThree}
+      aria-label="Flip 3-tile horizontal pane position"
+      title={
+        threeOrientation === "top"
+          ? "Move wide pane to bottom"
+          : "Move wide pane to top"
+      }
+      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface-secondary/40 px-2 text-[11px] font-medium text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+    >
+      <ArrowUpDown aria-hidden="true" className="size-3" />
+      <span className="hidden lg:inline">Flip</span>
+    </button>
   );
 }
 
