@@ -519,6 +519,7 @@ export const SessionTile = React.memo(function SessionTile({
       <JobsTray
         open={jobsOpen}
         sessionId={sessionId || undefined}
+        bgCount={bgCount}
         onClose={handleCloseJobs}
       />
 

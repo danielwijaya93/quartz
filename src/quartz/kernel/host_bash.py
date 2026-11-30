@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import shlex
 import signal
@@ -294,6 +295,19 @@ class HostBashManager:
         if handle is None:
             return False
         handle.kill(sig=sig, grace=grace)
+        return True
+
+    async def akill_job(self, pid: int, *, sig: int = signal.SIGTERM, grace: float = 1.5) -> bool:
+        handle = self._running.get(pid)
+        if handle is None:
+            return False
+        handle.kill(sig=sig, grace=grace)
+        try:
+            await asyncio.wait_for(asyncio.shield(handle._task), timeout=grace + 1.0)
+        except TimeoutError:
+            handle.kill(sig=signal.SIGKILL, grace=0.0)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(handle._task), timeout=1.0)
         return True
 
     async def run_cell_jobs_inline(self, cell_id: str) -> str:

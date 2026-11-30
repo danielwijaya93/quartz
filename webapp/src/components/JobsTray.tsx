@@ -23,10 +23,12 @@ export function JobsTray({
   open,
   onClose,
   sessionId,
+  bgCount,
 }: {
   open: boolean;
   onClose: () => void;
   sessionId?: string;
+  bgCount?: number;
 }): React.ReactElement | null {
   const [jobs, setJobs] = React.useState<JobItem[]>([]);
   const [fetchedAt, setFetchedAt] = React.useState<number>(() => Date.now());
@@ -53,7 +55,10 @@ export function JobsTray({
     }
   }, [sessionId]);
 
-  const { tails, busyPid, clearTails, toggleTail, killJob } = useJobActions(load, sessionId);
+  const { tails, busyPid, killingPid, error, clearTails, toggleTail, killJob } = useJobActions(
+    load,
+    sessionId,
+  );
 
   React.useEffect(() => {
     if (open) {
@@ -61,6 +66,15 @@ export function JobsTray({
       void load();
     }
   }, [open, load, clearTails]);
+
+  const prevBgCountRef = React.useRef(bgCount);
+  React.useEffect(() => {
+    if (prevBgCountRef.current === bgCount) return;
+    prevBgCountRef.current = bgCount;
+    if (open) {
+      void load();
+    }
+  }, [open, bgCount, load]);
 
   React.useEffect(() => {
     if (!open || jobs.length === 0) return;
@@ -112,6 +126,11 @@ export function JobsTray({
         </div>
 
         <div className="max-h-72 overflow-y-auto p-2.5">
+          {error ? (
+            <p role="alert" className="mb-2 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
+              {error}
+            </p>
+          ) : null}
           {loading && jobs.length === 0 ? (
             <p className="px-1 py-2 text-xs text-muted">Loading jobs…</p>
           ) : jobs.length === 0 ? (
@@ -153,7 +172,7 @@ export function JobsTray({
                           className="h-7 text-xs"
                         >
                           <Square aria-hidden="true" className="size-3" />
-                          Kill
+                          {killingPid === pid ? "Killing…" : "Kill"}
                         </Button>
                       </div>
                     </div>
