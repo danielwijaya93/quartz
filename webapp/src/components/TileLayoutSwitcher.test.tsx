@@ -17,39 +17,33 @@ const FOUR_TILES: readonly TileDescriptor[] = [
 ];
 
 describe("TileLayoutSwitcher", () => {
-  it("renders a single cycle button on desktop that cycles 1 -> 2 -> 3 -> 4 -> 1", async () => {
-    const user = userEvent.setup();
-    const onSetCount = vi.fn();
-    const { rerender } = render(
+  it("renders nothing for 1, 2, or 4 tiles (no pane-count button)", () => {
+    const { rerender, container } = render(
       <TileLayoutSwitcher
-        tiles={TWO_TILES}
+        tiles={TWO_TILES.slice(0, 1)}
         threeOrientation="top"
-        onSetCount={onSetCount}
         onFlipThree={vi.fn()}
       />,
     );
+    expect(container).toBeEmptyDOMElement();
 
-    const cycleBtn = screen.getByRole("button", {
-      name: /Tile layout: 2 windows/i,
-    });
-    expect(cycleBtn).toBeInTheDocument();
-    expect(cycleBtn).toHaveTextContent("2");
-    expect(screen.queryByRole("button", { name: /1 window \(single focus\)/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /add tile/i })).toBeNull();
-
-    await user.click(cycleBtn);
-    expect(onSetCount).toHaveBeenCalledWith(3);
+    rerender(
+      <TileLayoutSwitcher
+        tiles={TWO_TILES}
+        threeOrientation="top"
+        onFlipThree={vi.fn()}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
 
     rerender(
       <TileLayoutSwitcher
         tiles={FOUR_TILES}
         threeOrientation="top"
-        onSetCount={onSetCount}
         onFlipThree={vi.fn()}
       />,
     );
-    await user.click(screen.getByRole("button", { name: /Tile layout: 4 windows/i }));
-    expect(onSetCount).toHaveBeenCalledWith(1);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("shows the Flip button only when 3 tiles are open", async () => {
@@ -59,7 +53,6 @@ describe("TileLayoutSwitcher", () => {
       <TileLayoutSwitcher
         tiles={FOUR_TILES.slice(0, 3)}
         threeOrientation="top"
-        onSetCount={vi.fn()}
         onFlipThree={onFlipThree}
       />,
     );
