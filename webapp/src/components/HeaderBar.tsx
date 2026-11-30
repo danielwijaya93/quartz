@@ -156,6 +156,9 @@ export const HeaderBar = React.memo(function HeaderBar({
             backgroundCheckEveryOverride={session.backgroundCheckEveryOverride ?? null}
             globalBackgroundCheckEvery={session.globalBackgroundCheckEvery ?? 300}
             onSetBackgroundCheckEvery={onSetBackgroundCheckEvery}
+            watcher={watcher}
+            onConfigureWatcher={onConfigureWatcher}
+            onWatcherAction={onWatcherAction}
             onOpenSettings={onOpenSettings}
           />
         </div>
