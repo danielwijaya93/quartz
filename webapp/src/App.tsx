@@ -473,15 +473,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     return (sid && titleBySessionId.get(sid)) || "New session";
   }, [focusedTileDescriptor, activeSession.sessionId, titleBySessionId]);
 
-  const handleSetTileCount = React.useCallback(
-    (count: 1 | 2 | 3 | 4) => {
-      setSettingsOpen(false);
-      setMcpOpen(false);
-      tiling.setTileCount(count, activeSession.cwd || undefined);
-    },
-    [tiling.setTileCount, activeSession.cwd],
-  );
-
   const handleToggleSandbox = React.useMemo(
     () =>
       focusedHandle
@@ -503,7 +494,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         <TileLayoutSwitcher
           tiles={tiling.state.tiles}
           threeOrientation={tiling.state.threeOrientation}
-          onSetCount={handleSetTileCount}
           onFlipThree={tiling.flipThreeOrientation}
         />
       ) : null,
@@ -511,7 +501,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
       narrow,
       tiling.state.tiles,
       tiling.state.threeOrientation,
-      handleSetTileCount,
       tiling.flipThreeOrientation,
     ],
   );

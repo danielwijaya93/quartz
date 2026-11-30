@@ -189,5 +189,30 @@ describe("HeaderBar", () => {
     );
   });
 
+  it("hides top-bar watcher pill when mode is off and exposes Turn Watcher inside Session Config", async () => {
+    const user = userEvent.setup();
+    const onConfigureWatcher = vi.fn();
+    renderHeader({
+      watcher: makeWatcher({ mode: "off" }),
+      onConfigureWatcher,
+      onWatcherAction: vi.fn(),
+    });
 
+    expect(screen.queryByRole("button", { name: "Turn Watcher controls" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Session configuration" }));
+    const watcherToggle = screen.getByRole("button", { name: "Turn Watcher settings" });
+    expect(watcherToggle).toHaveTextContent("Off");
+
+    await user.click(watcherToggle);
+    await user.click(screen.getByRole("button", { name: /Session watcher mode/i }));
+    await user.click(screen.getByRole("option", { name: "Auto (anti-stall)" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(onConfigureWatcher).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "auto",
+      }),
+    );
+  });
 });

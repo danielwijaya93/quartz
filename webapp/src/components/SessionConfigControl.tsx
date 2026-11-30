@@ -1,8 +1,10 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@heroui/react";
-import { Activity, Clock, Shield, ShieldOff, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronUp, Clock, Eye, Shield, ShieldOff, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { WatcherConfigForm, watcherPillSummary, type WatcherConfigUpdate } from "./WatcherControl";
 import type { RichUiMode } from "@/lib/richUi";
+import type { WatcherAction, WatcherState } from "@/protocol";
 
 const PROGRESS_PRESETS: readonly { label: string; value: number }[] = [
   { label: "Off", value: 0 },
@@ -205,6 +207,9 @@ export interface SessionConfigControlProps {
   backgroundCheckEveryOverride: number | null;
   globalBackgroundCheckEvery: number;
   onSetBackgroundCheckEvery?: (value: number | null) => void;
+  watcher?: WatcherState | null;
+  onConfigureWatcher?: (config: WatcherConfigUpdate) => void;
+  onWatcherAction?: (action: WatcherAction) => void;
   onOpenSettings?: () => void;
 }
 
@@ -222,14 +227,21 @@ export function SessionConfigControl({
   backgroundCheckEveryOverride,
   globalBackgroundCheckEvery,
   onSetBackgroundCheckEvery,
+  watcher,
+  onConfigureWatcher,
+  onWatcherAction,
   onOpenSettings,
 }: SessionConfigControlProps): React.ReactElement {
   const [open, setOpen] = React.useState(false);
+  const [watcherExpanded, setWatcherExpanded] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setWatcherExpanded(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
@@ -237,7 +249,8 @@ export function SessionConfigControl({
       const target = e.target as Node;
       if (
         !containerRef.current?.contains(target) &&
-        !dialogRef.current?.contains(target)
+        !dialogRef.current?.contains(target) &&
+        !(target instanceof Element && target.closest('[role="listbox"]'))
       ) {
         setOpen(false);
       }
@@ -297,7 +310,10 @@ export function SessionConfigControl({
               ref={dialogRef}
               role="dialog"
               aria-label="Session configuration"
-              className="fixed inset-x-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 rounded-xl border border-border bg-surface p-3.5 shadow-xl sm:left-auto sm:right-4 sm:w-80"
+              className={cn(
+                "fixed inset-x-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 rounded-xl border border-border bg-surface p-3.5 shadow-xl sm:left-auto sm:right-4",
+                watcherExpanded ? "sm:w-96" : "sm:w-80",
+              )}
             >
               <div className="mb-3 flex items-center justify-between">
                 <span className="text-xs font-semibold text-foreground">
@@ -414,6 +430,49 @@ export function SessionConfigControl({
                   onChange={onSetBackgroundCheckEvery}
                 />
               </div>
+
+              {watcher && onConfigureWatcher && onWatcherAction ? (
+                <>
+                  <div className="my-3 border-t border-separator/70" />
+                  <div>
+                    <button
+                      type="button"
+                      aria-expanded={watcherExpanded}
+                      aria-label="Turn Watcher settings"
+                      onClick={() => setWatcherExpanded((v) => !v)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-surface-secondary/60 focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+                    >
+                      <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+                        <Eye aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
+                        <span>Turn Watcher</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 text-[11px] text-muted">
+                        <span className={cn(watcher.mode !== "off" && "font-medium text-accent")}>
+                          {watcher.mode === "off" ? "Off" : watcherPillSummary(watcher)}
+                        </span>
+                        {watcherExpanded ? (
+                          <ChevronUp aria-hidden="true" className="size-3.5" />
+                        ) : (
+                          <ChevronDown aria-hidden="true" className="size-3.5" />
+                        )}
+                      </span>
+                    </button>
+
+                    {watcherExpanded ? (
+                      <div className="mt-2.5 rounded-lg border border-border/70 bg-surface-secondary/30 p-2.5">
+                        <WatcherConfigForm
+                          watcher={watcher}
+                          onConfigure={onConfigureWatcher}
+                          onAction={onWatcherAction}
+                          onOpenSettings={onOpenSettings}
+                          onDone={() => setWatcherExpanded(false)}
+                          active={watcherExpanded}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
             </div>,
             document.body,
           )
