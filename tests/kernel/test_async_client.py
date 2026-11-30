@@ -63,6 +63,31 @@ class TestAsyncKernelClientNativeTransport:
         finally:
             await c1.aclose()
 
+    async def test_akill_bash_waits_for_exit_even_when_sigterm_ignored(self, tmp_path: Path) -> None:
+        from quartz.kernel.host_bash import HostBashManager
+
+        events: list[dict[str, object]] = []
+        bm = HostBashManager(
+            cwd=tmp_path,
+            spawn_spec=lambda _cmd: (None, None, None),
+            on_bg_update=lambda *_args: None,
+            on_event=events.append,
+            bridge_enabled=lambda: False,
+        )
+        try:
+            started = bm.start_bash("trap '' TERM; sleep 30", timeout=30.0)
+            pid = int(started["pid"])
+            assert len(bm.running_jobs()) == 1
+
+            # Give the shell a moment to install its SIGTERM trap.
+            await asyncio.sleep(0.1)
+            killed = await bm.akill_job(pid, grace=0.2)
+            assert killed is True
+            assert bm.running_jobs() == []
+            assert bm.running_count() == 0
+        finally:
+            bm.close_all()
+
     def test_sync_start_works_across_multiple_asyncio_run_loops(self, tmp_path: Path) -> None:
         io_loop = get_kernel_io_loop()
         assert io_loop.is_running()
