@@ -312,7 +312,9 @@ async def test_agent_loop_retries_transient_503_before_output_and_succeeds(
 
     assert answer == "recovered"
     assert attempts == 3
-    assert sleeps == [1.0, 2.0]
+    assert len(sleeps) == 2
+    assert 0.75 <= sleeps[0] <= 1.25
+    assert 1.5 <= sleeps[1] <= 2.5
     assert any(s and "retrying" in s.lower() for s in obs.statuses)
 
 
@@ -390,7 +392,10 @@ async def test_agent_loop_stops_after_max_transient_retries(
         )
 
     assert attempts == 4  # 1 initial + 3 retries
-    assert sleeps == [1.0, 2.0, 4.0]
+    assert len(sleeps) == 3
+    assert 0.75 <= sleeps[0] <= 1.25
+    assert 1.5 <= sleeps[1] <= 2.5
+    assert 3.0 <= sleeps[2] <= 5.0
 
 
 @pytest.mark.parametrize(
@@ -558,4 +563,79 @@ async def test_agent_loop_steering_preempts_retry_backoff_immediately() -> None:
     assert attempts == 2
     assert elapsed < 1.0
     assert any(m.get("content") == "change plan" for m in seen_messages[1])
+
+
+async def test_agent_loop_retries_pre_token_network_error_and_stops_after_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx2
+
+    import quartz.core.loop as loop_mod
+
+    sleeps: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", _fake_sleep)
+
+    attempts = 0
+
+    class _FlakyNetProvider:
+        async def stream(self, **kwargs):
+            nonlocal attempts
+            del kwargs
+            attempts += 1
+            if attempts == 1:
+                raise httpx2.ConnectError("connection reset")
+            return _FakeStream([TextDelta(text="back online")])
+
+    messages: list[dict] = [{"role": "user", "content": "ping"}]
+    answer, _, _ = await agent_loop(
+        _FlakyNetProvider(),  # type: ignore[arg-type]
+        "test-model",
+        "sys",
+        messages,
+        _IdleKernel(),  # type: ignore[arg-type]
+    )
+    assert answer == "back online"
+    assert attempts == 2
+    assert len(sleeps) == 1 and 0.75 <= sleeps[0] <= 1.25
+
+    # Once a token was already emitted, mid-stream network drops must NOT retry.
+    mid_attempts = 0
+
+    class _MidStreamDropStream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aclose(self):
+            return None
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield TextDelta(text="partial")
+            raise httpx2.ReadTimeout("stream dropped mid-reply")
+
+    class _MidDropProvider:
+        async def stream(self, **kwargs):
+            nonlocal mid_attempts
+            del kwargs
+            mid_attempts += 1
+            return _MidStreamDropStream()
+
+    with pytest.raises(httpx2.ReadTimeout):
+        await agent_loop(
+            _MidDropProvider(),  # type: ignore[arg-type]
+            "test-model",
+            "sys",
+            [{"role": "user", "content": "ping"}],
+            _IdleKernel(),  # type: ignore[arg-type]
+        )
+    assert mid_attempts == 1
 

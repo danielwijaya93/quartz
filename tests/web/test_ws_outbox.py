@@ -61,3 +61,28 @@ async def test_ws_outbox_queue_full_closes_slow_consumer_without_unhandled_error
 
     assert exceptions == []
     socket.close.assert_awaited_once_with(code=1013, reason="Slow consumer")
+
+
+@pytest.mark.asyncio
+async def test_ws_writer_failure_closes_socket_immediately(tmp_path: Path) -> None:
+    socket = MagicMock()
+    socket.headers = {"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000"}
+    socket.accept = AsyncMock()
+    socket.send_text = AsyncMock(side_effect=RuntimeError("broken pipe"))
+    socket.close = AsyncMock()
+
+    ctx = AppContext(
+        manager=MagicMock(cwd=tmp_path),
+        sidebar=MagicMock(),
+        push_store=MagicMock(),
+        file_registry=AttachedFileRegistry(),
+        static_dir=None,
+        dev=False,
+    )
+
+    async with _open_ws_stream(socket, ctx) as push:
+        assert push is not None
+        push({"type": "status", "label": "boom"})
+        await asyncio.sleep(0.05)
+
+    socket.close.assert_awaited_once_with(code=1011, reason="Write failed")
