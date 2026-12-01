@@ -348,6 +348,79 @@ describe("Connection", () => {
       vi.useRealTimers();
     }
   });
+
+  it("sends ping after idle heartbeat interval, keeps alive on pong, and reconnects on timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      const received: ServerMessage[] = [];
+      const connection = new Connection("ws://test/ws", {
+        socketFactory: () => {
+          const socket = new FakeSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        backoffMs: [100],
+        heartbeatIntervalMs: 1000,
+        heartbeatTimeoutMs: 300,
+        reconnect: true,
+      });
+      connection.on("message", (msg) => received.push(msg));
+      connection.connect();
+      sockets[0]?.open();
+      sockets[0]!.sent.length = 0;
+
+      // Idle for 1000ms -> sends ping.
+      vi.advanceTimersByTime(1000);
+      expect(sockets[0]?.sent.map((s) => JSON.parse(s))).toEqual([{ type: "ping" }]);
+
+      // Server replies pong -> socket stays healthy and pong is not forwarded to UI listeners.
+      sockets[0]?.emit({ type: "pong" });
+      expect(received).toHaveLength(0);
+      vi.advanceTimersByTime(400);
+      expect(sockets).toHaveLength(1);
+
+      // Next idle interval -> sends ping, no response within 300ms -> replaces zombie socket.
+      vi.advanceTimersByTime(600);
+      expect(sockets[0]?.sent).toHaveLength(2);
+      vi.advanceTimersByTime(300);
+      expect(sockets).toHaveLength(2);
+      connection.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies bounded jitter to reconnect backoff delays", () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(1); // +jitterFactor
+    try {
+      const sockets: FakeSocket[] = [];
+      const connection = new Connection("ws://test/ws", {
+        socketFactory: () => {
+          const socket = new FakeSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        backoffMs: [1000],
+        jitterFactor: 0.25,
+        reconnect: true,
+      });
+      connection.connect();
+      sockets[0]?.open();
+      sockets[0]?.close();
+
+      // At 1249ms still waiting; at 1250ms reconnect fires.
+      vi.advanceTimersByTime(1249);
+      expect(sockets).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(2);
+      connection.close();
+    } finally {
+      randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("resolveSocketUrl", () => {

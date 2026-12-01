@@ -167,6 +167,10 @@ class WatcherActionFrame(_WireModel):
     action: Literal["continue_now", "cancel_countdown", "pause", "resume", "clear"]
 
 
+class PingFrame(_WireModel):
+    type: Literal["ping"]
+
+
 ClientFrame = Annotated[
     HelloFrame
     | PromptFrame
@@ -185,7 +189,8 @@ ClientFrame = Annotated[
     | ActiveSessionsClearReadFrame
     | NotificationsReadFrame
     | WatcherConfigureFrame
-    | WatcherActionFrame,
+    | WatcherActionFrame
+    | PingFrame,
     Field(discriminator="type"),
 ]
 
@@ -209,6 +214,7 @@ CLIENT_FRAME_TYPES: frozenset[str] = frozenset(
         "notifications_read",
         "watcher_configure",
         "watcher_action",
+        "ping",
     }
 )
 

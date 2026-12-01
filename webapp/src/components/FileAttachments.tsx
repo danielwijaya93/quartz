@@ -31,6 +31,7 @@ const MIME_EXTENSION: Record<string, string> = {
 export function downloadFilename(name: string, mimeType: string): string {
   const cleaned = name
     .trim()
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control chars from download filenames
     .replace(/[:/\\*?"<>|\x00-\x1f]+/g, "_")
     .replace(/^[. ]+|[. ]+$/g, "");
   const base = cleaned || "download";

@@ -202,10 +202,18 @@ def _apply_v3_session_name(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v4_usage_session_index(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_usage_events_session_ts "
+        "ON usage_events (session_id, ts DESC)"
+    )
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
     Migration(version=3, name="session_name_index", up=_apply_v3_session_name),
+    Migration(version=4, name="usage_events_session_index", up=_apply_v4_usage_session_index),
 )
 
 

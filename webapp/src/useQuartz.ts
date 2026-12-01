@@ -155,6 +155,24 @@ export function useQuartz(
       if (pendingDeltas.length > 0) {
         flushPendingDeltas();
       }
+      const flushQueued = (): void => {
+        if (queuedRef.current.length === 0) return;
+        const batch = queuedRef.current;
+        const combinedText = batch.map((m) => m.text).filter(Boolean).join("\n\n");
+        const combinedImages = batch.flatMap((m) => m.images);
+        if (!combinedText && combinedImages.length === 0) {
+          queuedRef.current = [];
+          setQueuedMessages([]);
+          return;
+        }
+        if (connection.sendPrompt(combinedText, combinedImages) === false) {
+          return;
+        }
+        queuedRef.current = [];
+        setQueuedMessages([]);
+        setState((prev) => addUserPrompt(prev, combinedText, combinedImages));
+      };
+
       if (message.type === "session_state") {
         const nextId = message.sessionId;
         if (activeSessionIdRef.current && activeSessionIdRef.current !== nextId) {
@@ -164,21 +182,14 @@ export function useQuartz(
         activeSessionIdRef.current = nextId;
       }
       setState((prev) => reduce(prev, message));
-      if (
+      if (message.type === "session_state" && !message.turnRunning) {
+        flushQueued();
+      } else if (
         message.type === "turn_end" &&
         message.status !== "aborted" &&
-        message.status !== "error" &&
-        queuedRef.current.length > 0
+        message.status !== "error"
       ) {
-        const batch = queuedRef.current;
-        queuedRef.current = [];
-        setQueuedMessages([]);
-        const combinedText = batch.map((m) => m.text).filter(Boolean).join("\n\n");
-        const combinedImages = batch.flatMap((m) => m.images);
-        if (combinedText || combinedImages.length > 0) {
-          setState((prev) => addUserPrompt(prev, combinedText, combinedImages));
-          connection.sendPrompt(combinedText, combinedImages);
-        }
+        flushQueued();
       }
       onMessageRef.current?.(message);
     });
@@ -216,18 +227,6 @@ export function useQuartz(
     connectionRef.current?.setSystemPromptAppend(systemPromptAppend);
   }, [systemPromptAppend]);
 
-  const prompt = React.useCallback((text: string, images: ImageAttachment[]) => {
-    // Echo first: the wire has no `user_message` frame, so the transcript would
-    // otherwise not show what was asked until the page reloaded.
-    setState((prev) => addUserPrompt(prev, text, images));
-    connectionRef.current?.sendPrompt(text, images);
-  }, []);
-
-  const steer = React.useCallback((text: string) => {
-    setState((prev) => addPendingSteering(prev, text));
-    connectionRef.current?.sendSteer(text);
-  }, []);
-
   const enqueuePrompt = React.useCallback((text: string, images: ImageAttachment[]) => {
     const trimmed = text.trim();
     if (!trimmed && images.length === 0) return;
@@ -235,6 +234,34 @@ export function useQuartz(
     const next = [...queuedRef.current, { id, text: trimmed, images }];
     queuedRef.current = next;
     setQueuedMessages(next);
+  }, []);
+
+  const prompt = React.useCallback(
+    (text: string, images: ImageAttachment[]) => {
+      const sent = connectionRef.current?.sendPrompt(text, images) ?? false;
+      if (!sent) {
+        enqueuePrompt(text, images);
+        return;
+      }
+      // Echo only once accepted by the open socket so disconnected sends never vanish silently.
+      setState((prev) => addUserPrompt(prev, text, images));
+    },
+    [enqueuePrompt],
+  );
+
+  const steer = React.useCallback((text: string) => {
+    const sent = connectionRef.current?.sendSteer(text) ?? false;
+    if (!sent) {
+      setState((prev) =>
+        reduce(prev, {
+          type: "error",
+          message: "Could not send steering message while disconnected.",
+          fatal: false,
+        }),
+      );
+      return;
+    }
+    setState((prev) => addPendingSteering(prev, text));
   }, []);
 
   const removeQueuedMessage = React.useCallback((id: string) => {
@@ -320,7 +347,16 @@ export function useQuartz(
 
   const respondPermission = React.useCallback(
     (requestId: string, decision: PermissionDecision) => {
-      connectionRef.current?.sendPermissionResponse(requestId, decision);
+      const sent = connectionRef.current?.sendPermissionResponse(requestId, decision) ?? false;
+      if (!sent) {
+        setState((prev) =>
+          reduce(prev, {
+            type: "error",
+            message: "Could not send permission decision while disconnected. Please retry once reconnected.",
+            fatal: false,
+          }),
+        );
+      }
     },
     [],
   );
