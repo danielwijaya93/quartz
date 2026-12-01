@@ -24,7 +24,6 @@ export interface SideDockProps {
   sessionById: ReadonlyMap<string, SidebarSession>;
   renames: Readonly<Record<string, string>>;
   onSelectSession: (sessionId: string) => void;
-  onOpenInNewTile?: (sessionId: string) => void;
   workspaceCount: number;
   chatCount: number;
   botCount: number;
@@ -60,7 +59,6 @@ export function SideDock({
   sessionById,
   renames,
   onSelectSession,
-  onOpenInNewTile,
   workspaceCount,
   chatCount,
   botCount,
@@ -143,12 +141,7 @@ export function SideDock({
                       type="button"
                       aria-label={`${title} (${statusText(item.kind)})`}
                       aria-current={isCurrent ? "true" : undefined}
-                      onClick={(event) => {
-                        if ((event.metaKey || event.ctrlKey) && onOpenInNewTile) {
-                          event.preventDefault();
-                          onOpenInNewTile(item.sessionId);
-                          return;
-                        }
+                      onClick={() => {
                         onSelectSession(item.sessionId);
                         if (drawer) onClose();
                       }}
