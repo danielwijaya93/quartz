@@ -37,6 +37,7 @@ function renderSidebar(overrides: Partial<FolderSidebarProps> = {}): {
     currentSessionId: "s1",
     currentCwd: "/home/x/project",
     variant: "rail",
+    defaultSection: "workspaces",
     onClose: vi.fn(),
     onReload: vi.fn(),
     onSelectSession: vi.fn(),
@@ -724,6 +725,7 @@ describe("FolderSidebar collapse persistence", () => {
         currentSessionId="s2"
         currentCwd="/work/web"
         variant="rail"
+        defaultSection="workspaces"
         onClose={vi.fn()}
         onReload={vi.fn()}
         onSelectSession={vi.fn()}
@@ -759,6 +761,7 @@ describe("FolderSidebar collapse persistence", () => {
         currentSessionId="s2"
         currentCwd="/work/web"
         variant="rail"
+        defaultSection="workspaces"
         onClose={vi.fn()}
         onReload={vi.fn()}
         onSelectSession={vi.fn()}
@@ -807,7 +810,6 @@ describe("FolderSidebar section ordering", () => {
     );
 
     const activeRegion = screen.getByRole("region", { name: "Active Sessions" });
-    const botsRegion = screen.getByRole("region", { name: "Bots" });
     const workspacesHeading = screen.getByRole("heading", { name: "Workspaces" });
     const addFolderBtn = screen.getByRole("button", { name: "Add a folder to the sidebar" });
     const filterInput = screen.getByRole("searchbox", { name: "Filter sessions and folders" });
@@ -816,11 +818,15 @@ describe("FolderSidebar section ordering", () => {
     const before = (a: Node, b: Node): boolean =>
       Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-    expect(before(activeRegion, botsRegion)).toBe(true);
-    expect(before(botsRegion, workspacesHeading)).toBe(true);
+    expect(before(activeRegion, workspacesHeading)).toBe(true);
     expect(before(workspacesHeading, addFolderBtn)).toBe(true);
     expect(before(addFolderBtn, filterInput)).toBe(true);
     expect(before(filterInput, folderBtn)).toBe(true);
+
+    // Switching to Bots keeps Active Sessions on top above Bots.
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    const botsRegion = screen.getByRole("region", { name: "Bots" });
+    expect(before(screen.getByRole("region", { name: "Active Sessions" }), botsRegion)).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Close the session sidebar" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -861,12 +867,66 @@ describe("FolderSidebar section ordering", () => {
     await user.click(newChatBtn);
     expect(onNewSession).toHaveBeenCalledWith(chatsDir);
 
+    // Clicking Chats in the side-dock expands the Chats section.
+    await user.click(screen.getByRole("button", { name: "Chats" }));
     const chatsRegion = screen.getByRole("region", { name: "Chats" });
-    const workspacesRegion = screen.getByRole("region", { name: "Workspaces" });
     expect(chatsRegion).toBeInTheDocument();
     expect(screen.getByText("Quick question")).toBeInTheDocument();
-    expect(
-      Boolean(workspacesRegion.compareDocumentPosition(chatsRegion) & Node.DOCUMENT_POSITION_FOLLOWING),
-    ).toBe(true);
+    expect(screen.queryByRole("region", { name: "Workspaces" })).not.toBeInTheDocument();
+  });
+});
+
+describe("FolderSidebar side-dock", () => {
+  it("starts collapsed on desktop rail and expands only the clicked section", async () => {
+    const user = userEvent.setup();
+    renderSidebar({ defaultSection: undefined });
+
+    expect(screen.getByTestId("side-dock")).toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-expanded-panel")).not.toBeInTheDocument();
+
+    // Click Workspaces -> expands Workspaces
+    await user.click(screen.getByRole("button", { name: "Workspaces" }));
+    expect(screen.getByTestId("sidebar-expanded-panel")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Workspaces" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
+
+    // Click Bots -> switches to Bots
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    expect(screen.queryByRole("region", { name: "Workspaces" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Bots" })).toBeInTheDocument();
+
+    // Click Bots again -> collapses back to dock-only
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    expect(screen.queryByTestId("sidebar-expanded-panel")).not.toBeInTheDocument();
+  });
+
+  it("keeps Active Sessions accessible in the collapsed dock", async () => {
+    const user = userEvent.setup();
+    const { props } = renderSidebar({
+      defaultSection: undefined,
+      activeSessions: [
+        { sessionId: "s1", kind: "working", title: "Build feature", cwd: "/home/x/project", updatedAt: new Date().toISOString() },
+      ],
+    });
+
+    expect(screen.queryByTestId("sidebar-expanded-panel")).not.toBeInTheDocument();
+    const liveBtn = screen.getByRole("button", { name: "first prompt (Working)" });
+    expect(liveBtn).toBeInTheDocument();
+    await user.click(liveBtn);
+    expect(props.onSelectSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("defaults to Workspaces expanded in mobile drawer and switches without collapsing", async () => {
+    const user = userEvent.setup();
+    renderSidebar({ variant: "drawer", defaultSection: undefined });
+
+    expect(screen.getByTestId("sidebar-expanded-panel")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Workspaces" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Workspaces" }));
+    expect(screen.getByTestId("sidebar-expanded-panel")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Chats" }));
+    expect(screen.getByRole("region", { name: "Chats" })).toBeInTheDocument();
   });
 });
