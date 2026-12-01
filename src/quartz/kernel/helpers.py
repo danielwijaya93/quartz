@@ -2,30 +2,18 @@
 
 from __future__ import annotations
 
-import base64
 import contextvars
 import dataclasses
-import difflib
-import fnmatch
 import importlib.util
-import inspect
-import mimetypes
 import os
 import re
 import shutil
 import stat
-import subprocess
 import sys
-import uuid
 import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-
-from quartz.kernel.outline import outline
-from quartz.kernel.pycheck import check_python_source
-from quartz.media import load_image_file
-from quartz.settings import is_project_trusted
 
 _IGNORE_DIRS = {
     ".git",
@@ -101,6 +89,8 @@ def _guess_mime_type(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in _EXTRA_MIME_TYPES:
         return _EXTRA_MIME_TYPES[suffix]
+    import mimetypes
+
     guessed, _ = mimetypes.guess_type(str(path))
     return guessed or "application/octet-stream" 
 
@@ -125,6 +115,8 @@ def _closest_path_hint(p: Path) -> str:
         candidates = [entry.name for entry in parent.iterdir()]
     except OSError:
         return ""
+    import difflib
+
     matches = difflib.get_close_matches(p.name, candidates, n=3, cutoff=0.5)
     if not matches:
         return ""
@@ -177,6 +169,8 @@ def find(
         rel_dir = Path(dirpath).relative_to(root)
         for fname in sorted(filenames):
             rel = str(rel_dir / fname) if str(rel_dir) != "." else fname
+            import fnmatch
+
             if fnmatch.fnmatch(fname, pattern) or fnmatch.fnmatch(rel, pattern):
                 hits.append(rel)
                 if len(hits) >= limit:
@@ -213,6 +207,8 @@ def _rg_external(
     if glob:
         cmd.extend(["-g", glob])
     cmd.extend(["--", pattern, path])
+    import subprocess
+
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_RG_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -396,7 +392,7 @@ def _atomic_write(path: Path, content: str, newline: str | None = None) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     existing_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
-    tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    tmp_path = path.parent / f".{path.name}.{os.urandom(16).hex()}.tmp"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as tmp:
@@ -463,6 +459,8 @@ def _closest_match_hint(text: str, old: str) -> str:
     max_start = min(len(text_lines) - window + 1, 2000)
     for i in range(max_start):
         cand = "\n".join(text_lines[i : i + window])
+        import difflib
+
         ratio = difflib.SequenceMatcher(None, old_joined, cand).quick_ratio()
         if ratio > best_ratio:
             best_ratio = ratio
@@ -511,6 +509,8 @@ def edit(path: str, old: str, new: str) -> str:
         raise ValueError(f"Target text matched {count} times in {path}{line_info}; provide more context")
     updated = text.replace(old, new, 1)
     _atomic_write(p, updated, newline="")
+    import difflib
+
     diff_lines = list(
         difflib.unified_diff(
             text.splitlines(),
@@ -544,8 +544,17 @@ def write(path: str, content: str) -> str:
     return msg
 
 
+def outline(path: str) -> str:
+    """Return a compact class/function line-range map for navigating a source file."""
+    from quartz.kernel.outline import outline as _outline
+
+    return _outline(path)
+
+
 def view_image(path: str) -> str:
     """Attach an image file from disk so the model can inspect it on the next step."""
+    from quartz.media import load_image_file
+
     att = load_image_file(Path(path))
     _record_cell_image({"mime_type": att.mime_type, "data": att.data_b64})
     return f"Attached {att.label} ({att.mime_type}) for viewing"
@@ -579,6 +588,8 @@ def attach_file(path: str, label: str | None = None) -> str:
     except OSError:
         in_cwd = False
     if not in_cwd and size <= _MAX_SANDBOX_TRANSFER_BYTES:
+        import base64
+
         meta["data_b64"] = base64.b64encode(p.read_bytes()).decode("ascii")
     _record_cell_file(meta)
     return f"Attached {name} ({mime_type}, {_format_file_size(size)}) for download"
@@ -760,6 +771,8 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
 
 def _check_python_source(path: Path, content: str) -> list[str]:
     """Run a fast stdlib-symtable check on `.py` source, returning up to 10 warnings."""
+    from quartz.kernel.pycheck import check_python_source
+
     return check_python_source(path, content)
 
 
@@ -781,6 +794,8 @@ class LoadedHelpers:
 
 
 def _extract_doc(func: Callable[..., Any]) -> str:
+    import inspect
+
     doc = inspect.getdoc(func)
     if not doc:
         return "User-defined helper function."
@@ -789,6 +804,8 @@ def _extract_doc(func: Callable[..., Any]) -> str:
 
 
 def _extract_sig(func: Callable[..., Any]) -> str:
+    import inspect
+
     try:
         return str(inspect.signature(func))
     except Exception:
@@ -833,6 +850,8 @@ def _load_helper_file(
     if exported_names is not None:
         candidates = [attr for attr in exported_names if hasattr(mod, attr)]
     else:
+        import inspect
+
         candidates = [
             attr
             for attr in dir(mod)
@@ -868,6 +887,7 @@ def load_helpers(
     global_helpers_path: Path | None = None,
     project_helpers_path: Path | None = None,
     trusted: bool | None = None,
+    include_builtin_metadata: bool = True,
 ) -> LoadedHelpers:
     """Load built-in helpers, then merge global ~/.quartz/helpers.py and trusted project .quartz/helpers.py."""
     functions: dict[str, Callable[..., Any]] = {}
@@ -877,14 +897,15 @@ def load_helpers(
     # 1. Register built-ins
     for name, fn in BUILTIN_HELPERS.items():
         functions[name] = fn
-        infos[name] = HelperInfo(
-            name=name,
-            func=fn,
-            source="builtin",
-            signature=_extract_sig(fn),
-            doc=_extract_doc(fn),
-            file_path=None,
-        )
+        if include_builtin_metadata:
+            infos[name] = HelperInfo(
+                name=name,
+                func=fn,
+                source="builtin",
+                signature=_extract_sig(fn),
+                doc=_extract_doc(fn),
+                file_path=None,
+            )
 
     # 2. Global helpers (~/.quartz/helpers.py)
     if global_helpers_path is not None:
@@ -898,7 +919,12 @@ def load_helpers(
     base_dir = (cwd or Path.cwd()).resolve()
     p_path = project_helpers_path if project_helpers_path is not None else base_dir / ".quartz" / "helpers.py"
     if p_path.is_file():
-        is_trusted = is_project_trusted(base_dir) if trusted is None else trusted
+        if trusted is None:
+            from quartz.settings import is_project_trusted
+
+            is_trusted = is_project_trusted(base_dir)
+        else:
+            is_trusted = trusted
         if is_trusted:
             _load_helper_file(p_path, "project", loaded)
         else:
@@ -938,3 +964,11 @@ def format_helpers_for_prompt(loaded: LoadedHelpers) -> str:
             lines.append(f"  - `{ch.name}{ch.signature}`: {ch.doc} ({ch.source})")
 
     return "\n".join(lines)
+
+def __getattr__(name: str) -> Any:
+    if name == "subprocess":
+        import subprocess
+
+        globals()["subprocess"] = subprocess
+        return subprocess
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

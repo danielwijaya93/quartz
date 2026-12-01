@@ -13,10 +13,8 @@ import builtins
 import contextlib
 import contextvars
 import importlib
-import inspect
 import io
 import json
-import logging
 import os
 import re
 import shutil
@@ -25,9 +23,8 @@ import symtable
 import sys
 import threading
 import time
-import traceback
-import uuid
 import warnings
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +51,6 @@ from quartz.kernel.pycheck import (
 from quartz.kernel.pycheck import (
     unresolved_global_names,
 )
-from quartz.mcp.client import HostMCPProxy, MCPManager
 
 __all__ = [
     "MAX_OUTPUT_CHARS",
@@ -65,12 +61,27 @@ __all__ = [
     "RemoteBashHandle",
 ]
 
-logger = logging.getLogger(__name__)
 MAX_REPR_CHARS = 24_000
 
 _STDOUT_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar("quartz_stdout", default=None)
 _STDERR_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar("quartz_stderr", default=None)
 _CELL_ID_VAR: contextvars.ContextVar[str | None] = contextvars.ContextVar("quartz_cell_id", default=None)
+
+
+class _LazyMCPProxy:
+    """Zero-import namespace facade that materializes `worker.mcp` on first use."""
+
+    def __init__(self, worker: KernelWorker) -> None:
+        self._worker = worker
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._worker.mcp, name)
+
+    def __getitem__(self, key: str) -> Any:
+        return self._worker.mcp[key]
+
+    def __repr__(self) -> str:
+        return repr(self._worker.mcp)
 
 
 class _ContextStreamProxy:
@@ -129,19 +140,31 @@ class KernelWorker:
         self._host_pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._sync_host_lock = threading.Lock()
         self._sync_host_pending: dict[str, tuple[threading.Event, list[dict[str, Any]]]] = {}
-        use_host_mcp = os.environ.get("QUARTZ_HOST_MCP") == "1"
-        self.mcp: MCPManager | HostMCPProxy
-        if use_host_mcp:
-            self.mcp = HostMCPProxy(self._host_rpc, on_image=_record_cell_image)
-        else:
-            self.mcp = MCPManager(cwd=self._base_cwd, on_image=_record_cell_image)
+        self._use_host_mcp = os.environ.get("QUARTZ_HOST_MCP") == "1"
+        self._mcp_servers_cache: list[str] | None = None
+        self._mcp_impl: Any = None
 
         if not isinstance(sys.stdout, _ContextStreamProxy):
             sys.stdout = _ContextStreamProxy(_STDOUT_VAR, sys.stdout)  # type: ignore[assignment]
         if not isinstance(sys.stderr, _ContextStreamProxy):
             sys.stderr = _ContextStreamProxy(_STDERR_VAR, sys.stderr)  # type: ignore[assignment]
 
-        self._loaded_helpers = load_helpers(cwd=self._base_cwd)
+        self._loaded_helpers = load_helpers(cwd=self._base_cwd, include_builtin_metadata=False)
+
+    @property
+    def mcp(self) -> Any:
+        """Lazily instantiate HostMCPProxy/MCPManager only when a cell accesses `mcp`."""
+        if self._mcp_impl is None:
+            from quartz.mcp.client import HostMCPProxy, MCPManager
+
+            if self._use_host_mcp:
+                proxy = HostMCPProxy(self._host_rpc, on_image=_record_cell_image)
+                if self._mcp_servers_cache is not None:
+                    proxy.set_servers(self._mcp_servers_cache)
+                self._mcp_impl = proxy
+            else:
+                self._mcp_impl = MCPManager(cwd=self._base_cwd, on_image=_record_cell_image)
+        return self._mcp_impl
 
     def _build_namespace(self) -> dict[str, Any]:
         """Construct a fresh cell namespace with helpers and runtime primitives."""
@@ -158,7 +181,7 @@ class KernelWorker:
             "launch_worker": self._launch_worker,
             "BashHandle": RemoteBashHandle if self._host_bash else BashHandle,
             "BashResult": BashResult,
-            "mcp": self.mcp,
+            "mcp": _LazyMCPProxy(self),
             "gather": asyncio.gather,
             **self._loaded_helpers.functions,
         }
@@ -178,7 +201,7 @@ class KernelWorker:
         self, method: str, params: dict[str, Any], timeout: float | None = 65.0
     ) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
-        req_id = uuid.uuid4().hex
+        req_id = os.urandom(16).hex()
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._host_pending[req_id] = fut
         try:
@@ -199,7 +222,7 @@ class KernelWorker:
     def _host_rpc_sync(
         self, method: str, params: dict[str, Any], timeout: float | None = 30.0
     ) -> dict[str, Any]:
-        req_id = uuid.uuid4().hex
+        req_id = os.urandom(16).hex()
         ev = threading.Event()
         box: list[dict[str, Any]] = []
         with self._sync_host_lock:
@@ -233,8 +256,10 @@ class KernelWorker:
             self.headless = bool(headless)
         if background_check_every is not None:
             self.background_check_every = max(0.0, float(background_check_every))
-        if mcp_servers is not None and isinstance(self.mcp, HostMCPProxy):
-            self.mcp.set_servers(mcp_servers)
+        if mcp_servers is not None:
+            self._mcp_servers_cache = list(mcp_servers)
+            if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):
+                self._mcp_impl.set_servers(mcp_servers)
 
     def _start_bash(self, command: str, timeout: float | None = 600) -> BashHandle | RemoteBashHandle:
         if self._host_bash:
@@ -476,7 +501,7 @@ class KernelWorker:
                 tok_cid = _CELL_ID_VAR.set(cell_id)
                 try:
                     coro = eval(compiled, namespace, namespace)
-                    if inspect.isawaitable(coro):
+                    if isinstance(coro, Awaitable):
                         await coro
                     if has_trailing_expr and last_expr_key in namespace:
                         val = namespace.pop(last_expr_key)
@@ -500,6 +525,8 @@ class KernelWorker:
             ok = False
             stderr_buf.write("KeyboardInterrupt: cell execution cancelled\n")
         except BaseException as exc:
+            import traceback
+
             ok = False
             stderr_buf.write(traceback.format_exc())
             if isinstance(exc, ModuleNotFoundError):
@@ -516,6 +543,8 @@ class KernelWorker:
         )
 
     def list_helpers(self) -> dict[str, Any]:
+        if not any(h.source == "builtin" for h in self._loaded_helpers.infos.values()):
+            self._loaded_helpers = load_helpers(cwd=self._base_cwd, include_builtin_metadata=True)
         return {
             "helpers": [
                 {

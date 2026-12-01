@@ -24,7 +24,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Lint with ruff
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests scripts
 
       - name: Check symbol index is up to date
         run: uv run python scripts/gen_index.py --check

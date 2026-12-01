@@ -7,12 +7,9 @@ import codecs
 import contextlib
 import dataclasses
 import json
-import logging
 import os
 import re
 import signal
-import subprocess
-import tempfile
 import time
 from collections import deque
 from collections.abc import Callable
@@ -20,8 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.helpers import _truncate
-
-logger = logging.getLogger(__name__)
 
 MAX_OUTPUT_CHARS = 24_000
 
@@ -53,6 +48,8 @@ def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
     if len(text) <= limit:
         return text
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id or "cell")
+    import tempfile
+
     spill_dir = Path(tempfile.gettempdir()) / "quartz_outputs"
     spill_dir.mkdir(parents=True, exist_ok=True)
     spill_path = spill_dir / f"{safe_id}_{kind}.txt"
@@ -120,6 +117,8 @@ class BashHandle:
         use_shell = argv is None
         pass_fds: tuple[int, ...] = (bwrap_info_fds[1],) if bwrap_info_fds is not None else ()
         try:
+            import subprocess
+
             self._proc = subprocess.Popen(
                 spawn_cmd,
                 shell=use_shell,
@@ -255,7 +254,9 @@ class BashHandle:
             try:
                 self._on_status_callback(self)
             except Exception:
-                logger.debug("Bash status callback failed", exc_info=True)
+                import logging
+
+                logging.getLogger(__name__).debug("Bash status callback failed", exc_info=True)
 
     async def _monitor(self) -> BashResult:
         exit_code = -1
@@ -288,7 +289,9 @@ class BashHandle:
             try:
                 self._on_done_callback(self)
             except Exception:
-                logger.debug("Bash done callback failed", exc_info=True)
+                import logging
+
+                logging.getLogger(__name__).debug("Bash done callback failed", exc_info=True)
         return self._result
 
     def __await__(self) -> Any:

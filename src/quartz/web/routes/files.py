@@ -39,10 +39,12 @@ def create_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/workspace/files")
     async def workspace_files(
         workspace_cwd: str | None = Query(default=None, alias="cwd"),
+        session_id: str | None = Query(default=None),
         limit: int = 2000,
     ) -> JSONResponse:
         """Relative file paths inside the active workspace for `@file` autocomplete."""
-        current = ctx.manager.current_session
+        scoped = ctx.manager.get_session(session_id.strip()) if session_id and session_id.strip() else None
+        current = scoped if scoped is not None else ctx.manager.current_session
         active_cwd = current.runtime.cwd if current.built else ctx.cwd
         target = workspace_cwd or str(active_cwd)
         payload = await asyncio.to_thread(list_workspace_files, target, active_cwd, limit)
