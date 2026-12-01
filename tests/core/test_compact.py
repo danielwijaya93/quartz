@@ -360,3 +360,61 @@ def test_render_compaction_distinguishes_summary_from_clearing(monkeypatch: Any)
     assert "cleared 5 stale tool results" in output
     assert "60.0k tokens freed" in output
     assert output.count("· compact ·") == 2
+
+
+# --------------------------------------------------------------------------- #
+# Structured & incremental compaction prompts
+# --------------------------------------------------------------------------- #
+
+
+def test_build_summary_messages_uses_pi_structured_prompt_initially() -> None:
+    from quartz.core.compact import (
+        COMPACT_SYSTEM_PROMPT,
+        SUMMARIZATION_PROMPT,
+        _build_summary_messages,
+    )
+
+    msgs = _build_summary_messages(
+        [
+            {"role": "user", "content": "Fix the bug in loop.py"},
+            {"role": "assistant", "content": "Looking into loop.py now."},
+        ],
+        focus="keep error traces",
+    )
+
+    assert msgs[0] == {"role": "system", "content": COMPACT_SYSTEM_PROMPT}
+    assert "ONLY output the structured summary" in msgs[0]["content"]
+    user_content = msgs[1]["content"]
+    assert SUMMARIZATION_PROMPT in user_content
+    assert "<previous-summary>" not in user_content
+    assert "Fix the bug in loop.py" in user_content
+    assert "Additional focus: keep error traces" in user_content
+
+
+def test_build_summary_messages_uses_update_prompt_on_subsequent_compaction() -> None:
+    from quartz.core.compact import (
+        UPDATE_SUMMARIZATION_PROMPT,
+        _build_summary_messages,
+        format_python_state_notice,
+    )
+
+    prior_summary = "## Goal\nUpgrade compaction\n\n## Progress\n### Done\n- [x] Step 1"
+    prior_header = {
+        "role": "user",
+        "content": f"[compaction-summary]\n\n{prior_summary}\n\n{format_python_state_notice(['verify'])}",
+    }
+    msgs = _build_summary_messages(
+        [
+            prior_header,
+            {"role": "user", "content": "Now finish step 2"},
+            {"role": "assistant", "content": "Completed step 2."},
+        ],
+        focus=None,
+    )
+
+    user_content = msgs[1]["content"]
+    assert UPDATE_SUMMARIZATION_PROMPT in user_content
+    assert f"<previous-summary>\n{prior_summary}\n</previous-summary>" in user_content
+    assert "[python-state]" not in user_content
+    assert "Now finish step 2" in user_content
+    assert "[compaction-summary]" not in user_content
