@@ -411,22 +411,36 @@ function buildTurn(rows: readonly (AssistantRow | ThinkingRow | ToolRow)[]): Tur
  * `error`, `command`, `turn_end`) is a marker *between* turns: it closes the open
  * turn and is returned in place, so those keep rendering exactly as before.
  */
-export function groupTurns(rows: readonly Row[], options: GroupOptions = {}): TranscriptItem[] {
+export interface GroupedTurnsSnapshot {
+  readonly rows: readonly Row[];
+  readonly items: TranscriptItem[];
+  /** Exclusive end row index in `rows` covered by each corresponding entry in `items`. */
+  readonly rowEnds: readonly number[];
+}
+
+function groupRangeWithEnds(
+  rows: readonly Row[],
+  startIndex: number,
+  options: GroupOptions,
+): { items: TranscriptItem[]; rowEnds: number[] } {
   const items: TranscriptItem[] = [];
+  const rowEnds: number[] = [];
   let open: (AssistantRow | ThinkingRow | ToolRow)[] = [];
 
-  const closeTurn = (): void => {
+  const closeTurn = (endIdx: number): void => {
     if (open.length === 0) return;
     items.push(buildTurn(open));
+    rowEnds.push(endIdx);
     open = [];
   };
 
-  for (const row of rows) {
+  for (let i = startIndex; i < rows.length; i += 1) {
+    const row = rows[i]!;
     if (belongsToTurn(row)) {
       open.push(row);
       continue;
     }
-    closeTurn();
+    closeTurn(i);
     if (row.kind === "turn_end" && row.elapsedMs > 0) {
       const prev = items[items.length - 1];
       if (prev !== undefined && isTurn(prev) && prev.elapsedMs == null) {
@@ -434,8 +448,9 @@ export function groupTurns(rows: readonly Row[], options: GroupOptions = {}): Tr
       }
     }
     items.push(row);
+    rowEnds.push(i + 1);
   }
-  closeTurn();
+  closeTurn(rows.length);
 
   // Only the trailing turn can be live: anything after a turn closes it, which
   // is also why an error mid-turn settles the work that preceded it.
@@ -443,7 +458,71 @@ export function groupTurns(rows: readonly Row[], options: GroupOptions = {}): Tr
   if (options.running === true && last !== undefined && isTurn(last)) {
     items[items.length - 1] = { ...last, live: true };
   }
-  return items;
+  return { items, rowEnds };
+}
+
+export function groupTurns(rows: readonly Row[], options: GroupOptions = {}): TranscriptItem[] {
+  return groupRangeWithEnds(rows, 0, options).items;
+}
+
+/**
+ * Incrementally fold rows into turns, reusing exact object references for all
+ * settled items before the first changed row. During 60fps streaming only the
+ * trailing active turn is rebuilt instead of re-allocating the entire history.
+ */
+export function groupTurnsIncremental(
+  prev: GroupedTurnsSnapshot | null,
+  rows: readonly Row[],
+  options: GroupOptions = {},
+): GroupedTurnsSnapshot {
+  if (prev === null || prev.items.length === 0 || rows.length === 0) {
+    const fresh = groupRangeWithEnds(rows, 0, options);
+    return { rows, items: fresh.items, rowEnds: fresh.rowEnds };
+  }
+
+  const minLen = Math.min(prev.rows.length, rows.length);
+  let firstDiff = 0;
+  while (firstDiff < minLen && prev.rows[firstDiff] === rows[firstDiff]) {
+    firstDiff += 1;
+  }
+
+  // Keep only settled prefix items whose covered rows lie strictly before `firstDiff`
+  // and cannot be extended or patched by rows at or after `splitRow`.
+  let keepCount = prev.items.length;
+  while (keepCount > 0) {
+    const endRow = prev.rowEnds[keepCount - 1]!;
+    if (endRow > firstDiff) {
+      keepCount -= 1;
+      continue;
+    }
+    const item = prev.items[keepCount - 1]!;
+    if (isTurn(item)) {
+      const nextRow = rows[endRow];
+      const couldExtend =
+        item.live ||
+        nextRow === undefined ||
+        belongsToTurn(nextRow) ||
+        nextRow.kind === "turn_end";
+      if (couldExtend) {
+        keepCount -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  if (keepCount === 0) {
+    const fresh = groupRangeWithEnds(rows, 0, options);
+    return { rows, items: fresh.items, rowEnds: fresh.rowEnds };
+  }
+
+  const splitRow = prev.rowEnds[keepCount - 1]!;
+  const tail = groupRangeWithEnds(rows, splitRow, options);
+  return {
+    rows,
+    items: [...prev.items.slice(0, keepCount), ...tail.items],
+    rowEnds: [...prev.rowEnds.slice(0, keepCount), ...tail.rowEnds],
+  };
 }
 
 /** True when *text* looks like a unified diff (hunk header or file header pair). */

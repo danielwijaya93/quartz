@@ -1,7 +1,7 @@
 import * as React from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
+import { rehypeHighlightLite } from "@/lib/rehypeHighlightLite";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@heroui/react";
 
@@ -137,11 +137,11 @@ const REMARK_PLUGINS = [remarkGfm];
 // Highlighting with language auto-detection runs all bundled grammars on every
 // untagged code block. Keep auto-detect for settled markdown, but skip it while
 // tokens are actively streaming (explicitly tagged fences still highlight).
-const REHYPE_PLUGINS_SETTLED: [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }][] = [
-  [rehypeHighlight, { detect: true, ignoreMissing: true }],
+const REHYPE_PLUGINS_SETTLED: [typeof rehypeHighlightLite, { detect: boolean; ignoreMissing: boolean }][] = [
+  [rehypeHighlightLite, { detect: true, ignoreMissing: true }],
 ];
-const REHYPE_PLUGINS_STREAMING: [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }][] = [
-  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+const REHYPE_PLUGINS_STREAMING: [typeof rehypeHighlightLite, { detect: boolean; ignoreMissing: boolean }][] = [
+  [rehypeHighlightLite, { detect: false, ignoreMissing: true }],
 ];
 
 /**

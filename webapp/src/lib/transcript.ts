@@ -48,6 +48,8 @@ export {
   failedToolCount,
   firstLine,
   groupTurns,
+  groupTurnsIncremental,
+  type GroupedTurnsSnapshot,
   isTurn,
   isUnifiedDiff,
   lastUserRowId,

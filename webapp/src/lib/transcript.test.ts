@@ -5,6 +5,7 @@ import {
   approxTokens,
   failedToolCount,
   groupTurns,
+  groupTurnsIncremental,
   initialState,
   isTurn,
   isUnifiedDiff,
@@ -1828,5 +1829,35 @@ describe("pending steering lifecycle", () => {
     state = addPendingSteering(state, "too late");
     state = reduce(state, { type: "turn_end", status: "ok", tokens: 10, elapsedMs: 50 });
     expect(state.rows[1]).toMatchObject({ kind: "steering", text: "too late", status: "undelivered" });
+  });
+});
+
+describe("groupTurnsIncremental", () => {
+  it("matches groupTurns exactly and preserves object identity for settled earlier turns during streaming", () => {
+    let state = addUserPrompt(initialState, "First question", []);
+    state = reduce(state, { type: "turn_start", turnId: "t1" });
+    state = reduce(state, { type: "text_delta", text: "First answer." });
+    state = reduce(state, { type: "turn_end", status: "ok", tokens: 12, elapsedMs: 320 });
+
+    state = addUserPrompt(state, "Second question", []);
+    state = reduce(state, { type: "turn_start", turnId: "t2" });
+    state = reduce(state, { type: "text_delta", text: "Hel" });
+
+    const snap1 = groupTurnsIncremental(null, state.rows, { running: true });
+    expect(snap1.items).toEqual(groupTurns(state.rows, { running: true }));
+    const settledTurn1 = snap1.items[1];
+
+    // Streaming delta updates only the trailing live turn; prior settled turn keeps identical reference.
+    state = reduce(state, { type: "text_delta", text: "lo world" });
+    const snap2 = groupTurnsIncremental(snap1, state.rows, { running: true });
+    expect(snap2.items).toEqual(groupTurns(state.rows, { running: true }));
+    expect(snap2.items[1]).toBe(settledTurn1);
+    expect(snap2.items[snap2.items.length - 1]).not.toBe(snap1.items[snap1.items.length - 1]);
+
+    // turn_end settles the second turn and attaches elapsedMs while still preserving turn 1 reference.
+    state = reduce(state, { type: "turn_end", status: "ok", tokens: 20, elapsedMs: 500 });
+    const snap3 = groupTurnsIncremental(snap2, state.rows, { running: false });
+    expect(snap3.items).toEqual(groupTurns(state.rows, { running: false }));
+    expect(snap3.items[1]).toBe(settledTurn1);
   });
 });
