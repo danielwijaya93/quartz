@@ -4,34 +4,46 @@ import type { ServerMessage } from "./protocol";
 
 type Listener = (payload: unknown) => void;
 
-class FakeConnection {
-  private listeners = new Map<string, Set<Listener>>();
-  on(event: string, listener: Listener): () => void {
-    let set = this.listeners.get(event);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(event, set);
+const { FakeConnection, state: mockConnState } = vi.hoisted(() => {
+  class FakeConnectionImpl {
+    private listeners = new Map<string, Set<Listener>>();
+    on(event: string, listener: Listener): () => void {
+      let set = this.listeners.get(event);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(event, set);
+      }
+      set.add(listener);
+      return () => set?.delete(listener);
     }
-    set.add(listener);
-    return () => set?.delete(listener);
+    emit(event: string, payload: unknown): void {
+      for (const listener of this.listeners.get(event) ?? []) listener(payload);
+    }
+    setSystemPromptAppend(): void {}
+    sendPrompt(): boolean {
+      return true;
+    }
+    sendSteer(): boolean {
+      return true;
+    }
+    sendPermissionResponse(): boolean {
+      return true;
+    }
+    connect(): void {}
+    close(): void {}
   }
-  emit(event: string, payload: unknown): void {
-    for (const listener of this.listeners.get(event) ?? []) listener(payload);
-  }
-  setSystemPromptAppend(): void {}
-  sendPrompt(): void {}
-  sendSteer(): void {}
-  connect(): void {}
-  close(): void {}
-}
 
-let latestConnection: FakeConnection | null = null;
+  return {
+    FakeConnection: FakeConnectionImpl,
+    state: { latest: null as FakeConnectionImpl | null },
+  };
+});
 
 vi.mock("./lib/connection", () => ({
-  Connection: class {
+  Connection: class extends FakeConnection {
     constructor() {
-      latestConnection = new FakeConnection();
-      return latestConnection;
+      super();
+      mockConnState.latest = this;
     }
   },
   resolveSocketUrl: () => "ws://localhost/ws",
@@ -42,7 +54,7 @@ import { useQuartz } from "./useQuartz";
 describe("useQuartz streaming delta coalescing", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    latestConnection = null;
+    mockConnState.latest = null;
   });
 
   it("coalesces multiple text_delta frames into one render per animation frame and flushes before turn_end", () => {
@@ -59,7 +71,7 @@ describe("useQuartz streaming delta coalescing", () => {
       return useQuartz();
     });
 
-    const emit = (msg: ServerMessage) => latestConnection!.emit("message", msg);
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
 
     act(() => {
       emit({ type: "turn_start", turnId: "t1" });
@@ -102,8 +114,8 @@ describe("useQuartz streaming delta coalescing", () => {
 
   it("combines queued messages and sends them as one prompt on normal turn_end", () => {
     const { result } = renderHook(() => useQuartz("ws://test"));
-    const emit = (msg: ServerMessage) => latestConnection!.emit("message", msg);
-    const sendPrompt = vi.spyOn(latestConnection!, "sendPrompt");
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
+    const sendPrompt = vi.spyOn(mockConnState.latest!, "sendPrompt");
 
     act(() => {
       emit({ type: "turn_start", turnId: "t1" });
@@ -124,8 +136,8 @@ describe("useQuartz streaming delta coalescing", () => {
 
   it("keeps queued messages if the running turn was aborted", () => {
     const { result } = renderHook(() => useQuartz("ws://test"));
-    const emit = (msg: ServerMessage) => latestConnection!.emit("message", msg);
-    const sendPrompt = vi.spyOn(latestConnection!, "sendPrompt");
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
+    const sendPrompt = vi.spyOn(mockConnState.latest!, "sendPrompt");
 
     act(() => {
       emit({ type: "turn_start", turnId: "t1" });
@@ -135,5 +147,58 @@ describe("useQuartz streaming delta coalescing", () => {
 
     expect(result.current.queuedMessages).toHaveLength(1);
     expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("queues prompt instead of dropping it when sendPrompt returns false and flushes on reconnect", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
+    const sendPrompt = vi
+      .spyOn(mockConnState.latest!, "sendPrompt")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+
+    act(() => {
+      result.current.prompt("offline message", []);
+    });
+
+    // Must not falsely echo as sent; instead queued for delivery on reconnect.
+    expect(result.current.state.rows).toHaveLength(0);
+    expect(result.current.queuedMessages).toHaveLength(1);
+    expect(result.current.queuedMessages[0]?.text).toBe("offline message");
+
+    act(() => {
+      emit({
+        type: "session_state",
+        sessionId: "s1",
+        cwd: "/repo",
+        model: "gpt-4o",
+        effort: "medium",
+        messages: [],
+        turnRunning: false,
+        commands: [],
+      });
+    });
+
+    expect(sendPrompt).toHaveBeenCalledTimes(2);
+    expect(result.current.queuedMessages).toHaveLength(0);
+    expect(result.current.state.rows).toContainEqual(
+      expect.objectContaining({ kind: "user", text: "offline message" }),
+    );
+  });
+
+  it("surfaces a non-fatal error when steer or permission response fails while disconnected", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    vi.spyOn(mockConnState.latest!, "sendSteer").mockReturnValue(false);
+    vi.spyOn(mockConnState.latest!, "sendPermissionResponse").mockReturnValue(false);
+
+    act(() => {
+      result.current.steer("turn left");
+      result.current.respondPermission("req-1", "allow_once");
+    });
+
+    const errors = result.current.state.rows.filter((r) => r.kind === "error");
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toMatchObject({ fatal: false, message: expect.stringContaining("steering") });
+    expect(errors[1]).toMatchObject({ fatal: false, message: expect.stringContaining("permission") });
   });
 });

@@ -60,12 +60,21 @@ export interface ConnectionOptions {
   reconnect?: boolean;
   /** How long to wait for a server response on wake before treating an open socket as dead. */
   wakeCheckTimeoutMs?: number;
-  /** Optional sessionId sent in the very first `hello` frame (used by multi-tile panes). */
+  /** Send an application-level `ping` after this many ms of silence (0 disables). */
+  heartbeatIntervalMs?: number;
+  /** Replace the socket if no frame arrives within this many ms after `ping`. */
+  heartbeatTimeoutMs?: number;
+  /** Fractional ± jitter applied to reconnect backoff delays (0..0.5, default 0.25). */
+  jitterFactor?: number;
+  /** Optional sessionId sent in the very first `hello` frame to resume on reload. */
   initialSessionId?: string;
 }
 
 const DEFAULT_BACKOFF_MS = [100, 300, 1000, 2000, 4000] as const;
 const DEFAULT_WAKE_CHECK_TIMEOUT_MS = 2500;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
+const DEFAULT_JITTER_FACTOR = 0.25;
 
 const OPEN = 1;
 
@@ -81,6 +90,9 @@ export class Connection {
   private readonly backoffMs: readonly number[];
   private readonly reconnectEnabled: boolean;
   private readonly wakeCheckTimeoutMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
+  private readonly jitterFactor: number;
 
   private socket: SocketLike | null = null;
   private listeners: { [K in keyof ConnectionEvents]: Set<Listener<ConnectionEvents[K]>> } = {
@@ -103,6 +115,8 @@ export class Connection {
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private wakeWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimeout: ReturnType<typeof setTimeout> | null = null;
   private lifecycleAttached = false;
   private currentStatus: ConnectionStatus = "disconnected";
   private closedByUser = false;
@@ -124,6 +138,9 @@ export class Connection {
     this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
     this.reconnectEnabled = options.reconnect ?? true;
     this.wakeCheckTimeoutMs = options.wakeCheckTimeoutMs ?? DEFAULT_WAKE_CHECK_TIMEOUT_MS;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    this.jitterFactor = Math.min(0.5, Math.max(0, options.jitterFactor ?? DEFAULT_JITTER_FACTOR));
     if (options.initialSessionId) {
       this.currentSessionId = options.initialSessionId;
     }
@@ -208,6 +225,7 @@ export class Connection {
     }
     this.clearTimer();
     this.clearWakeWatchdog();
+    this.clearHeartbeat();
     this.setStatus("connecting");
 
     let socket: SocketLike;
@@ -224,15 +242,18 @@ export class Connection {
       this.attempt = 0;
       this.clearWakeWatchdog();
       this.setStatus("connected");
+      this.scheduleHeartbeat();
       this.emit("open", undefined);
       this.sendHello();
     };
 
     socket.onmessage = (event) => {
       this.clearWakeWatchdog();
+      this.scheduleHeartbeat();
       if (typeof event.data !== "string") return;
       const message = parseServerMessage(event.data);
       if (!message) return;
+      if (message.type === "pong") return;
       if (message.type === "session_state" && message.sessionId) {
         this.currentSessionId = message.sessionId;
       }
@@ -245,6 +266,7 @@ export class Connection {
 
     socket.onclose = (event) => {
       this.clearWakeWatchdog();
+      this.clearHeartbeat();
       this.socket = null;
       this.setStatus("disconnected");
       const closeCode = (event as { code?: unknown } | undefined)?.code;
@@ -288,11 +310,50 @@ export class Connection {
     this.connect();
   }
 
+  private scheduleHeartbeat(): void {
+    this.clearHeartbeat();
+    if (this.heartbeatIntervalMs <= 0 || this.closedByUser) return;
+    if (!this.socket || this.socket.readyState !== OPEN) return;
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = null;
+      if (this.closedByUser || !this.socket || this.socket.readyState !== OPEN) return;
+      if (!this.sendPing()) return;
+      this.heartbeatTimeout = setTimeout(() => {
+        this.heartbeatTimeout = null;
+        if (this.closedByUser) return;
+        const stale = this.socket;
+        this.socket = null;
+        this.discardSocket(stale);
+        this.setStatus("disconnected");
+        if (this.reconnectEnabled) {
+          this.attempt = 0;
+          this.connect();
+        }
+      }, this.heartbeatTimeoutMs);
+    }, this.heartbeatIntervalMs);
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.heartbeatTimeout !== null) {
+      clearTimeout(this.heartbeatTimeout);
+      this.heartbeatTimeout = null;
+    }
+  }
+
   private scheduleReconnect(): void {
     if (!this.reconnectEnabled || this.closedByUser) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     if (this.timer !== null) return;
-    const delay = this.backoffMs[Math.min(this.attempt, this.backoffMs.length - 1)] ?? 1000;
+    const baseDelay = this.backoffMs[Math.min(this.attempt, this.backoffMs.length - 1)] ?? 1000;
+    const spread = baseDelay * this.jitterFactor;
+    const delay =
+      spread > 0
+        ? Math.max(1, Math.round(baseDelay + (Math.random() * 2 - 1) * spread))
+        : baseDelay;
     this.attempt += 1;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -311,6 +372,7 @@ export class Connection {
     this.closedByUser = true;
     this.clearTimer();
     this.clearWakeWatchdog();
+    this.clearHeartbeat();
     this.detachLifecycle();
     const socket = this.socket;
     this.socket = null;
@@ -328,12 +390,17 @@ export class Connection {
       return true;
     } catch {
       this.clearWakeWatchdog();
+      this.clearHeartbeat();
       this.socket = null;
       this.discardSocket(socket);
       this.setStatus("disconnected");
       if (!this.closedByUser) this.scheduleReconnect();
       return false;
     }
+  }
+
+  sendPing(): boolean {
+    return this.send({ type: "ping" });
   }
 
   sendHello(): boolean {

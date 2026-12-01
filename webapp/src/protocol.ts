@@ -169,7 +169,8 @@ export type ClientMessage =
       delaySeconds?: number;
       maxTurns?: number;
     }
-  | { type: "watcher_action"; action: WatcherAction };
+  | { type: "watcher_action"; action: WatcherAction }
+  | { type: "ping" };
 
 export interface ProjectTrustState {
   cwd: string;
@@ -289,7 +290,8 @@ export type ServerMessage =
   | { type: "notifications_cleared" }
   | { type: "watcher_state"; watcher: WatcherState }
   | { type: "error"; message: string; fatal: boolean }
-  | { type: "command_result"; name: string; ok: boolean; result: CommandResult };
+  | { type: "command_result"; name: string; ok: boolean; result: CommandResult }
+  | { type: "pong" };
 
 export type ActiveSessionKind = "working" | "waiting" | "permission" | "done" | "error";
 
@@ -330,6 +332,7 @@ const SERVER_MESSAGE_TYPES: ReadonlySet<string> = new Set<ServerMessageType>([
   "watcher_state",
   "error",
   "command_result",
+  "pong",
 ]);
 
 /** Narrow an unknown parsed frame to a `ServerMessage`, keeping unknown types out. */

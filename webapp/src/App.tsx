@@ -5,6 +5,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { FolderSidebar } from "./components/FolderSidebar";
 import { SidebarDrawer } from "./components/SidebarDrawer";
 import { AuthGate } from "./components/AuthGate";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SessionView } from "./components/SessionView";
 
 const BotsHistoryModal = React.lazy(() =>
@@ -512,16 +513,21 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         />
 
         {settingsOpen || mcpOpen ? (
-          <React.Suspense fallback={null}>
-            {settingsOpen ? (
-              <SettingsView
-                onBack={() => setSettingsOpen(false)}
-                notifications={notifications}
-              />
-            ) : (
-              <McpView onBack={() => setMcpOpen(false)} />
-            )}
-          </React.Suspense>
+          <ErrorBoundary
+            label={settingsOpen ? "Settings" : "MCP Servers"}
+            resetKey={settingsOpen ? "settings" : "mcp"}
+          >
+            <React.Suspense fallback={null}>
+              {settingsOpen ? (
+                <SettingsView
+                  onBack={() => setSettingsOpen(false)}
+                  notifications={notifications}
+                />
+              ) : (
+                <McpView onBack={() => setMcpOpen(false)} />
+              )}
+            </React.Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {/* Keep SessionView mounted while Settings/MCP overlays are open so WebSocket and scroll never reset. */}
@@ -531,7 +537,8 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
             (settingsOpen || mcpOpen) && "hidden",
           )}
         >
-          <SessionView
+          <ErrorBoundary label="Chat workspace" resetKey={sessionId}>
+            <SessionView
             quartz={quartz}
             richUi={richUi}
             bots={bots.bots}
@@ -550,6 +557,7 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
             onEditBot={editBannerBot}
             onRerunBot={rerunBannerBot}
           />
+          </ErrorBoundary>
         </div>
       </div>
 

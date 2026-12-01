@@ -219,6 +219,7 @@ def load_mcp_servers(
 
 
 DEFAULT_CALL_TIMEOUT = 60.0
+DEFAULT_CONNECT_TIMEOUT = 30.0
 _TRANSPORT_ERROR_CODES = {-32001, -32000}  # REQUEST_TIMEOUT, CONNECTION_CLOSED
 
 
@@ -388,6 +389,15 @@ class MCPManager:
                 return self._sessions[server]
             return await self._connect_session(server)
 
+    @staticmethod
+    def _connect_timeout(spec: Mapping[str, Any]) -> float:
+        raw = spec.get("connect_timeout", DEFAULT_CONNECT_TIMEOUT)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_CONNECT_TIMEOUT
+        return value if value > 0 else DEFAULT_CONNECT_TIMEOUT
+
     async def _connect_session(self, server: str) -> Any:
         servers = self._servers()
         if server not in servers:
@@ -395,81 +405,93 @@ class MCPManager:
             raise KeyError(f"Unknown MCP server {server!r}. Configured: {available}")
 
         spec = servers[server]
+        connect_timeout = self._connect_timeout(spec)
         stack = AsyncExitStack()
         try:
             from mcp import ClientSession
 
-            if "command" in spec:
-                from mcp.client.stdio import StdioServerParameters, stdio_client
+            # asyncio.timeout stays on the calling task so AnyIO cancel scopes stay balanced.
+            async with asyncio.timeout(connect_timeout):
+                if "command" in spec:
+                    from mcp.client.stdio import StdioServerParameters, stdio_client
 
-                merged_env = os.environ.copy()
-                if isinstance(spec.get("env"), dict):
-                    merged_env.update(
-                        {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
+                    merged_env = os.environ.copy()
+                    if isinstance(spec.get("env"), dict):
+                        merged_env.update(
+                            {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
+                        )
+
+                    params = StdioServerParameters(
+                        command=str(spec["command"]),
+                        args=[str(a) for a in spec.get("args", [])],
+                        env=merged_env,
+                        cwd=str(spec["cwd"]) if spec.get("cwd") else str(self._cwd),
+                    )
+                    errlog = stack.enter_context(Path(os.devnull).open("w", encoding="utf-8"))  # noqa: SIM115
+                    read_stream, write_stream = await stack.enter_async_context(
+                        stdio_client(params, errlog=errlog)
+                    )
+                elif "url" in spec:
+                    import httpx2
+                    from mcp.client.streamable_http import streamable_http_client
+
+                    from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
+
+                    headers: dict[str, str] = {}
+                    if isinstance(spec.get("headers"), dict):
+                        headers.update(
+                            {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
+                        )
+                    if spec.get("x-api-key"):
+                        headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
+
+                    url = str(spec["url"])
+                    auth = None
+                    if not server_uses_static_auth(spec) and spec.get("oauth", True) is not False:
+                        auth = build_oauth_provider(server, url)
+
+                    http_client = await stack.enter_async_context(
+                        httpx2.AsyncClient(
+                            headers=headers or None,
+                            auth=auth,
+                            transport=_build_retry_transport(),
+                            timeout=httpx2.Timeout(30.0, read=300.0),
+                        )
                     )
 
-                params = StdioServerParameters(
-                    command=str(spec["command"]),
-                    args=[str(a) for a in spec.get("args", [])],
-                    env=merged_env,
-                    cwd=str(spec["cwd"]) if spec.get("cwd") else str(self._cwd),
-                )
-                errlog = stack.enter_context(Path(os.devnull).open("w", encoding="utf-8"))  # noqa: SIM115
-                read_stream, write_stream = await stack.enter_async_context(
-                    stdio_client(params, errlog=errlog)
-                )
-            elif "url" in spec:
-                import httpx2
-                from mcp.client.streamable_http import streamable_http_client
-
-                from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
-
-                headers: dict[str, str] = {}
-                if isinstance(spec.get("headers"), dict):
-                    headers.update(
-                        {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
+                    streams = await stack.enter_async_context(
+                        streamable_http_client(url, http_client=http_client)
                     )
-                if spec.get("x-api-key"):
-                    headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
+                    read_stream, write_stream = streams[0], streams[1]
+                else:
+                    raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
 
-                url = str(spec["url"])
-                auth = None
-                if not server_uses_static_auth(spec) and spec.get("oauth", True) is not False:
-                    auth = build_oauth_provider(server, url)
+                async def _on_message(message: Any) -> None:
+                    root_msg = getattr(message, "root", message)
+                    if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
+                        invalidate_mcp_tool_cache(server)
 
-                http_client = await stack.enter_async_context(
-                    httpx2.AsyncClient(
-                        headers=headers or None,
-                        auth=auth,
-                        transport=_build_retry_transport(),
-                        timeout=httpx2.Timeout(30.0, read=300.0),
-                    )
+                session_kwargs: dict[str, Any] = {}
+                if "message_handler" in inspect.signature(ClientSession).parameters:
+                    session_kwargs["message_handler"] = _on_message
+                session = await stack.enter_async_context(
+                    ClientSession(read_stream, write_stream, **session_kwargs)
                 )
-
-                streams = await stack.enter_async_context(
-                    streamable_http_client(url, http_client=http_client)
-                )
-                read_stream, write_stream = streams[0], streams[1]
-            else:
-                raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
-
-            async def _on_message(message: Any) -> None:
-                root_msg = getattr(message, "root", message)
-                if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
-                    invalidate_mcp_tool_cache(server)
-
-            session_kwargs: dict[str, Any] = {}
-            if "message_handler" in inspect.signature(ClientSession).parameters:
-                session_kwargs["message_handler"] = _on_message
-            session = await stack.enter_async_context(
-                ClientSession(read_stream, write_stream, **session_kwargs)
-            )
-            await session.initialize()
+                await session.initialize()
             self._stacks[server] = stack
             self._sessions[server] = session
             return session
+        except TimeoutError:
+            with contextlib.suppress(TimeoutError, Exception):
+                async with asyncio.timeout(3.0):
+                    await stack.aclose()
+            raise TimeoutError(
+                f"MCP server {server!r} connection/initialize timed out after {connect_timeout:g}s"
+            ) from None
         except BaseException:
-            await stack.aclose()
+            with contextlib.suppress(TimeoutError, Exception):
+                async with asyncio.timeout(3.0):
+                    await stack.aclose()
             raise
 
     async def _list_tools_for(self, target_servers: list[str]) -> list[dict[str, Any]]:

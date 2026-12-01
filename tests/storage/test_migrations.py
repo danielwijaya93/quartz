@@ -23,6 +23,14 @@ class TestMigrations:
 
         with QuartzDB(db_path) as db2:
             assert db2.schema_version == initial_version
+            assert initial_version >= 4
+            indexes = {
+                r[0]
+                for r in db2.read_connection()
+                .execute("SELECT name FROM sqlite_master WHERE type='index'")
+                .fetchall()
+            }
+            assert "idx_usage_events_session_ts" in indexes
             row = db2.read_connection().execute("SELECT value FROM meta WHERE key = 'keep'").fetchone()
             assert row is not None
             assert row["value"] == "me"

@@ -21,6 +21,10 @@
       the inline script and the React hook can never disagree.
     -->
     <script>
+      if (typeof HTMLTemplateElement !== "undefined" && HTMLTemplateElement.prototype === Element.prototype) {
+        window.HTMLTemplateElement = function HTMLTemplateElement() {};
+        window.HTMLTemplateElement.prototype = Object.create(Element.prototype);
+      }
       (function bootstrapTheme() {
         var STORAGE_KEY = "heroui-theme";
         var root = document.documentElement;
