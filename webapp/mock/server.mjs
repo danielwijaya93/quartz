@@ -124,6 +124,10 @@ server.on("connection", (socket) => {
         send(sessionState());
         break;
 
+      case "ping":
+        send({ type: "pong" });
+        break;
+
       default:
         log(`unhandled: ${message.type}`);
         break;
