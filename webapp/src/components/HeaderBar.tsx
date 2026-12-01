@@ -31,8 +31,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   turnRunning = false,
   sidebarOpen,
   onToggleSidebar,
-  fullWidth = false,
-  tileControls,
   watcher,
   onConfigureWatcher,
   onWatcherAction,
@@ -52,10 +50,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   turnRunning?: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  /** Expand header to full width when multiple tiles are displayed. */
-  fullWidth?: boolean;
-  /** Optional tiling layout switcher & global worker indicator. */
-  tileControls?: React.ReactNode;
   watcher?: WatcherState | null;
   onConfigureWatcher?: (config: WatcherConfigUpdate) => void;
   onWatcherAction?: (action: WatcherAction) => void;
@@ -72,12 +66,7 @@ export const HeaderBar = React.memo(function HeaderBar({
 
   return (
     <header className="shrink-0 border-b border-separator/70 bg-background/85 backdrop-blur">
-      <div
-        className={cn(
-          "mx-auto flex w-full items-center gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-4",
-          !fullWidth && "max-w-3xl sm:px-5",
-        )}
-      >
+      <div className="mx-auto flex w-full max-w-3xl items-center gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-5">
         <Button
           isIconOnly
           size="sm"
@@ -141,7 +130,6 @@ export const HeaderBar = React.memo(function HeaderBar({
               onOpenSettings={onOpenSettings}
             />
           ) : null}
-          {tileControls}
           <SessionConfigControl
             sandboxed={Boolean(session.sandboxed)}
             onToggleSandbox={onToggleSandbox}

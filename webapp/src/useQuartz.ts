@@ -82,8 +82,6 @@ export interface QuartzApi {
 export interface UseQuartzOptions {
   /** Bind this connection directly to a specific session on initial `hello`. */
   initialSessionId?: string | null;
-  /** When set (including ""), start a fresh session in this cwd on first open instead of attaching to default. */
-  createFreshCwd?: string;
 }
 
 export function useQuartz(
@@ -110,7 +108,6 @@ export function useQuartz(
   const onAuthErrorRef = React.useRef(onAuthError);
   onAuthErrorRef.current = onAuthError;
   const initialSessionIdRef = React.useRef(options?.initialSessionId ?? undefined);
-  const createFreshCwdRef = React.useRef(options?.createFreshCwd);
 
   React.useEffect(() => {
     const target = url ?? resolveSocketUrl(window.location);
@@ -118,14 +115,6 @@ export function useQuartz(
     const connection = new Connection(target, initialSessionId ? { initialSessionId } : undefined);
     connection.setSystemPromptAppend(appendRef.current);
     connectionRef.current = connection;
-
-    let createdFresh = false;
-    const offOpen = connection.on("open", () => {
-      if (!createdFresh && !initialSessionId && createFreshCwdRef.current !== undefined) {
-        createdFresh = true;
-        connection.sendNewSession(createFreshCwdRef.current || undefined);
-      }
-    });
     // Coalesce rapid streaming deltas per animation frame so high-frequency
     // token streams render at display refresh rate instead of re-rendering per
     // WebSocket packet. Non-delta messages flush queued deltas first so ordering
@@ -206,7 +195,6 @@ export function useQuartz(
         deltaFrame = null;
       }
       pendingDeltas = [];
-      offOpen();
       offMessage();
       offStatus();
       offAuthError();
