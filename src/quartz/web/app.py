@@ -167,6 +167,10 @@ def create_app(
                 from quartz.providers.http_pool import close_shared_async_http_clients
 
                 await close_shared_async_http_clients()
+            with contextlib.suppress(Exception):
+                from quartz.storage.db import close_shared_dbs
+
+                await asyncio.to_thread(close_shared_dbs)
 
     app = FastAPI(
         title="quartz web",

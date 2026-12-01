@@ -9,6 +9,7 @@ import os
 import sqlite3
 import threading
 import time
+import weakref
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self
@@ -65,7 +66,10 @@ class QuartzDB:
         self._busy_timeout_ms = max(100, int(busy_timeout_ms))
         self._local = threading.local()
         self._lock = threading.Lock()
-        self._connections: set[sqlite3.Connection] = set()
+        # Maps thread ident -> (weakref to owner Thread, dedicated SQLite connection).
+        # Each thread only ever touches its own connection while alive; check_same_thread=False
+        # lets dead-thread reaping and shutdown close() release connections from any thread.
+        self._thread_conns: dict[int, tuple[weakref.ref[threading.Thread], sqlite3.Connection]] = {}
         self._closed = False
         self._schema_version = 0
 
@@ -109,32 +113,57 @@ class QuartzDB:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA temp_store = MEMORY")
 
+    def _reap_dead_connections_locked(self) -> list[sqlite3.Connection]:
+        stale_conns: list[sqlite3.Connection] = []
+        dead_idents: list[int] = []
+        for ident, (thread_ref, conn) in self._thread_conns.items():
+            owner = thread_ref()
+            if owner is None or not owner.is_alive():
+                dead_idents.append(ident)
+                stale_conns.append(conn)
+        for ident in dead_idents:
+            self._thread_conns.pop(ident, None)
+        return stale_conns
+
     def _get_or_open_connection(self) -> sqlite3.Connection:
+        ident = threading.get_ident()
+        stale_conns: list[sqlite3.Connection] = []
         with self._lock:
             if self._closed:
                 raise StorageError(f"SQLite database at {self.path} is closed")
             existing: sqlite3.Connection | None = getattr(self._local, "conn", None)
-            if existing is not None and existing in self._connections:
+            entry = self._thread_conns.get(ident)
+            if existing is not None and entry is not None and entry[1] is existing:
                 return existing
+            stale_conns = self._reap_dead_connections_locked()
+
+        for stale in stale_conns:
+            with contextlib.suppress(sqlite3.Error):
+                stale.close()
 
         try:
             conn = sqlite3.connect(
                 str(self.path),
                 timeout=self._busy_timeout_ms / 1000.0,
                 isolation_level=None,
-                check_same_thread=True,
+                check_same_thread=False,
             )
             self._configure_connection(conn)
         except sqlite3.DatabaseError as exc:
             raise StorageError(f"Failed to open SQLite database at {self.path}: {exc}") from exc
 
+        cur_thread = threading.current_thread()
         with self._lock:
             if self._closed:
                 conn.close()
                 raise StorageError(f"SQLite database at {self.path} is closed")
-            self._connections.add(conn)
+            replaced = self._thread_conns.get(ident)
+            self._thread_conns[ident] = (weakref.ref(cur_thread), conn)
             self._local.conn = conn
             self._local.tx_depth = 0
+        if replaced is not None and replaced[1] is not conn:
+            with contextlib.suppress(sqlite3.Error):
+                replaced[1].close()
         return conn
 
     @property
@@ -222,14 +251,24 @@ class QuartzDB:
             return (0, 0, 0)
         return (int(row[0]), int(row[1]), int(row[2]))
 
+    def active_connection_count(self) -> int:
+        """Return the number of currently tracked per-thread SQLite connections."""
+        with self._lock:
+            stale = self._reap_dead_connections_locked()
+            count = len(self._thread_conns)
+        for conn in stale:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+        return count
+
     def close(self) -> None:
         """Best-effort checkpoint WAL and close every connection opened by this instance."""
         with self._lock:
             if self._closed:
                 return
             self._closed = True
-            conns = list(self._connections)
-            self._connections.clear()
+            conns = [conn for _, conn in self._thread_conns.values()]
+            self._thread_conns.clear()
 
         local_conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
         if local_conn is not None and local_conn in conns:
@@ -237,6 +276,9 @@ class QuartzDB:
                 local_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             self._local.conn = None
             self._local.tx_depth = 0
+        elif conns:
+            with contextlib.suppress(sqlite3.Error):
+                conns[0].execute("PRAGMA wal_checkpoint(PASSIVE)")
 
         for conn in conns:
             try:

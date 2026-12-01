@@ -125,3 +125,75 @@ class TestSessionIndex:
         assert len(body["results"]) == 1
         assert body["results"][0]["sessionId"] == "20260402-120000-cccccc"
         assert body["query"] == "OOMKilled"
+
+    def test_incremental_tail_sync_keyset_pagination_and_rowid_alignment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+        import time
+
+        from quartz.core import session_index as si
+
+        sessions_dir = tmp_path / "sessions"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        s1 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s1.save_messages([{"role": "user", "content": "alpha topic"}])
+        s2 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s2.save_messages([{"role": "user", "content": "beta topic"}])
+        s3 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s3.save_messages([{"role": "user", "content": "gamma topic"}])
+
+        now = time.time()
+        os.utime(s1.jsonl_path, (now - 30, now - 30))
+        os.utime(s2.jsonl_path, (now - 20, now - 20))
+        os.utime(s3.jsonl_path, (now - 10, now - 10))
+
+        # get_session_index caches its instance per DB path so _existing_cache persists across calls.
+        idx_a = si.get_session_index(sessions_dir)
+        idx_b = si.get_session_index(sessions_dir)
+        assert idx_a is idx_b
+
+        # Keyset pagination returns non-overlapping pages in newest-first order.
+        page1, cursor1 = idx_a.list_all(sessions_dir, limit=2)
+        assert [r["sessionId"] for r in page1] == [s3.id, s2.id]
+        assert cursor1 == s2.id
+        page2, cursor2 = idx_a.list_all(sessions_dir, cursor=cursor1, limit=2)
+        assert [r["sessionId"] for r in page2] == [s1.id]
+        assert cursor2 is None
+        # Unknown cursor returns empty page cleanly.
+        assert idx_a.list_all(sessions_dir, cursor="does-not-exist", limit=2) == ([], None)
+
+        # Verify sessions_fts rowids match sessions_index rowids (O(log N) deletes).
+        pairs = idx_a._db.read_connection().execute(
+            "SELECT i.rowid, f.rowid FROM sessions_index i JOIN sessions_fts f ON i.session_id = f.session_id"
+        ).fetchall()
+        assert len(pairs) == 3
+        assert all(int(r[0]) == int(r[1]) for r in pairs)
+
+        # Appending a new message + meta_patch uses tail delta without full JSONL re-parse!
+        full_parse_calls = 0
+        orig_full = si._parse_jsonl_for_index
+
+        def _counting_full(path: Path, st: os.stat_result):
+            nonlocal full_parse_calls
+            full_parse_calls += 1
+            return orig_full(path, st)
+
+        monkeypatch.setattr(si, "_parse_jsonl_for_index", _counting_full)
+        s1.save_messages(
+            [
+                {"role": "user", "content": "alpha topic"},
+                {"role": "assistant", "content": "delta unique keyword"},
+            ]
+        )
+        s1.set_name("renamed-via-patch")
+        hits = idx_a.search(sessions_dir, "delta unique")
+        assert [h["sessionId"] for h in hits] == [s1.id]
+        assert full_parse_calls == 0
+
+        cwd_list = idx_a.list_for_cwd(sessions_dir, ws)
+        by_id = {row["id"]: row for row in cwd_list}
+        assert by_id[s1.id]["name"] == "renamed-via-patch"
+        assert by_id[s1.id]["message_count"] == 2

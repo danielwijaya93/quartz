@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -256,3 +257,46 @@ class TestQuartzDbConcurrency:
                 .fetchone()[0]
             )
             assert final == 60
+
+    def test_dead_worker_thread_connections_reaped_and_cross_thread_close_succeeds(
+        self, tmp_path: Path
+    ) -> None:
+        db = QuartzDB(tmp_path / "threads.db")
+        worker_conns: list[object] = []
+
+        def _worker() -> None:
+            conn = db.read_connection()
+            assert conn.execute("SELECT 1").fetchone()[0] == 1
+            worker_conns.append(conn)
+
+        threads = [threading.Thread(target=_worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+
+        # Once worker threads exit, active_connection_count reaps them leaving only main thread's conn.
+        assert db.active_connection_count() == 1
+
+        # Also verify close() cleanly closes a connection created on another still-alive thread.
+        ready = threading.Event()
+        release = threading.Event()
+        other_conn_holder: list[object] = []
+
+        def _live_worker() -> None:
+            other_conn_holder.append(db.read_connection())
+            ready.set()
+            release.wait(timeout=5.0)
+
+        live_thread = threading.Thread(target=_live_worker)
+        live_thread.start()
+        assert ready.wait(timeout=5.0)
+        assert db.active_connection_count() == 2
+
+        db.close()
+        release.set()
+        live_thread.join(timeout=5.0)
+        assert db.closed is True
+        # The other thread's sqlite3.Connection must actually be closed (executing raises ProgrammingError).
+        with pytest.raises(sqlite3.ProgrammingError):
+            other_conn_holder[0].execute("SELECT 1")  # type: ignore[attr-defined]
