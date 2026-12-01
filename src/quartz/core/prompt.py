@@ -109,11 +109,13 @@ def build_system_prompt(
 
     mcp_servers = load_mcp_servers(work_dir, trusted=trusted)
     if mcp_servers:
+        server_names = ", ".join(f"`{name}`" for name in sorted(mcp_servers))
         sections.append(
             "## MCP Servers\n\n"
-            f"{len(mcp_servers)} MCP server(s) configured. Use `mcp.list_servers()` or "
-            "`await mcp.search_tools(query)` (takes only `query`, no extra kwargs) in Python to discover servers and tools, and "
-            "`await mcp.<server>.<tool>(...)` or `await mcp.call_tool(server, tool, arguments={...})` to call them."
+            f"{len(mcp_servers)} MCP server(s) configured ({server_names}). Use `mcp.list_servers()` or "
+            "`await mcp.search_tools(query)` (takes only `query`, no extra kwargs) in Python to discover tools, and "
+            "`await mcp.<server>.<tool>(...)` or `await mcp.call_tool(server, tool, arguments={...})` to call them. "
+            "Chain multiple MCP calls in a single Python cell, or run independent calls concurrently with `await gather(...)`."
         )
 
     skills = discover_skills(skills_dir=skills_dir)

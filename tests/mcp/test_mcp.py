@@ -54,10 +54,11 @@ async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
     prompt = build_system_prompt(tmp_path)
     assert "## MCP Servers" in prompt
     assert "1 MCP server(s) configured" in prompt
+    assert "`demo`" in prompt
     assert "mcp.list_servers()" in prompt
     assert "await mcp.search_tools(query)" in prompt
-    assert "`demo`" not in prompt
     assert "await mcp.call_tool" in prompt
+    assert "await gather(...)" in prompt
 
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
