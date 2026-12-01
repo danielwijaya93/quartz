@@ -296,3 +296,41 @@ def test_github_poll_keeps_unseen_items_when_queue_full(tmp_path: Path) -> None:
     assert second is not None
     assert second.event_key == "gh:issue:owner/repo#2"
     assert "gh:issue:owner/repo#2" in store.get_state(bot.id).seen_event_keys
+
+
+@pytest.mark.asyncio
+async def test_bot_runner_reconciles_orphaned_running_runs_on_start(tmp_path: Path) -> None:
+    from quartz.bots import BotHistoryStore, BotRunRecord
+
+    store = BotStore(tmp_path)
+    queue = BotQueue(tmp_path)
+    history = BotHistoryStore(tmp_path)
+    history.record_run_start(
+        BotRunRecord(
+            run_id="orphan-run-1",
+            bot_id="b1",
+            bot_name="Bot 1",
+            trigger_id="t1",
+            event_key="cron:1",
+            source="cron",
+            status="running",
+            started_at=100.0,
+        )
+    )
+
+    runner = BotRunner(store, queue, history=history, tick_interval_s=60.0)
+    runner.start()
+    try:
+        for _ in range(40):
+            runs = history.list_runs(bot_id="b1")
+            if runs and runs[0].status == "cancelled":
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        await runner.stop()
+
+    runs = history.list_runs(bot_id="b1")
+    assert len(runs) == 1
+    assert runs[0].status == "cancelled"
+    assert runs[0].finished_at is not None
+    assert runs[0].error == "Interrupted by server restart"

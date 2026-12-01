@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+import httpx2
 
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.errors import AuthenticationError, ContextOverflowError, ProviderError, RateLimitError
@@ -93,13 +96,16 @@ def _is_transient_provider_error(exc: BaseException) -> bool:
         return True
     if isinstance(exc, (AuthenticationError, ContextOverflowError)):
         return False
-    return isinstance(exc, ProviderError) and exc.status_code in _TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, ProviderError):
+        return exc.status_code in _TRANSIENT_HTTP_STATUSES
+    return isinstance(exc, (httpx2.TransportError, httpx2.TimeoutException, ConnectionError, TimeoutError))
 
 
-def _retry_delay_seconds(exc: ProviderError, attempt: int) -> float:
+def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
     if isinstance(exc, RateLimitError) and exc.retry_after is not None and exc.retry_after >= 0:
         return min(float(exc.retry_after), _MAX_RETRY_AFTER_S)
-    return min(_RETRY_BASE_DELAY_S * (2**attempt), _MAX_RETRY_AFTER_S)
+    base = min(_RETRY_BASE_DELAY_S * (2**attempt), _MAX_RETRY_AFTER_S)
+    return min(base * random.uniform(0.75, 1.25), _MAX_RETRY_AFTER_S)
 
 
 async def _sleep_interruptible(
@@ -134,45 +140,37 @@ async def _sleep_interruptible(
                 await task
 
 
-async def _next_stream_event(
-    event_iter: Any,
-    stream_handle: Any,
-    preempt_task: asyncio.Task[str] | None,
-) -> tuple[Any | None, str | None]:
-    """Read the next stream event or return a preemption reason ('abort'|'steer'|'eof')."""
-    if preempt_task is None:
-        try:
-            return await anext(event_iter), None
-        except StopAsyncIteration:
-            return None, "eof"
-
-    async def _next() -> Any:
-        return await anext(event_iter)
-
-    next_task = asyncio.create_task(_next())
-    try:
-        done, _ = await asyncio.wait(
-            {next_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED
+async def _drain_stream_events(
+    events: Any,
+    *,
+    content_parts: list[str],
+    thinking_parts: list[str],
+    tool_calls_acc: dict[int, ToolCallAccumulator],
+    observer: TurnObserver,
+    abort_event: asyncio.Event | None,
+    steering_queue: asyncio.Queue[str] | None,
+    emitted: list[bool] | None,
+) -> tuple[Usage | None, bool]:
+    """Drain an async event stream in a single task without per-token Task allocations."""
+    usage: Usage | None = None
+    status_cleared = False
+    async for event in events:
+        if abort_event is not None and abort_event.is_set():
+            raise TurnAborted()
+        if steering_queue is not None and not steering_queue.empty():
+            return usage, True
+        ev_usage, status_cleared = _apply_stream_event(
+            event,
+            content_parts=content_parts,
+            thinking_parts=thinking_parts,
+            tool_calls_acc=tool_calls_acc,
+            observer=observer,
+            emitted=emitted,
+            status_cleared=status_cleared,
         )
-        if preempt_task in done:
-            if not next_task.done():
-                next_task.cancel()
-            with contextlib.suppress(BaseException):
-                await next_task
-            reason = preempt_task.result()
-            with contextlib.suppress(Exception):
-                await stream_handle.aclose()
-            return None, reason
-        try:
-            return next_task.result(), None
-        except StopAsyncIteration:
-            return None, "eof"
-    except BaseException:
-        if not next_task.done():
-            next_task.cancel()
-        with contextlib.suppress(BaseException):
-            await next_task
-        raise
+        if ev_usage is not None:
+            usage = ev_usage
+    return usage, False
 
 
 def _apply_stream_event(
@@ -260,39 +258,61 @@ async def _consume_stream_handle(
     preempt_task: asyncio.Task[str] | None,
     emitted: list[bool] | None,
 ) -> tuple[Usage | None, bool]:
-    usage: Usage | None = None
-    status_cleared = False
     async with stream_handle as events:
-        event_iter = aiter(events)
-        while True:
-            if abort_event is not None and abort_event.is_set():
-                with contextlib.suppress(Exception):
-                    await stream_handle.aclose()
-                raise TurnAborted()
-            if steering_queue is not None and not steering_queue.empty():
-                with contextlib.suppress(Exception):
-                    await stream_handle.aclose()
-                return usage, True
+        if abort_event is not None and abort_event.is_set():
+            with contextlib.suppress(Exception):
+                await stream_handle.aclose()
+            raise TurnAborted()
+        if steering_queue is not None and not steering_queue.empty():
+            with contextlib.suppress(Exception):
+                await stream_handle.aclose()
+            return None, True
 
-            event, reason = await _next_stream_event(event_iter, stream_handle, preempt_task)
-            if reason == "eof":
-                return usage, False
-            if reason == "abort":
-                raise TurnAborted()
-            if reason == "steer":
-                return usage, True
-
-            ev_usage, status_cleared = _apply_stream_event(
-                event,
+        if preempt_task is None:
+            return await _drain_stream_events(
+                events,
                 content_parts=content_parts,
                 thinking_parts=thinking_parts,
                 tool_calls_acc=tool_calls_acc,
                 observer=observer,
+                abort_event=abort_event,
+                steering_queue=steering_queue,
                 emitted=emitted,
-                status_cleared=status_cleared,
             )
-            if ev_usage is not None:
-                usage = ev_usage
+
+        drain_task = asyncio.create_task(
+            _drain_stream_events(
+                events,
+                content_parts=content_parts,
+                thinking_parts=thinking_parts,
+                tool_calls_acc=tool_calls_acc,
+                observer=observer,
+                abort_event=abort_event,
+                steering_queue=steering_queue,
+                emitted=emitted,
+            )
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {drain_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if preempt_task in done and drain_task not in done:
+                drain_task.cancel()
+                with contextlib.suppress(Exception):
+                    await stream_handle.aclose()
+                with contextlib.suppress(BaseException):
+                    await drain_task
+                reason = preempt_task.result()
+                if reason == "abort":
+                    raise TurnAborted()
+                return None, True
+            return drain_task.result()
+        except BaseException:
+            if not drain_task.done():
+                drain_task.cancel()
+            with contextlib.suppress(BaseException):
+                await drain_task
+            raise
 
 
 async def _call_model_once(
@@ -400,15 +420,18 @@ async def _call_model(
                 steering_queue=steering_queue,
                 emitted=emitted,
             )
-        except ProviderError as exc:
+        except (ProviderError, httpx2.HTTPError, OSError) as exc:
             if emitted[0] or attempt >= _MAX_TRANSIENT_RETRIES or not _is_transient_provider_error(exc):
                 raise
             delay = _retry_delay_seconds(exc, attempt)
-            label = (
-                f"Rate limited; retrying in {delay:g}s..."
-                if exc.status_code == 429
-                else f"Provider error ({exc.status_code}); retrying in {delay:g}s..."
-            )
+            if isinstance(exc, ProviderError):
+                label = (
+                    f"Rate limited; retrying in {delay:.1f}s..."
+                    if exc.status_code == 429
+                    else f"Provider error ({exc.status_code}); retrying in {delay:.1f}s..."
+                )
+            else:
+                label = f"Network error ({exc.__class__.__name__}); retrying in {delay:.1f}s..." 
             observer.on_status(label)
             try:
                 reason = await _sleep_interruptible(delay, abort_event, steering_queue)

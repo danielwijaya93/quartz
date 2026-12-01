@@ -390,11 +390,15 @@ async def _open_ws_stream(socket: WebSocket, ctx: AppContext) -> AsyncIterator[C
     close_task: asyncio.Task[None] | None = None
 
     async def write() -> None:
+        nonlocal closing
         while True:
             frame = await outbox.get()
             try:
                 await socket.send_text(json.dumps(frame, ensure_ascii=False))
             except Exception:
+                closing = True
+                with contextlib.suppress(Exception):
+                    await socket.close(code=1011, reason="Write failed")
                 return
 
     writer = asyncio.create_task(write())
@@ -420,9 +424,15 @@ async def _open_ws_stream(socket: WebSocket, ctx: AppContext) -> AsyncIterator[C
     try:
         yield push
     finally:
+        closing = True
         writer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await writer
+        if close_task is not None:
+            if not close_task.done():
+                close_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await close_task
 
 
 def create_router(ctx: AppContext) -> APIRouter:

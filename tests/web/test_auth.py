@@ -177,3 +177,34 @@ def test_fs_rejects_null_bytes_and_invalid_folder_names(
             r_bad = client.post("/api/fs/mkdir", json={"path": str(tmp_path), "name": bad_name})
             assert r_bad.status_code == 200
             assert r_bad.json()["error"]
+
+
+def test_auth_login_rate_limits_repeated_failures_and_sets_secure_cookie_over_https(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _make_auth_client(tmp_path, monkeypatch, token="strong-secret") as client:
+        for _ in range(10):
+            r = client.post(
+                "/api/auth/login",
+                json={"token": "wrong"},
+                headers={"x-forwarded-for": "203.0.113.5"},
+            )
+            assert r.status_code == 401
+
+        r_throttled = client.post(
+            "/api/auth/login",
+            json={"token": "strong-secret"},
+            headers={"x-forwarded-for": "203.0.113.5"},
+        )
+        assert r_throttled.status_code == 429
+        assert int(r_throttled.headers["retry-after"]) >= 1
+
+        # Different client IP over HTTPS proxy gets Secure cookie on valid login.
+        r_https = client.post(
+            "/api/auth/login",
+            json={"token": "strong-secret"},
+            headers={"x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https"},
+        )
+        assert r_https.status_code == 200
+        set_cookie = r_https.headers.get("set-cookie", "")
+        assert "Secure" in set_cookie or "secure" in set_cookie.lower()

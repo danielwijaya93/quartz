@@ -220,6 +220,39 @@ class BotHistoryStore:
             self._prune_runs(conn)
             return target
 
+    def reconcile_orphaned_runs(
+        self,
+        *,
+        finished_at: float | None = None,
+        reason: str = "Interrupted by server restart",
+    ) -> int:
+        """Mark leftover ``status='running'`` rows as cancelled after an unclean restart."""
+        end_ts = finished_at if finished_at is not None else time.time()
+        reconciled = 0
+        with self._db.write_transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id, record_json FROM bot_runs WHERE status = 'running'"
+            ).fetchall()
+            for row in rows:
+                run_id = str(row["run_id"])
+                target = self._decode_run(str(row["record_json"]))
+                if target is None:
+                    continue
+                target.status = "cancelled"
+                target.finished_at = end_ts
+                target.duration_ms = max(0, round((end_ts - target.started_at) * 1000))
+                target.error = reason
+                conn.execute(
+                    """
+                    UPDATE bot_runs
+                    SET finished_at = ?, status = ?, record_json = ?
+                    WHERE run_id = ?
+                    """,
+                    (target.finished_at, target.status, json.dumps(target.to_dict()), run_id),
+                )
+                reconciled += 1
+        return reconciled
+
     def list_runs(
         self,
         *,
