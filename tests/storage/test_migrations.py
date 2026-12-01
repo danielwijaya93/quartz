@@ -23,7 +23,12 @@ class TestMigrations:
 
         with QuartzDB(db_path) as db2:
             assert db2.schema_version == initial_version
-            assert initial_version >= 4
+            assert initial_version >= 5
+            cols = {
+                str(r[1])
+                for r in db2.read_connection().execute("PRAGMA table_info(sessions_index)").fetchall()
+            }
+            assert {"message_count", "last_user_preview", "content_chars", "inode"}.issubset(cols)
             indexes = {
                 r[0]
                 for r in db2.read_connection()

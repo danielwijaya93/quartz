@@ -209,11 +209,43 @@ def _apply_v4_usage_session_index(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v5_session_index_fts_and_summary(conn: sqlite3.Connection) -> None:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sessions_index)").fetchall()}
+    if "message_count" not in cols:
+        conn.execute("ALTER TABLE sessions_index ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0")
+    if "last_user_preview" not in cols:
+        conn.execute("ALTER TABLE sessions_index ADD COLUMN last_user_preview TEXT NOT NULL DEFAULT ''")
+    if "content_chars" not in cols:
+        conn.execute("ALTER TABLE sessions_index ADD COLUMN content_chars INTEGER NOT NULL DEFAULT 0")
+    if "inode" not in cols:
+        conn.execute("ALTER TABLE sessions_index ADD COLUMN inode INTEGER NOT NULL DEFAULT 0")
+
+    # Align existing sessions_fts rowids with sessions_index.rowid so deletes use O(log N) rowid lookup.
+    existing_fts = conn.execute(
+        """
+        SELECT i.rowid AS idx_rowid, f.session_id, f.title, f.content
+        FROM sessions_fts f
+        JOIN sessions_index i ON i.session_id = f.session_id
+        """
+    ).fetchall()
+    conn.execute("DELETE FROM sessions_fts")
+    if existing_fts:
+        conn.executemany(
+            "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
+            [(int(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in existing_fts],
+        )
+    # Force one incremental re-sync on upgraded DBs to backfill message_count, last_user_preview, and inode.
+    conn.execute(
+        "UPDATE sessions_index SET mtime_ns = 0, file_size = 0 WHERE has_messages = 1 AND message_count = 0"
+    )
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
     Migration(version=3, name="session_name_index", up=_apply_v3_session_name),
     Migration(version=4, name="usage_events_session_index", up=_apply_v4_usage_session_index),
+    Migration(version=5, name="session_index_fts_rowid_and_summary", up=_apply_v5_session_index_fts_and_summary),
 )
 
 

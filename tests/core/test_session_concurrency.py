@@ -68,7 +68,9 @@ def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path
     assert loaded.rich_ui is ((total_appends - 1) % 2 == 0)
 
 
-def test_incremental_save_messages_preserves_persisted_ref_identities(tmp_path: Path) -> None:
+def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_mutation(
+    tmp_path: Path,
+) -> None:
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir)
 
@@ -77,17 +79,18 @@ def test_incremental_save_messages_preserves_persisted_ref_identities(tmp_path: 
         {"role": "assistant", "content": "second"},
     ]
     session.save_messages(messages)
-    ref0 = session._persisted_refs[0]
-    ref1 = session._persisted_refs[1]
+    hash0 = session._persisted_hashes[0]
+    hash1 = session._persisted_hashes[1]
+    assert isinstance(hash0, bytes) and len(hash0) == 16
 
-    # Append-only save must not deep-copy previously persisted entries.
+    # Append-only save keeps earlier compact hashes untouched.
     messages.append({"role": "user", "content": [{"type": "text", "text": "third"}]})
     session.save_messages(messages)
 
-    assert session._persisted_refs[0] is ref0
-    assert session._persisted_refs[1] is ref1
-    assert len(session._persisted_refs) == 3
-    ref2 = session._persisted_refs[2]
+    assert session._persisted_hashes[0] == hash0
+    assert session._persisted_hashes[1] == hash1
+    assert len(session._persisted_hashes) == 3
+    hash2 = session._persisted_hashes[2]
 
     # Mutating the newly appended message in-place must still be detected as prefix_changed.
     third_content = messages[2]["content"]
@@ -96,7 +99,29 @@ def test_incremental_save_messages_preserves_persisted_ref_identities(tmp_path: 
     messages.append({"role": "assistant", "content": "fourth"})
     session.save_messages(messages)
 
-    # Compaction branch rebuilds _persisted_refs and writes a compaction record.
-    assert session._persisted_refs[2] is not ref2
+    # Compaction branch updates the fingerprint and writes a compaction record.
+    assert session._persisted_hashes[2] != hash2
     _, loaded_msgs = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded_msgs == messages
+
+
+def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    session = Session.create(tmp_path, sessions_dir=sessions_dir)
+    session.save_messages([{"role": "user", "content": "hello"}])
+
+    st_before = session.jsonl_path.stat()
+    session.set_name("fast-patch")
+    session.set_sandbox(False)
+    session.set_rich_ui(True)
+    st_after = session.jsonl_path.stat()
+
+    # Appending meta_patch preserves the file inode instead of rewriting via temp file.
+    assert st_after.st_ino == st_before.st_ino
+    assert st_after.st_size > st_before.st_size
+    assert Session.recorded_sandbox(session.id, sessions_dir=sessions_dir) is False
+    assert Session.recorded_rich_ui(session.id, sessions_dir=sessions_dir) is True
+    loaded, msgs = Session.load(session.id, sessions_dir=sessions_dir)
+    assert loaded.name == "fast-patch"
+    assert loaded.rich_ui is True
+    assert msgs == [{"role": "user", "content": "hello"}]
