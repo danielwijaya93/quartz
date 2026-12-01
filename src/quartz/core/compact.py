@@ -23,11 +23,84 @@ from quartz.core.images import content_to_text
 from quartz.kernel.base import KernelIntrospector
 
 COMPACT_SYSTEM_PROMPT = (
-    "You are summarizing an earlier portion of a coding agent's conversation. "
-    "Preserve all important facts: the user's goal, key decisions, files read or modified, "
-    "commands run and their outcomes, errors encountered, and remaining next steps. "
-    "Be concise and factual."
+    "You are a context summarization assistant. Your task is to read a conversation "
+    "between a user and an AI assistant, then produce a structured summary following "
+    "the exact format specified.\n\n"
+    "Do NOT continue the conversation. Do NOT respond to any questions in the "
+    "conversation. ONLY output the structured summary."
 )
+
+SUMMARIZATION_PROMPT = """The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+
+Use this EXACT format:
+
+## Goal
+[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+
+## Constraints & Preferences
+- [Any constraints, preferences, or requirements mentioned by user]
+- [Or "(none)" if none were mentioned]
+
+## Progress
+### Done
+- [x] [Completed tasks/changes]
+
+### In Progress
+- [ ] [Current work]
+
+### Blocked
+- [Issues preventing progress, if any]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale]
+
+## Next Steps
+1. [Ordered list of what should happen next]
+
+## Critical Context
+- [Any data, examples, or references needed to continue]
+- [Or "(none)" if not applicable]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages."""
+
+UPDATE_SUMMARIZATION_PROMPT = """The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+
+Update the existing structured summary with new information. RULES:
+- PRESERVE all existing information from the previous summary
+- ADD new progress, decisions, and context from the new messages
+- UPDATE the Progress section: move items from "In Progress" to "Done" when completed
+- UPDATE "Next Steps" based on what was accomplished
+- PRESERVE exact file paths, function names, and error messages
+- If something is no longer relevant, you may remove it
+
+Use this EXACT format:
+
+## Goal
+[Preserve existing goals, add new ones if the task expanded]
+
+## Constraints & Preferences
+- [Preserve existing, add new ones discovered]
+
+## Progress
+### Done
+- [x] [Include previously done items AND newly completed items]
+
+### In Progress
+- [ ] [Current work - update based on progress]
+
+### Blocked
+- [Current blockers - remove if resolved]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale] (preserve all previous, add new)
+
+## Next Steps
+1. [Update based on current state]
+
+## Critical Context
+- [Preserve important context, add new if needed]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages."""
 
 # Rough token estimate. Deliberately conservative (over-estimates) so compaction
 # fires slightly early rather than too late.
@@ -255,13 +328,50 @@ def format_python_state_notice(
     return "\n".join(parts)
 
 
+_COMPACTION_SUMMARY_MARKER = "[compaction-summary]"
+_PYTHON_STATE_MARKER = "[python-state]"
+
+
+def _extract_previous_summary(
+    older: list[dict[str, Any]],
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Separate an existing [compaction-summary] header from new messages."""
+    if not older:
+        return None, older
+    first = older[0]
+    if first.get("role") != "user":
+        return None, older
+    raw = first.get("content")
+    text = content_to_text(raw) if isinstance(raw, list) else str(raw or "")
+    if not text.startswith(_COMPACTION_SUMMARY_MARKER):
+        return None, older
+
+    body = text[len(_COMPACTION_SUMMARY_MARKER) :].lstrip()
+    if _PYTHON_STATE_MARKER in body:
+        body = body.split(_PYTHON_STATE_MARKER, 1)[0]
+    previous = body.strip()
+    return (previous or None), older[1:]
+
+
 def _build_summary_messages(
     older: list[dict[str, Any]],
     focus: str | None,
 ) -> list[dict[str, Any]]:
-    user_prompt = "Summarize this conversation history:\n\n" + _serialize_for_summary(older)
+    previous_summary, remaining = _extract_previous_summary(older)
+    conversation_text = _serialize_for_summary(remaining)
+    if previous_summary:
+        user_prompt = (
+            f"<conversation>\n{conversation_text}\n</conversation>\n\n"
+            f"<previous-summary>\n{previous_summary}\n</previous-summary>\n\n"
+            f"{UPDATE_SUMMARIZATION_PROMPT}"
+        )
+    else:
+        user_prompt = (
+            f"<conversation>\n{conversation_text}\n</conversation>\n\n"
+            f"{SUMMARIZATION_PROMPT}"
+        )
     if focus:
-        user_prompt += f"\n\nFocus especially on: {focus}"
+        user_prompt += f"\n\nAdditional focus: {focus}"
     return [
         {"role": "system", "content": COMPACT_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
