@@ -1,8 +1,8 @@
 import * as React from "react";
 import { Button, Spinner, cn } from "@heroui/react";
-import { MessageSquare, RefreshCw, SquarePen, X } from "lucide-react";
+import { MessageSquare, RefreshCw, X } from "lucide-react";
 import { ActionNotice, type Notice, type NoticeAction } from "./sidebar/ActionNotice";
-import { SidebarFooter } from "./sidebar/SidebarFooter";
+import { SideDock, type SidebarSection } from "./sidebar/SideDock";
 import { ActiveSessionsSection } from "./sidebar/ActiveSessionsSection";
 import { BotsHistoryModal } from "./BotsHistoryModal";
 import { BotsSection } from "./BotsSection";
@@ -51,6 +51,8 @@ export interface FolderSidebarProps {
   currentCwd: string;
   /** `rail` is the desktop column; `drawer` is the phone overlay. */
   variant: "rail" | "drawer";
+  /** Initial expanded dock section (defaults to collapsed on rail, workspaces in drawer). */
+  defaultSection?: SidebarSection | null;
   onClose: () => void;
   onReload: () => void;
   onSelectSession: (sessionId: string) => void;
@@ -122,6 +124,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   currentSessionId,
   currentCwd,
   variant,
+  defaultSection,
   onClose,
   onReload,
   onSelectSession,
@@ -158,6 +161,15 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   );
   const expandedOverrides = collapseState.folders;
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [activeSection, setActiveSection] = React.useState<SidebarSection | null>(() =>
+    defaultSection !== undefined ? defaultSection : variant === "drawer" ? "workspaces" : null,
+  );
+  const handleSelectSection = React.useCallback(
+    (section: SidebarSection) => {
+      setActiveSection((prev) => (prev === section && variant !== "drawer" ? null : section));
+    },
+    [variant],
+  );
 
   const groups = React.useMemo(() => (data ? groupSessions(data) : []), [data]);
   const chatSessions = React.useMemo(() => (data ? generalChats(data) : []), [data]);
@@ -303,128 +315,144 @@ export const FolderSidebar = React.memo(function FolderSidebar({
       aria-label="Sessions"
       data-variant={variant}
       className={cn(
-        "flex h-full min-h-0 flex-col bg-background",
+        "flex h-full min-h-0 flex-row bg-background",
         // The drawer's size and position belong to `SidebarDrawer`, which also owns
         // Escape and focus: a rail is a column, a drawer is a panel over the page.
-        drawer ? "w-full border-r border-separator" : "w-64 shrink-0 border-r border-separator",
+        drawer ? "w-full border-r border-separator" : "shrink-0",
       )}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
-        {error !== null ? (
-          <div role="alert" className="rounded-xl border border-danger/40 bg-danger-soft p-3 text-sm">
-            <div className="flex items-start justify-between gap-2">
-              <p className="font-medium text-foreground">Could not load sessions</p>
-              {drawer ? (
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="ghost"
-                  aria-label="Close the session sidebar"
-                  onPress={onClose}
-                  className="size-6 min-w-6 text-muted hover:text-foreground"
-                >
-                  <X aria-hidden="true" className="size-3.5" />
+      <SideDock
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        onNewChat={
+          error === null && data?.generalChatsDir
+            ? () => onNewSession(data.generalChatsDir!)
+            : undefined
+        }
+        activeSessions={activeSessions}
+        currentSessionId={currentSessionId}
+        sessionById={sessionById}
+        renames={sidebarState.renames}
+        onSelectSession={onSelectSession}
+        onOpenInNewTile={onOpenSessionInNewTile}
+        workspaceCount={groups.length}
+        chatCount={chatSessions.length}
+        botCount={bots.length}
+        drawer={drawer}
+        onClose={onClose}
+        onOpenArchive={onOpenArchive}
+        onOpenMcp={onOpenMcp}
+        onOpenSettings={onOpenSettings}
+      />
+
+      {activeSection !== null ? (
+        <div
+          data-testid="sidebar-expanded-panel"
+          className={cn(
+            "flex min-h-0 flex-col border-r border-separator",
+            drawer ? "min-w-0 flex-1" : "w-64 shrink-0",
+          )}
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+            {error !== null ? (
+              <div role="alert" className="rounded-xl border border-danger/40 bg-danger-soft p-3 text-sm">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-medium text-foreground">Could not load sessions</p>
+                  {drawer ? (
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      aria-label="Close the session sidebar"
+                      onPress={onClose}
+                      className="size-6 min-w-6 text-muted hover:text-foreground"
+                    >
+                      <X aria-hidden="true" className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+                <p className="mt-1 break-words text-xs text-muted">{error}</p>
+                <Button size="sm" variant="outline" className="mt-2" onPress={onReload}>
+                  <RefreshCw aria-hidden="true" className="size-3.5" />
+                  Retry
                 </Button>
-              ) : null}
-            </div>
-            <p className="mt-1 break-words text-xs text-muted">{error}</p>
-            <Button size="sm" variant="outline" className="mt-2" onPress={onReload}>
-              <RefreshCw aria-hidden="true" className="size-3.5" />
-              Retry
-            </Button>
-          </div>
-        ) : null}
+              </div>
+            ) : null}
 
-        {error === null && loading && data === null ? (
-          <p role="status" className="flex items-center gap-2 px-1 py-3 text-sm text-muted">
-            <Spinner size="sm" aria-label="Loading sessions" />
-            Loading sessions…
-          </p>
-        ) : null}
+            {error === null && loading && data === null ? (
+              <p role="status" className="flex items-center gap-2 px-1 py-3 text-sm text-muted">
+                <Spinner size="sm" aria-label="Loading sessions" />
+                Loading sessions…
+              </p>
+            ) : null}
 
-        {actionError !== null ? (
-          <p
-            role="alert"
-            className="mb-2 rounded-lg bg-danger-soft px-2 py-1.5 text-xs text-danger-soft-foreground"
-          >
-            {actionError}
-          </p>
-        ) : null}
+            {actionError !== null ? (
+              <p
+                role="alert"
+                className="mb-2 rounded-lg bg-danger-soft px-2 py-1.5 text-xs text-danger-soft-foreground"
+              >
+                {actionError}
+              </p>
+            ) : null}
 
-        {error === null && data?.generalChatsDir ? (
-          <div className="mb-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => {
-                onNewSession(data.generalChatsDir!);
-                if (drawer) onClose();
-              }}
-              className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground"
-            >
-              <SquarePen aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
-              <span>New chat</span>
-            </Button>
-          </div>
-        ) : null}
+            {error === null ? (
+              <ActiveSessionsSection
+                items={activeSessions}
+                currentSessionId={currentSessionId}
+                sessionById={sessionById}
+                renames={sidebarState.renames}
+                tileBadges={tileBadges}
+                onSelectSession={onSelectSession}
+                onOpenInNewTile={onOpenSessionInNewTile}
+                onDismiss={onDismissActiveSession}
+                onCloseDrawer={drawer ? onClose : undefined}
+              />
+            ) : null}
 
-        {error === null ? (
-          <>
-            <ActiveSessionsSection
-              items={activeSessions}
-              currentSessionId={currentSessionId}
-              sessionById={sessionById}
-              renames={sidebarState.renames}
-              tileBadges={tileBadges}
-              onSelectSession={onSelectSession}
-              onOpenInNewTile={onOpenSessionInNewTile}
-              onDismiss={onDismissActiveSession}
-              onCloseDrawer={drawer ? onClose : undefined}
-            />
-            <BotsSection
-              bots={bots}
-              runs={botRuns}
-              activeSessionId={currentSessionId}
-              togglingIds={togglingBotIds}
-              runningIds={runningBotIds}
-              toggleError={botToggleError}
-              onCreateBot={() => {
-                setEditingBot(null);
-                setBotModalOpen(true);
-              }}
-              onOpenHistory={() => {
-                setHistoryBotFilter(undefined);
-                setHistoryModalOpen(true);
-              }}
-              onOpenBotHistory={(botId) => {
-                setHistoryBotFilter(botId);
-                setHistoryModalOpen(true);
-              }}
-              onOpenSession={onSelectSession}
-              onOpenSessionInNewTile={onOpenSessionInNewTile}
-              onEditBot={(bot) => {
-                setEditingBot(bot);
-                setBotModalOpen(true);
-              }}
-              onToggleBot={(id, enabled) => {
-                void onToggleBot?.(id, enabled);
-              }}
-              onRunBot={
-                onRunBot
-                  ? (id) => {
-                      void onRunBot(id);
-                    }
-                  : undefined
-              }
-              onDeleteBot={(id) => {
-                void onDeleteBot?.(id);
-              }}
-            />
-          </>
-        ) : null}
+            {error === null && activeSection === "bots" ? (
+              <BotsSection
+                bots={bots}
+                runs={botRuns}
+                activeSessionId={currentSessionId}
+                togglingIds={togglingBotIds}
+                runningIds={runningBotIds}
+                toggleError={botToggleError}
+                onCreateBot={() => {
+                  setEditingBot(null);
+                  setBotModalOpen(true);
+                }}
+                onOpenHistory={() => {
+                  setHistoryBotFilter(undefined);
+                  setHistoryModalOpen(true);
+                }}
+                onOpenBotHistory={(botId) => {
+                  setHistoryBotFilter(botId);
+                  setHistoryModalOpen(true);
+                }}
+                onOpenSession={onSelectSession}
+                onOpenSessionInNewTile={onOpenSessionInNewTile}
+                onEditBot={(bot) => {
+                  setEditingBot(bot);
+                  setBotModalOpen(true);
+                }}
+                onToggleBot={(id, enabled) => {
+                  void onToggleBot?.(id, enabled);
+                }}
+                onRunBot={
+                  onRunBot
+                    ? (id) => {
+                        void onRunBot(id);
+                      }
+                    : undefined
+                }
+                onDeleteBot={(id) => {
+                  void onDeleteBot?.(id);
+                }}
+              />
+            ) : null}
 
-        {error === null && data !== null ? (
-          <section aria-label="Workspaces">
+            {error === null && data !== null && activeSection === "workspaces" ? (
+              <section aria-label="Workspaces">
             <SidebarHeader
               searchQuery={searchQuery}
               onNewFolder={onNewFolder}
@@ -512,78 +540,76 @@ export const FolderSidebar = React.memo(function FolderSidebar({
           </section>
         ) : null}
 
-        {error === null && data !== null && visibleChats.length > 0 ? (
-          <section aria-label="Chats" className="mt-3">
-            <div className="flex h-7 items-center gap-1.5 px-1.5">
-              <MessageSquare aria-hidden="true" className="size-3 shrink-0 text-muted" />
-              <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground/90">
-                Chats
-              </h2>
-            </div>
-            <ul className="space-y-0.5">
-              {visibleChats.map((session) => (
-                <SessionRow
-                  key={session.sessionId}
-                  session={session}
-                  sidebar={sidebarState}
-                  current={currentSessionId !== "" && session.sessionId === currentSessionId}
-                  activity={sessionActivity[session.sessionId]}
-                  tileBadge={tileBadges?.get(session.sessionId)}
-                  canOpenInNewTile={canAddTile}
-                  onSelect={() => onSelectSession(session.sessionId)}
-                  onOpenInNewTile={
-                    onOpenSessionInNewTile
-                      ? () => onOpenSessionInNewTile(session.sessionId)
-                      : undefined
-                  }
-                  onRename={(title) =>
-                    void rename(
-                      session.sessionId,
-                      title,
-                      sidebarState.renames[session.sessionId] ?? "",
-                    )
-                  }
-                  onHide={() => void hide(session.sessionId, displayTitle(session, sidebarState))}
-                />
-              ))}
-            </ul>
-          </section>
-        ) : null}
-      </div>
+            {error === null && data !== null && activeSection === "chats" ? (
+              <section aria-label="Chats">
+                <div className="flex h-7 items-center gap-1.5 px-1.5">
+                  <MessageSquare aria-hidden="true" className="size-3 shrink-0 text-muted" />
+                  <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground/90">
+                    Chats
+                  </h2>
+                </div>
+                {visibleChats.length === 0 ? (
+                  <p className="px-2 py-4 text-center text-xs text-muted">No general chats yet.</p>
+                ) : (
+                  <ul className="space-y-0.5">
+                    {visibleChats.map((session) => (
+                      <SessionRow
+                        key={session.sessionId}
+                        session={session}
+                        sidebar={sidebarState}
+                        current={currentSessionId !== "" && session.sessionId === currentSessionId}
+                        activity={sessionActivity[session.sessionId]}
+                        tileBadge={tileBadges?.get(session.sessionId)}
+                        canOpenInNewTile={canAddTile}
+                        onSelect={() => onSelectSession(session.sessionId)}
+                        onOpenInNewTile={
+                          onOpenSessionInNewTile
+                            ? () => onOpenSessionInNewTile(session.sessionId)
+                            : undefined
+                        }
+                        onRename={(title) =>
+                          void rename(
+                            session.sessionId,
+                            title,
+                            sidebarState.renames[session.sessionId] ?? "",
+                          )
+                        }
+                        onHide={() => void hide(session.sessionId, displayTitle(session, sidebarState))}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ) : null}
+          </div>
 
-      {/* A live region that is always mounted, because one that appears together
-          with its text is not reliably announced. It sits below the scrolling list
-          and outside it: the confirmation belongs where the action happened, it
-          pushes nothing aside when it arrives, and it cannot cover the composer or
-          the last message, which live in the other column. */}
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        onFocus={() => setNoticeFocused(true)}
-        onBlur={() => setNoticeFocused(false)}
-        className={cn(
-          "shrink-0",
-          notice === null ? "" : "border-t border-separator px-2 py-2",
-        )}
-      >
-        {notice === null ? null : (
-          <ActionNotice
-            notice={notice}
-            busy={undoing}
-            onUndo={() => void undo(notice.action)}
-            onDismiss={() => setNotice(null)}
-          />
-        )}
-      </div>
-
-      <SidebarFooter
-        drawer={drawer}
-        onClose={onClose}
-        onOpenArchive={onOpenArchive}
-        onOpenMcp={onOpenMcp}
-        onOpenSettings={onOpenSettings}
-      />
+          {/* A live region that is always mounted, because one that appears together
+              with its text is not reliably announced. It sits below the scrolling list
+              and outside it: the confirmation belongs where the action happened, it
+              pushes nothing aside when it arrives, and it cannot cover the composer or
+              the last message, which live in the other column. */}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            onFocus={() => setNoticeFocused(true)}
+            onBlur={() => setNoticeFocused(false)}
+            className={cn(
+              "shrink-0",
+              notice === null ? "" : "border-t border-separator px-2 py-2",
+            )}
+          >
+            {notice === null ? null : (
+              <ActionNotice
+                notice={notice}
+                busy={undoing}
+                onUndo={() => void undo(notice.action)}
+                onDismiss={() => setNotice(null)}
+              />
+            )}
+          </div>
+        </div>
+      ) : null}
 
       <CreateBotModal
         open={botModalOpen}
