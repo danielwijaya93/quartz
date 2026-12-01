@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from quartz.core.event_bus import SessionEvent
+from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
 from quartz.web.context import (
     MAX_FRAME_BYTES,
@@ -56,6 +59,15 @@ class _ConnState:
         self.session: WebSession | None = None
 
 
+@dataclasses.dataclass(frozen=True)
+class _DispatchContext:
+    manager: SessionManager
+    conn: _ConnState
+    app: FastAPI
+    push: Callable[[dict[str, Any]], None]
+    sidebar: Callable[[], SidebarStore]
+
+
 def _err(push: Callable[[dict[str, Any]], None], message: str, *, fatal: bool = False) -> None:
     push({"type": "error", "message": message, "fatal": fatal})
 
@@ -73,20 +85,17 @@ def _switch_connection(
 
 
 async def _ensure_conn_session(
-    manager: SessionManager,
-    conn: _ConnState,
-    push: Callable[[dict[str, Any]], None],
-    app: FastAPI,
+    ctx: _DispatchContext,
     cwd: Path | None = None,
 ) -> WebSession:
-    if conn.session is not None and conn.session.built:
-        return conn.session
+    if ctx.conn.session is not None and ctx.conn.session.built:
+        return ctx.conn.session
     try:
-        target = await manager.aensure_default_session(cwd)
+        target = await ctx.manager.aensure_default_session(cwd)
     except Exception as exc:
-        _err(push, f"{exc.__class__.__name__}: {exc}", fatal=True)
+        _err(ctx.push, f"{exc.__class__.__name__}: {exc}", fatal=True)
         raise AlreadyReported from exc
-    _switch_connection(conn, target, push, app)
+    _switch_connection(ctx.conn, target, ctx.push, ctx.app)
     return target
 
 
@@ -130,6 +139,277 @@ def _sync_session_rich_ui_prompt(
         session.set_system_prompt_append("")
 
 
+def _settings_payload(loaded: Any) -> dict[str, Any]:
+    return {
+        "notifications": loaded.notifications,
+        "notifyTurn": loaded.notify_turn,
+        "notifyApproval": loaded.notify_approval,
+        "notifyBackground": loaded.notify_background,
+        "notifyError": loaded.notify_error,
+        "richUi": loaded.rich_ui,
+    }
+
+
+async def _push_session_bootstrap(
+    ctx: _DispatchContext,
+    session: WebSession,
+    *,
+    include_settings: Any | None = None,
+    replay_live: bool = True,
+) -> None:
+    snapshot = await session.asnapshot()
+    if include_settings is not None:
+        snapshot["settings"] = _settings_payload(include_settings)
+    snapshot["watcher"] = ctx.manager.watcher.state_payload(session.runtime.active_session.id)
+    ctx.push(snapshot)
+    if replay_live:
+        _replay_live_turn(session, snapshot, ctx.push)
+    ctx.push({"type": "active_sessions_state", "items": ctx.manager.active_sessions_items()})
+
+
+# ----------------------------------------------------------- per-frame handlers
+
+
+async def _handle_ping(ctx: _DispatchContext, _frame: PingFrame) -> None:
+    ctx.push({"type": "pong"})
+
+
+async def _handle_hello(ctx: _DispatchContext, frame: HelloFrame) -> None:
+    session: WebSession | None = None
+    if isinstance(frame.session_id, str) and frame.session_id.strip():
+        with contextlib.suppress(Exception):
+            session = await ctx.manager.aget_or_load_session(frame.session_id.strip())
+    if session is None:
+        session = await _ensure_conn_session(ctx, resolve_cwd(frame.cwd, ctx.manager.cwd))
+    else:
+        _switch_connection(ctx.conn, session, ctx.push, ctx.app)
+    await asyncio.to_thread(remember_workspace, ctx.sidebar, session)
+    loaded = await asyncio.to_thread(load_settings)
+    _sync_session_rich_ui_prompt(
+        session, ctx.manager, loaded, frame.system_prompt_append, allow_explicit=True
+    )
+    await _push_session_bootstrap(ctx, session, include_settings=loaded, replay_live=True)
+
+
+async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
+    text = frame.text.strip()
+    images = attachments_from_raw([img.model_dump(by_alias=True) for img in (frame.images or [])])
+    if not text and not images:
+        _err(ctx.push, "Empty prompt.")
+        return
+    session = await _ensure_conn_session(ctx)
+    if session.has_pending_permission:
+        _err(ctx.push, "Waiting for permission approval. Allow or reject the pending request first.")
+        return
+    if session.turn_running:
+        _err(ctx.push, "A turn is already running. Press Esc to abort it.")
+        return
+    loop = asyncio.get_running_loop()
+    session.bind_loop(loop)
+    ctx.manager.watcher.bind_loop(loop)
+    ctx.manager.event_bus.publish(
+        SessionEvent(kind="user_message", session_id=session.runtime.active_session.id)
+    )
+    session.start_turn(text, images)
+
+
+async def _handle_steer(ctx: _DispatchContext, frame: SteerFrame) -> None:
+    if text := frame.text.strip():
+        (await _ensure_conn_session(ctx)).steer(text)
+
+
+async def _handle_cancel(ctx: _DispatchContext, _frame: CancelFrame) -> None:
+    (await _ensure_conn_session(ctx)).cancel()
+
+
+async def _handle_command(ctx: _DispatchContext, frame: CommandFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    before = (session.runtime.active_session.id, session.runtime.model, session.runtime.effort)
+    ok, result = await session.run_command_async(frame.name, frame.arg or "")
+    ctx.push(
+        {"type": "command_result", "name": frame.name.lstrip("/"), "ok": ok, "result": command_payload(result)}
+    )
+    if session.runtime.active_session.id != before[0]:
+        _sync_session_rich_ui_prompt(session, ctx.manager, await asyncio.to_thread(load_settings))
+    if (session.runtime.active_session.id, session.runtime.model, session.runtime.effort) != before:
+        ctx.push(await session.asnapshot())
+
+
+async def _handle_new_session(ctx: _DispatchContext, frame: NewSessionFrame) -> None:
+    if frame.cwd is not None:
+        chats_dir = default_chats_dir()
+        try:
+            if Path(frame.cwd).expanduser().resolve() == chats_dir:
+                chats_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    resolved_cwd = None if frame.cwd is None else resolve_cwd(frame.cwd, ctx.manager.cwd)
+    session = await ctx.manager.acreate_session(resolved_cwd)
+    _switch_connection(ctx.conn, session, ctx.push, ctx.app)
+    await asyncio.to_thread(remember_workspace, ctx.sidebar, session)
+    loaded = await asyncio.to_thread(load_settings)
+    _sync_session_rich_ui_prompt(
+        session, ctx.manager, loaded, frame.system_prompt_append, clear_when_off=False
+    )
+    await _push_session_bootstrap(ctx, session, replay_live=False)
+
+
+async def _handle_load_session(ctx: _DispatchContext, frame: LoadSessionFrame) -> None:
+    session_id = frame.session_id.strip()
+    if not session_id:
+        _err(ctx.push, "Missing sessionId.")
+        return
+    session = await ctx.manager.aget_or_load_session(session_id)
+    _switch_connection(ctx.conn, session, ctx.push, ctx.app)
+    loaded = await asyncio.to_thread(load_settings)
+    _sync_session_rich_ui_prompt(session, ctx.manager, loaded, frame.system_prompt_append)
+    await _push_session_bootstrap(ctx, session, replay_live=True)
+
+
+async def _handle_trust_project(ctx: _DispatchContext, _frame: TrustProjectFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    await session.atrust_current_project()
+    ctx.push(await session.asnapshot())
+
+
+async def _handle_set_sandbox(ctx: _DispatchContext, frame: SetSandboxFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    await session.aset_sandbox(frame.enabled)
+    session.emit(await session.asnapshot())
+
+
+async def _handle_set_rich_ui(ctx: _DispatchContext, frame: SetRichUiFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    prompt = (frame.system_prompt_append or "").strip()
+    if frame.enabled:
+        if prompt:
+            ctx.manager.cache_rich_ui_prompt(prompt)
+        else:
+            prompt = ctx.manager.rich_ui_prompt
+    await session.aset_rich_ui(frame.enabled, prompt)
+    session.emit(await session.asnapshot())
+
+
+async def _handle_set_progress_every(ctx: _DispatchContext, frame: SetProgressEveryFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    try:
+        await session.aset_progress_every(frame.value)
+    except ValueError as exc:
+        _err(ctx.push, str(exc))
+        return
+    session.emit(await session.asnapshot())
+
+
+async def _handle_set_background_check_every(
+    ctx: _DispatchContext, frame: SetBackgroundCheckEveryFrame
+) -> None:
+    session = await _ensure_conn_session(ctx)
+    try:
+        await session.aset_background_check_every(frame.value)
+    except ValueError as exc:
+        _err(ctx.push, str(exc))
+        return
+    session.emit(await session.asnapshot())
+
+
+async def _handle_permission_response(
+    ctx: _DispatchContext, frame: PermissionResponseFrame
+) -> None:
+    session = await _ensure_conn_session(ctx)
+    request_id = frame.request_id.strip()
+    if not request_id:
+        _err(ctx.push, "Missing requestId.")
+        return
+    session.resolve_permission(request_id, frame.decision.strip())
+
+
+async def _handle_active_session_dismiss(
+    ctx: _DispatchContext, frame: ActiveSessionDismissFrame
+) -> None:
+    session_id = frame.session_id.strip()
+    if not session_id:
+        _err(ctx.push, "Missing sessionId.")
+        return
+    ctx.manager.dismiss_active_session(session_id)
+
+
+async def _handle_active_sessions_clear_read(
+    ctx: _DispatchContext, _frame: ActiveSessionsClearReadFrame
+) -> None:
+    ctx.manager.clear_read_active_sessions()
+
+
+async def _handle_notifications_read(
+    ctx: _DispatchContext, _frame: NotificationsReadFrame
+) -> None:
+    ctx.manager.broadcast_notifications_cleared()
+
+
+async def _handle_watcher_configure(
+    ctx: _DispatchContext, frame: WatcherConfigureFrame
+) -> None:
+    session = await _ensure_conn_session(ctx)
+    sid = session.runtime.active_session.id
+    delay = float(frame.delay_seconds) if frame.delay_seconds is not None else None
+    if frame.mode == "goal" and frame.goal is not None:
+        ctx.manager.watcher.set_goal(
+            sid,
+            frame.goal,
+            max_turns=frame.max_turns,
+            delay_seconds=delay,
+            prompt_template=frame.prompt_template,
+        )
+    else:
+        ctx.manager.watcher.configure_session(
+            sid,
+            mode=frame.mode,
+            goal=frame.goal,
+            prompt_template=frame.prompt_template,
+            delay_seconds=delay,
+            max_turns=frame.max_turns,
+        )
+
+
+async def _handle_watcher_action(ctx: _DispatchContext, frame: WatcherActionFrame) -> None:
+    session = await _ensure_conn_session(ctx)
+    sid = session.runtime.active_session.id
+    if frame.action == "continue_now":
+        await ctx.manager.watcher.continue_now(sid)
+    elif frame.action == "cancel_countdown":
+        ctx.manager.watcher.cancel_countdown(sid)
+    elif frame.action == "pause":
+        ctx.manager.watcher.pause(sid, reason="paused by user")
+    elif frame.action == "resume":
+        ctx.manager.watcher.resume(sid)
+    elif frame.action == "clear":
+        ctx.manager.watcher.clear_goal(sid)
+
+
+_FrameHandler = Callable[[_DispatchContext, Any], Awaitable[None]]
+
+_FRAME_HANDLERS: dict[type[Any], _FrameHandler] = {
+    PingFrame: _handle_ping,
+    HelloFrame: _handle_hello,
+    PromptFrame: _handle_prompt,
+    SteerFrame: _handle_steer,
+    CancelFrame: _handle_cancel,
+    CommandFrame: _handle_command,
+    NewSessionFrame: _handle_new_session,
+    LoadSessionFrame: _handle_load_session,
+    TrustProjectFrame: _handle_trust_project,
+    SetSandboxFrame: _handle_set_sandbox,
+    SetRichUiFrame: _handle_set_rich_ui,
+    SetProgressEveryFrame: _handle_set_progress_every,
+    SetBackgroundCheckEveryFrame: _handle_set_background_check_every,
+    PermissionResponseFrame: _handle_permission_response,
+    ActiveSessionDismissFrame: _handle_active_session_dismiss,
+    ActiveSessionsClearReadFrame: _handle_active_sessions_clear_read,
+    NotificationsReadFrame: _handle_notifications_read,
+    WatcherConfigureFrame: _handle_watcher_configure,
+    WatcherActionFrame: _handle_watcher_action,
+}
+
+
 async def _dispatch(
     manager: SessionManager,
     conn: _ConnState,
@@ -151,217 +431,14 @@ async def _dispatch(
         _err(push, f"Invalid frame: {exc}")
         return
 
+    handler = _FRAME_HANDLERS.get(type(frame))
+    if handler is None:
+        _err(push, f"Unknown frame type: {kind}")
+        return
+
+    ctx = _DispatchContext(manager=manager, conn=conn, app=app, push=push, sidebar=sidebar)
     try:
-        if isinstance(frame, PingFrame):
-            push({"type": "pong"})
-            return
-
-        if isinstance(frame, HelloFrame):
-            session: WebSession | None = None
-            if isinstance(frame.session_id, str) and frame.session_id.strip():
-                with contextlib.suppress(Exception):
-                    session = await manager.aget_or_load_session(frame.session_id.strip())
-            if session is None:
-                session = await _ensure_conn_session(manager, conn, push, app, resolve_cwd(frame.cwd, manager.cwd))
-            else:
-                _switch_connection(conn, session, push, app)
-            await asyncio.to_thread(remember_workspace, sidebar, session)
-            from quartz.settings import load_settings
-
-            loaded = await asyncio.to_thread(load_settings)
-            _sync_session_rich_ui_prompt(
-                session, manager, loaded, frame.system_prompt_append, allow_explicit=True
-            )
-            snapshot = await session.asnapshot()
-            snapshot["settings"] = {
-                "notifications": loaded.notifications,
-                "notifyTurn": loaded.notify_turn,
-                "notifyApproval": loaded.notify_approval,
-                "notifyBackground": loaded.notify_background,
-                "notifyError": loaded.notify_error,
-                "richUi": loaded.rich_ui,
-            }
-            snapshot["watcher"] = manager.watcher.state_payload(session.runtime.active_session.id)
-            push(snapshot)
-            _replay_live_turn(session, snapshot, push)
-            push({"type": "active_sessions_state", "items": manager.active_sessions_items()})
-
-        elif isinstance(frame, PromptFrame):
-            text = frame.text.strip()
-            images = attachments_from_raw([img.model_dump(by_alias=True) for img in (frame.images or [])])
-            if not text and not images:
-                _err(push, "Empty prompt.")
-                return
-            session = await _ensure_conn_session(manager, conn, push, app)
-            if session.has_pending_permission:
-                _err(push, "Waiting for permission approval. Allow or reject the pending request first.")
-                return
-            if session.turn_running:
-                _err(push, "A turn is already running. Press Esc to abort it.")
-                return
-            from quartz.core.event_bus import SessionEvent
-
-            session.bind_loop(asyncio.get_running_loop())
-            manager.watcher.bind_loop(asyncio.get_running_loop())
-            manager.event_bus.publish(
-                SessionEvent(kind="user_message", session_id=session.runtime.active_session.id)
-            )
-            session.start_turn(text, images)
-
-        elif isinstance(frame, SteerFrame):
-            if text := frame.text.strip():
-                (await _ensure_conn_session(manager, conn, push, app)).steer(text)
-
-        elif isinstance(frame, CancelFrame):
-            (await _ensure_conn_session(manager, conn, push, app)).cancel()
-
-        elif isinstance(frame, CommandFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            before = (session.runtime.active_session.id, session.runtime.model, session.runtime.effort)
-            ok, result = await session.run_command_async(frame.name, frame.arg or "")
-            push({"type": "command_result", "name": frame.name.lstrip("/"), "ok": ok, "result": command_payload(result)})
-            if session.runtime.active_session.id != before[0]:
-                from quartz.settings import load_settings
-
-                _sync_session_rich_ui_prompt(session, manager, await asyncio.to_thread(load_settings))
-            if (session.runtime.active_session.id, session.runtime.model, session.runtime.effort) != before:
-                push(await session.asnapshot())
-
-        elif isinstance(frame, NewSessionFrame):
-            if frame.cwd is not None:
-                chats_dir = default_chats_dir()
-                try:
-                    if Path(frame.cwd).expanduser().resolve() == chats_dir:
-                        chats_dir.mkdir(parents=True, exist_ok=True)
-                except (OSError, RuntimeError, ValueError):
-                    pass
-            resolved_cwd = None if frame.cwd is None else resolve_cwd(frame.cwd, manager.cwd)
-            session = await manager.acreate_session(resolved_cwd)
-            _switch_connection(conn, session, push, app)
-            await asyncio.to_thread(remember_workspace, sidebar, session)
-            from quartz.settings import load_settings
-
-            loaded = await asyncio.to_thread(load_settings)
-            _sync_session_rich_ui_prompt(
-                session, manager, loaded, frame.system_prompt_append, clear_when_off=False
-            )
-            snapshot = await session.asnapshot()
-            snapshot["watcher"] = manager.watcher.state_payload(session.runtime.active_session.id)
-            push(snapshot)
-            push({"type": "active_sessions_state", "items": manager.active_sessions_items()})
-
-        elif isinstance(frame, LoadSessionFrame):
-            session_id = frame.session_id.strip()
-            if not session_id:
-                _err(push, "Missing sessionId.")
-                return
-            session = await manager.aget_or_load_session(session_id)
-            _switch_connection(conn, session, push, app)
-            from quartz.settings import load_settings
-
-            loaded = await asyncio.to_thread(load_settings)
-            _sync_session_rich_ui_prompt(session, manager, loaded, frame.system_prompt_append)
-            snapshot = await session.asnapshot()
-            snapshot["watcher"] = manager.watcher.state_payload(session.runtime.active_session.id)
-            push(snapshot)
-            _replay_live_turn(session, snapshot, push)
-            push({"type": "active_sessions_state", "items": manager.active_sessions_items()})
-
-        elif isinstance(frame, TrustProjectFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            await session.atrust_current_project()
-            push(await session.asnapshot())
-
-        elif isinstance(frame, SetSandboxFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            await session.aset_sandbox(frame.enabled)
-            session.emit(await session.asnapshot())
-
-        elif isinstance(frame, SetRichUiFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            prompt = (frame.system_prompt_append or "").strip()
-            if frame.enabled:
-                if prompt:
-                    manager.cache_rich_ui_prompt(prompt)
-                else:
-                    prompt = manager.rich_ui_prompt
-            await session.aset_rich_ui(frame.enabled, prompt)
-            session.emit(await session.asnapshot())
-
-        elif isinstance(frame, SetProgressEveryFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            try:
-                await session.aset_progress_every(frame.value)
-            except ValueError as exc:
-                _err(push, str(exc))
-                return
-            session.emit(await session.asnapshot())
-
-        elif isinstance(frame, SetBackgroundCheckEveryFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            try:
-                await session.aset_background_check_every(frame.value)
-            except ValueError as exc:
-                _err(push, str(exc))
-                return
-            session.emit(await session.asnapshot())
-
-        elif isinstance(frame, PermissionResponseFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            request_id = frame.request_id.strip()
-            if not request_id:
-                _err(push, "Missing requestId.")
-                return
-            session.resolve_permission(request_id, frame.decision.strip())
-
-        elif isinstance(frame, ActiveSessionDismissFrame):
-            session_id = frame.session_id.strip()
-            if not session_id:
-                _err(push, "Missing sessionId.")
-                return
-            manager.dismiss_active_session(session_id)
-
-        elif isinstance(frame, ActiveSessionsClearReadFrame):
-            manager.clear_read_active_sessions()
-
-        elif isinstance(frame, NotificationsReadFrame):
-            manager.broadcast_notifications_cleared()
-
-        elif isinstance(frame, WatcherConfigureFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            sid = session.runtime.active_session.id
-            if frame.mode == "goal" and frame.goal is not None:
-                manager.watcher.set_goal(
-                    sid,
-                    frame.goal,
-                    max_turns=frame.max_turns,
-                    delay_seconds=float(frame.delay_seconds) if frame.delay_seconds is not None else None,
-                    prompt_template=frame.prompt_template,
-                )
-            else:
-                manager.watcher.configure_session(
-                    sid,
-                    mode=frame.mode,
-                    goal=frame.goal,
-                    prompt_template=frame.prompt_template,
-                    delay_seconds=float(frame.delay_seconds) if frame.delay_seconds is not None else None,
-                    max_turns=frame.max_turns,
-                )
-
-        elif isinstance(frame, WatcherActionFrame):
-            session = await _ensure_conn_session(manager, conn, push, app)
-            sid = session.runtime.active_session.id
-            if frame.action == "continue_now":
-                await manager.watcher.continue_now(sid)
-            elif frame.action == "cancel_countdown":
-                manager.watcher.cancel_countdown(sid)
-            elif frame.action == "pause":
-                manager.watcher.pause(sid, reason="paused by user")
-            elif frame.action == "resume":
-                manager.watcher.resume(sid)
-            elif frame.action == "clear":
-                manager.watcher.clear_goal(sid)
-
+        await handler(ctx, frame)
     except WebSocketDisconnect:
         raise
     except AlreadyReported:
@@ -373,7 +450,9 @@ async def _dispatch(
 
 
 @contextlib.asynccontextmanager
-async def _open_ws_stream(socket: WebSocket, ctx: AppContext) -> AsyncIterator[Callable[[dict[str, Any]], None] | None]:
+async def _open_ws_stream(
+    socket: WebSocket, ctx: AppContext
+) -> AsyncIterator[Callable[[dict[str, Any]], None] | None]:
     """Validate origin/auth, accept the WebSocket, and run a background writer task."""
     if not is_allowed_origin(socket.headers.get("origin"), socket.headers.get("host"), dev=ctx.dev):
         await socket.close(code=1008)
@@ -421,6 +500,7 @@ async def _open_ws_stream(socket: WebSocket, ctx: AppContext) -> AsyncIterator[C
     def push(frame: dict[str, Any]) -> None:
         with contextlib.suppress(RuntimeError):
             loop.call_soon_threadsafe(_enqueue, frame)
+
     try:
         yield push
     finally:
@@ -476,18 +556,8 @@ def create_router(ctx: AppContext) -> APIRouter:
                 return
             manager.add_notification_listener(push)
             try:
-                from quartz.settings import load_settings
-
                 loaded = await asyncio.to_thread(load_settings)
-                push({
-                    "type": "settings_state",
-                    "notifications": loaded.notifications,
-                    "notifyTurn": loaded.notify_turn,
-                    "notifyApproval": loaded.notify_approval,
-                    "notifyBackground": loaded.notify_background,
-                    "notifyError": loaded.notify_error,
-                    "richUi": loaded.rich_ui,
-                })
+                push({"type": "settings_state", **_settings_payload(loaded)})
                 while True:
                     await socket.receive_text()
             except WebSocketDisconnect:
