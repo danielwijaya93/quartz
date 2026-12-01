@@ -349,6 +349,161 @@ def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any
     return _RetryTransport(httpx2.AsyncHTTPTransport())
 
 
+_STDERR_TAIL_MAX_BYTES = 4096
+_STDERR_TAIL_MAX_LINES = 20
+
+
+def _read_stderr_tail(fh: Any, *, max_bytes: int = _STDERR_TAIL_MAX_BYTES, max_lines: int = _STDERR_TAIL_MAX_LINES) -> str:
+    """Read the last non-empty lines from a stdio MCP stderr capture file."""
+    if fh is None or getattr(fh, "closed", True):
+        return ""
+    try:
+        fh.flush()
+        fh.seek(0, os.SEEK_END)
+        size = int(fh.tell())
+        if size <= 0:
+            return ""
+        fh.seek(max(0, size - max_bytes))
+        text = str(fh.read())
+    except (OSError, ValueError):
+        return ""
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines[-max_lines:])
+
+
+class _ServerHandle:
+    """Owns one MCP server AsyncExitStack on a single task so AnyIO scopes exit cleanly."""
+
+    def __init__(self, server: str, spec: dict[str, Any], cwd: Path, connect_timeout: float) -> None:
+        self.server = server
+        self._spec = spec
+        self._cwd = cwd
+        self._connect_timeout = connect_timeout
+        self._errlog: Any = None
+        self._close_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        self._ready: asyncio.Future[Any] = loop.create_future()
+        self._owner_task: asyncio.Task[None] = asyncio.create_task(
+            self._run(), name=f"mcp-server-{server}"
+        )
+
+    def stderr_tail(self) -> str:
+        return _read_stderr_tail(self._errlog)
+
+    async def wait_ready(self) -> Any:
+        return await self._ready
+
+    async def aclose(self) -> None:
+        self._close_event.set()
+        if not self._owner_task.done():
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._owner_task
+
+    async def _open_session(self, stack: AsyncExitStack) -> Any:
+        from mcp import ClientSession
+
+        spec = self._spec
+        server = self.server
+        if "command" in spec:
+            from mcp.client.stdio import StdioServerParameters, stdio_client
+
+            merged_env = os.environ.copy()
+            if isinstance(spec.get("env"), dict):
+                merged_env.update(
+                    {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
+                )
+
+            params = StdioServerParameters(
+                command=str(spec["command"]),
+                args=[str(a) for a in spec.get("args", [])],
+                env=merged_env,
+                cwd=str(spec["cwd"]) if spec.get("cwd") else str(self._cwd),
+            )
+            errlog = stack.enter_context(
+                tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace")  # noqa: SIM115
+            )
+            self._errlog = errlog
+            read_stream, write_stream = await stack.enter_async_context(
+                stdio_client(params, errlog=errlog)
+            )
+        elif "url" in spec:
+            import httpx2
+            from mcp.client.streamable_http import streamable_http_client
+
+            from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
+
+            headers: dict[str, str] = {}
+            if isinstance(spec.get("headers"), dict):
+                headers.update(
+                    {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
+                )
+            if spec.get("x-api-key"):
+                headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
+
+            url = str(spec["url"])
+            auth = None
+            if not server_uses_static_auth(spec) and spec.get("oauth", True) is not False:
+                auth = build_oauth_provider(server, url)
+
+            http_client = await stack.enter_async_context(
+                httpx2.AsyncClient(
+                    headers=headers or None,
+                    auth=auth,
+                    transport=_build_retry_transport(),
+                    timeout=httpx2.Timeout(30.0, read=300.0),
+                )
+            )
+
+            streams = await stack.enter_async_context(
+                streamable_http_client(url, http_client=http_client)
+            )
+            read_stream, write_stream = streams[0], streams[1]
+        else:
+            raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
+
+        async def _on_message(message: Any) -> None:
+            root_msg = getattr(message, "root", message)
+            if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
+                invalidate_mcp_tool_cache(server)
+
+        session_kwargs: dict[str, Any] = {}
+        if "message_handler" in inspect.signature(ClientSession).parameters:
+            session_kwargs["message_handler"] = _on_message
+        session = await stack.enter_async_context(
+            ClientSession(read_stream, write_stream, **session_kwargs)
+        )
+        await session.initialize()
+        return session
+
+    async def _run(self) -> None:
+        stack = AsyncExitStack()
+        try:
+            async with asyncio.timeout(self._connect_timeout):
+                session = await self._open_session(stack)
+            if not self._ready.done():
+                self._ready.set_result(session)
+            await self._close_event.wait()
+        except TimeoutError:
+            tail = self.stderr_tail()
+            detail = f" (stderr: {tail})" if tail else ""
+            err = TimeoutError(
+                f"MCP server {self.server!r} connection/initialize timed out after {self._connect_timeout:g}s{detail}"
+            )
+            if not self._ready.done():
+                self._ready.set_exception(err)
+        except BaseException as exc:
+            tail = self.stderr_tail()
+            if tail:
+                logger.warning("MCP server %r failed (stderr: %s)", self.server, tail)
+            if not self._ready.done():
+                self._ready.set_exception(exc)
+        finally:
+            with contextlib.suppress(TimeoutError, Exception):
+                async with asyncio.timeout(3.0):
+                    await stack.aclose()
+            self._errlog = None
+
+
 class MCPManager:
     """Lazy-connecting MCP client exposed as `mcp` inside the Python REPL."""
 
@@ -359,7 +514,7 @@ class MCPManager:
         on_image: Callable[[dict[str, str]], None] | None = None,
     ) -> None:
         self._cwd = (cwd or Path.cwd()).resolve()
-        self._stacks: dict[str, AsyncExitStack] = {}
+        self._stacks: dict[str, Any] = {}
         self._sessions: dict[str, Any] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._on_image = on_image
@@ -406,93 +561,15 @@ class MCPManager:
 
         spec = servers[server]
         connect_timeout = self._connect_timeout(spec)
-        stack = AsyncExitStack()
+        handle = _ServerHandle(server, spec, self._cwd, connect_timeout)
         try:
-            from mcp import ClientSession
-
-            # asyncio.timeout stays on the calling task so AnyIO cancel scopes stay balanced.
-            async with asyncio.timeout(connect_timeout):
-                if "command" in spec:
-                    from mcp.client.stdio import StdioServerParameters, stdio_client
-
-                    merged_env = os.environ.copy()
-                    if isinstance(spec.get("env"), dict):
-                        merged_env.update(
-                            {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
-                        )
-
-                    params = StdioServerParameters(
-                        command=str(spec["command"]),
-                        args=[str(a) for a in spec.get("args", [])],
-                        env=merged_env,
-                        cwd=str(spec["cwd"]) if spec.get("cwd") else str(self._cwd),
-                    )
-                    errlog = stack.enter_context(Path(os.devnull).open("w", encoding="utf-8"))  # noqa: SIM115
-                    read_stream, write_stream = await stack.enter_async_context(
-                        stdio_client(params, errlog=errlog)
-                    )
-                elif "url" in spec:
-                    import httpx2
-                    from mcp.client.streamable_http import streamable_http_client
-
-                    from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
-
-                    headers: dict[str, str] = {}
-                    if isinstance(spec.get("headers"), dict):
-                        headers.update(
-                            {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
-                        )
-                    if spec.get("x-api-key"):
-                        headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
-
-                    url = str(spec["url"])
-                    auth = None
-                    if not server_uses_static_auth(spec) and spec.get("oauth", True) is not False:
-                        auth = build_oauth_provider(server, url)
-
-                    http_client = await stack.enter_async_context(
-                        httpx2.AsyncClient(
-                            headers=headers or None,
-                            auth=auth,
-                            transport=_build_retry_transport(),
-                            timeout=httpx2.Timeout(30.0, read=300.0),
-                        )
-                    )
-
-                    streams = await stack.enter_async_context(
-                        streamable_http_client(url, http_client=http_client)
-                    )
-                    read_stream, write_stream = streams[0], streams[1]
-                else:
-                    raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
-
-                async def _on_message(message: Any) -> None:
-                    root_msg = getattr(message, "root", message)
-                    if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
-                        invalidate_mcp_tool_cache(server)
-
-                session_kwargs: dict[str, Any] = {}
-                if "message_handler" in inspect.signature(ClientSession).parameters:
-                    session_kwargs["message_handler"] = _on_message
-                session = await stack.enter_async_context(
-                    ClientSession(read_stream, write_stream, **session_kwargs)
-                )
-                await session.initialize()
-            self._stacks[server] = stack
-            self._sessions[server] = session
-            return session
-        except TimeoutError:
-            with contextlib.suppress(TimeoutError, Exception):
-                async with asyncio.timeout(3.0):
-                    await stack.aclose()
-            raise TimeoutError(
-                f"MCP server {server!r} connection/initialize timed out after {connect_timeout:g}s"
-            ) from None
+            session = await handle.wait_ready()
         except BaseException:
-            with contextlib.suppress(TimeoutError, Exception):
-                async with asyncio.timeout(3.0):
-                    await stack.aclose()
+            await handle.aclose()
             raise
+        self._stacks[server] = handle
+        self._sessions[server] = session
+        return session
 
     async def _list_tools_for(self, target_servers: list[str]) -> list[dict[str, Any]]:
         """Fetch tools for `target_servers` and persist them to the local cache."""
@@ -627,6 +704,11 @@ class MCPManager:
             return DEFAULT_CALL_TIMEOUT
         return value if value > 0 else DEFAULT_CALL_TIMEOUT
 
+    def _server_stderr_tail(self, server: str) -> str:
+        handle = self._stacks.get(server)
+        tail_fn = getattr(handle, "stderr_tail", None)
+        return str(tail_fn()) if callable(tail_fn) else ""
+
     async def call_tool(
         self, server: str, tool: str, arguments: dict[str, Any] | None = None
     ) -> Any:
@@ -636,10 +718,15 @@ class MCPManager:
         try:
             result = await asyncio.wait_for(session.call_tool(tool, arguments or {}), timeout=timeout)
         except TimeoutError:
+            tail = self._server_stderr_tail(server)
             await self._drop_session(server, session)
-            raise TimeoutError(f"MCP tool {server}.{tool} timed out after {timeout:g}s") from None
+            detail = f" (stderr: {tail})" if tail else ""
+            raise TimeoutError(f"MCP tool {server}.{tool} timed out after {timeout:g}s{detail}") from None
         except Exception as exc:
             if not _is_application_error(exc):
+                tail = self._server_stderr_tail(server)
+                if tail:
+                    logger.warning("MCP tool %s.%s transport error (stderr: %s)", server, tool, tail)
                 await self._drop_session(server, session)
             raise
         images: list[dict[str, str]] = []
