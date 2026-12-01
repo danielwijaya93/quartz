@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import dataclasses
+import hashlib
 import json
 import os
-import tempfile
 import threading
 import uuid
 import warnings
@@ -87,6 +86,40 @@ def _sorted_jsonl_files(root: Path) -> list[tuple[Path, float]]:
             items.append((path, mtime))
     items.sort(key=lambda item: item[1], reverse=True)
     return items
+
+
+def _message_fingerprint(msg: dict[str, Any]) -> bytes:
+    """Compact 16-byte content hash for detecting in-place prefix mutations without deep copies."""
+    encoded = json.dumps(msg, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.blake2b(encoded, digest_size=16).digest()
+
+
+def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
+    if "origin" in rec:
+        raw_origin = rec.get("origin")
+        session.origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
+    if "name" in rec:
+        raw_name = rec.get("name")
+        session.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+    if "rich_ui" in rec:
+        raw_rich_ui = rec.get("rich_ui")
+        session.rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
+    if "progress_every" in rec:
+        raw_progress = rec.get("progress_every")
+        if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):
+            from quartz.settings import validate_progress_every
+
+            session.progress_every = raw_progress if validate_progress_every(raw_progress) else None
+        else:
+            session.progress_every = None
+    if "background_check_every" in rec:
+        raw_bg = rec.get("background_check_every")
+        if isinstance(raw_bg, int) and not isinstance(raw_bg, bool):
+            from quartz.settings import validate_background_check_every
+
+            session.background_check_every = raw_bg if validate_background_check_every(raw_bg) else None
+        else:
+            session.background_check_every = None
 
 
 def _preview_from_message(msg: Any) -> str:
@@ -181,7 +214,7 @@ class Session:
         self.progress_every: int | None = None
         self.background_check_every: int | None = None
         self._persisted_count = 0
-        self._persisted_refs: list[dict[str, Any]] = []
+        self._persisted_hashes: list[bytes] = []
         self._pending_meta: dict[str, Any] | None = None
         self._io_lock = threading.RLock()
         self.last_usage: dict[str, int] | None = None
@@ -211,7 +244,7 @@ class Session:
         return session
 
     def _update_meta_field(self, key: str, value: Any) -> None:
-        """Update a field in pending meta and the persisted JSONL `meta` record."""
+        """Update a field in pending meta or append an O(1) `meta_patch` record to JSONL."""
         with self._io_lock:
             if self._pending_meta is not None:
                 if value is None:
@@ -220,36 +253,9 @@ class Session:
                     self._pending_meta[key] = value
             if not self.jsonl_path.is_file():
                 return
-            lines = self.jsonl_path.read_text(encoding="utf-8").splitlines(keepends=True)
-            updated = False
-            for idx, line in enumerate(lines):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    rec = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if rec.get("type") == "meta":
-                    if value is None:
-                        rec.pop(key, None)
-                    else:
-                        rec[key] = value
-                    lines[idx] = json.dumps(rec) + "\n"
-                    updated = True
-                    break
-            if updated:
-                fd, tmp_name = tempfile.mkstemp(dir=str(self.jsonl_path.parent), prefix=f".{self.id}.", suffix=".tmp")
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        fh.writelines(lines)
-                    os.replace(tmp_name, self.jsonl_path)
-                except BaseException:
-                    with contextlib.suppress(OSError):
-                        os.unlink(tmp_name)
-                    raise
-                with _SESSION_FACTS_LOCK:
-                    _SESSION_FACTS_CACHE.pop(str(self.jsonl_path), None)
+            self._append_record({"type": "meta_patch", "patch": {key: value}})
+            with _SESSION_FACTS_LOCK:
+                _SESSION_FACTS_CACHE.pop(str(self.jsonl_path), None)
 
     def set_origin(self, origin: str) -> None:
         """Update this session's origin in memory, pending meta, and persisted JSONL."""
@@ -309,6 +315,10 @@ class Session:
         try:
             with jsonl_path.open("r", encoding="utf-8") as fh:
                 for raw_line in fh:
+                    # Skip JSON parsing on large message/tool lines once base facts are found,
+                    # while still catching appended meta_patch lines at the tail of the log.
+                    if seen_meta and has_msgs and preview and '"meta_patch"' not in raw_line:
+                        continue
                     line = raw_line.strip()
                     if not line:
                         continue
@@ -323,6 +333,19 @@ class Session:
                         sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
                         raw_rich_ui = rec.get("rich_ui")
                         rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
+                    elif rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
+                        patch = rec["patch"]
+                        if "cwd" in patch:
+                            session_cwd = patch.get("cwd")
+                        if "origin" in patch:
+                            raw_origin = patch.get("origin")
+                            origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
+                        if "sandbox" in patch:
+                            raw_sandbox = patch.get("sandbox")
+                            sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
+                        if "rich_ui" in patch:
+                            raw_rich_ui = patch.get("rich_ui")
+                            rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
                     elif rec_type == "message":
                         has_msgs = True
                         if not preview:
@@ -334,8 +357,6 @@ class Session:
                                 preview = _preview_from_message(msg)
                                 if preview:
                                     break
-                    if seen_meta and has_msgs and preview:
-                        break
         except (OSError, json.JSONDecodeError):
             return _SessionFacts(False, None, ORIGIN_CLI, "")
         return _SessionFacts(has_msgs, session_cwd, origin, preview, sandbox, rich_ui)
@@ -441,61 +462,13 @@ class Session:
     def list_for_cwd(
         cls, cwd: Path, sessions_dir: Path | None = None
     ) -> list[dict[str, Any]]:
-        """List non-empty sessions for `cwd`, sorted newest-first."""
+        """List non-empty sessions for `cwd`, sorted newest-first via SQLite SessionIndex."""
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return []
-        target_cwd = str(cwd.resolve())
-        results: list[dict[str, Any]] = []
-        for f, mtime_val in _sorted_jsonl_files(root):
-            session_cwd: str | None = None
-            session_name = ""
-            msgs: list[dict[str, Any]] = []
-            try:
-                with f.open("r", encoding="utf-8") as fh:
-                    for raw_line in fh:
-                        line = raw_line.strip()
-                        if not line:
-                            continue
-                        rec = json.loads(line)
-                        rec_type = rec.get("type")
-                        if rec_type == "meta" and session_cwd is None:
-                            session_cwd = rec.get("cwd")
-                            if session_cwd != target_cwd:
-                                break
-                            raw_name = rec.get("name")
-                            if isinstance(raw_name, str) and raw_name.strip():
-                                session_name = raw_name.strip()
-                        elif rec_type == "message":
-                            msgs.append(rec["message"])
-                        elif rec_type == "compaction":
-                            msgs = list(rec["messages"])
-            except (OSError, json.JSONDecodeError):
-                continue
+        from quartz.core.session_index import get_session_index
 
-            if session_cwd != target_cwd or not msgs:
-                continue
-
-            last_user = next(
-                (
-                    content_to_text(m.get("content", "")).strip().replace("\n", " ")
-                    for m in reversed(msgs)
-                    if m.get("role") == "user"
-                    and not content_to_text(m.get("content", "")).startswith("[")
-                ),
-                "",
-            )
-            mtime = datetime.fromtimestamp(mtime_val).strftime("%Y-%m-%d %H:%M")
-            entry: dict[str, Any] = {
-                "id": f.stem,
-                "updated_at": mtime,
-                "message_count": len(msgs),
-                "preview": (last_user[:70] + "...") if len(last_user) > 70 else last_user,
-            }
-            if session_name:
-                entry["name"] = session_name
-            results.append(entry)
-        return results
+        return get_session_index(sessions_dir).list_for_cwd(root, cwd)
 
     @classmethod
     def list_all(
@@ -568,26 +541,9 @@ class Session:
                 continue
             rec_type = record.get("type")
             if rec_type == "meta":
-                raw_origin = record.get("origin")
-                session.origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-                raw_name = record.get("name")
-                session.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
-                raw_rich_ui = record.get("rich_ui")
-                session.rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
-                raw_progress = record.get("progress_every")
-                if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):
-                    from quartz.settings import validate_progress_every
-
-                    session.progress_every = raw_progress if validate_progress_every(raw_progress) else None
-                else:
-                    session.progress_every = None
-                raw_bg = record.get("background_check_every")
-                if isinstance(raw_bg, int) and not isinstance(raw_bg, bool):
-                    from quartz.settings import validate_background_check_every
-
-                    session.background_check_every = raw_bg if validate_background_check_every(raw_bg) else None
-                else:
-                    session.background_check_every = None
+                _apply_session_meta_dict(session, record)
+            elif rec_type == "meta_patch" and isinstance(record.get("patch"), dict):
+                _apply_session_meta_dict(session, record["patch"])
             elif rec_type == "message" and isinstance(record.get("message"), dict):
                 messages.append(record["message"])
                 ui_meta = record.get("ui_meta")
@@ -611,7 +567,7 @@ class Session:
                 session.last_usage = {k: int(v) for k, v in record["usage"].items()}
 
         session._persisted_count = len(messages)
-        session._persisted_refs = [copy.deepcopy(m) for m in messages]
+        session._persisted_hashes = [_message_fingerprint(m) for m in messages]
         session._persisted_ui_meta = (
             copy.deepcopy(session.cell_meta),
             tuple(sorted(session.steering_indices)),
@@ -645,7 +601,7 @@ class Session:
                 )
             forked._append_record(rec)
             forked._persisted_count = len(messages)
-            forked._persisted_refs = [copy.deepcopy(m) for m in messages]
+            forked._persisted_hashes = [_message_fingerprint(m) for m in messages]
         if src.last_usage:
             forked.save_usage(src.last_usage)
         return forked, messages
@@ -666,7 +622,7 @@ class Session:
                 return
             self._ensure_meta_written()
             prefix_changed = len(messages) < self._persisted_count or any(
-                messages[i] != self._persisted_refs[i]
+                _message_fingerprint(messages[i]) != self._persisted_hashes[i]
                 for i in range(self._persisted_count)
             )
             if compacted or prefix_changed:
@@ -683,7 +639,7 @@ class Session:
                     )
                 self._append_record(rec)
                 self._persisted_count = len(messages)
-                self._persisted_refs = [copy.deepcopy(m) for m in messages]
+                self._persisted_hashes = [_message_fingerprint(m) for m in messages]
                 return
 
             new_msgs = messages[self._persisted_count :]
@@ -696,7 +652,7 @@ class Session:
                     lines_list.append(json.dumps(rec, ensure_ascii=False) + "\n")
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
                     f.write("".join(lines_list))
-                self._persisted_refs.extend(copy.deepcopy(m) for m in new_msgs)
+                self._persisted_hashes.extend(_message_fingerprint(m) for m in new_msgs)
             self._persisted_count = len(messages)
 
     def record_cell_meta(self, tool_call_id: str, *, ok: bool, duration_s: float) -> None:
