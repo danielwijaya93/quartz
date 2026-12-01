@@ -3,11 +3,12 @@ import { ScrollShadow } from "@heroui/react";
 import { ArrowDown } from "lucide-react";
 import { directoryLabel } from "@/lib/sidebar";
 import {
-  groupTurns,
+  groupTurnsIncremental,
   isTurn,
   lastUserRowId,
   sameConversation,
   segmentTurn,
+  type GroupedTurnsSnapshot,
   type Row,
   type Turn,
 } from "@/lib/transcript";
@@ -225,7 +226,12 @@ export const Transcript = React.memo(function Transcript({
   /** Run a slash command directly from an interactive command card. */
   onRunCommand?: (name: string, arg?: string) => void;
 }): React.ReactElement {
-  const items = React.useMemo(() => groupTurns(rows, { running: turnRunning }), [rows, turnRunning]);
+  const groupedCacheRef = React.useRef<GroupedTurnsSnapshot | null>(null);
+  const items = React.useMemo(() => {
+    const next = groupTurnsIncremental(groupedCacheRef.current, rows, { running: turnRunning });
+    groupedCacheRef.current = next;
+    return next.items;
+  }, [rows, turnRunning]);
   const lastRowId = rows[rows.length - 1]?.id;
 
   // Render the newest window of turns first so switching into a huge session
