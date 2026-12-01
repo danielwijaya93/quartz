@@ -157,6 +157,13 @@ class BotRunner:
             self._worker_tasks.clear()
 
     async def _run_loop(self) -> None:
+        if self._history is not None:
+            try:
+                reconciled = await asyncio.to_thread(self._history.reconcile_orphaned_runs)
+                if reconciled:
+                    logger.info("Reconciled %d orphaned running bot run(s) on startup", reconciled)
+            except Exception:
+                logger.warning("Failed to reconcile orphaned bot runs", exc_info=True)
         while not self._stopped:
             # Clear BEFORE ticking so any notify_queue() arriving mid-tick is never lost.
             self._wake_event.clear()
