@@ -33,6 +33,7 @@ from quartz.web.schemas import (
     NewSessionFrame,
     NotificationsReadFrame,
     PermissionResponseFrame,
+    PingFrame,
     PromptFrame,
     SetBackgroundCheckEveryFrame,
     SetProgressEveryFrame,
@@ -151,6 +152,10 @@ async def _dispatch(
         return
 
     try:
+        if isinstance(frame, PingFrame):
+            push({"type": "pong"})
+            return
+
         if isinstance(frame, HelloFrame):
             session: WebSession | None = None
             if isinstance(frame.session_id, str) and frame.session_id.strip():
@@ -220,7 +225,7 @@ async def _dispatch(
 
                 _sync_session_rich_ui_prompt(session, manager, await asyncio.to_thread(load_settings))
             if (session.runtime.active_session.id, session.runtime.model, session.runtime.effort) != before:
-                push(session.snapshot())
+                push(await session.asnapshot())
 
         elif isinstance(frame, NewSessionFrame):
             if frame.cwd is not None:

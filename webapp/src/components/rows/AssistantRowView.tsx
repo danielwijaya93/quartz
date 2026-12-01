@@ -1,4 +1,5 @@
 import * as React from "react";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { Markdown } from "../Markdown";
 import { hasOpenUILangSyntax, stripOpenUIFences } from "@/lib/openui/lang-helpers";
 import type { AssistantRow } from "@/lib/transcript";
@@ -14,22 +15,6 @@ import type { AssistantRow } from "@/lib/transcript";
 const OpenUISurface = React.lazy(() =>
   import("../OpenUISurface").then((module) => ({ default: module.OpenUISurface })),
 );
-
-/** Anything the renderer throws is shown, not swallowed: a blank box is worse. */
-class SurfaceBoundary extends React.Component<
-  { fallback: React.ReactNode; children: React.ReactNode },
-  { failed: boolean }
-> {
-  override state = { failed: false };
-
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
-  }
-
-  override render(): React.ReactNode {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
 
 export interface AssistantRowViewProps {
   row: AssistantRow;
@@ -94,7 +79,16 @@ export const AssistantRowView = React.memo(function AssistantRowView({
     [onFormState, row.id],
   );
 
-  const markdown = <Markdown streaming={streaming}>{row.text}</Markdown>;
+  const rawFallback = (
+    <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-secondary/50 p-3 font-mono text-xs text-foreground">
+      {row.text}
+    </pre>
+  );
+  const markdown = (
+    <ErrorBoundary fallback={rawFallback} resetKey={streaming ? "streaming" : row.text}>
+      <Markdown streaming={streaming}>{row.text}</Markdown>
+    </ErrorBoundary>
+  );
 
   return (
     <article className="group/assistant relative flex flex-col gap-1.5">
@@ -110,7 +104,7 @@ export const AssistantRowView = React.memo(function AssistantRowView({
         </div>
       ) : null}
       {isOpenUILang ? (
-        <SurfaceBoundary fallback={markdown}>
+        <ErrorBoundary fallback={markdown} resetKey={streaming ? "streaming" : cleaned}>
           <React.Suspense fallback={<SurfacePending />}>
             <OpenUISurface
               response={cleaned}
@@ -121,7 +115,7 @@ export const AssistantRowView = React.memo(function AssistantRowView({
               onStateUpdate={handleStateUpdate}
             />
           </React.Suspense>
-        </SurfaceBoundary>
+        </ErrorBoundary>
       ) : (
         markdown
       )}

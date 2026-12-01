@@ -126,6 +126,10 @@ export interface WatcherActionFrame {
   action: "continue_now" | "cancel_countdown" | "pause" | "resume" | "clear";
 }
 
+export interface PingFrame {
+  type: "ping";
+}
+
 export type GeneratedClientFrame =
   | HelloFrame
   | PromptFrame
@@ -144,7 +148,8 @@ export type GeneratedClientFrame =
   | ActiveSessionsClearReadFrame
   | NotificationsReadFrame
   | WatcherConfigureFrame
-  | WatcherActionFrame;
+  | WatcherActionFrame
+  | PingFrame;
 
 export interface AuthLoginRequest {
   token: string;

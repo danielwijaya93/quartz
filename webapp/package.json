@@ -1,7 +1,7 @@
 {
   "name": "quartz-webapp",
   "private": true,
-  "version": "0.44.1",
+  "version": "0.44.2",
   "type": "module",
   "description": "Quartz web client SPA (Vite + React) served by `quartz web`.",
   "scripts": {
@@ -13,9 +13,10 @@
     "preview": "vite preview",
     "mock": "node mock/server.mjs",
     "smoke": "node mock/smoke.mjs",
+    "lint": "biome lint src",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "npm run typecheck && npm run test && npm run smoke && npm run build",
+    "verify": "npm run lint && npm run typecheck && npm run test && npm run smoke && npm run build",
     "android:apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {
@@ -40,6 +41,7 @@
     "zustand": "4.5.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@capacitor/cli": "^8.6.2",
     "@openuidev/cli": "0.6.3",
     "@tailwindcss/vite": "^4.1.17",

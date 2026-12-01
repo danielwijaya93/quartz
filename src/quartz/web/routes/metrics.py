@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
@@ -19,7 +21,7 @@ def create_router(ctx: AppContext) -> APIRouter:
         since_ts: float | None = Query(default=None),
     ) -> JSONResponse:
         if session_id:
-            summary = get_session_usage_summary(session_id)
+            summary = await asyncio.to_thread(get_session_usage_summary, session_id)
             return JSONResponse(
                 {
                     "session_id": session_id,
@@ -30,8 +32,11 @@ def create_router(ctx: AppContext) -> APIRouter:
                     "event_count": summary.event_count,
                 }
             )
-        summary = get_usage_summary(since_ts=since_ts)
-        by_model = get_usage_by_model(since_ts=since_ts)
+
+        def _load_global():
+            return get_usage_summary(since_ts=since_ts), get_usage_by_model(since_ts=since_ts)
+
+        summary, by_model = await asyncio.to_thread(_load_global)
         return JSONResponse(
             {
                 "total_cost_usd": summary.total_cost_usd,
