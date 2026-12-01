@@ -30,7 +30,6 @@ import {
   type SidebarState,
 } from "@/lib/sidebar";
 import type { ActiveSessionItem } from "@/protocol";
-import type { TileBadge } from "@/lib/tiling";
 import type { BotConfig, BotFormValues, BotRunRecord } from "@/types/bots";
 
 export interface FolderSidebarProps {
@@ -56,12 +55,6 @@ export interface FolderSidebarProps {
   onClose: () => void;
   onReload: () => void;
   onSelectSession: (sessionId: string) => void;
-  /** Opens a session in a new tile (up to 4). */
-  onOpenSessionInNewTile?: (sessionId: string) => void;
-  /** Numbered badges for sessions currently displayed in tiles. */
-  tileBadges?: ReadonlyMap<string, TileBadge>;
-  /** Whether a new tile can still be added (< 4 open). */
-  canAddTile?: boolean;
   onNewSession: (cwd: string) => void;
   /** Adds a folder to the sidebar; the header's folder button. */
   onNewFolder: () => void;
@@ -128,9 +121,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   onClose,
   onReload,
   onSelectSession,
-  onOpenSessionInNewTile,
-  tileBadges,
-  canAddTile = false,
   onNewSession,
   onNewFolder,
   onRemoveFolder,
@@ -334,7 +324,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
         sessionById={sessionById}
         renames={sidebarState.renames}
         onSelectSession={onSelectSession}
-        onOpenInNewTile={onOpenSessionInNewTile}
         workspaceCount={groups.length}
         chatCount={chatSessions.length}
         botCount={bots.length}
@@ -401,9 +390,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                 currentSessionId={currentSessionId}
                 sessionById={sessionById}
                 renames={sidebarState.renames}
-                tileBadges={tileBadges}
                 onSelectSession={onSelectSession}
-                onOpenInNewTile={onOpenSessionInNewTile}
                 onDismiss={onDismissActiveSession}
                 onCloseDrawer={drawer ? onClose : undefined}
               />
@@ -430,7 +417,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                   setHistoryModalOpen(true);
                 }}
                 onOpenSession={onSelectSession}
-                onOpenSessionInNewTile={onOpenSessionInNewTile}
                 onEditBot={(bot) => {
                   setEditingBot(bot);
                   setBotModalOpen(true);
@@ -511,14 +497,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                               currentSessionId !== "" &&
                               session.sessionId === currentSessionId
                             }
-                            tileBadge={tileBadges?.get(session.sessionId)}
-                            canOpenInNewTile={canAddTile}
                             onSelect={() => onSelectSession(session.sessionId)}
-                            onOpenInNewTile={
-                              onOpenSessionInNewTile
-                                ? () => onOpenSessionInNewTile(session.sessionId)
-                                : undefined
-                            }
                             onRename={(title) =>
                               void rename(
                                 session.sessionId,
@@ -559,14 +538,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                         sidebar={sidebarState}
                         current={currentSessionId !== "" && session.sessionId === currentSessionId}
                         activity={sessionActivity[session.sessionId]}
-                        tileBadge={tileBadges?.get(session.sessionId)}
-                        canOpenInNewTile={canAddTile}
                         onSelect={() => onSelectSession(session.sessionId)}
-                        onOpenInNewTile={
-                          onOpenSessionInNewTile
-                            ? () => onOpenSessionInNewTile(session.sessionId)
-                            : undefined
-                        }
                         onRename={(title) =>
                           void rename(
                             session.sessionId,

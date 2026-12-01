@@ -5,6 +5,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { FolderSidebar } from "./components/FolderSidebar";
 import { SidebarDrawer } from "./components/SidebarDrawer";
 import { AuthGate } from "./components/AuthGate";
+import { SessionView } from "./components/SessionView";
 
 const BotsHistoryModal = React.lazy(() =>
   import("./components/BotsHistoryModal").then((m) => ({ default: m.BotsHistoryModal })),
@@ -24,28 +25,54 @@ const SettingsView = React.lazy(() =>
 const McpView = React.lazy(() =>
   import("./components/McpView").then((m) => ({ default: m.McpView })),
 );
-import { TileGrid } from "./components/TileGrid";
-import { MobileTileBar, TileLayoutSwitcher } from "./components/TileLayoutSwitcher";
-import { SessionTile, type SessionTileHandle } from "./components/SessionTile";
+import { useQuartz } from "./useQuartz";
 import { authFetch } from "./lib/authToken";
 import { apiUrl } from "./lib/serverUrl";
 import { useCommandPalette } from "./lib/useCommandPalette";
-
 import { useNotifications } from "./lib/useNotifications";
 import { useSidebar } from "./lib/useSidebar";
 import { useBots } from "./lib/useBots";
-import { useTiling } from "./lib/useTiling";
-import { displayTitle, EMPTY_SIDEBAR, type SessionActivity } from "./lib/sidebar";
+import { type SessionActivity } from "./lib/sidebar";
 import { useMediaQuery } from "./lib/useMediaQuery";
 import { useOpenUIThemeMirror } from "./lib/theme";
 import { useNativeShell } from "./lib/useNativeShell";
+import { useOpenUISystemPrompt } from "./lib/useRichUi";
 import type { RichUiMode } from "./lib/richUi";
-import { initialState } from "./lib/transcript";
 import type { ActiveSessionItem, ServerMessage } from "./protocol";
 import type { BotConfig } from "./types/bots";
 
 /** What the folder picker is being opened for. */
 type PickerMode = "session" | "workspace";
+
+const LAST_SESSION_STORAGE_KEY = "quartz:last-session-id";
+const LEGACY_TILING_STORAGE_KEY = "quartz:tiling:v1";
+
+function readInitialSessionId(): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const saved = window.localStorage.getItem(LAST_SESSION_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+    // One-time fallback from removed multi-tile storage so existing users resume seamlessly.
+    const legacyRaw = window.localStorage.getItem(LEGACY_TILING_STORAGE_KEY);
+    if (!legacyRaw) return null;
+    const parsed = JSON.parse(legacyRaw) as { tiles?: Array<{ sessionId?: unknown }> };
+    const firstId = parsed?.tiles?.[0]?.sessionId;
+    return typeof firstId === "string" && firstId.trim() ? firstId.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastSessionId(sessionId: string): void {
+  try {
+    if (typeof window === "undefined") return;
+    if (sessionId) {
+      window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, sessionId);
+    }
+  } catch {
+    /* Storage full or unavailable. */
+  }
+}
 
 function sameActiveSessions(
   a: readonly ActiveSessionItem[],
@@ -111,16 +138,17 @@ export function App(): React.ReactElement {
 }
 
 function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.ReactElement {
+  const initialSessionId = React.useMemo(readInitialSessionId, []);
   const markNotificationsReadRef = React.useRef<() => void>(() => undefined);
   const notifications = useNotifications({
     onNotificationsRead: () => markNotificationsReadRef.current(),
   });
 
-  // Hold server-pushed Active Sessions at the app level so closing or reordering
-  // tiles never temporarily zeroes out Active Sessions while handles settle.
   const [serverActiveSessions, setServerActiveSessions] = React.useState<
     readonly ActiveSessionItem[]
   >([]);
+  const [richUi, setRichUi] = React.useState(false);
+  const systemPromptAppend = useOpenUISystemPrompt(richUi ? "rich" : "markdown");
 
   const notificationsRef = React.useRef(notifications);
   notificationsRef.current = notifications;
@@ -156,34 +184,71 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     notificationsRef.current.notifyFromFrame(message);
   }, []);
 
+  const quartz = useQuartz(
+    undefined,
+    systemPromptAppend,
+    handleGlobalServerMessage,
+    onAuthError,
+    { initialSessionId },
+  );
+
+  const {
+    state: qState,
+    status: activeStatus,
+    loadSession: qLoadSession,
+    newSession: qNewSession,
+    setSandbox: qSetSandbox,
+    setRichUi: qSetRichUi,
+    setProgressEvery: qSetProgressEvery,
+    setBackgroundCheckEvery: qSetBackgroundCheckEvery,
+    runCommand: qRunCommand,
+    clearBgFailed: qClearBgFailed,
+    dismissActiveSession: qDismissActiveSession,
+    clearReadActiveSessions: qClearReadActiveSessions,
+    markNotificationsRead: qMarkNotificationsRead,
+    configureWatcher: qConfigureWatcher,
+    watcherAction: qWatcherAction,
+  } = quartz;
+
+  const activeSession = qState.session;
+  const turnRunning = qState.turnRunning;
+  const sessionId = activeSession.sessionId;
+
+  markNotificationsReadRef.current = qMarkNotificationsRead;
+
+  React.useEffect(() => {
+    if (typeof activeSession.richUi === "boolean") {
+      setRichUi(activeSession.richUi);
+    }
+  }, [activeSession.richUi]);
+
   const sidebar = useSidebar();
   sidebarReloadRef.current = sidebar.reload;
   const bots = useBots();
+
+  React.useEffect(() => {
+    if (sessionId) {
+      writeLastSessionId(sessionId);
+      sidebar.reload();
+    }
+  }, [sessionId, sidebar.reload]);
+
+  const wasRunningRef = React.useRef(false);
+  React.useEffect(() => {
+    if (wasRunningRef.current !== turnRunning) {
+      sidebar.reload();
+    }
+    wasRunningRef.current = turnRunning;
+  }, [turnRunning, sidebar.reload]);
+
   const [bannerHistoryBotId, setBannerHistoryBotId] = React.useState<string | null>(null);
   const [bannerEditBot, setBannerEditBot] = React.useState<BotConfig | null>(null);
-
-  const [handles, setHandles] = React.useState<Readonly<Record<string, SessionTileHandle>>>({});
-  const handlesRef = React.useRef(handles);
-  handlesRef.current = handles;
-  const onHandleUpdate = React.useCallback((tileId: string, handle: SessionTileHandle) => {
-    setHandles((prev) => (prev[tileId] === handle ? prev : { ...prev, [tileId]: handle }));
-  }, []);
-  const onHandleUnmount = React.useCallback((tileId: string) => {
-    setHandles((prev) => {
-      if (!(tileId in prev)) return prev;
-      const next = { ...prev };
-      delete next[tileId];
-      return next;
-    });
-  }, []);
-  const handleKeyboardFocusTile = React.useCallback((tileId: string) => {
-    handlesRef.current[tileId]?.focusComposer();
-  }, []);
-
   const [picker, setPicker] = React.useState<PickerMode | null>(null);
   const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [mcpOpen, setMcpOpen] = React.useState(false);
+  const [jobsOpen, setJobsOpen] = React.useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = React.useState(false);
   const [sharedText, setSharedText] = React.useState<string | null>(null);
 
   const composerAnchorRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -198,43 +263,10 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
 
   useOpenUIThemeMirror();
 
-  const overlayOpen =
-    palette.open || picker !== null || archiveOpen || bannerEditBot !== null || bannerHistoryBotId !== null;
-
-  const focusedHandleGuess = React.useMemo(() => {
-    const vals = Object.values(handles);
-    return vals[0];
-  }, [handles]);
-
-  const tiling = useTiling({
-    hotkeysEnabled: !overlayOpen,
-    defaultCwd: focusedHandleGuess?.session.cwd || undefined,
-    onKeyboardFocusTile: handleKeyboardFocusTile,
-  });
-
-  // First session tile owns global settings/notifications frames to prevent N× duplicates.
-  const primarySessionTileId = React.useMemo(
-    () => tiling.state.tiles.find((t) => t.kind === "session")?.id ?? null,
-    [tiling.state.tiles],
-  );
-
-  const primaryHandle = primarySessionTileId ? handles[primarySessionTileId] : undefined;
-  const focusedHandle = handles[tiling.state.focusedTileId] ?? primaryHandle;
-
-  markNotificationsReadRef.current =
-    primaryHandle?.markNotificationsRead ?? (() => undefined);
-
-  const activeSession = focusedHandle?.session ?? initialState.session;
-  const activeStatus = focusedHandle?.status ?? "connecting";
-  const anyTurnRunning = React.useMemo(
-    () => Object.values(handles).some((h) => h.turnRunning),
-    [handles],
-  );
-
   const rawActiveSessions =
     serverActiveSessions.length > 0
       ? serverActiveSessions
-      : (primaryHandle?.activeSessions ?? serverActiveSessions);
+      : (qState.activeSessions ?? serverActiveSessions);
 
   // Only refresh bot run history when bot-tagged active sessions change, instead
   // of re-fetching /api/bots/history on every unrelated session switch.
@@ -254,23 +286,20 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   }, [botActiveSignature, bots.reloadRuns]);
 
   const mergedActiveSessions = React.useMemo<readonly ActiveSessionItem[]>(() => {
-    const base = [...rawActiveSessions];
-    const seen = new Set(base.map((item) => item.sessionId));
-    for (const h of Object.values(handles)) {
-      const sid = h.session.sessionId;
-      if (h.turnRunning && sid && !seen.has(sid)) {
-        seen.add(sid);
-        base.push({
-          sessionId: sid,
-          cwd: h.session.cwd,
-          kind: "working",
-          read: false,
-          updatedAt: new Date().toISOString(),
-        });
-      }
+    if (!turnRunning || !sessionId || rawActiveSessions.some((item) => item.sessionId === sessionId)) {
+      return rawActiveSessions;
     }
-    return base;
-  }, [rawActiveSessions, handles]);
+    return [
+      ...rawActiveSessions,
+      {
+        sessionId,
+        cwd: activeSession.cwd,
+        kind: "working",
+        read: false,
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+  }, [rawActiveSessions, turnRunning, sessionId, activeSession.cwd]);
 
   const mergedSessionActivity = React.useMemo<Readonly<Record<string, SessionActivity>>>(() => {
     const next: Record<string, SessionActivity> = {};
@@ -282,20 +311,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     }
     return next;
   }, [mergedActiveSessions]);
-
-  const titleBySessionId = React.useMemo(() => {
-    const map = new Map<string, string>();
-    const sidebarState = sidebar.data?.sidebar ?? EMPTY_SIDEBAR;
-    for (const s of sidebar.data?.sessions ?? []) {
-      map.set(s.sessionId, displayTitle(s, sidebarState));
-    }
-    for (const item of mergedActiveSessions) {
-      if (!map.has(item.sessionId) && item.title) {
-        map.set(item.sessionId, item.title);
-      }
-    }
-    return map;
-  }, [sidebar.data, mergedActiveSessions]);
 
   const handleAndroidBack = React.useCallback((): boolean => {
     if (palette.open) {
@@ -318,19 +333,15 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
       setMcpOpen(false);
       return true;
     }
-    if (tiling.state.maximizedTileId !== null) {
-      tiling.toggleMaximize(tiling.state.maximizedTileId);
-      return true;
-    }
     if (narrow && sidebarOpen) {
       setSidebarOpen(false);
       return true;
     }
     return false;
-  }, [palette, picker, archiveOpen, settingsOpen, mcpOpen, tiling, narrow, sidebarOpen]);
+  }, [palette, picker, archiveOpen, settingsOpen, mcpOpen, narrow, sidebarOpen]);
 
   useNativeShell({
-    turnRunning: anyTurnRunning,
+    turnRunning,
     notificationsEnabled: notifications.enabled,
     onBack: handleAndroidBack,
     onSharedText: setSharedText,
@@ -347,37 +358,22 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     (id: string) => {
       setSettingsOpen(false);
       setMcpOpen(false);
-      tiling.selectSession(id);
+      if (id !== sessionId) {
+        qLoadSession(id);
+      }
       if (narrow) closeSidebar();
     },
-    [tiling, narrow, closeSidebar],
-  );
-
-  const openSessionInNewTile = React.useCallback(
-    (id: string) => {
-      setSettingsOpen(false);
-      setMcpOpen(false);
-      tiling.openSessionInNewTile(id);
-      if (narrow) closeSidebar();
-    },
-    [tiling, narrow, closeSidebar],
+    [sessionId, qLoadSession, narrow, closeSidebar],
   );
 
   const newSessionIn = React.useCallback(
     (cwd: string) => {
       setSettingsOpen(false);
       setMcpOpen(false);
-      const focusedTile = tiling.state.tiles.find((t) => t.id === tiling.state.focusedTileId);
-      if (focusedTile?.kind === "session" && handles[focusedTile.id]) {
-        handles[focusedTile.id]!.newSession(cwd);
-      } else if (tiling.canAdd) {
-        tiling.openNewTile(cwd);
-      } else if (primaryHandle) {
-        primaryHandle.newSession(cwd);
-      }
+      qNewSession(cwd);
       if (narrow) closeSidebar();
     },
-    [tiling, handles, primaryHandle, narrow, closeSidebar],
+    [qNewSession, narrow, closeSidebar],
   );
 
   const openSettings = React.useCallback(() => {
@@ -403,9 +399,13 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     [bots.runNow],
   );
 
-  const handlePaletteRun = React.useCallback(
+  const handleRunCommand = React.useCallback(
     (name: string, arg?: string) => {
       const cleaned = name.trim().toLowerCase();
+      if (cleaned === "model" && (!arg || arg.trim() === "")) {
+        setModelPickerOpen(true);
+        return;
+      }
       if (cleaned === "settings" && (!arg || arg.trim() === "")) {
         openSettings();
         return;
@@ -414,9 +414,37 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         openMcp();
         return;
       }
-      focusedHandle?.runCommand(name, arg);
+      if (cleaned === "jobs" && (!arg || arg.trim() === "")) {
+        qClearBgFailed();
+        setJobsOpen(true);
+        return;
+      }
+      qRunCommand(name, arg);
     },
-    [focusedHandle, openSettings, openMcp],
+    [qClearBgFailed, qRunCommand, openSettings, openMcp],
+  );
+
+  const handleToggleSandbox = React.useCallback(() => {
+    qSetSandbox(!activeSession.sandboxed);
+  }, [qSetSandbox, activeSession.sandboxed]);
+
+  const handleRichUiModeChange = React.useCallback(
+    (mode: RichUiMode) => {
+      const enabled = mode === "rich";
+      setRichUi(enabled);
+      if (!enabled) {
+        qSetRichUi(false, "");
+        return;
+      }
+      void import("./lib/openui/prompt")
+        .then((module) => {
+          qSetRichUi(true, module.getOpenUISystemPrompt());
+        })
+        .catch(() => {
+          qSetRichUi(true, "");
+        });
+    },
+    [qSetRichUi],
   );
 
   const sidebarProps = {
@@ -424,14 +452,11 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     loading: sidebar.loading,
     error: sidebar.error,
     actionError: sidebar.actionError,
-    currentSessionId: activeSession.sessionId,
+    currentSessionId: sessionId,
     currentCwd: activeSession.cwd,
     onClose: closeSidebar,
     onReload: sidebar.reload,
     onSelectSession: selectSession,
-    onOpenSessionInNewTile: openSessionInNewTile,
-    tileBadges: tiling.tileBadges,
-    canAddTile: tiling.canAdd,
     onNewSession: newSessionIn,
     onNewFolder: openWorkspacePicker,
     onRemoveFolder: sidebar.removeWorkspace,
@@ -444,8 +469,8 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     onOpenMcp: openMcp,
     sessionActivity: mergedSessionActivity,
     activeSessions: mergedActiveSessions,
-    onDismissActiveSession: primaryHandle?.dismissActiveSession,
-    onClearReadActiveSessions: primaryHandle?.clearReadActiveSessions,
+    onDismissActiveSession: qDismissActiveSession,
+    onClearReadActiveSessions: qClearReadActiveSessions,
     bots: bots.bots,
     botRuns: bots.runs,
     togglingBotIds: bots.togglingIds,
@@ -458,52 +483,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     onDeleteBot: bots.remove,
     onRestoreBot: bots.restore,
   };
-
-  const multiTileActive = tiling.state.tiles.length > 1;
-  const showFullWidthHeader =
-    multiTileActive && !narrow && tiling.state.maximizedTileId === null;
-
-  const focusedTileDescriptor = React.useMemo(
-    () => tiling.state.tiles.find((t) => t.id === tiling.state.focusedTileId) ?? tiling.state.tiles[0],
-    [tiling.state.tiles, tiling.state.focusedTileId],
-  );
-  const focusedTileTitle = React.useMemo(() => {
-    if (!focusedTileDescriptor) return "Session";
-    const sid = focusedTileDescriptor.sessionId ?? activeSession.sessionId;
-    return (sid && titleBySessionId.get(sid)) || "New session";
-  }, [focusedTileDescriptor, activeSession.sessionId, titleBySessionId]);
-
-  const handleToggleSandbox = React.useMemo(
-    () =>
-      focusedHandle
-        ? () => focusedHandle.setSandbox(!activeSession.sandboxed)
-        : undefined,
-    [focusedHandle, activeSession.sandboxed],
-  );
-
-  const handleRichUiModeChange = React.useCallback(
-    (mode: RichUiMode) => {
-      focusedHandle?.setRichUi(mode === "rich");
-    },
-    [focusedHandle],
-  );
-
-  const tileControls = React.useMemo(
-    () =>
-      !narrow ? (
-        <TileLayoutSwitcher
-          tiles={tiling.state.tiles}
-          threeOrientation={tiling.state.threeOrientation}
-          onFlipThree={tiling.flipThreeOrientation}
-        />
-      ) : null,
-    [
-      narrow,
-      tiling.state.tiles,
-      tiling.state.threeOrientation,
-      tiling.flipThreeOrientation,
-    ],
-  );
 
   return (
     <div className="flex h-full min-h-0 bg-background text-foreground">
@@ -518,33 +497,19 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         <HeaderBar
           session={activeSession}
           status={activeStatus}
-          richUiMode={activeSession.richUi ? "rich" : "markdown"}
+          richUiMode={richUi ? "rich" : "markdown"}
           onRichUiModeChange={handleRichUiModeChange}
           onToggleSandbox={handleToggleSandbox}
-          onSetProgressEvery={focusedHandle?.setProgressEvery}
-          onSetBackgroundCheckEvery={focusedHandle?.setBackgroundCheckEvery}
-          turnRunning={focusedHandle?.turnRunning ?? false}
+          onSetProgressEvery={qSetProgressEvery}
+          onSetBackgroundCheckEvery={qSetBackgroundCheckEvery}
+          turnRunning={turnRunning}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}
-          fullWidth={showFullWidthHeader}
-          tileControls={tileControls}
           watcher={activeSession.watcher}
-          onConfigureWatcher={focusedHandle?.configureWatcher}
-          onWatcherAction={focusedHandle?.watcherAction}
+          onConfigureWatcher={qConfigureWatcher}
+          onWatcherAction={qWatcherAction}
           onOpenSettings={openSettings}
         />
-
-        {narrow && !settingsOpen && !mcpOpen ? (
-          <MobileTileBar
-            tiles={tiling.state.tiles}
-            focusedTileId={tiling.state.focusedTileId}
-            focusedTitle={focusedTileTitle}
-            canAdd={tiling.canAdd}
-            onFocusTile={tiling.focusTile}
-            onAddTile={() => tiling.openNewTile(activeSession.cwd || undefined)}
-            onCloseTile={tiling.closeTile}
-          />
-        ) : null}
 
         {settingsOpen || mcpOpen ? (
           <React.Suspense fallback={null}>
@@ -559,68 +524,31 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           </React.Suspense>
         ) : null}
 
-        {/* Keep TileGrid mounted while Settings/MCP overlays are open so tiles and WebSockets never reset. */}
+        {/* Keep SessionView mounted while Settings/MCP overlays are open so WebSocket and scroll never reset. */}
         <div
           className={cn(
             "flex min-h-0 flex-1 flex-col",
             (settingsOpen || mcpOpen) && "hidden",
           )}
         >
-          <TileGrid
-            tiles={tiling.state.tiles}
-            focusedTileId={tiling.state.focusedTileId}
-            maximizedTileId={tiling.state.maximizedTileId}
-            threeOrientation={tiling.state.threeOrientation}
-            ratios={tiling.state.ratios}
-            narrow={narrow}
-            onRatioChange={tiling.setRatio}
-            onResetRatios={tiling.resetRatios}
-            renderTile={(tile, index) => {
-              const tileNumber = index + 1;
-              const focused = tile.id === tiling.state.focusedTileId;
-              const maximized = tile.id === tiling.state.maximizedTileId;
-              const canClose = tiling.state.tiles.length > 1;
-
-              const resolvedTitle = tile.sessionId
-                ? titleBySessionId.get(tile.sessionId)
-                : undefined;
-              return (
-                <SessionTile
-                  tileId={tile.id}
-                  tileNumber={tileNumber}
-                  multiTile={multiTileActive && !narrow}
-                  focused={focused}
-                  maximized={maximized}
-                  canClose={canClose}
-                  isPrimary={tile.id === primarySessionTileId}
-                  requestedSessionId={tile.sessionId}
-                  initialCwd={tile.initialCwd}
-                  createFreshOnConnect={tile.sessionId === null && tile.id !== primarySessionTileId}
-                  sessionTitle={resolvedTitle}
-                  bots={bots.bots}
-                  botRuns={bots.runs}
-                  runningBotIds={bots.runningIds}
-                  sharedText={focused ? sharedText : null}
-                  onSharedTextConsumed={consumeSharedText}
-                  onAuthError={onAuthError}
-                  onGlobalServerMessage={handleGlobalServerMessage}
-                  onSessionBound={tiling.bindSessionId}
-                  onHandleUpdate={onHandleUpdate}
-                  onHandleUnmount={onHandleUnmount}
-                  onReloadSidebar={sidebar.reload}
-                  onFocus={tiling.focusTile}
-                  onClose={tiling.closeTile}
-                  onToggleMaximize={tiling.toggleMaximize}
-                  onPromote={tiling.promoteTile}
-                  onOpenSettings={openSettings}
-                  onOpenMcp={openMcp}
-                  onOpenPalette={palette.openPalette}
-                  onOpenBotHistory={openBotHistory}
-                  onEditBot={editBannerBot}
-                  onRerunBot={rerunBannerBot}
-                />
-              );
-            }}
+          <SessionView
+            quartz={quartz}
+            richUi={richUi}
+            bots={bots.bots}
+            botRuns={bots.runs}
+            runningBotIds={bots.runningIds}
+            sharedText={sharedText}
+            onSharedTextConsumed={consumeSharedText}
+            composerRef={composerAnchorRef}
+            jobsOpen={jobsOpen}
+            onJobsOpenChange={setJobsOpen}
+            modelPickerOpen={modelPickerOpen}
+            onModelPickerOpenChange={setModelPickerOpen}
+            onRunCommand={handleRunCommand}
+            onOpenPalette={palette.openPalette}
+            onOpenBotHistory={openBotHistory}
+            onEditBot={editBannerBot}
+            onRerunBot={rerunBannerBot}
           />
         </div>
       </div>
@@ -629,7 +557,7 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         open={palette.open}
         commands={activeSession.commands}
         onOpenChange={palette.onOpenChange}
-        onRun={handlePaletteRun}
+        onRun={handleRunCommand}
       />
 
       <React.Suspense fallback={null}>
