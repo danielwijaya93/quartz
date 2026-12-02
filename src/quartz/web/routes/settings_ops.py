@@ -32,7 +32,6 @@ def _settings_values(loaded: Any, rt: Any | None = None) -> SettingsValuesPayloa
         "notifyError": loaded.notify_error,
         "richUi": loaded.rich_ui,
         "sandboxEnvPassthrough": ", ".join(loaded.sandbox_env_passthrough),
-        "botMaxConsecutiveErrors": loaded.bot_max_consecutive_errors,
         "watcherProvider": loaded.watcher_provider,
         "watcherModel": loaded.watcher_model,
         "watcherAntistallDefault": loaded.watcher_antistall_default,
@@ -48,7 +47,6 @@ def _settings_defaults() -> SettingsValuesPayload:
     from quartz.settings import (
         DEFAULT_AUTO_RENAME_ENABLED,
         DEFAULT_BACKGROUND_CHECK_EVERY,
-        DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS,
         DEFAULT_COMPACT_RESERVE_TOKENS,
         DEFAULT_KEEP_RECENT_TOKENS,
         DEFAULT_NOTIFICATIONS_ENABLED,
@@ -81,7 +79,6 @@ def _settings_defaults() -> SettingsValuesPayload:
         "notifyError": DEFAULT_NOTIFY_ERROR,
         "richUi": DEFAULT_RICH_UI,
         "sandboxEnvPassthrough": "",
-        "botMaxConsecutiveErrors": DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS,
         "watcherProvider": DEFAULT_WATCHER_PROVIDER,
         "watcherModel": DEFAULT_WATCHER_MODEL,
         "watcherAntistallDefault": DEFAULT_WATCHER_ANTISTALL_DEFAULT,

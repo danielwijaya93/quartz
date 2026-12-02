@@ -2,7 +2,6 @@ import * as React from "react";
 import { Button, Tooltip, cn } from "@heroui/react";
 import {
   ArchiveRestore,
-  Bot,
   Folder,
   MessageSquare,
   Plug,
@@ -13,7 +12,7 @@ import { ThemeToggle } from "../ThemeToggle";
 import { directoryLabel, type SidebarSession } from "@/lib/sidebar";
 import type { ActiveSessionItem } from "@/protocol";
 
-export type SidebarSection = "workspaces" | "chats" | "bots";
+export type SidebarSection = "workspaces" | "chats";
 
 export interface SideDockProps {
   activeSection: SidebarSection | null;
@@ -26,7 +25,6 @@ export interface SideDockProps {
   onSelectSession: (sessionId: string) => void;
   workspaceCount: number;
   chatCount: number;
-  botCount: number;
   drawer: boolean;
   onClose: () => void;
   onOpenArchive: () => void;
@@ -61,7 +59,6 @@ export function SideDock({
   onSelectSession,
   workspaceCount,
   chatCount,
-  botCount,
   drawer,
   onClose,
   onOpenArchive,
@@ -85,12 +82,6 @@ export function SideDock({
       label: "Chats",
       icon: <MessageSquare aria-hidden="true" className="size-4" />,
       count: chatCount,
-    },
-    {
-      id: "bots",
-      label: "Bots",
-      icon: <Bot aria-hidden="true" className="size-4" />,
-      count: botCount,
     },
   ];
 

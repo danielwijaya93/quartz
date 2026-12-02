@@ -418,9 +418,8 @@ def _serve_web_app(
     prog: str,
     description: str,
     default_port: int,
-    app_factory: str,
 ) -> None:
-    """Shared launcher for `quartz web` (8765) and `quartz bot` (8766)."""
+    """Shared launcher for `quartz web` (8765)."""
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback only).")
     parser.add_argument("--port", type=int, default=default_port, help=f"Bind port (default: {default_port}).")
@@ -534,20 +533,14 @@ def _serve_web_app(
     else:
         console.print("[yellow]Web auth disabled (--no-auth).[/yellow]")
 
-    if app_factory == "bot":
-        from quartz.web.bot_app import create_bot_app
+    from quartz.web.app import create_app
 
-        app = create_bot_app(build=build, cwd=cwd, dev=args.dev, auth_token=auth_token)
-    else:
-        from quartz.web.app import create_app
-
-        app = create_app(
-            build=build,
-            cwd=cwd,
-            dev=args.dev,
-            auth_token=auth_token,
-            enable_bot_runner=False,
-        )
+    app = create_app(
+        build=build,
+        cwd=cwd,
+        dev=args.dev,
+        auth_token=auth_token,
+    )
 
     if args.open:
         _open_browser_when_ready(args.host, args.port)
@@ -582,18 +575,6 @@ def _handle_web_cli(argv: list[str]) -> None:
         prog="quartz web",
         description="Serve the Quartz web client (one WebSocket over one AgentRuntime).",
         default_port=8765,
-        app_factory="web",
-    )
-
-
-def _handle_bot_cli(argv: list[str]) -> None:
-    """Run `quartz bot`: the dedicated messenger-style bot & group-chat server."""
-    _serve_web_app(
-        argv,
-        prog="quartz bot",
-        description="Serve the Quartz Bot messenger UI and background bot runner.",
-        default_port=8766,
-        app_factory="bot",
     )
 
 

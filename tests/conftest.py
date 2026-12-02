@@ -31,7 +31,6 @@ def isolated_quartz_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[N
     root = tmp_path_factory.mktemp("quartz-home")
     overrides = {
         "QUARTZ_DB_PATH": root / "quartz.db",
-        "QUARTZ_BOTS_DIR": root / "bots",
         "QUARTZ_WEB_SIDEBAR": root / "web" / "sidebar.json",
         "QUARTZ_WEB_FILES": root / "web-files.json",
         "QUARTZ_WEB_PUSH": root / "web" / "push.json",
