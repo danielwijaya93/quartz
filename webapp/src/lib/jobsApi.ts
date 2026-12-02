@@ -80,6 +80,8 @@ export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?:
           withSessionQuery(`/api/jobs/${encodeURIComponent(pid)}/kill`, sessionId),
           {
             method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
           },
         );
         if (!resp.ok) {
