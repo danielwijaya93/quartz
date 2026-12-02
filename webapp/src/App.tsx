@@ -8,9 +8,6 @@ import { AuthGate } from "./components/AuthGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SessionView } from "./components/SessionView";
 
-const BotsHistoryModal = React.lazy(() =>
-  import("./components/BotsHistoryModal").then((m) => ({ default: m.BotsHistoryModal })),
-);
 const FolderPicker = React.lazy(() =>
   import("./components/FolderPicker").then((m) => ({ default: m.FolderPicker })),
 );
@@ -29,7 +26,6 @@ import { apiUrl } from "./lib/serverUrl";
 import { useCommandPalette } from "./lib/useCommandPalette";
 import { useNotifications } from "./lib/useNotifications";
 import { useSidebar } from "./lib/useSidebar";
-import { useBots } from "./lib/useBots";
 import { type SessionActivity } from "./lib/sidebar";
 import { useMediaQuery } from "./lib/useMediaQuery";
 import { useOpenUIThemeMirror } from "./lib/theme";
@@ -37,7 +33,6 @@ import { useNativeShell } from "./lib/useNativeShell";
 import { useOpenUISystemPrompt } from "./lib/useRichUi";
 import type { RichUiMode } from "./lib/richUi";
 import type { ActiveSessionItem, ServerMessage } from "./protocol";
-import type { BotConfig } from "./types/bots";
 
 /** What the folder picker is being opened for. */
 type PickerMode = "session" | "workspace";
@@ -92,8 +87,7 @@ function sameActiveSessions(
       x.kind !== y.kind ||
       x.read !== y.read ||
       x.title !== y.title ||
-      x.preview !== y.preview ||
-      x.isBot !== y.isBot
+      x.preview !== y.preview
     ) {
       return false;
     }
@@ -228,7 +222,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
 
   const sidebar = useSidebar();
   sidebarReloadRef.current = sidebar.reload;
-  const bots = useBots();
 
   React.useEffect(() => {
     if (sessionId) {
@@ -245,7 +238,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     wasRunningRef.current = turnRunning;
   }, [turnRunning, sidebar.reload]);
 
-  const [bannerHistoryBotId, setBannerHistoryBotId] = React.useState<string | null>(null);
   const [picker, setPicker] = React.useState<PickerMode | null>(null);
   const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -270,23 +262,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     serverActiveSessions.length > 0
       ? serverActiveSessions
       : (qState.activeSessions ?? serverActiveSessions);
-
-  // Only refresh bot run history when bot-tagged active sessions change, instead
-  // of re-fetching /api/bots/history on every unrelated session switch.
-  const botActiveSignature = React.useMemo(
-    () =>
-      rawActiveSessions
-        .filter((item) => item.isBot || item.title?.startsWith("[Bot]"))
-        .map((item) => `${item.sessionId}:${item.kind}`)
-        .join("|"),
-    [rawActiveSessions],
-  );
-  const lastBotSigRef = React.useRef<string>("");
-  React.useEffect(() => {
-    if (botActiveSignature === lastBotSigRef.current) return;
-    lastBotSigRef.current = botActiveSignature;
-    void bots.reloadRuns();
-  }, [botActiveSignature, bots.reloadRuns]);
 
   const mergedActiveSessions = React.useMemo<readonly ActiveSessionItem[]>(() => {
     if (!turnRunning || !sessionId || rawActiveSessions.some((item) => item.sessionId === sessionId)) {
@@ -393,14 +368,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   const openSessionPicker = React.useCallback(() => setPicker("session"), []);
   const toggleSidebar = React.useCallback(() => setSidebarOpen((open) => !open), []);
   const consumeSharedText = React.useCallback(() => setSharedText(null), []);
-  const openBotHistory = React.useCallback((botId: string) => setBannerHistoryBotId(botId), []);
-  const editBannerBot = React.useCallback((_bot: BotConfig) => setSidebarOpen(true), []);
-  const rerunBannerBot = React.useCallback(
-    (botId: string) => {
-      void bots.runNow(botId);
-    },
-    [bots.runNow],
-  );
 
   const handleRunCommand = React.useCallback(
     (name: string, arg?: string) => {
@@ -474,17 +441,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     activeSessions: mergedActiveSessions,
     onDismissActiveSession: qDismissActiveSession,
     onClearReadActiveSessions: qClearReadActiveSessions,
-    bots: bots.bots,
-    botRuns: bots.runs,
-    togglingBotIds: bots.togglingIds,
-    runningBotIds: bots.runningIds,
-    botToggleError: bots.toggleError,
-    onCreateBot: bots.create,
-    onUpdateBot: (id: string, payload: Partial<import("./types/bots").BotFormValues>) =>
-      bots.update(id, payload),
-    onToggleBot: bots.toggle,
-    onRunBot: bots.runNow,
-    onDeleteBot: bots.remove,
   };
 
   return (
@@ -545,9 +501,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
             <SessionView
             quartz={quartz}
             richUi={richUi}
-            bots={bots.bots}
-            botRuns={bots.runs}
-            runningBotIds={bots.runningIds}
             sharedText={sharedText}
             onSharedTextConsumed={consumeSharedText}
             composerRef={composerAnchorRef}
@@ -557,9 +510,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
             onModelPickerOpenChange={setModelPickerOpen}
             onRunCommand={handleRunCommand}
             onOpenPalette={palette.openPalette}
-            onOpenBotHistory={openBotHistory}
-            onEditBot={editBannerBot}
-            onRerunBot={rerunBannerBot}
           />
           </ErrorBoundary>
         </div>
@@ -585,16 +535,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
               if (picker === "workspace") void sidebar.addWorkspace(path);
               else newSessionIn(path);
             }}
-          />
-        ) : null}
-
-        {bannerHistoryBotId !== null ? (
-          <BotsHistoryModal
-            open={true}
-            bots={bots.bots}
-            initialBotId={bannerHistoryBotId}
-            onClose={() => setBannerHistoryBotId(null)}
-            onOpenSession={selectSession}
           />
         ) : null}
 

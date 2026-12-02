@@ -28,7 +28,7 @@ __all__ = [
 
 _MAX_FTS_CONTENT_CHARS = 256 * 1024
 _ORIGIN_CLI = "cli"
-_ORIGINS = frozenset({"web", "cli", "bot"})
+_ORIGINS = frozenset({"web", "cli"})
 _TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
 
 

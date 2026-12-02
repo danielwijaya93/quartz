@@ -366,6 +366,29 @@ def _apply_v7_bot_groups(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V8_DROP_BOT_TABLES_STATEMENTS: tuple[str, ...] = (
+    "DROP TABLE IF EXISTS bot_group_messages",
+    "DROP TABLE IF EXISTS bot_group_members",
+    "DROP TABLE IF EXISTS bot_groups",
+    "DROP TABLE IF EXISTS bot_wakeup_runs",
+    "DROP TABLE IF EXISTS bot_approvals",
+    "DROP TABLE IF EXISTS bot_threads",
+    "DROP TABLE IF EXISTS bot_secrets",
+    "DROP TABLE IF EXISTS bot_snapshots",
+    "DROP TABLE IF EXISTS bot_specs",
+    "DROP TABLE IF EXISTS bot_deleted",
+    "DROP TABLE IF EXISTS bot_runs",
+    "DROP TABLE IF EXISTS bot_queue",
+    "DROP TABLE IF EXISTS bot_state",
+    "DROP TABLE IF EXISTS bots",
+)
+
+
+def _apply_v8_remove_bots(conn: sqlite3.Connection) -> None:
+    for stmt in _V8_DROP_BOT_TABLES_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
@@ -374,6 +397,7 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=5, name="session_index_fts_rowid_and_summary", up=_apply_v5_session_index_fts_and_summary),
     Migration(version=6, name="bot_redesign_v2", up=_apply_v6_bot_redesign_v2),
     Migration(version=7, name="bot_groups_and_messages", up=_apply_v7_bot_groups),
+    Migration(version=8, name="remove_bots", up=_apply_v8_remove_bots),
 )
 
 

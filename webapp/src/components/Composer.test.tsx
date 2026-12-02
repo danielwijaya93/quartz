@@ -459,7 +459,7 @@ describe("Composer", () => {
     await user.click(textarea);
     await user.keyboard("check @comp");
 
-    const listbox = await screen.findByRole("listbox", { name: "Matching bots and workspace files" });
+    const listbox = await screen.findByRole("listbox", { name: "Matching workspace files" });
     expect(listbox).toBeInTheDocument();
     expect(screen.getByText("src/components/Composer.tsx")).toBeInTheDocument();
 
@@ -504,7 +504,7 @@ describe("Composer", () => {
 
       // @file mention keyboard scroll
       await user.keyboard("@file");
-      await screen.findByRole("listbox", { name: "Matching bots and workspace files" });
+      await screen.findByRole("listbox", { name: "Matching workspace files" });
       await user.keyboard("{ArrowDown}{ArrowDown}");
       expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
 

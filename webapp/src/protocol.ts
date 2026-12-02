@@ -32,19 +32,6 @@ export interface ToolCallRecord {
 }
 
 export type PermissionDecision = "allow_once" | "allow_session" | "reject";
-export type BotApprovalDecision = "allow_once" | "always_allow" | "deny";
-
-export interface PendingBotApproval {
-  requestId: string;
-  botId: string;
-  channel: string;
-  threadKey: string;
-  action: string;
-  status: "pending" | "resolved" | "expired";
-  expiresAt: number;
-  createdAt: number;
-}
-
 export type WatcherMode = "auto" | "goal" | "loop" | "off";
 export type WatcherStatus =
   | "inactive"
@@ -170,7 +157,6 @@ export type ClientMessage =
   | { type: "set_progress_every"; value: number | null }
   | { type: "set_background_check_every"; value: number | null }
   | { type: "permission_response"; requestId: string; decision: PermissionDecision }
-  | { type: "bot_approval_response"; requestId: string; decision: BotApprovalDecision }
   | { type: "active_session_dismiss"; sessionId: string }
   | { type: "active_sessions_clear_read" }
   | { type: "notifications_read" }
@@ -289,32 +275,6 @@ export type ServerMessage =
       scope: string;
     }
   | { type: "permission_resolved"; requestId: string; decision: PermissionDecision }
-  | { type: "bot_mention_routed"; botId: string; botName: string; sessionId: string }
-  | {
-      type: "bot_reply";
-      botId: string;
-      botName: string;
-      text: string;
-      replyTo?: string | null;
-      sessionId?: string;
-    }
-  | {
-      type: "bot_approval_request";
-      requestId: string;
-      botId: string;
-      channel: string;
-      threadKey: string;
-      action: string;
-      status: "pending" | "resolved" | "expired";
-      expiresAt: number;
-      createdAt: number;
-    }
-  | {
-      type: "bot_approval_resolved";
-      requestId: string;
-      decision: BotApprovalDecision;
-      actor?: string | null;
-    }
   | { type: "active_sessions_state"; items: ActiveSessionItem[] }
   | { type: "sidebar_updated" }
   | {
@@ -342,7 +302,6 @@ export interface ActiveSessionItem {
   read?: boolean;
   updatedAt: string;
   preview?: string;
-  isBot?: boolean;
 }
 
 export type ServerMessageType = ServerMessage["type"];

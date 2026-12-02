@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import threading
@@ -11,17 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from quartz.bots import (
-    BotConfig,
-    BotQueue,
-    BotStore,
-    GitHubPollConfig,
-    QueuedTrigger,
-)
-from quartz.core.turn import TurnStatus
 from quartz.settings import Settings, load_settings, save_settings, update_config_json
-from quartz.storage import QuartzDB
-from quartz.web.bot_runner import BotRunner
 
 
 def test_load_settings_hits_memory_cache_without_rereading_disk(tmp_path: Path) -> None:
@@ -138,47 +127,3 @@ def test_concurrent_load_and_save_settings_is_thread_safe(tmp_path: Path) -> Non
     for t in threads:
         t.join()
     assert errors == []
-
-
-async def test_bot_runner_github_poll_batches_store_and_queue_thread_hops(tmp_path: Path) -> None:
-    db = QuartzDB(tmp_path / "quartz.db")
-    store = BotStore(tmp_path, db=db)
-    queue = BotQueue(tmp_path, db=db)
-    bot = store.create_bot(
-        BotConfig(
-            id="gh-batch",
-            name="GH Batch",
-            watcher_type="github_poll",
-            instruction="check",
-            cwd=str(tmp_path),
-            github=GitHubPollConfig(repo="owner/repo", events=["issues"], interval_seconds=60),
-        )
-    )
-
-    async def _noop_run(_bot: BotConfig, _trig: QueuedTrigger) -> TurnStatus:
-        return TurnStatus.OK
-
-    runner = BotRunner(store, queue, run_trigger=_noop_run)
-    fake_items = [{"number": i, "title": f"Issue {i}"} for i in range(1, 11)]
-
-    async def _fake_gh_api(_endpoint: str) -> tuple[list[dict[str, object]], str | None]:
-        return fake_items, None
-
-    to_thread_calls = 0
-    real_to_thread = asyncio.to_thread
-
-    async def _counting_to_thread(func: object, /, *args: object, **kwargs: object) -> object:
-        nonlocal to_thread_calls
-        to_thread_calls += 1
-        return await real_to_thread(func, *args, **kwargs)  # type: ignore[arg-type]
-
-    with (
-        patch.object(runner, "_run_gh_api", _fake_gh_api),
-        patch("quartz.web.bot_runner.asyncio.to_thread", _counting_to_thread),
-    ):
-        await runner._tick_github_poll(bot, 1_700_000_000.0)
-
-    # 10 items must NOT cause 20+ thread hops; 2 hops total (pre-check state + batched ingest/save)
-    assert to_thread_calls <= 2
-    assert len(queue.peek_bot_queue(bot.id)) == 10
-    assert store.get_state(bot.id).last_polled_at == 1_700_000_000.0

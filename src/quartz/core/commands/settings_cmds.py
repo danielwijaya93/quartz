@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.settings import (
     DEFAULT_BACKGROUND_CHECK_EVERY,
-    DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS,
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
@@ -22,7 +21,6 @@ from quartz.settings import (
     save_settings,
     settings_as_dict,
     validate_background_check_every,
-    validate_bot_max_consecutive_errors,
     validate_progress_every,
     validate_tokens,
     validate_watcher_delay_seconds,
@@ -49,7 +47,6 @@ _SETTING_ALIASES: dict[str, str] = {
     "notify_error": "notify_error", "notifyError": "notify_error", "notifyerror": "notify_error", "notify-error": "notify_error",
     "rich_ui": "rich_ui", "richui": "rich_ui", "rich-ui": "rich_ui",
     "sandbox_env": "sandbox_env", "sandbox_env_passthrough": "sandbox_env", "sandboxEnvPassthrough": "sandbox_env", "sandbox-env": "sandbox_env",
-    "bot_errors": "bot_errors", "bot_max_consecutive_errors": "bot_errors", "botMaxConsecutiveErrors": "bot_errors", "bot-errors": "bot_errors",
     "watcher_provider": "watcher_provider", "watcherProvider": "watcher_provider", "watcher-provider": "watcher_provider",
     "watcher_model": "watcher_model", "watcherModel": "watcher_model", "watcher-model": "watcher_model",
     "watcher_antistall": "watcher_antistall_default", "watcher_antistall_default": "watcher_antistall_default", "watcherAntistallDefault": "watcher_antistall_default", "watcher-antistall": "watcher_antistall_default",
@@ -62,7 +59,7 @@ _SETTING_ALIASES: dict[str, str] = {
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | bg <seconds> | idle <hours> | "
-    "notifications|rich_ui <on|off> | sandbox_env <VAR1,VAR2|none> | bot_errors <n> | reset | list"
+    "notifications|rich_ui <on|off> | sandbox_env <VAR1,VAR2|none> | reset | list"
 )
 
 
@@ -110,12 +107,6 @@ _INT_SETTINGS: dict[str, _IntSettingSpec] = {
         "Usage: /settings idle <hours> (0 disables idle auto-close)",
         lambda v: f"Saved. web_idle_hours = {v}h ({'off' if v == 0 else f'every {v}h'}).",
     ),
-    "bot_errors": _IntSettingSpec(
-        "bot_max_consecutive_errors", None, validate_bot_max_consecutive_errors,
-        "an integer error count", "between 0 and 1,000",
-        "Usage: /settings bot_errors <count> (0 disables auto-pause)",
-        lambda v: f"Saved. bot_max_consecutive_errors = {'disabled' if v == 0 else v} (default for new bots).",
-    ),
     "watcher_delay_seconds": _IntSettingSpec(
         "watcher_delay_seconds", None, validate_watcher_delay_seconds,
         "an integer number of seconds", "between 0 and 3,600 seconds",
@@ -161,16 +152,14 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  rich_ui: {'on' if current.rich_ui else 'off'} (default off)\n\n"
         "Security & Sandbox:\n"
         f"  sandbox_env_passthrough: {env_pass}\n\n"
-        "Bot Defaults:\n"
-        f"  bot_max_consecutive_errors: {current.bot_max_consecutive_errors} (default {DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS}, 0 disables)\n\n"
-        f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
+        f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}" 
     )
 
 
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|bg|idle|sandbox_env|bot_errors|notifications|reset|list]",
+    usage="[reserve|keep|progress|bg|idle|sandbox_env|notifications|reset|list]",
     immediate=True,
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
@@ -209,8 +198,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "background_check_every", "notifications"):
             setattr(rt, attr, getattr(defaults, attr))
         return CommandResult.text(
-            f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,}, "
-            f"bot_errors={defaults.bot_max_consecutive_errors})."
+            f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,})."
         )
 
     if len(parts) == 2 and parts[0] in _INT_SETTINGS:

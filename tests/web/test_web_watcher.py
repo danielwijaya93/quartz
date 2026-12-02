@@ -69,7 +69,6 @@ def test_watcher_settings_api_roundtrip(tmp_path: Path, monkeypatch: Any) -> Non
         cwd=tmp_path,
         runner=_stub_runner,
         auth_token=None,
-        enable_bot_runner=False,
     )
     with TestClient(app) as client:
         r0 = client.get("/api/settings")
@@ -115,7 +114,6 @@ def test_watcher_ws_configure_and_commands(tmp_path: Path, monkeypatch: Any) -> 
         cwd=tmp_path,
         runner=_stub_runner,
         auth_token=None,
-        enable_bot_runner=False,
     )
     with TestClient(app) as client, client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "hello", "clientVersion": 1})

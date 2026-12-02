@@ -4,9 +4,6 @@ import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ActionNotice, type Notice, type NoticeAction } from "./sidebar/ActionNotice";
 import { SideDock, type SidebarSection } from "./sidebar/SideDock";
 import { ActiveSessionsSection } from "./sidebar/ActiveSessionsSection";
-import { BotsHistoryModal } from "./BotsHistoryModal";
-import { BotsSection } from "./BotsSection";
-import { CreateBotModal } from "./CreateBotModal";
 import { EmptySidebar } from "./sidebar/EmptySidebar";
 import { SessionRow } from "./sidebar/SessionRow";
 import { SidebarHeader } from "./sidebar/SidebarHeader";
@@ -30,7 +27,6 @@ import {
   type SidebarState,
 } from "@/lib/sidebar";
 import type { ActiveSessionItem } from "@/protocol";
-import type { BotConfig, BotFormValues, BotRunRecord } from "@/types/bots";
 
 export interface FolderSidebarProps {
   /** The last good payload, or null before the first load succeeds. */
@@ -80,19 +76,6 @@ export interface FolderSidebarProps {
   onDismissActiveSession?: (sessionId: string) => void;
   /** Clear all read non-permission items from Active Sessions. */
   onClearReadActiveSessions?: () => void;
-  /** Configured autonomous bots. */
-  bots?: readonly BotConfig[];
-  /** Recent bot execution runs for inline sidebar grouping. */
-  botRuns?: readonly BotRunRecord[];
-  togglingBotIds?: ReadonlySet<string>;
-  runningBotIds?: ReadonlySet<string>;
-  botToggleError?: string | null;
-  onCreateBot?: (payload: BotFormValues) => void | Promise<void>;
-  onUpdateBot?: (id: string, payload: Partial<BotFormValues>) => void | Promise<void>;
-  onToggleBot?: (id: string, enabled: boolean) => void | Promise<void>;
-  onRunBot?: (id: string) => void | Promise<void>;
-  onDeleteBot?: (id: string) => void | Promise<void>;
-  onRestoreBot?: (id: string) => Promise<unknown>;
 }
 
 const EMPTY_STATE: SidebarState = EMPTY_SIDEBAR;
@@ -134,17 +117,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   sessionActivity = {},
   activeSessions: activeSessionItems = [],
   onDismissActiveSession,
-  bots = [],
-  botRuns = [],
-  togglingBotIds,
-  runningBotIds,
-  botToggleError,
-  onCreateBot,
-  onUpdateBot,
-  onToggleBot,
-  onRunBot,
-  onDeleteBot,
-  onRestoreBot,
 }: FolderSidebarProps): React.ReactElement {
   const [collapseState, setCollapseState] = React.useState<SidebarCollapseState>(() =>
     readSidebarCollapseState(),
@@ -214,9 +186,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   const [notice, setNotice] = React.useState<Notice | null>(null);
   const [undoing, setUndoing] = React.useState(false);
   const [noticeFocused, setNoticeFocused] = React.useState(false);
-  const [botModalOpen, setBotModalOpen] = React.useState(false);
-  const [historyModalOpen, setHistoryModalOpen] = React.useState(false);
-  const [historyBotFilter, setHistoryBotFilter] = React.useState<string | undefined>(undefined);
 
   // A notice dismisses itself, and every new one restarts the clock: the person
   // acting twice gets the second confirmation, not a countdown inherited from the
@@ -325,7 +294,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
         onSelectSession={onSelectSession}
         workspaceCount={groups.length}
         chatCount={chatSessions.length}
-        botCount={bots.length}
         drawer={drawer}
         onClose={onClose}
         onOpenArchive={onOpenArchive}
@@ -406,41 +374,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                   <X aria-hidden="true" className="size-3.5" />
                 </Button>
               </div>
-            ) : null}
-
-            {error === null && activeSection === "bots" ? (
-              <BotsSection
-                bots={bots}
-                runs={botRuns}
-                togglingIds={togglingBotIds}
-                runningIds={runningBotIds}
-                toggleError={botToggleError}
-                onCreateBot={() => {
-                  setBotModalOpen(true);
-                }}
-                onOpenHistory={() => {
-                  setHistoryBotFilter(undefined);
-                  setHistoryModalOpen(true);
-                }}
-                onPatchBot={
-                  onUpdateBot
-                    ? (id, payload) => onUpdateBot(id, payload)
-                    : undefined
-                }
-                onToggleBot={(id, enabled) => {
-                  void onToggleBot?.(id, enabled);
-                }}
-                onRunBot={
-                  onRunBot
-                    ? (id) => {
-                        void onRunBot(id);
-                      }
-                    : undefined
-                }
-                onDeleteBot={(id) => {
-                  void onDeleteBot?.(id);
-                }}
-              />
             ) : null}
 
             {error === null && data !== null && activeSection === "workspaces" ? (
@@ -627,25 +560,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
         </div>
       ) : null}
 
-      <CreateBotModal
-        open={botModalOpen}
-        defaultCwd={currentCwd}
-        onClose={() => {
-          setBotModalOpen(false);
-        }}
-        onSubmit={async (payload) => {
-          await onCreateBot?.(payload);
-        }}
-      />
-
-      <BotsHistoryModal
-        open={historyModalOpen}
-        bots={bots}
-        initialBotId={historyBotFilter}
-        onClose={() => setHistoryModalOpen(false)}
-        onOpenSession={onSelectSession}
-        onRestoreBot={onRestoreBot}
-      />
     </nav>
   );
 });

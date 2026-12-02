@@ -6,16 +6,15 @@ import { BiometricLockCard } from "./BiometricLockCard";
 import { TurnWatcherSettingsCard } from "./TurnWatcherSettingsCard";
 import { authFetch } from "../lib/authToken";
 import { Button, Input, cn } from "@heroui/react";
-import { Bell, Bot, MessageSquare, RotateCcw, Save, Shield } from "lucide-react";
+import { Bell, MessageSquare, RotateCcw, Save, Shield } from "lucide-react";
 import type { NotificationCategory } from "../lib/notifications";
 import { useNotifications, type NotificationsController } from "../lib/useNotifications";
 import { CanvasPage } from "./CanvasPage";
 
-type SettingsTabId = "general" | "bots" | "session" | "advanced";
+type SettingsTabId = "general" | "session" | "advanced";
 
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: "general", label: "General & Alerts" },
-  { id: "bots", label: "Bots" },
   { id: "session", label: "Session & Context" },
   { id: "advanced", label: "Advanced" },
 ];
@@ -26,7 +25,7 @@ const NOTIFICATION_CATEGORIES: readonly {
   description: string;
 }[] = [
   { key: "turn", label: "Turn updates", description: "Notify when a turn finishes or fails." },
-  { key: "approval", label: "Approval requests", description: "Notify when a command or bot needs approval." },
+  { key: "approval", label: "Approval requests", description: "Notify when a command needs approval." },
   { key: "background", label: "Background jobs", description: "Notify when a background job finishes." },
   { key: "error", label: "Errors", description: "Notify on session or runtime errors." },
 ];
@@ -38,7 +37,6 @@ interface SettingsValues {
   bg: number;
   idle?: number;
   sandboxEnvPassthrough?: string;
-  botMaxConsecutiveErrors?: number;
   watcherProvider?: string;
   watcherModel?: string;
   watcherAntistallDefault?: boolean;
@@ -73,17 +71,6 @@ const SESSION_FIELDS: readonly SettingFieldDef[] = [
   { apiKey: "progress", valueKey: "progress", label: "Progress update every (calls)", unit: "calls", inputWidth: "w-24", hint: (d) => `Default ${d.progress ?? 5} · 0 disables` },
   { apiKey: "bg", valueKey: "bg", label: "Background job check (seconds)", unit: "s", inputWidth: "w-24", hint: (d) => `Default ${d.bg ?? 300}s · 0 disables` },
   { apiKey: "idle", valueKey: "idle", label: "Idle session auto-close (hours)", unit: "h", inputWidth: "w-24", hint: (d) => `Default ${d.idle ?? 2}h · 0 disables` },
-];
-
-const BOT_GOVERNANCE_FIELDS: readonly SettingFieldDef[] = [
-  {
-    apiKey: "bot_errors",
-    valueKey: "botMaxConsecutiveErrors",
-    label: "Default max consecutive errors",
-    unit: "errors",
-    inputWidth: "w-24",
-    hint: (d) => `Default ${d.botMaxConsecutiveErrors ?? 5} · auto-pauses bot (0 disables)`,
-  },
 ];
 
 function ToggleSwitch({
@@ -129,7 +116,6 @@ function ToggleSwitch({
 
 const ALL_FIELD_DEFS: readonly SettingFieldDef[] = [
   ...SESSION_FIELDS,
-  ...BOT_GOVERNANCE_FIELDS,
 ];
 
 function formatValueForDraft(val: unknown, fallback: unknown): string {
@@ -146,7 +132,6 @@ function draftsFromValues(values: SettingsValues, defaults: SettingsValues): Rec
     bg: formatValueForDraft(values.bg, defaults.bg ?? 300),
     idle: formatValueForDraft(values.idle, defaults.idle ?? 2),
     sandbox_env: formatValueForDraft(values.sandboxEnvPassthrough, defaults.sandboxEnvPassthrough ?? ""),
-    bot_errors: formatValueForDraft(values.botMaxConsecutiveErrors, defaults.botMaxConsecutiveErrors ?? 5),
     watcher_provider: formatValueForDraft(values.watcherProvider, defaults.watcherProvider ?? ""),
     watcher_model: formatValueForDraft(values.watcherModel, defaults.watcherModel ?? ""),
     watcher_delay_seconds: formatValueForDraft(values.watcherDelaySeconds, defaults.watcherDelaySeconds ?? 30),
@@ -407,7 +392,7 @@ export function SettingsView({
       <div>
         <h1 className="text-lg font-semibold tracking-tight text-foreground">Settings</h1>
         <p className="mt-0.5 text-xs text-muted">
-          Alerts, bot defaults, session compaction, and sandbox controls.
+          Alerts, session compaction, and sandbox controls.
         </p>
         <p className="mt-1 text-xs text-muted/80">
           App v{import.meta.env.VITE_APP_VERSION || "0.1.0"} (build{" "}
@@ -540,23 +525,6 @@ export function SettingsView({
 
       {loading && !data && activeTab !== "general" ? (
         <p className="text-sm text-muted">Loading settings…</p>
-      ) : null}
-
-      {data && activeTab === "bots" ? (
-        <div role="tabpanel" aria-label="Bots" className="space-y-4">
-          <section
-            aria-label="Bot Defaults"
-            className="rounded-xl border border-border bg-surface/50 px-4 py-3"
-          >
-            <div className="mb-3 flex items-center gap-1.5 border-b border-separator pb-2">
-              <Bot aria-hidden="true" className="size-3.5 text-muted" />
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Bot Defaults
-              </h2>
-            </div>
-            {renderFieldRows(BOT_GOVERNANCE_FIELDS)}
-          </section>
-        </div>
       ) : null}
 
       {data && activeTab === "session" ? (

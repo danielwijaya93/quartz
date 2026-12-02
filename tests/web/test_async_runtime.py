@@ -12,18 +12,8 @@ import pytest
 from conftest import ScriptedTurn, make_runtime
 from fastapi.testclient import TestClient
 
-from quartz.bots.models import (
-    BotIdentity,
-    BotSpec,
-    PermissionPolicy,
-    TriggerConfig,
-    WakeUpEvent,
-    WakeUpsConfig,
-)
 from quartz.core.session import Session
-from quartz.core.turn import TurnStatus
 from quartz.web.app import create_app
-from quartz.web.bot_executor import run_bot_wakeup
 from quartz.web.session_manager import SessionManager
 from quartz.web.sink_hub import SinkHub
 from quartz.web.web_session import WebSession
@@ -119,80 +109,13 @@ class TestSessionManagerAsyncLifecycle:
         assert ws.built is False
 
 
-class TestNonBlockingBotTriggerAndLifespan:
-    async def test_run_bot_trigger_does_not_block_event_loop_during_slow_build(
-        self, tmp_path: Path
-    ) -> None:
-        def slow_build(_sid: str | None, _cwd: Path | None = None) -> tuple[Any, bool]:
-            time.sleep(0.25)
-            return make_runtime(tmp_path), False
-
-        from quartz.bots.store import BotStore
-        from quartz.web.sidebar import SidebarStore
-
-        mgr = SessionManager(build=slow_build, cwd=tmp_path, runner=ScriptedTurn())
-        mgr.bind_loop(asyncio.get_running_loop())
-        bot_store = BotStore(tmp_path / "bots")
-        sidebar_store = SidebarStore(tmp_path / "sidebar.json")
-        bot = BotSpec(
-            id="slow-bot",
-            name="Slow Bot",
-            identity=BotIdentity(goal="Check status"),
-            wakeups=WakeUpsConfig(
-                triggers=[TriggerConfig(id="t1", type="cron", expression="0 9 * * *")]
-            ),
-            permissions=PermissionPolicy(),
-        )
-        bot_store.create_bot(bot)
-        event = WakeUpEvent(
-            event_id="trig-1",
-            bot_id=bot.id,
-            source="cron",
-            sender="cron",
-            thread_key="cron:t1",
-            trust_level="owner",
-            payload="Check status",
-            created_at=time.time(),
-        )
-
-        # Measure event loop responsiveness while run_bot_trigger is spawning the runtime
-        max_lag = 0.0
-        stop_probe = False
-
-        async def _probe_loop() -> None:
-            nonlocal max_lag
-            while not stop_probe:
-                t0 = time.monotonic()
-                await asyncio.sleep(0.02)
-                lag = (time.monotonic() - t0) - 0.02
-                if lag > max_lag:
-                    max_lag = lag
-
-        probe_task = asyncio.create_task(_probe_loop())
-        try:
-            status, _ = await run_bot_wakeup(
-                bot,
-                event,
-                manager=mgr,
-                bot_store=bot_store,
-                get_sidebar=lambda: sidebar_store,
-            )
-            assert status == TurnStatus.OK
-        finally:
-            stop_probe = True
-            await probe_task
-            await mgr.aclose_all()
-
-        # If create_session blocked the loop for 0.25s, max_lag would be >= 0.23s.
-        assert max_lag < 0.12
-
+class TestLifespan:
     def test_multiple_sequential_lifespans_bind_fresh_loops_cleanly(self, tmp_path: Path) -> None:
         for _ in range(2):
             app = create_app(
                 build=lambda _sid, _cwd=None: (make_runtime(tmp_path), False),
                 cwd=tmp_path,
                 runner=ScriptedTurn(),
-                bots_dir=tmp_path / "bots",
             )
             with TestClient(app) as client:
                 res = client.get("/api/health")

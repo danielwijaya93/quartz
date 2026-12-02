@@ -16,7 +16,6 @@ wheels/
 # Quartz web client (Node project; dist/ is bundled into the wheel later)
 webapp/node_modules/
 webapp/dist/
-webapp/dist-bot/
 webapp/*.tsbuildinfo
 webapp/coverage/
 

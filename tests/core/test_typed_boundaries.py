@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 from typing import get_type_hints
 
-from quartz.bots.models import BotConfig, BotState, QueuedTrigger
 from quartz.core.loop import _completion_to_dict
 from quartz.kernel.client import KernelClient
 from quartz.providers.base import CompletionResult, ToolCall, Usage
@@ -17,7 +16,6 @@ from quartz.providers.google import (
     parse_sse_payload,
 )
 from quartz.settings import Settings
-from quartz.web.routes.bots import _serialize_bot
 from quartz.web.routes.settings import _build_mcp_spec, _settings_values
 
 
@@ -45,7 +43,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         McpServerSpec,
         McpSnapshotPayload,
         ProviderDescriptorPayload,
-        SerializedBotPayload,
         SessionJobEntry,
         SettingsValuesPayload,
     )
@@ -71,7 +68,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         McpServerSpec,
         SessionJobEntry,
         ProviderDescriptorPayload,
-        SerializedBotPayload,
     ):
         assert hasattr(td, "__annotations__"), f"{td} must be a TypedDict"
 
@@ -138,8 +134,8 @@ def test_google_unhappy_paths_malformed_sse_and_unselectable_models() -> None:
     assert is_selectable_runtime_id("gemini-4-hydrogen", {"displayName": "Gemini 4"}) is True
 
 
-def test_settings_and_bot_route_payloads_match_contracts() -> None:
-    from quartz.web.types import McpServerSpec, SerializedBotPayload, SettingsValuesPayload
+def test_settings_route_payloads_match_contracts() -> None:
+    from quartz.web.types import McpServerSpec, SettingsValuesPayload
 
     values = _settings_values(Settings())
     assert set(values.keys()) == set(get_type_hints(SettingsValuesPayload).keys())
@@ -157,10 +153,6 @@ def test_settings_and_bot_route_payloads_match_contracts() -> None:
     assert bad_transport is None
     assert bad_t_err is not None
 
-    bot = BotConfig(id="b1", name="Test Bot", watcher_type="cron", instruction="hi", cwd="/tmp")
-    payload = _serialize_bot(bot, BotState(bot_id="b1"), [QueuedTrigger(trigger_id="t1", bot_id="b1", event_key="k1", source="cron", payload={}, enqueued_at=0.0)])
-    assert set(payload.keys()) <= set(get_type_hints(SerializedBotPayload).keys())
-    assert payload["queueDepth"] == 1
 
 
 def test_kernel_client_helpers_match_typed_contract(tmp_path: Path) -> None:
@@ -180,7 +172,6 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
         "src/quartz/kernel/client.py": 2,
         "src/quartz/web/session_manager.py": 0,
         "src/quartz/web/routes/settings.py": 4,
-        "src/quartz/web/routes/bots.py": 2,
     }
     for rel, limit in budgets.items():
         text = (root / rel).read_text(encoding="utf-8")

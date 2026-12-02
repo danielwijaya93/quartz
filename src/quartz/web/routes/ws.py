@@ -13,9 +13,6 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from quartz.bots.approvals import ApprovalBroker
-from quartz.bots.mention import MentionRouteError, QuartzChannelAdapter, resolve_bot_mention
-from quartz.bots.store import BotStore
 from quartz.core.event_bus import SessionEvent
 from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
@@ -32,7 +29,6 @@ from quartz.web.schemas import (
     CLIENT_FRAME_TYPES,
     ActiveSessionDismissFrame,
     ActiveSessionsClearReadFrame,
-    BotApprovalResponseFrame,
     CancelFrame,
     CommandFrame,
     HelloFrame,
@@ -70,8 +66,6 @@ class _DispatchContext:
     app: FastAPI
     push: Callable[[dict[str, Any]], None]
     sidebar: Callable[[], SidebarStore]
-    bot_store: BotStore | None = None
-    approval_broker: ApprovalBroker | None = None
 
 
 def _err(push: Callable[[dict[str, Any]], None], message: str, *, fatal: bool = False) -> None:
@@ -210,43 +204,13 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
     if session.turn_running:
         _err(ctx.push, "A turn is already running. Press Esc to abort it.")
         return
-    prompt_text = text
-    mention_resolution = None
-    if ctx.bot_store is not None:
-        try:
-            mention_resolution = resolve_bot_mention(
-                text,
-                bot_store=ctx.bot_store,
-                session_id=session.runtime.active_session.id,
-            )
-        except MentionRouteError as exc:
-            _err(ctx.push, str(exc))
-            return
-    if mention_resolution is not None:
-        if not mention_resolution.prompt and not images:
-            _err(ctx.push, f"Empty prompt for @{mention_resolution.bot.id}.")
-            return
-        prompt_text = mention_resolution.prompt
-        session.set_bot_scope(mention_resolution.scope)
-    else:
-        session.set_bot_scope(None)
-
     loop = asyncio.get_running_loop()
     session.bind_loop(loop)
     ctx.manager.watcher.bind_loop(loop)
     ctx.manager.event_bus.publish(
         SessionEvent(kind="user_message", session_id=session.runtime.active_session.id)
     )
-    if mention_resolution is not None:
-        session.emit(
-            {
-                "type": "bot_mention_routed",
-                "botId": mention_resolution.bot.id,
-                "botName": mention_resolution.bot.name,
-                "sessionId": mention_resolution.bot_session_id,
-            }
-        )
-    session.start_turn(prompt_text, images)
+    session.start_turn(text, images)
 
 
 async def _handle_steer(ctx: _DispatchContext, frame: SteerFrame) -> None:
@@ -359,30 +323,6 @@ async def _handle_permission_response(
     session.resolve_permission(request_id, frame.decision.strip())
 
 
-async def _handle_bot_approval_response(
-    ctx: _DispatchContext, frame: BotApprovalResponseFrame
-) -> None:
-    request_id = frame.request_id.strip()
-    if not request_id:
-        _err(ctx.push, "Missing requestId.")
-        return
-    if ctx.approval_broker is None:
-        _err(ctx.push, "Approval broker is not configured.")
-        return
-
-    def _emit_to_session(target_session_id: str, payload: dict[str, Any]) -> None:
-        target = ctx.manager.get_session(target_session_id) if target_session_id else None
-        if target is not None:
-            target.emit(payload)
-        elif ctx.conn.session is not None:
-            ctx.conn.session.emit(payload)
-        else:
-            ctx.push(payload)
-
-    adapter = QuartzChannelAdapter(_emit_to_session, approval_broker=ctx.approval_broker)
-    adapter.resolve_approval(request_id, frame.decision, actor="quartz_ui")
-
-
 async def _handle_active_session_dismiss(
     ctx: _DispatchContext, frame: ActiveSessionDismissFrame
 ) -> None:
@@ -462,7 +402,6 @@ _FRAME_HANDLERS: dict[type[Any], _FrameHandler] = {
     SetProgressEveryFrame: _handle_set_progress_every,
     SetBackgroundCheckEveryFrame: _handle_set_background_check_every,
     PermissionResponseFrame: _handle_permission_response,
-    BotApprovalResponseFrame: _handle_bot_approval_response,
     ActiveSessionDismissFrame: _handle_active_session_dismiss,
     ActiveSessionsClearReadFrame: _handle_active_sessions_clear_read,
     NotificationsReadFrame: _handle_notifications_read,
@@ -479,8 +418,6 @@ async def _dispatch(
     message: dict[str, Any],
     push: Callable[[dict[str, Any]], None],
     sidebar: Callable[[], SidebarStore],
-    bot_store: BotStore | None = None,
-    approval_broker: ApprovalBroker | None = None,
 ) -> None:
     """Route one client frame. Every failure becomes an `error` frame, never a 500."""
     del socket
@@ -505,8 +442,6 @@ async def _dispatch(
         app=app,
         push=push,
         sidebar=sidebar,
-        bot_store=bot_store,
-        approval_broker=approval_broker,
     )
     try:
         await handler(ctx, frame)
@@ -619,8 +554,6 @@ def create_router(ctx: AppContext) -> APIRouter:
                         message,
                         push,
                         ctx.sidebar,
-                        bot_store=ctx.bot_store,
-                        approval_broker=ctx.approval_broker,
                     )
             except WebSocketDisconnect:
                 pass

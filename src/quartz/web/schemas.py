@@ -20,8 +20,6 @@ def _coerce_optional_str(value: Any) -> str | None:
 
 PermissionDecision = Literal["allow_once", "allow_session", "reject"]
 CommandResultKind = Literal["text", "list", "error", "needs_terminal"]
-BotTriggerType = Literal["cron", "webhook", "poll"]
-BotApprovalDecision = Literal["allow_once", "always_allow", "deny"]
 
 
 class ImageAttachmentPayload(_WireModel):
@@ -141,12 +139,6 @@ class PermissionResponseFrame(_WireModel):
     decision: PermissionDecision = "reject"
 
 
-class BotApprovalResponseFrame(_WireModel):
-    type: Literal["bot_approval_response"]
-    request_id: str = Field(default="", alias="requestId")
-    decision: BotApprovalDecision = "deny"
-
-
 class ActiveSessionDismissFrame(_WireModel):
     type: Literal["active_session_dismiss"]
     session_id: str = Field(default="", alias="sessionId")
@@ -192,7 +184,6 @@ ClientFrame = Annotated[
     | SetProgressEveryFrame
     | SetBackgroundCheckEveryFrame
     | PermissionResponseFrame
-    | BotApprovalResponseFrame
     | ActiveSessionDismissFrame
     | ActiveSessionsClearReadFrame
     | NotificationsReadFrame
@@ -217,7 +208,6 @@ CLIENT_FRAME_TYPES: frozenset[str] = frozenset(
         "set_progress_every",
         "set_background_check_every",
         "permission_response",
-        "bot_approval_response",
         "active_session_dismiss",
         "active_sessions_clear_read",
         "notifications_read",
@@ -294,118 +284,6 @@ class ModelSelectRequest(_WireModel):
     session_id: str | None = Field(default=None, alias="sessionId")
 
 
-class BotIdentityPayload(_WireModel):
-    goal: str
-    responsibility: str = ""
-
-
-class BotProfilePayload(_WireModel):
-    avatar: str = "bot"
-    color: str = "#6366f1"
-    bio: str = ""
-
-
-class BotModelPayload(_WireModel):
-    provider: str | None = None
-    model: str | None = None
-    effort: str | None = None
-
-
-class BotQuartzChannelPayload(_WireModel):
-    enabled: bool = True
-    allow_mentions: bool = Field(default=True, alias="allowMentions")
-
-
-class BotTelegramChannelPayload(_WireModel):
-    enabled: bool = False
-    allowed_user_ids: list[int] = Field(default_factory=list, alias="allowedUserIds")
-    notify_chat_id: int | None = Field(default=None, alias="notifyChatId")
-
-
-class BotTriggerPayload(_WireModel):
-    id: str
-    type: BotTriggerType
-    instruction: str = ""
-    expression: str = ""
-    timezone: str = "UTC"
-    secret_name: str = Field(default="", alias="secretName")
-    event_filter: str = Field(default="", alias="eventFilter")
-    poll_url: str = Field(default="", alias="pollUrl")
-    interval_seconds: int = Field(default=300, alias="intervalSeconds")
-
-
-class BotWakeUpsPayload(_WireModel):
-    quartz: BotQuartzChannelPayload = Field(default_factory=BotQuartzChannelPayload)
-    telegram: BotTelegramChannelPayload = Field(default_factory=BotTelegramChannelPayload)
-    triggers: list[BotTriggerPayload] = Field(default_factory=list)
-    notify_target: str = Field(default="", alias="notifyTarget")
-    quiet_runs: bool = Field(default=True, alias="quietRuns")
-
-
-class BotToolsPayload(_WireModel):
-    allowed_skills: list[str] = Field(default_factory=list, alias="allowedSkills")
-    allowed_mcps: list[str] = Field(default_factory=list, alias="allowedMcps")
-
-
-class BotWorkspacePayload(_WireModel):
-    allowed_paths: list[str] = Field(default_factory=list, alias="allowedPaths")
-    use_worktree: bool = Field(default=False, alias="useWorktree")
-
-
-class BotPermissionPolicyPayload(_WireModel):
-    auto_allow: list[str] = Field(default_factory=list, alias="autoAllow")
-    require_approval: list[str] = Field(
-        default_factory=lambda: ["git push", "gh pr create"],
-        alias="requireApproval",
-    )
-
-
-class BotCreateRequest(_WireModel):
-    id: str | None = None
-    name: str
-    enabled: bool = True
-    identity: BotIdentityPayload
-    profile: BotProfilePayload = Field(default_factory=BotProfilePayload)
-    model: BotModelPayload = Field(default_factory=BotModelPayload)
-    wakeups: BotWakeUpsPayload = Field(default_factory=BotWakeUpsPayload)
-    tools: BotToolsPayload = Field(default_factory=BotToolsPayload)
-    workspace: BotWorkspacePayload = Field(default_factory=BotWorkspacePayload)
-    permissions: BotPermissionPolicyPayload = Field(default_factory=BotPermissionPolicyPayload)
-    secrets: dict[str, str] = Field(default_factory=dict)
-    memory_md: str = Field(default="", alias="memoryMd")
-
-
-class BotPatchRequest(_WireModel):
-    name: str | None = None
-    enabled: StrictBool | None = None
-    identity: BotIdentityPayload | None = None
-    profile: BotProfilePayload | None = None
-    model: BotModelPayload | None = None
-    wakeups: BotWakeUpsPayload | None = None
-    tools: BotToolsPayload | None = None
-    workspace: BotWorkspacePayload | None = None
-    permissions: BotPermissionPolicyPayload | None = None
-    secrets: dict[str, str] | None = None
-    reason: str | None = None
-
-
-class BotMemoryUpdateRequest(_WireModel):
-    memory_md: str = Field(alias="memoryMd")
-    reason: str = "user memory update"
-
-
-class BotApprovalResolveRequest(_WireModel):
-    decision: BotApprovalDecision
-    actor: str = "user"
-
-
-class BotCreatorDraftRequest(_WireModel):
-    prompt: str
-    name: str | None = None
-    id: str | None = None
-    default_cwd: str | None = Field(default=None, alias="defaultCwd")
-
-
 REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
     AuthLoginRequest,
     SettingsUpdateRequest,
@@ -417,9 +295,4 @@ REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
     WorkspacePathRequest,
     MkdirRequest,
     ModelSelectRequest,
-    BotCreateRequest,
-    BotPatchRequest,
-    BotMemoryUpdateRequest,
-    BotApprovalResolveRequest,
-    BotCreatorDraftRequest,
 )

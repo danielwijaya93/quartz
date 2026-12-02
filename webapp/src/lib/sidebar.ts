@@ -14,7 +14,7 @@
  */
 
 /** Which transport created a session. Old logs have no origin; the server says `cli`. */
-export type SessionOrigin = "web" | "cli" | "bot";
+export type SessionOrigin = "web" | "cli";
 
 /** One stored session, as `GET /api/sessions` describes it. */
 export interface SidebarSession {
@@ -80,7 +80,7 @@ function asStringArray(value: unknown): string[] {
 
 function parseSession(raw: unknown): SidebarSession {
   const record = asRecord(raw, "session");
-  const origin: SessionOrigin = record.origin === "web" ? "web" : record.origin === "bot" ? "bot" : "cli";
+  const origin: SessionOrigin = record.origin === "web" ? "web" : "cli";
   return {
     sessionId: asString(record.sessionId),
     cwd: asString(record.cwd),
