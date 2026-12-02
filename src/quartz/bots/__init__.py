@@ -2,6 +2,15 @@
 
 from quartz.bots.approvals import ApprovalBroker
 from quartz.bots.channels import ChannelAdapter, is_quiet_noop
+from quartz.bots.creator import (
+    BOT_CREATOR_SYSTEM_PROMPT,
+    BotCreatorDraft,
+    build_bot_creator_prompt,
+    build_confirmation_payload,
+    draft_bot_from_prompt,
+    generate_bot_id,
+    parse_creator_output,
+)
 from quartz.bots.models import (
     MAX_MEMORY_CHARS,
     MAX_TRIGGERS_PER_BOT,
@@ -31,6 +40,7 @@ from quartz.bots.scoping import KernelScope, validate_trigger_update, wrap_untru
 from quartz.bots.store import BotSecretStore, BotStore, scrub_telegram_tokens
 
 __all__ = [
+    "BOT_CREATOR_SYSTEM_PROMPT",
     "MAX_MEMORY_CHARS",
     "MAX_TRIGGERS_PER_BOT",
     "MIN_TRIGGER_INTERVAL_SECONDS",
@@ -38,6 +48,7 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalRequest",
     "ApprovalStatus",
+    "BotCreatorDraft",
     "BotIdentity",
     "BotSecretStore",
     "BotSnapshot",
@@ -59,7 +70,12 @@ __all__ = [
     "WakeUpSource",
     "WakeUpsConfig",
     "WorkspaceConfig",
+    "build_bot_creator_prompt",
+    "build_confirmation_payload",
+    "draft_bot_from_prompt",
+    "generate_bot_id",
     "is_quiet_noop",
+    "parse_creator_output",
     "scrub_telegram_tokens",
     "validate_trigger_update",
     "wrap_untrusted_payload",

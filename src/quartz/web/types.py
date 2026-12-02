@@ -7,13 +7,13 @@ from typing import Any, Literal, NotRequired, TypedDict
 __all__ = [
     "ActiveSessionEntry",
     "ActiveSessionWireItem",
-    "BotRunPayload",
-    "DeletedBotPayload",
+    "BotApprovalPayload",
+    "BotSnapshotPayload",
+    "BotWakeupRunPayload",
     "McpServerEntry",
     "McpServerSpec",
     "McpSnapshotPayload",
     "ProviderDescriptorPayload",
-    "QueuedTriggerPayload",
     "SerializedBotPayload",
     "SessionJobEntry",
     "SettingsValuesPayload",
@@ -114,55 +114,52 @@ class ProviderDescriptorPayload(TypedDict):
     defaultEffort: str | None
 
 
-class BotRunPayload(TypedDict, total=False):
-    runId: str
-    botId: str
-    botName: str
-    triggerId: str
+class BotWakeupRunPayload(TypedDict, total=False):
+    run_id: str
+    bot_id: str
     source: str
+    sender: str
+    trust_level: str
     status: str
-    sessionId: str | None
-    startedAt: float
-    finishedAt: float | None
-    durationMs: int | None
-    summary: str | None
-    error: str | None
-
-
-class DeletedBotPayload(TypedDict, total=False):
-    botId: str
-    deletedAt: float
-    bot: dict[str, Any]
-
-
-class QueuedTriggerPayload(TypedDict, total=False):
-    triggerId: str
-    botId: str
-    eventKey: str
-    source: str
-    payload: dict[str, Any]
     summary: str
-    enqueuedAt: float
+    created_at: float
+    finished_at: float | None
+
+
+class BotSnapshotPayload(TypedDict, total=False):
+    id: int
+    bot_id: str
+    spec: dict[str, Any]
+    memory_md: str
+    reason: str
+    actor: str
+    created_at: float
+
+
+class BotApprovalPayload(TypedDict, total=False):
+    request_id: str
+    bot_id: str
+    channel: str
+    thread_key: str
+    action: str
+    status: str
+    decision: str | None
+    actor: str | None
+    expires_at: float
+    created_at: float
+    resolved_at: float | None
 
 
 class SerializedBotPayload(TypedDict, total=False):
     id: str
     name: str
-    watcher_type: str
-    instruction: str
-    cwd: str
-    provider: str | None
-    model: str | None
-    effort: str | None
     enabled: bool
-    use_worktree: bool
-    max_queue_depth: int
-    max_consecutive_errors: int
-    github: dict[str, Any] | None
-    cron: dict[str, Any] | None
-    webhook: dict[str, Any] | None
+    identity: dict[str, Any]
+    model: dict[str, Any]
+    wakeups: dict[str, Any]
+    tools: dict[str, Any]
+    workspace: dict[str, Any]
     permissions: dict[str, Any]
     created_at: float
     updated_at: float
-    state: dict[str, Any]
-    queueDepth: int
+    secretNames: list[str]

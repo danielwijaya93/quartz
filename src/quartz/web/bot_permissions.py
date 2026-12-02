@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import quote
 
-from quartz.bots.models import BotConfig, PermissionPolicy
+from quartz.bots.models import BotSpec, PermissionPolicy
 from quartz.bots.store import BotStore
 from quartz.web.push import PushStore, _compact_push_body
 
@@ -63,7 +63,7 @@ def evaluate_bot_command(policy: PermissionPolicy, command: str) -> PermissionDe
     return "ask"
 
 
-def add_auto_allow_rule(store: BotStore, bot_id: str, command: str) -> BotConfig:
+def add_auto_allow_rule(store: BotStore, bot_id: str, command: str) -> BotSpec:
     """Persist a new normalized auto-allow rule for a bot."""
     rule = _normalize_command(command)
     if not rule:
@@ -77,12 +77,12 @@ def add_auto_allow_rule(store: BotStore, bot_id: str, command: str) -> BotConfig
         return bot
 
     bot.permissions.auto_allow.append(rule)
-    return store.update_bot(bot)
+    return store.update_bot(bot, actor="user", reason=f"auto-allow {rule}")
 
 
 def notify_bot_parked(
     push_store: PushStore,
-    bot: BotConfig,
+    bot: BotSpec,
     session_id: str,
     command: str,
 ) -> int:

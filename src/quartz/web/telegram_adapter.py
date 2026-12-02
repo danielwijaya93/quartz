@@ -647,6 +647,7 @@ class TelegramChannelAdapter:
             try:
                 await self.poll_once()
                 backoff = self._backoff_initial
+                await asyncio.sleep(0.01 if self._poll_timeout == 0 else 0)
             except asyncio.CancelledError:
                 raise
             except Exception:

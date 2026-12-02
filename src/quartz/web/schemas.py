@@ -20,7 +20,8 @@ def _coerce_optional_str(value: Any) -> str | None:
 
 PermissionDecision = Literal["allow_once", "allow_session", "reject"]
 CommandResultKind = Literal["text", "list", "error", "needs_terminal"]
-BotWatcherType = Literal["cron", "github_poll", "webhook"]
+BotTriggerType = Literal["cron", "webhook", "poll"]
+BotApprovalDecision = Literal["allow_once", "always_allow", "deny"]
 
 
 class ImageAttachmentPayload(_WireModel):
@@ -285,20 +286,56 @@ class ModelSelectRequest(_WireModel):
     session_id: str | None = Field(default=None, alias="sessionId")
 
 
-class BotGitHubPollPayload(_WireModel):
-    repo: str
-    events: list[str] = Field(default_factory=lambda: ["issues"])
-    interval_seconds: int = Field(default=900, alias="intervalSeconds")
+class BotIdentityPayload(_WireModel):
+    goal: str
+    responsibility: str = ""
 
 
-class BotCronPayload(_WireModel):
-    expression: str
+class BotModelPayload(_WireModel):
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+
+
+class BotQuartzChannelPayload(_WireModel):
+    enabled: bool = True
+    allow_mentions: bool = Field(default=True, alias="allowMentions")
+
+
+class BotTelegramChannelPayload(_WireModel):
+    enabled: bool = False
+    allowed_user_ids: list[int] = Field(default_factory=list, alias="allowedUserIds")
+    notify_chat_id: int | None = Field(default=None, alias="notifyChatId")
+
+
+class BotTriggerPayload(_WireModel):
+    id: str
+    type: BotTriggerType
+    instruction: str = ""
+    expression: str = ""
     timezone: str = "UTC"
-
-
-class BotWebhookPayload(_WireModel):
-    secret: str
+    secret_name: str = Field(default="", alias="secretName")
     event_filter: str = Field(default="", alias="eventFilter")
+    poll_url: str = Field(default="", alias="pollUrl")
+    interval_seconds: int = Field(default=300, alias="intervalSeconds")
+
+
+class BotWakeUpsPayload(_WireModel):
+    quartz: BotQuartzChannelPayload = Field(default_factory=BotQuartzChannelPayload)
+    telegram: BotTelegramChannelPayload = Field(default_factory=BotTelegramChannelPayload)
+    triggers: list[BotTriggerPayload] = Field(default_factory=list)
+    notify_target: str = Field(default="", alias="notifyTarget")
+    quiet_runs: bool = Field(default=True, alias="quietRuns")
+
+
+class BotToolsPayload(_WireModel):
+    allowed_skills: list[str] = Field(default_factory=list, alias="allowedSkills")
+    allowed_mcps: list[str] = Field(default_factory=list, alias="allowedMcps")
+
+
+class BotWorkspacePayload(_WireModel):
+    allowed_paths: list[str] = Field(default_factory=list, alias="allowedPaths")
+    use_worktree: bool = Field(default=False, alias="useWorktree")
 
 
 class BotPermissionPolicyPayload(_WireModel):
@@ -307,48 +344,50 @@ class BotPermissionPolicyPayload(_WireModel):
         default_factory=lambda: ["git push", "gh pr create"],
         alias="requireApproval",
     )
-    grace_seconds: int = Field(default=15, alias="graceSeconds")
 
 
 class BotCreateRequest(_WireModel):
     id: str | None = None
     name: str
-    watcher_type: BotWatcherType = Field(alias="watcherType")
-    instruction: str
-    cwd: str | None = None
-    provider: str | None = None
-    model: str | None = None
-    effort: str | None = None
     enabled: bool = True
-    use_worktree: bool = Field(default=False, alias="useWorktree")
-    max_queue_depth: int = Field(default=20, alias="maxQueueDepth")
-    max_consecutive_errors: int | None = Field(default=None, alias="maxConsecutiveErrors")
-    github: BotGitHubPollPayload | None = None
-    cron: BotCronPayload | None = None
-    webhook: BotWebhookPayload | None = None
+    identity: BotIdentityPayload
+    model: BotModelPayload = Field(default_factory=BotModelPayload)
+    wakeups: BotWakeUpsPayload = Field(default_factory=BotWakeUpsPayload)
+    tools: BotToolsPayload = Field(default_factory=BotToolsPayload)
+    workspace: BotWorkspacePayload = Field(default_factory=BotWorkspacePayload)
     permissions: BotPermissionPolicyPayload = Field(default_factory=BotPermissionPolicyPayload)
+    secrets: dict[str, str] = Field(default_factory=dict)
+    memory_md: str = Field(default="", alias="memoryMd")
 
 
-class BotUpdateRequest(_WireModel):
+class BotPatchRequest(_WireModel):
     name: str | None = None
-    watcher_type: BotWatcherType | None = Field(default=None, alias="watcherType")
-    instruction: str | None = None
-    cwd: str | None = None
-    provider: str | None = None
-    model: str | None = None
-    effort: str | None = None
-    enabled: bool | None = None
-    use_worktree: bool | None = Field(default=None, alias="useWorktree")
-    max_queue_depth: int | None = Field(default=None, alias="maxQueueDepth")
-    max_consecutive_errors: int | None = Field(default=None, alias="maxConsecutiveErrors")
-    github: BotGitHubPollPayload | None = None
-    cron: BotCronPayload | None = None
-    webhook: BotWebhookPayload | None = None
-    permissions: BotPermissionPolicyPayload | None = None
-
-
-class BotToggleRequest(_WireModel):
     enabled: StrictBool | None = None
+    identity: BotIdentityPayload | None = None
+    model: BotModelPayload | None = None
+    wakeups: BotWakeUpsPayload | None = None
+    tools: BotToolsPayload | None = None
+    workspace: BotWorkspacePayload | None = None
+    permissions: BotPermissionPolicyPayload | None = None
+    secrets: dict[str, str] | None = None
+    reason: str | None = None
+
+
+class BotMemoryUpdateRequest(_WireModel):
+    memory_md: str = Field(alias="memoryMd")
+    reason: str = "user memory update"
+
+
+class BotApprovalResolveRequest(_WireModel):
+    decision: BotApprovalDecision
+    actor: str = "user"
+
+
+class BotCreatorDraftRequest(_WireModel):
+    prompt: str
+    name: str | None = None
+    id: str | None = None
+    default_cwd: str | None = Field(default=None, alias="defaultCwd")
 
 
 REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
@@ -363,6 +402,8 @@ REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
     MkdirRequest,
     ModelSelectRequest,
     BotCreateRequest,
-    BotUpdateRequest,
-    BotToggleRequest,
+    BotPatchRequest,
+    BotMemoryUpdateRequest,
+    BotApprovalResolveRequest,
+    BotCreatorDraftRequest,
 )
