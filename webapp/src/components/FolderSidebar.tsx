@@ -88,7 +88,7 @@ export interface FolderSidebarProps {
   runningBotIds?: ReadonlySet<string>;
   botToggleError?: string | null;
   onCreateBot?: (payload: BotFormValues) => void | Promise<void>;
-  onUpdateBot?: (id: string, payload: BotFormValues) => void | Promise<void>;
+  onUpdateBot?: (id: string, payload: Partial<BotFormValues>) => void | Promise<void>;
   onToggleBot?: (id: string, enabled: boolean) => void | Promise<void>;
   onRunBot?: (id: string) => void | Promise<void>;
   onDeleteBot?: (id: string) => void | Promise<void>;
@@ -215,7 +215,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   const [undoing, setUndoing] = React.useState(false);
   const [noticeFocused, setNoticeFocused] = React.useState(false);
   const [botModalOpen, setBotModalOpen] = React.useState(false);
-  const [editingBot, setEditingBot] = React.useState<BotConfig | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = React.useState(false);
   const [historyBotFilter, setHistoryBotFilter] = React.useState<string | undefined>(undefined);
 
@@ -413,27 +412,21 @@ export const FolderSidebar = React.memo(function FolderSidebar({
               <BotsSection
                 bots={bots}
                 runs={botRuns}
-                activeSessionId={currentSessionId}
                 togglingIds={togglingBotIds}
                 runningIds={runningBotIds}
                 toggleError={botToggleError}
                 onCreateBot={() => {
-                  setEditingBot(null);
                   setBotModalOpen(true);
                 }}
                 onOpenHistory={() => {
                   setHistoryBotFilter(undefined);
                   setHistoryModalOpen(true);
                 }}
-                onOpenBotHistory={(botId) => {
-                  setHistoryBotFilter(botId);
-                  setHistoryModalOpen(true);
-                }}
-                onOpenSession={onSelectSession}
-                onEditBot={(bot) => {
-                  setEditingBot(bot);
-                  setBotModalOpen(true);
-                }}
+                onPatchBot={
+                  onUpdateBot
+                    ? (id, payload) => onUpdateBot(id, payload)
+                    : undefined
+                }
                 onToggleBot={(id, enabled) => {
                   void onToggleBot?.(id, enabled);
                 }}
@@ -636,18 +629,12 @@ export const FolderSidebar = React.memo(function FolderSidebar({
 
       <CreateBotModal
         open={botModalOpen}
-        initialBot={editingBot}
         defaultCwd={currentCwd}
         onClose={() => {
           setBotModalOpen(false);
-          setEditingBot(null);
         }}
         onSubmit={async (payload) => {
-          if (editingBot) {
-            await onUpdateBot?.(editingBot.id, payload);
-          } else {
-            await onCreateBot?.(payload);
-          }
+          await onCreateBot?.(payload);
         }}
       />
 

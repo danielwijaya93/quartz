@@ -11,9 +11,6 @@ import { SessionView } from "./components/SessionView";
 const BotsHistoryModal = React.lazy(() =>
   import("./components/BotsHistoryModal").then((m) => ({ default: m.BotsHistoryModal })),
 );
-const CreateBotModal = React.lazy(() =>
-  import("./components/CreateBotModal").then((m) => ({ default: m.CreateBotModal })),
-);
 const FolderPicker = React.lazy(() =>
   import("./components/FolderPicker").then((m) => ({ default: m.FolderPicker })),
 );
@@ -249,7 +246,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   }, [turnRunning, sidebar.reload]);
 
   const [bannerHistoryBotId, setBannerHistoryBotId] = React.useState<string | null>(null);
-  const [bannerEditBot, setBannerEditBot] = React.useState<BotConfig | null>(null);
   const [picker, setPicker] = React.useState<PickerMode | null>(null);
   const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -398,7 +394,7 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   const toggleSidebar = React.useCallback(() => setSidebarOpen((open) => !open), []);
   const consumeSharedText = React.useCallback(() => setSharedText(null), []);
   const openBotHistory = React.useCallback((botId: string) => setBannerHistoryBotId(botId), []);
-  const editBannerBot = React.useCallback((bot: BotConfig) => setBannerEditBot(bot), []);
+  const editBannerBot = React.useCallback((_bot: BotConfig) => setSidebarOpen(true), []);
   const rerunBannerBot = React.useCallback(
     (botId: string) => {
       void bots.runNow(botId);
@@ -484,11 +480,11 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     runningBotIds: bots.runningIds,
     botToggleError: bots.toggleError,
     onCreateBot: bots.create,
-    onUpdateBot: bots.update,
+    onUpdateBot: (id: string, payload: Partial<import("./types/bots").BotFormValues>) =>
+      bots.update(id, payload),
     onToggleBot: bots.toggle,
     onRunBot: bots.runNow,
     onDeleteBot: bots.remove,
-    onRestoreBot: bots.restore,
   };
 
   return (
@@ -592,18 +588,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           />
         ) : null}
 
-        {bannerEditBot !== null ? (
-          <CreateBotModal
-            open={true}
-            initialBot={bannerEditBot}
-            defaultCwd={activeSession.cwd}
-            onClose={() => setBannerEditBot(null)}
-            onSubmit={async (payload) => {
-              if (bannerEditBot) await bots.update(bannerEditBot.id, payload);
-            }}
-          />
-        ) : null}
-
         {bannerHistoryBotId !== null ? (
           <BotsHistoryModal
             open={true}
@@ -611,7 +595,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
             initialBotId={bannerHistoryBotId}
             onClose={() => setBannerHistoryBotId(null)}
             onOpenSession={selectSession}
-            onRestoreBot={bots.restore}
           />
         ) : null}
 

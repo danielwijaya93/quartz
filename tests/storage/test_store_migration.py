@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 
 from quartz.bots.history import BotHistoryStore
+from quartz.bots.queue import BotQueue
+
 from quartz.bots.models import (
     BotConfig,
     BotRunRecord,
@@ -17,7 +19,6 @@ from quartz.bots.models import (
     PermissionPolicy,
     QueuedTrigger,
 )
-from quartz.bots.queue import BotQueue
 from quartz.bots.store import BotStore
 from quartz.storage import QuartzDB
 from quartz.web.attachments import AttachedFileRegistry

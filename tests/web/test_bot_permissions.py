@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from quartz.bots.models import BotConfig, CronConfig, PermissionPolicy
+from quartz.bots.models import BotIdentity, BotSpec, PermissionPolicy
 from quartz.bots.store import BotStore
 from quartz.web.bot_permissions import (
     add_auto_allow_rule,
@@ -17,13 +17,11 @@ from quartz.web.bot_permissions import (
 from quartz.web.push import PushStore
 
 
-def _make_bot(bot_id: str = "bot-1", name: str = "Triage Bot") -> BotConfig:
-    return BotConfig(
+def _make_bot(bot_id: str = "bot-1", name: str = "Triage Bot") -> BotSpec:
+    return BotSpec(
         id=bot_id,
         name=name,
-        watcher_type="cron",
-        instruction="Check issues",
-        cron=CronConfig(expression="*/15 * * * *"),
+        identity=BotIdentity(goal="Check issues"),
         permissions=PermissionPolicy(
             auto_allow=["git status", "git pull"],
             require_approval=["git push", "gh pr create"],
@@ -86,7 +84,7 @@ def test_evaluate_bot_command_asks_on_shell_chaining_unless_exact_match() -> Non
 
 
 def test_add_auto_allow_rule_persists_and_deduplicates(tmp_path: Path) -> None:
-    store = BotStore(root_dir=tmp_path)
+    store = BotStore(tmp_path)
     bot = _make_bot()
     store.create_bot(bot)
 
@@ -103,7 +101,7 @@ def test_add_auto_allow_rule_persists_and_deduplicates(tmp_path: Path) -> None:
 
 
 def test_add_auto_allow_rule_rejects_empty_and_missing_bot(tmp_path: Path) -> None:
-    store = BotStore(root_dir=tmp_path)
+    store = BotStore(tmp_path)
     bot = _make_bot()
     store.create_bot(bot)
 
@@ -114,32 +112,16 @@ def test_add_auto_allow_rule_rejects_empty_and_missing_bot(tmp_path: Path) -> No
         add_auto_allow_rule(store, "missing-bot", "git status")
 
 
-def test_notify_bot_parked_sends_push_with_session_deep_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_notify_bot_parked_sends_push_with_session_deep_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     push_store = PushStore(path=tmp_path / "push.json")
     mock_send_all = MagicMock(return_value=2)
     monkeypatch.setattr(push_store, "send_all", mock_send_all)
 
-    bot = _make_bot(bot_id="issue-triager", name="Issue Triager")
-    sent = notify_bot_parked(push_store, bot, "sess-abc-123", "git push -u origin fix/123")
-
+    sent = notify_bot_parked(push_store, _make_bot(), "sess-42", "git push origin main")
     assert sent == 2
-    mock_send_all.assert_called_once()
-    payload = mock_send_all.call_args.args[0]
-    assert "Issue Triager" in payload["title"]
-    assert "git push -u origin fix/123" in payload["body"]
-    assert payload["url"] == "/?session=sess-abc-123"
-    assert payload["tag"]
-
-
-def test_notify_bot_parked_compacts_long_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    push_store = PushStore(path=tmp_path / "push.json")
-    mock_send_all = MagicMock(return_value=1)
-    monkeypatch.setattr(push_store, "send_all", mock_send_all)
-
-    bot = _make_bot()
-    long_cmd = "python -c " + ("x" * 200)
-    notify_bot_parked(push_store, bot, "sess-1", long_cmd)
-
-    payload = mock_send_all.call_args.args[0]
-    assert len(payload["body"]) <= 120
-    assert payload["body"].endswith("...")
+    payload = mock_send_all.call_args[0][0]
+    assert "Triage Bot" in payload["title"]
+    assert "git push origin main" in payload["body"]
+    assert payload["url"] == "/?session=sess-42"

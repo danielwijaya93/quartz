@@ -69,6 +69,9 @@ class HostRpcHandler:
         preapproved_scopes: set[str] | None = None,
         shared_host_mcp: bool = False,
         bash_manager: Any | None = None,
+        allowed_mcps: set[str] | None = None,
+        bot_id: str | None = None,
+        bot_store: Any | None = None,
     ) -> None:
         self.cwd = cwd
         self.permission_policy = PermissionPolicy(preapproved_scopes=preapproved_scopes)
@@ -81,6 +84,9 @@ class HostRpcHandler:
         self.shared_host_mcp = shared_host_mcp
         self._host_mcp: Any = None
         self.bash_manager: Any | None = bash_manager
+        self.allowed_mcps: set[str] | None = set(allowed_mcps) if allowed_mcps is not None else None
+        self.bot_id: str | None = bot_id
+        self.bot_store: Any | None = bot_store
 
     @staticmethod
     def _dispatch_host_image(img: dict[str, str]) -> None:
@@ -123,6 +129,8 @@ class HostRpcHandler:
             ev.set()
 
     async def _handle_bash_rpc(self, method: str, params: Mapping[str, Any]) -> Any:
+        if method == "bash.launch_worker" and self.bot_id is not None:
+            raise PermissionError("Bot kernels are not allowed to launch child workers")
         bm = self.bash_manager
         if bm is None:
             raise RuntimeError("Host bash manager is not configured")
@@ -134,6 +142,8 @@ class HostRpcHandler:
                 cwd=params.get("cwd"),
             )
         if method == "bash.launch_worker":
+            if self.bot_id is not None:
+                raise PermissionError("Bot kernels are not allowed to launch child workers")
             return bm.start_launch_worker(
                 prompt_file=str(params.get("prompt_file", "")),
                 cwd=str(params.get("cwd", ".")),
@@ -187,24 +197,51 @@ class HostRpcHandler:
                     }
                 )
             return
+        if method.startswith("bot."):
+            try:
+                result = self._handle_bot_rpc(method, params)
+                write_frame({"type": "host_response", "id": req_id, "ok": True, "result": result})
+            except Exception as exc:
+                write_frame(
+                    {
+                        "type": "host_response",
+                        "id": req_id,
+                        "ok": False,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                    }
+                )
+            return
         mgr = self.get_host_mcp()
         images: list[dict[str, str]] = []
         token = _HOST_IMAGE_SINK.set(images)
         try:
             if method == "mcp.list_tools":
+                req_server = params.get("server")
+                if (
+                    self.allowed_mcps is not None
+                    and req_server is not None
+                    and str(req_server) not in self.allowed_mcps
+                ):
+                    raise PermissionError(f"MCP server {req_server!r} is not allowed for this bot")
                 result = await mgr.list_tools(
-                    server=params.get("server"),
+                    server=req_server,
                     refresh=bool(params.get("refresh", False)),
                 )
+                result = self._filter_mcp_results(result)
             elif method == "mcp.search_tools":
                 result = await mgr.search_tools(
                     query=str(params.get("query", "")),
                     limit=int(params.get("limit", 20)),
                     refresh=bool(params.get("refresh", False)),
                 )
+                result = self._filter_mcp_results(result)
             elif method == "mcp.call_tool":
+                server_name = str(params.get("server", ""))
+                if self.allowed_mcps is not None and server_name not in self.allowed_mcps:
+                    raise PermissionError(f"MCP server {server_name!r} is not allowed for this bot")
                 result = await mgr.call_tool(
-                    str(params.get("server", "")),
+                    server_name,
                     str(params.get("tool", "")),
                     arguments=params.get("arguments"),
                 )
@@ -230,7 +267,7 @@ class HostRpcHandler:
                     "id": req_id,
                     "ok": True,
                     "result": result,
-                    "servers": mgr.list_servers(),
+                    "servers": self._filter_mcp_servers(mgr.list_servers()),
                     "images": images,
                 }
             )
@@ -242,7 +279,7 @@ class HostRpcHandler:
                     "ok": False,
                     "error": str(exc),
                     "error_type": type(exc).__name__,
-                    "servers": mgr.list_servers(),
+                    "servers": self._filter_mcp_servers(mgr.list_servers()),
                 }
             )
         finally:
@@ -349,6 +386,62 @@ class HostRpcHandler:
             "stdout": stdout or "",
             "stderr": stderr or "",
         }
+
+    def _filter_mcp_servers(self, servers: Any) -> Any:
+        if self.allowed_mcps is None or not isinstance(servers, list):
+            return servers
+        return [s for s in servers if str(s) in self.allowed_mcps]
+
+    def _filter_mcp_results(self, result: Any) -> Any:
+        if self.allowed_mcps is None or not isinstance(result, list):
+            return result
+        return [
+            item
+            for item in result
+            if isinstance(item, Mapping) and str(item.get("server", "")) in self.allowed_mcps
+        ]
+
+    def _handle_bot_rpc(self, method: str, params: Mapping[str, Any]) -> Any:
+        if self.bot_id is None or self.bot_store is None:
+            raise PermissionError("Bot self-edit RPC is only available inside a bot session")
+        if method == "bot.update_memory":
+            memory_md = str(params.get("memory_md", ""))
+            saved = self.bot_store.update_memory(
+                self.bot_id, memory_md, actor=f"bot:{self.bot_id}", reason="bot self-edit memory"
+            )
+            return {"ok": True, "length": len(saved)}
+        if method == "bot.update_triggers":
+            from quartz.bots.models import TriggerConfig
+            from quartz.bots.scoping import validate_trigger_update
+
+            raw_triggers = params.get("triggers")
+            if not isinstance(raw_triggers, list):
+                raise ValueError("triggers must be a list")
+            parsed = [
+                TriggerConfig(
+                    id=str(t["id"]),
+                    type=t["type"],
+                    instruction=str(t.get("instruction", "")),
+                    expression=str(t.get("expression", "")),
+                    timezone=str(t.get("timezone", "UTC")),
+                    secret_name=str(t.get("secret_name", "")),
+                    event_filter=str(t.get("event_filter", "")),
+                    poll_url=str(t.get("poll_url", "")),
+                    interval_seconds=int(t.get("interval_seconds", 300)),
+                )
+                for t in raw_triggers
+                if isinstance(t, Mapping)
+            ]
+            validated = validate_trigger_update(parsed)
+            bot = self.bot_store.get_bot(self.bot_id)
+            if bot is None:
+                raise KeyError(f"Bot {self.bot_id!r} not found")
+            bot.wakeups.triggers = validated
+            self.bot_store.update_bot(
+                bot, actor=f"bot:{self.bot_id}", reason="bot self-edit triggers"
+            )
+            return {"ok": True, "trigger_count": len(validated)}
+        raise ValueError(f"Unknown bot host RPC method: {method!r}")
 
     async def aclose(self) -> None:
         self.cancel_all()

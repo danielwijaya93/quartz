@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Bot } from "lucide-react";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { Markdown } from "../Markdown";
 import { hasOpenUILangSyntax, stripOpenUIFences } from "@/lib/openui/lang-helpers";
@@ -90,8 +91,24 @@ export const AssistantRowView = React.memo(function AssistantRowView({
     </ErrorBoundary>
   );
 
+  const hasBotBadge = Boolean(showSpeaker && (row.botId || row.botName));
+
   return (
     <article className="group/assistant relative flex flex-col gap-1.5">
+      {hasBotBadge ? (
+        <div className="flex items-center gap-1.5">
+          <span
+            data-testid="bot-reply-badge"
+            className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-soft-foreground"
+          >
+            <Bot aria-hidden="true" className="size-3 shrink-0" />
+            <span>{row.botName || row.botId}</span>
+            {row.botId && row.botName && row.botName !== row.botId ? (
+              <span className="font-mono text-[10px] opacity-75">@{row.botId}</span>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
       {showSpeaker && hasOpenUI && !streaming ? (
         <div className="flex justify-end">
           <button

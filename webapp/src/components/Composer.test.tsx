@@ -444,21 +444,22 @@ describe("Composer", () => {
 
   it("opens @file autocomplete on @, filters files, and inserts @path on Tab without submitting", async () => {
     const user = userEvent.setup();
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          cwd: "/repo",
-          files: ["README.md", "src/components/Composer.tsx", "src/App.tsx"],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            cwd: "/repo",
+            files: ["README.md", "src/components/Composer.tsx", "src/App.tsx"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
     );
     const { onSubmit } = setup({ cwd: "/repo" });
     const textarea = screen.getByRole("textbox", { name: "Prompt quartz" });
     await user.click(textarea);
     await user.keyboard("check @comp");
 
-    const listbox = await screen.findByRole("listbox", { name: "Matching workspace files" });
+    const listbox = await screen.findByRole("listbox", { name: "Matching bots and workspace files" });
     expect(listbox).toBeInTheDocument();
     expect(screen.getByText("src/components/Composer.tsx")).toBeInTheDocument();
 
@@ -480,11 +481,12 @@ describe("Composer", () => {
         description: `Command ${i}`,
       }));
       const files = Array.from({ length: 15 }, (_, i) => `src/file${i}.ts`);
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(JSON.stringify({ cwd: "/repo", files }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ cwd: "/repo", files }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
       );
 
       setup({ cwd: "/repo", commands });
@@ -502,7 +504,7 @@ describe("Composer", () => {
 
       // @file mention keyboard scroll
       await user.keyboard("@file");
-      await screen.findByRole("listbox", { name: "Matching workspace files" });
+      await screen.findByRole("listbox", { name: "Matching bots and workspace files" });
       await user.keyboard("{ArrowDown}{ArrowDown}");
       expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
 

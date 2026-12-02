@@ -1,32 +1,32 @@
-"""Background watcher, GitHub poller, cron matcher, and worker pool for Quartz Bots."""
+"""Background trigger watcher, cron matcher, and worker pool for Quartz Bots v2."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from quartz.bots import (
-    BotConfig,
-    BotHistoryStore,
-    BotQueue,
-    BotRunRecord,
+    BotSpec,
     BotStore,
-    QueuedTrigger,
+    BotWakeupRun,
+    TriggerConfig,
+    WakeUpEvent,
+    is_quiet_noop,
 )
 from quartz.core.turn import TurnStatus
 
 logger = logging.getLogger(__name__)
 
-TriggerCallback = Callable[[BotConfig, QueuedTrigger], Awaitable[TurnStatus | str | None]]
-CircuitBreakCallback = Callable[[BotConfig, str], Awaitable[None] | None]
+WakeupOutcome = TurnStatus | str | tuple[TurnStatus | str, str] | None
+WakeupCallback = Callable[[BotSpec, WakeUpEvent], Awaitable[WakeupOutcome]]
+PollFetchCallback = Callable[[str], Awaitable[str]]
 
 _FIELD_RANGES: tuple[tuple[int, int], ...] = (
     (0, 59),  # minute
@@ -87,37 +87,45 @@ def cron_matches(expression: str, dt: datetime) -> bool:
     return True
 
 
-async def _default_run_trigger(bot: BotConfig, trigger: QueuedTrigger) -> TurnStatus:
-    logger.info("Bot %s triggered (%s: %s)", bot.id, trigger.source, trigger.event_key)
-    return TurnStatus.OK
+async def _default_run_wakeup(bot: BotSpec, event: WakeUpEvent) -> tuple[TurnStatus, str]:
+    logger.info("Bot %s wake-up (%s: %s)", bot.id, event.source, event.event_id)
+    return TurnStatus.OK, ""
+
+
+async def _default_fetch_poll_url(url: str) -> str:
+    import httpx
+
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        return resp.text[:32_000]
 
 
 class BotRunner:
-    """Coordinates cron/GitHub watchers and executes queued triggers via a worker pool."""
+    """Coordinates cron/poll triggers and executes WakeUpEvents via a bounded worker pool."""
 
     def __init__(
         self,
         store: BotStore,
-        queue: BotQueue,
-        run_trigger: TriggerCallback | None = None,
+        run_wakeup: WakeupCallback | None = None,
         *,
-        history: BotHistoryStore | None = None,
-        on_circuit_break: CircuitBreakCallback | None = None,
+        fetch_poll_url: PollFetchCallback | None = None,
         max_concurrent: int = 2,
         tick_interval_s: float = 15.0,
-        gh_cmd: str = "gh",
+        max_queue_depth: int = 50,
     ) -> None:
         self._store = store
-        self._queue = queue
-        self._history = history
-        self._on_circuit_break = on_circuit_break
-        self._run_trigger: TriggerCallback = run_trigger or _default_run_trigger
+        self._run_wakeup: WakeupCallback = run_wakeup or _default_run_wakeup
+        self._fetch_poll_url: PollFetchCallback = fetch_poll_url or _default_fetch_poll_url
         self._max_concurrent = max(1, int(max_concurrent))
         self._tick_interval_s = max(0.05, float(tick_interval_s))
-        self._gh_cmd = gh_cmd
+        self._max_queue_depth = max(1, int(max_queue_depth))
 
+        self._queue: deque[WakeUpEvent] = deque()
+        self._queued_ids: set[str] = set()
         self._active_slots = 0
-        self._last_cron_minute: dict[str, tuple[int, int, int, int, int]] = {}
+        self._last_cron_minute: dict[tuple[str, str], tuple[int, int, int, int, int]] = {}
+        self._last_polled_at: dict[tuple[str, str], float] = {}
         self._loop_task: asyncio.Task[None] | None = None
         self._worker_tasks: set[asyncio.Task[None]] = set()
         self._wake_event = asyncio.Event()
@@ -131,9 +139,25 @@ class BotRunner:
     def active_count(self) -> int:
         return self._active_slots
 
+    @property
+    def queue_depth(self) -> int:
+        return len(self._queue)
+
     def notify_queue(self) -> None:
-        """Wake the runner loop immediately when new items are enqueued."""
+        """Wake the runner loop immediately when new wake-up events are enqueued."""
         self._wake_event.set()
+
+    def enqueue_wakeup(self, event: WakeUpEvent) -> bool:
+        """Enqueue a WakeUpEvent if not already queued and within queue capacity."""
+        if event.event_id in self._queued_ids:
+            return False
+        bot_queued = sum(1 for item in self._queue if item.bot_id == event.bot_id)
+        if bot_queued >= self._max_queue_depth:
+            return False
+        self._queue.append(event)
+        self._queued_ids.add(event.event_id)
+        self._wake_event.set()
+        return True
 
     def start(self) -> None:
         if self.running:
@@ -157,15 +181,7 @@ class BotRunner:
             self._worker_tasks.clear()
 
     async def _run_loop(self) -> None:
-        if self._history is not None:
-            try:
-                reconciled = await asyncio.to_thread(self._history.reconcile_orphaned_runs)
-                if reconciled:
-                    logger.info("Reconciled %d orphaned running bot run(s) on startup", reconciled)
-            except Exception:
-                logger.warning("Failed to reconcile orphaned bot runs", exc_info=True)
         while not self._stopped:
-            # Clear BEFORE ticking so any notify_queue() arriving mid-tick is never lost.
             self._wake_event.clear()
             try:
                 await self.tick_once()
@@ -179,318 +195,173 @@ class BotRunner:
                 await asyncio.wait_for(self._wake_event.wait(), timeout=self._tick_interval_s)
 
     async def tick_once(self, now: datetime | None = None) -> None:
-        """Evaluate all enabled cron and GitHub poll watchers once."""
+        """Evaluate all enabled bots' cron and poll triggers once."""
         current = now or datetime.now(UTC)
         bots = await asyncio.to_thread(self._store.list_bots)
         for bot in bots:
             if not bot.enabled:
                 continue
-            if bot.watcher_type == "cron":
-                await self._tick_cron(bot, current)
-            elif bot.watcher_type == "github_poll":
-                await self._tick_github_poll(bot, current.timestamp())
+            for trigger in bot.wakeups.triggers:
+                if trigger.type == "cron":
+                    self._tick_cron_trigger(bot, trigger, current)
+                elif trigger.type == "poll":
+                    await self._tick_poll_trigger(bot, trigger, current.timestamp())
 
-    async def _tick_cron(self, bot: BotConfig, now_utc: datetime) -> None:
-        if bot.cron is None:
-            return
+    def _tick_cron_trigger(self, bot: BotSpec, trigger: TriggerConfig, now_utc: datetime) -> None:
         try:
-            tz = ZoneInfo(bot.cron.timezone)
+            tz = ZoneInfo(trigger.timezone or "UTC")
         except Exception:
-            logger.warning("Invalid timezone %r for bot %s", bot.cron.timezone, bot.id)
+            logger.warning("Invalid timezone %r for bot %s trigger %s", trigger.timezone, bot.id, trigger.id)
             return
         local_dt = now_utc.astimezone(tz)
         minute_key = (local_dt.year, local_dt.month, local_dt.day, local_dt.hour, local_dt.minute)
-        if self._last_cron_minute.get(bot.id) == minute_key:
+        key = (bot.id, trigger.id)
+        if self._last_cron_minute.get(key) == minute_key:
             return
         try:
-            matched = cron_matches(bot.cron.expression, local_dt)
+            matched = cron_matches(trigger.expression, local_dt)
         except ValueError:
-            logger.warning("Invalid cron expression for bot %s: %r", bot.id, bot.cron.expression)
+            logger.warning(
+                "Invalid cron expression for bot %s trigger %s: %r",
+                bot.id,
+                trigger.id,
+                trigger.expression,
+            )
             return
         if not matched:
             return
 
-        self._last_cron_minute[bot.id] = minute_key
-        event_key = f"cron:{local_dt.strftime('%Y-%m-%dT%H:%M')}"
-        trigger = QueuedTrigger(
-            trigger_id=uuid.uuid4().hex,
+        self._last_cron_minute[key] = minute_key
+        event = WakeUpEvent(
+            event_id=f"cron:{bot.id}:{trigger.id}:{local_dt.strftime('%Y-%m-%dT%H:%M')}",
             bot_id=bot.id,
-            event_key=event_key,
             source="cron",
-            payload={"scheduled_at": local_dt.isoformat()},
-            enqueued_at=now_utc.timestamp(),
+            sender=f"cron:{trigger.id}",
+            thread_key=f"cron:{trigger.id}",
+            trust_level="owner",
+            payload=trigger.instruction or f"Scheduled cron wake-up at {local_dt.isoformat()}",
+            created_at=now_utc.timestamp(),
         )
-        await asyncio.to_thread(self._queue.enqueue, trigger, bot.max_queue_depth)
+        self.enqueue_wakeup(event)
 
-    async def _tick_github_poll(self, bot: BotConfig, now_ts: float) -> None:
-        if bot.github is None:
-            return
-        state = await asyncio.to_thread(self._store.get_state, bot.id)
-        if state.last_polled_at is not None and (now_ts - state.last_polled_at) < bot.github.interval_seconds:
-            return
-
-        repo = bot.github.repo
-        endpoints: list[tuple[str, str]] = []
-        for ev in bot.github.events:
-            if ev == "issues":
-                endpoints.append(("issue", f"repos/{repo}/issues?state=open&sort=created&direction=desc&per_page=20"))
-            elif ev in ("pull_request", "pulls"):
-                endpoints.append(("pr", f"repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=20"))
-
-        last_error: str | None = None
-        candidates: list[tuple[str, dict[str, Any]]] = []
-        for kind, endpoint in endpoints:
-            items, err = await self._run_gh_api(endpoint)
-            if err is not None:
-                last_error = err
-                continue
-            for item in items:
-                if kind == "issue" and "pull_request" in item:
-                    continue
-                number = item.get("number") or item.get("id")
-                if number is None:
-                    continue
-                candidates.append((f"gh:{kind}:{repo}#{number}", item))
-
-        await asyncio.to_thread(
-            self._ingest_github_poll_results, bot, candidates, now_ts, last_error
-        )
-
-    def _ingest_github_poll_results(
-        self,
-        bot: BotConfig,
-        candidates: list[tuple[str, dict[str, Any]]],
-        now_ts: float,
-        last_error: str | None,
+    async def _tick_poll_trigger(
+        self, bot: BotSpec, trigger: TriggerConfig, now_ts: float
     ) -> None:
-        state = self._store.get_state(bot.id)
-        seen_keys = set(state.seen_event_keys)
-        for event_key, item in candidates:
-            if event_key in seen_keys:
-                continue
-            trigger = QueuedTrigger(
-                trigger_id=uuid.uuid4().hex,
-                bot_id=bot.id,
-                event_key=event_key,
-                source="github_poll",
-                payload=item,
-                enqueued_at=now_ts,
-            )
-            enqueued = self._queue.enqueue(trigger, bot.max_queue_depth)
-            if enqueued:
-                self._store.mark_seen(bot.id, event_key)
-                seen_keys.add(event_key)
-
-        fresh_state = self._store.get_state(bot.id)
-        fresh_state.last_polled_at = now_ts
-        fresh_state.last_error = last_error
-        self._store.save_state(fresh_state)
-
-    async def _run_gh_api(self, endpoint: str) -> tuple[list[dict[str, Any]], str | None]:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                self._gh_cmd,
-                "api",
-                endpoint,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-        except OSError as exc:
-            return [], f"gh api failed: {exc}"
-
-        if proc.returncode != 0:
-            msg = stderr.decode("utf-8", errors="replace").strip() or f"exit code {proc.returncode}"
-            return [], f"gh api error: {msg}"
-
-        try:
-            parsed = json.loads(stdout.decode("utf-8"))
-        except json.JSONDecodeError as exc:
-            return [], f"gh api returned invalid JSON: {exc}"
-
-        if not isinstance(parsed, list):
-            return [], "gh api returned non-list payload"
-        return [x for x in parsed if isinstance(x, dict)], None
-
-    def _dequeue_enabled_trigger(self) -> tuple[BotConfig, QueuedTrigger] | None:
-        while True:
-            trigger = self._queue.dequeue_next()
-            if trigger is None:
-                return None
-            bot = self._store.get_bot(trigger.bot_id)
-            if bot is not None and bot.enabled:
-                return bot, trigger
-
-    def _pause_bot_for_circuit_break(self, bot: BotConfig, reason: str, finished_at: float) -> None:
-        fresh = self._store.get_bot(bot.id)
-        if fresh is not None and fresh.enabled:
-            self._store.set_enabled(bot.id, False)
-        state = self._store.get_state(bot.id)
-        state.last_run_at = finished_at
-        state.last_error = reason
-        self._store.save_state(state)
-
-    async def _notify_circuit_break(self, bot: BotConfig, reason: str) -> None:
-        logger.warning("Bot circuit break paused bot=%s (%s): %s", bot.id, bot.name, reason)
-        if self._on_circuit_break is None:
+        key = (bot.id, trigger.id)
+        last = self._last_polled_at.get(key)
+        if last is not None and (now_ts - last) < trigger.interval_seconds:
             return
-        try:
-            maybe_coro = self._on_circuit_break(bot, reason)
-            if maybe_coro is not None:
-                await maybe_coro
-        except Exception:
-            logger.debug("on_circuit_break callback failed for bot %s", bot.id, exc_info=True)
+        self._last_polled_at[key] = now_ts
 
-    def _finalize_run_state(
-        self,
-        bot: BotConfig,
-        run_id: str,
-        *,
-        status: str,
-        finished_at: float,
-        error: str | None = None,
-        update_bot_state: bool = True,
-    ) -> str | None:
-        state = self._store.get_state(bot.id)
-        circuit_reason: str | None = None
-        if update_bot_state:
-            state.last_run_at = finished_at
-            if status == "ok":
-                state.consecutive_errors = 0
-                state.last_error = None
-            elif status == "error":
-                state.consecutive_errors += 1
-                state.last_error = error or "Bot run ended with error"
-                if (
-                    bot.max_consecutive_errors > 0
-                    and state.consecutive_errors >= bot.max_consecutive_errors
-                ):
-                    circuit_reason = (
-                        f"Circuit breaker tripped after {state.consecutive_errors} consecutive errors; "
-                        "bot auto-paused"
-                    )
-                    state.last_error = circuit_reason
-                    fresh = self._store.get_bot(bot.id)
-                    if fresh is not None and fresh.enabled:
-                        self._store.set_enabled(bot.id, False)
-            else:
-                state.last_error = error
-            self._store.save_state(state)
-        if self._history is not None:
-            self._history.record_run_finish(
-                run_id,
-                status=status,
-                finished_at=finished_at,
-                session_id=state.active_session_id,
-                error=circuit_reason or error,
-            )
-        return circuit_reason
+        payload_text = trigger.instruction or ""
+        if trigger.poll_url.strip():
+            try:
+                fetched = await self._fetch_poll_url(trigger.poll_url.strip())
+                payload_text = f"{payload_text}\n\n{fetched}".strip() if payload_text else fetched
+            except Exception as exc:
+                logger.warning("Poll fetch failed for bot %s trigger %s: %s", bot.id, trigger.id, exc)
+                return
+
+        event = WakeUpEvent(
+            event_id=f"poll:{bot.id}:{trigger.id}:{int(now_ts)}",
+            bot_id=bot.id,
+            source="poll",
+            sender=trigger.poll_url.strip() or f"poll:{trigger.id}",
+            thread_key=f"poll:{trigger.id}",
+            trust_level="untrusted",
+            payload=payload_text,
+            created_at=now_ts,
+        )
+        self.enqueue_wakeup(event)
+
+    def _dequeue_enabled_event(self) -> tuple[BotSpec, WakeUpEvent] | None:
+        while self._queue:
+            event = self._queue.popleft()
+            self._queued_ids.discard(event.event_id)
+            bot = self._store.get_bot(event.bot_id)
+            if bot is not None and bot.enabled:
+                return bot, event
+        return None
 
     async def dispatch_available(self) -> int:
         """Dequeue and start worker tasks up to ``max_concurrent``."""
         started = 0
         while self._active_slots < self._max_concurrent:
-            pair = await asyncio.to_thread(self._dequeue_enabled_trigger)
+            pair = await asyncio.to_thread(self._dequeue_enabled_event)
             if pair is None:
                 break
-            bot, trigger = pair
-
+            bot, event = pair
             self._active_slots += 1
             started += 1
             task = asyncio.create_task(
-                self._execute_trigger(bot, trigger),
-                name=f"bot-worker-{bot.id}-{trigger.trigger_id[:8]}",
+                self._execute_wakeup(bot, event),
+                name=f"bot-worker-{bot.id}-{event.event_id[:8]}",
             )
             self._worker_tasks.add(task)
             task.add_done_callback(self._worker_tasks.discard)
         return started
 
-    async def _execute_trigger(self, bot: BotConfig, trigger: QueuedTrigger) -> None:
+    async def _execute_wakeup(self, bot: BotSpec, event: WakeUpEvent) -> None:
         run_id = uuid.uuid4().hex
-        await self._execute_trigger_correlated(bot, trigger, run_id)
-
-    def _prepare_trigger_run(
-        self, bot: BotConfig, trigger: QueuedTrigger, run_id: str
-    ) -> None:
-        if self._history is not None:
-            self._history.record_run_start(
-                BotRunRecord(
-                    run_id=run_id,
-                    bot_id=bot.id,
-                    bot_name=bot.name,
-                    trigger_id=trigger.trigger_id,
-                    event_key=trigger.event_key,
-                    source=trigger.source,
-                    status="running",
-                    started_at=time.time(),
-                )
-            )
-
-    async def _execute_trigger_correlated(
-        self, bot: BotConfig, trigger: QueuedTrigger, run_id: str
-    ) -> None:
+        started_at = time.time()
         slot_released = False
-        started_monotonic = time.monotonic()
+        run = BotWakeupRun(
+            run_id=run_id,
+            bot_id=bot.id,
+            source=event.source,
+            sender=event.sender,
+            trust_level=event.trust_level,
+            status="running",
+            summary="",
+            created_at=started_at,
+            finished_at=None,
+        )
         try:
-            await asyncio.to_thread(self._prepare_trigger_run, bot, trigger, run_id)
+            await asyncio.to_thread(self._store.record_wakeup_run, run)
+            outcome = await self._run_wakeup(bot, event)
+            status_val: TurnStatus | str | None
+            summary = ""
+            if isinstance(outcome, tuple):
+                status_val, summary = outcome
+            else:
+                status_val = outcome
 
-            outcome = await self._run_trigger(bot, trigger)
             run_status = "ok"
-            if outcome == TurnStatus.WAITING_PERMISSION or outcome == TurnStatus.WAITING_PERMISSION.value:
+            if status_val in (TurnStatus.WAITING_PERMISSION, TurnStatus.WAITING_PERMISSION.value):
                 run_status = "waiting_permission"
                 self._active_slots = max(0, self._active_slots - 1)
                 slot_released = True
                 self._wake_event.set()
-            elif outcome == TurnStatus.ERROR or outcome == TurnStatus.ERROR.value:
+            elif status_val in (TurnStatus.ERROR, TurnStatus.ERROR.value):
                 run_status = "error"
-            elif outcome in (
+            elif status_val in (
                 TurnStatus.INTERRUPTED,
                 TurnStatus.INTERRUPTED.value,
                 TurnStatus.ABORTED,
                 TurnStatus.ABORTED.value,
             ):
                 run_status = "cancelled"
+            elif bot.wakeups.quiet_runs and is_quiet_noop(summary):
+                run_status = "quiet_noop"
 
-            logger.info(
-                "Bot run finished bot=%s run_id=%s status=%s duration=%.2fs",
-                bot.id,
-                run_id,
-                run_status,
-                time.monotonic() - started_monotonic,
-            )
-            circuit_reason = await asyncio.to_thread(
-                self._finalize_run_state,
-                bot,
-                run_id,
-                status=run_status,
-                finished_at=time.time(),
-            )
-            if circuit_reason is not None:
-                await self._notify_circuit_break(bot, circuit_reason)
+            run.status = run_status
+            run.summary = summary
+            run.finished_at = time.time()
+            await asyncio.to_thread(self._store.record_wakeup_run, run)
         except asyncio.CancelledError:
-            if self._history is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(
-                        self._finalize_run_state,
-                        bot,
-                        run_id,
-                        status="cancelled",
-                        finished_at=time.time(),
-                        update_bot_state=False,
-                    )
+            run.status = "cancelled"
+            run.summary = "cancelled"
+            run.finished_at = time.time()
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._store.record_wakeup_run, run)
             raise
         except Exception as exc:
-            logger.warning("Bot %s trigger %s failed", bot.id, trigger.trigger_id, exc_info=True)
-            circuit_reason = await asyncio.to_thread(
-                self._finalize_run_state,
-                bot,
-                run_id,
-                status="error",
-                finished_at=time.time(),
-                error=str(exc),
-            )
-            if circuit_reason is not None:
-                await self._notify_circuit_break(bot, circuit_reason)
+            logger.exception("Bot %s wake-up %s failed", bot.id, event.event_id)
+            run.status = "error"
+            run.summary = str(exc)[:240]
+            run.finished_at = time.time()
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._store.record_wakeup_run, run)
         finally:
             if not slot_released:
                 self._active_slots = max(0, self._active_slots - 1)

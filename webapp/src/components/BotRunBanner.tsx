@@ -47,9 +47,13 @@ export function BotRunBanner({
   onRerun,
 }: BotRunBannerProps): React.ReactElement {
   const statusLabel = STATUS_LABEL[run.status] ?? run.status;
-  const duration = formatDuration(run.duration_ms);
-  const startedText = run.started_at
-    ? new Date(run.started_at * 1000).toLocaleString()
+  const durationMs =
+    run.finished_at && run.finished_at >= run.created_at
+      ? Math.round((run.finished_at - run.created_at) * 1000)
+      : null;
+  const duration = formatDuration(durationMs);
+  const startedText = run.created_at
+    ? new Date(run.created_at * 1000).toLocaleString()
     : "";
 
   return (
@@ -65,7 +69,7 @@ export function BotRunBanner({
             Bot Run
           </span>
           <span className="truncate text-[13px] font-semibold text-foreground">
-            {run.bot_name || bot?.name || run.bot_id}
+            {bot?.name || run.bot_id}
           </span>
           <span
             className={cn(
@@ -80,7 +84,7 @@ export function BotRunBanner({
         <p className="mt-0.5 truncate text-[11.5px] text-muted">
           Triggered by {run.source || "bot"}
           {startedText ? ` · ${startedText}` : ""}
-          {bot?.cwd ? ` · ${bot.cwd}` : ""}
+          {bot?.workspace.allowed_paths[0] ? ` · ${bot.workspace.allowed_paths[0]}` : ""}
         </p>
       </div>
 

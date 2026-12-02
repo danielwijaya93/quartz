@@ -1,5 +1,7 @@
 import * as React from "react";
 import { authFetch } from "@/lib/authToken";
+import { filterMentionBots, type MentionableBot } from "@/lib/botMentions";
+import { fetchBots } from "@/lib/botsApi";
 import { apiUrl } from "@/lib/serverUrl";
 import { isProseQuery } from "@/lib/commandText";
 import { detectAtMention, filterMentionFiles, insertAtMention } from "@/lib/fileMentions";
@@ -12,6 +14,7 @@ export function useComposerMenus({
   cwd,
   disabled,
   commands,
+  bots,
   textareaRef,
   setText,
   setCaretPos,
@@ -21,6 +24,7 @@ export function useComposerMenus({
   cwd: string;
   disabled: boolean;
   commands: readonly Command[];
+  bots?: readonly MentionableBot[];
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   setText: React.Dispatch<React.SetStateAction<string>>;
   setCaretPos: React.Dispatch<React.SetStateAction<number>>;
@@ -31,6 +35,7 @@ export function useComposerMenus({
   const [activeFile, setActiveFile] = React.useState(0);
   const [filesByCwd, setFilesByCwd] = React.useState<Readonly<Record<string, string[]>>>({});
   const [filesLoading, setFilesLoading] = React.useState(false);
+  const [fetchedBots, setFetchedBots] = React.useState<readonly MentionableBot[] | null>(null);
   const cmdListRef = React.useRef<HTMLUListElement | null>(null);
   const fileListRef = React.useRef<HTMLUListElement | null>(null);
   const keyboardNavRef = React.useRef(false);
@@ -59,10 +64,19 @@ export function useComposerMenus({
     [slashOpen, text, caretPos],
   );
   const atOpen = !disabled && !slashOpen && !atDismissed && atMention !== null;
+  const effectiveBots = bots ?? fetchedBots ?? [];
+  const mentionBots = React.useMemo(
+    () => (atMention ? filterMentionBots(effectiveBots, atMention.query) : []),
+    [atMention, effectiveBots],
+  );
   const workspaceFiles = filesByCwd[cwd] ?? [];
   const mentionFiles = React.useMemo(
     () => (atMention ? filterMentionFiles(workspaceFiles, atMention.query) : []),
     [atMention, workspaceFiles],
+  );
+  const mentionValues = React.useMemo(
+    () => [...mentionBots.map((bot) => bot.id), ...mentionFiles],
+    [mentionBots, mentionFiles],
   );
 
   React.useEffect(() => {
@@ -82,6 +96,21 @@ export function useComposerMenus({
     const selected = fileListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     selected?.scrollIntoView?.({ block: "nearest" });
   }, [atOpen, activeFile]);
+
+  React.useEffect(() => {
+    if (!atOpen || bots !== undefined || fetchedBots !== null) return;
+    let cancelled = false;
+    void fetchBots()
+      .then((list) => {
+        if (!cancelled) setFetchedBots(list);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedBots([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [atOpen, bots, fetchedBots]);
 
   React.useEffect(() => {
     if (!atOpen || !cwd || filesByCwd[cwd] !== undefined) return;
@@ -134,7 +163,9 @@ export function useComposerMenus({
     atMention,
     atOpen,
     workspaceFiles,
+    mentionBots,
     mentionFiles,
+    mentionValues,
     activeFile,
     setActiveFile,
     setAtDismissed,

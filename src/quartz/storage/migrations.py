@@ -240,12 +240,94 @@ def _apply_v5_session_index_fts_and_summary(conn: sqlite3.Connection) -> None:
     )
 
 
+_V6_BOT_REDESIGN_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS bot_specs (
+        bot_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        spec_json TEXT NOT NULL,
+        memory_md TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bot_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot_id TEXT NOT NULL,
+        spec_json TEXT NOT NULL,
+        memory_md TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL DEFAULT 'user',
+        created_at REAL NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bot_snapshots_bot_created ON bot_snapshots (bot_id, id DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS bot_secrets (
+        bot_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY (bot_id, name)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bot_threads (
+        bot_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        thread_key TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY (bot_id, channel, thread_key)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bot_approvals (
+        request_id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        thread_key TEXT NOT NULL,
+        action TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision TEXT,
+        actor TEXT,
+        expires_at REAL NOT NULL,
+        created_at REAL NOT NULL,
+        resolved_at REAL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bot_approvals_bot_status ON bot_approvals (bot_id, status, created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS bot_wakeup_runs (
+        run_id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        sender TEXT NOT NULL DEFAULT '',
+        trust_level TEXT NOT NULL DEFAULT 'untrusted',
+        status TEXT NOT NULL DEFAULT 'queued',
+        summary TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        finished_at REAL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bot_wakeup_runs_bot_created ON bot_wakeup_runs (bot_id, created_at DESC)",
+)
+
+
+def _apply_v6_bot_redesign_v2(conn: sqlite3.Connection) -> None:
+    for stmt in _V6_BOT_REDESIGN_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
     Migration(version=3, name="session_name_index", up=_apply_v3_session_name),
     Migration(version=4, name="usage_events_session_index", up=_apply_v4_usage_session_index),
     Migration(version=5, name="session_index_fts_rowid_and_summary", up=_apply_v5_session_index_fts_and_summary),
+    Migration(version=6, name="bot_redesign_v2", up=_apply_v6_bot_redesign_v2),
 )
 
 

@@ -43,6 +43,7 @@ from quartz.web.turn_coordinator import TurnCoordinator, TurnRunner, _Turn
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from quartz.bots.scoping import KernelScope
     from quartz.core.runtime import AgentRuntime
 
 __all__ = [
@@ -118,6 +119,7 @@ class WebSession:
         self._sandbox_override: bool | None = None
 
         self._auto_allow_check: Callable[[Any], bool] | None = None
+        self._bot_scope: KernelScope | None = None
         self._watcher_active_check: Callable[[], bool] | None = None
         self._sinks = SinkHub(on_event=self._notify_event)
         self._perm_gate = PermissionGate(
@@ -442,6 +444,23 @@ class WebSession:
 
     def emit(self, frame: Frame) -> None:
         self._sinks.emit(frame)
+
+    @property
+    def bot_scope(self) -> KernelScope | None:
+        return self._bot_scope
+
+    def set_bot_scope(self, scope: KernelScope | None) -> None:
+        self._bot_scope = scope
+        if self._runtime is None:
+            return
+        kernel = getattr(self._runtime, "kernel", None)
+        host_rpc = getattr(kernel, "host_rpc", None)
+        if host_rpc is not None:
+            host_rpc.bot_id = scope.bot_id if scope is not None else None
+            if scope is not None:
+                host_rpc.allowed_mcps = set(scope.allowed_mcps) if scope.allowed_mcps else None
+            else:
+                host_rpc.allowed_mcps = None
 
     @property
     def _turn(self) -> _Turn | None:
