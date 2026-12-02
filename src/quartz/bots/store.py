@@ -1,251 +1,412 @@
-"""SQLite WAL persistence for bot configs and per-bot runtime state (with legacy JSON import)."""
+"""SQLite-backed store for Quartz Bots v2 specs, snapshots, memory, threads, and secrets."""
 
 from __future__ import annotations
 
 import json
-import logging
-import os
+import re
 import time
 from pathlib import Path
-from typing import Any
 
-from quartz.bots.models import BotConfig, BotState, validate_bot_config
-from quartz.storage import QuartzDB, get_shared_db, resolve_store_db_path
+from quartz.bots.models import (
+    MAX_MEMORY_CHARS,
+    BotSnapshot,
+    BotSpec,
+    BotValidationError,
+    BotWakeupRun,
+    validate_bot_id,
+)
+from quartz.storage.db import QuartzDB, get_shared_db, resolve_store_db_path
 
-logger = logging.getLogger(__name__)
-
-
-def default_bots_dir() -> Path:
-    """Directory where legacy bot JSON files and isolated test DBs live."""
-    env = os.getenv("QUARTZ_BOTS_DIR")
-    if env and env.strip():
-        return Path(env).expanduser()
-    return Path.home() / ".quartz" / "bots"
+_TG_TOKEN_URL_RE = re.compile(r"/bot[0-9]+:[A-Za-z0-9_-]+/")
 
 
-def _read_json_dict(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("Corrupt or unreadable legacy bot file %s; skipping", path, exc_info=True)
-        return {}
-    if not isinstance(data, dict):
-        logger.warning("Unexpected non-dict JSON in %s; skipping", path)
-        return {}
-    return data
-
-
-def _resolve_bots_db(root_dir: Path | None, db: QuartzDB | None) -> tuple[Path, QuartzDB]:
-    resolved_root = root_dir if root_dir is not None else default_bots_dir()
-    if db is not None:
-        return resolved_root, db
-    db_path = resolve_store_db_path(
-        resolved_root,
-        env_var="QUARTZ_BOTS_DIR",
-        explicit=root_dir is not None,
-    )
-    return resolved_root, get_shared_db(db_path)
+def scrub_telegram_tokens(text: str) -> str:
+    """Scrub Telegram bot tokens from URLs in logs or error messages."""
+    return _TG_TOKEN_URL_RE.sub("/bot<REDACTED>/", text)
 
 
 class BotStore:
-    """ACID SQLite store for BotConfig and BotState."""
+    """Persistent store for BotSpec, versioned snapshots, capped memory, and thread mappings."""
 
-    _IMPORT_META_KEY = "import:bots_store:v1"
-
-    def __init__(self, root_dir: Path | None = None, *, db: QuartzDB | None = None) -> None:
-        self.root_dir, self._db = _resolve_bots_db(root_dir, db)
-        self._bots_path = self.root_dir / "bots.json"
-        self._state_path = self.root_dir / "state.json"
-        self._maybe_import_legacy()
-
-    def _maybe_import_legacy(self) -> None:
-        if self._db.get_meta(self._IMPORT_META_KEY) is not None:
-            return
-        with self._db.write_transaction() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM meta WHERE key = ?", (self._IMPORT_META_KEY,)
-            ).fetchone()
-            if row is not None:
-                return
-            now = time.time()
-            raw_bots = _read_json_dict(self._bots_path)
-            for bot_id, entry in raw_bots.items():
-                if not isinstance(entry, dict):
-                    continue
-                try:
-                    cfg = BotConfig.from_dict(entry)
-                except (KeyError, TypeError, ValueError):
-                    logger.warning("Skipping invalid legacy bot config %r", bot_id, exc_info=True)
-                    continue
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO bots (id, config_json, enabled, updated_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (cfg.id, json.dumps(cfg.to_dict()), 1 if cfg.enabled else 0, cfg.updated_at or now),
+    def __init__(self, db_or_dir: QuartzDB | Path | str | None = None) -> None:
+        if isinstance(db_or_dir, QuartzDB):
+            self._db = db_or_dir
+        else:
+            db_path = (
+                resolve_store_db_path(
+                    Path(db_or_dir),
+                    env_var="QUARTZ_BOTS_DIR",
+                    explicit=True,
                 )
-
-            raw_states = _read_json_dict(self._state_path)
-            for bot_id, entry in raw_states.items():
-                if not isinstance(bot_id, str) or not isinstance(entry, dict):
-                    continue
-                try:
-                    st = BotState.from_dict(bot_id, entry)
-                except (KeyError, TypeError, ValueError):
-                    logger.warning("Skipping invalid legacy bot state %r", bot_id, exc_info=True)
-                    continue
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO bot_state (bot_id, state_json, updated_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (st.bot_id, json.dumps(st.to_dict()), now),
-                )
-
-            conn.execute(
-                "INSERT INTO meta (key, value, updated_at) VALUES (?, '1', ?)",
-                (self._IMPORT_META_KEY, now),
+                if db_or_dir is not None
+                else None
             )
+            self._db = get_shared_db(db_path)
 
-    @staticmethod
-    def _decode_bot(bot_id: str, config_json: str) -> BotConfig | None:
-        try:
-            raw = json.loads(config_json)
-            if not isinstance(raw, dict):
-                return None
-            return BotConfig.from_dict(raw)
-        except (ValueError, KeyError, TypeError):
-            logger.warning("Skipping corrupt bot config %r in SQLite", bot_id, exc_info=True)
-            return None
+    @property
+    def db(self) -> QuartzDB:
+        return self._db
 
-    def list_bots(self) -> list[BotConfig]:
-        rows = self._db.read_connection().execute(
-            "SELECT id, config_json FROM bots ORDER BY id"
-        ).fetchall()
-        bots: list[BotConfig] = []
-        for row in rows:
-            cfg = self._decode_bot(str(row["id"]), str(row["config_json"]))
-            if cfg is not None:
-                bots.append(cfg)
-        return bots
+    def list_bots(self) -> list[BotSpec]:
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                "SELECT spec_json FROM bot_specs ORDER BY created_at ASC, bot_id ASC"
+            ).fetchall()
+        return [BotSpec.from_dict(json.loads(str(row[0]))) for row in rows]
 
-    def get_bot(self, bot_id: str) -> BotConfig | None:
-        row = self._db.read_connection().execute(
-            "SELECT id, config_json FROM bots WHERE id = ?", (bot_id,)
-        ).fetchone()
+    def get_bot(self, bot_id: str) -> BotSpec | None:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                "SELECT spec_json FROM bot_specs WHERE bot_id = ?", (cleaned,)
+            ).fetchone()
         if row is None:
             return None
-        return self._decode_bot(str(row["id"]), str(row["config_json"]))
+        return BotSpec.from_dict(json.loads(str(row[0])))
 
-    def create_bot(self, config: BotConfig) -> BotConfig:
-        validate_bot_config(config)
+    def create_bot(
+        self,
+        spec: BotSpec,
+        *,
+        memory_md: str = "",
+        actor: str = "bot_creator",
+        reason: str = "initial creation",
+    ) -> BotSpec:
+        spec.validate()
+        if len(memory_md) > MAX_MEMORY_CHARS:
+            raise BotValidationError(
+                f"Initial memory exceeds {MAX_MEMORY_CHARS} chars ({len(memory_md)})"
+            )
         now = time.time()
-        if config.created_at <= 0:
-            config.created_at = now
-        if config.updated_at <= 0:
-            config.updated_at = now
+        spec.created_at = now
+        spec.updated_at = now
+        spec_json = json.dumps(spec.to_dict(), sort_keys=True)
         with self._db.write_transaction() as conn:
-            exists = conn.execute("SELECT 1 FROM bots WHERE id = ?", (config.id,)).fetchone()
-            if exists is not None:
-                raise ValueError(f"Bot {config.id!r} already exists")
+            existing = conn.execute(
+                "SELECT 1 FROM bot_specs WHERE bot_id = ?", (spec.id,)
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(f"Bot {spec.id!r} already exists")
             conn.execute(
-                "INSERT INTO bots (id, config_json, enabled, updated_at) VALUES (?, ?, ?, ?)",
-                (config.id, json.dumps(config.to_dict()), 1 if config.enabled else 0, config.updated_at),
+                """
+                INSERT INTO bot_specs (bot_id, name, enabled, spec_json, memory_md, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (spec.id, spec.name, int(spec.enabled), spec_json, memory_md, now, now),
             )
-        return config
-
-    def update_bot(self, config: BotConfig) -> BotConfig:
-        validate_bot_config(config)
-        config.updated_at = time.time()
-        with self._db.write_transaction() as conn:
-            cur = conn.execute(
-                "UPDATE bots SET config_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(config.to_dict()), 1 if config.enabled else 0, config.updated_at, config.id),
+            conn.execute(
+                """
+                INSERT INTO bot_snapshots (bot_id, spec_json, memory_md, reason, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (spec.id, spec_json, memory_md, reason, actor, now),
             )
-            if cur.rowcount == 0:
-                raise KeyError(f"Bot {config.id!r} not found")
-        return config
+        return spec
 
-    def set_enabled(self, bot_id: str, enabled: bool) -> BotConfig:
+    def update_bot(
+        self,
+        spec: BotSpec,
+        *,
+        actor: str = "user",
+        reason: str = "update",
+    ) -> BotSpec:
+        spec.validate()
+        now = time.time()
         with self._db.write_transaction() as conn:
             row = conn.execute(
-                "SELECT config_json FROM bots WHERE id = ?", (bot_id,)
+                "SELECT created_at, memory_md FROM bot_specs WHERE bot_id = ?", (spec.id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Bot {spec.id!r} not found")
+            spec.created_at = float(row[0])
+            spec.updated_at = now
+            memory_md = str(row[1])
+            spec_json = json.dumps(spec.to_dict(), sort_keys=True)
+            conn.execute(
+                """
+                UPDATE bot_specs
+                SET name = ?, enabled = ?, spec_json = ?, updated_at = ?
+                WHERE bot_id = ?
+                """,
+                (spec.name, int(spec.enabled), spec_json, now, spec.id),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_snapshots (bot_id, spec_json, memory_md, reason, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (spec.id, spec_json, memory_md, reason, actor, now),
+            )
+        return spec
+
+    def set_enabled(self, bot_id: str, enabled: bool, *, actor: str = "user") -> BotSpec:
+        bot = self.get_bot(bot_id)
+        if bot is None:
+            raise KeyError(f"Bot {bot_id!r} not found")
+        bot.enabled = bool(enabled)
+        return self.update_bot(bot, actor=actor, reason="enable" if enabled else "pause")
+
+    def delete_bot(self, bot_id: str) -> bool:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.write_transaction() as conn:
+            cur = conn.execute("DELETE FROM bot_specs WHERE bot_id = ?", (cleaned,))
+            conn.execute("DELETE FROM bot_snapshots WHERE bot_id = ?", (cleaned,))
+            conn.execute("DELETE FROM bot_secrets WHERE bot_id = ?", (cleaned,))
+            conn.execute("DELETE FROM bot_threads WHERE bot_id = ?", (cleaned,))
+            conn.execute("DELETE FROM bot_approvals WHERE bot_id = ?", (cleaned,))
+            return cur.rowcount > 0
+
+    def get_memory(self, bot_id: str) -> str:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                "SELECT memory_md FROM bot_specs WHERE bot_id = ?", (cleaned,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Bot {bot_id!r} not found")
+        return str(row[0])
+
+    def update_memory(
+        self,
+        bot_id: str,
+        memory_md: str,
+        *,
+        actor: str = "bot",
+        reason: str = "memory update",
+    ) -> str:
+        cleaned = validate_bot_id(bot_id)
+        if len(memory_md) > MAX_MEMORY_CHARS:
+            raise BotValidationError(
+                f"MEMORY.md exceeds {MAX_MEMORY_CHARS} chars ({len(memory_md)}); prune stale entries first"
+            )
+        now = time.time()
+        with self._db.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT spec_json FROM bot_specs WHERE bot_id = ?", (cleaned,)
             ).fetchone()
             if row is None:
                 raise KeyError(f"Bot {bot_id!r} not found")
-            bot = self._decode_bot(bot_id, str(row["config_json"]))
-            if bot is None:
-                raise KeyError(f"Bot {bot_id!r} not found")
-            bot.enabled = enabled
-            bot.updated_at = time.time()
+            spec_json = str(row[0])
             conn.execute(
-                "UPDATE bots SET config_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(bot.to_dict()), 1 if bot.enabled else 0, bot.updated_at, bot_id),
+                "UPDATE bot_specs SET memory_md = ?, updated_at = ? WHERE bot_id = ?",
+                (memory_md, now, cleaned),
             )
-            return bot
-
-    def delete_bot(self, bot_id: str) -> bool:
-        with self._db.write_transaction() as conn:
-            cur = conn.execute("DELETE FROM bots WHERE id = ?", (bot_id,))
-            conn.execute("DELETE FROM bot_state WHERE bot_id = ?", (bot_id,))
-            return cur.rowcount > 0
-
-    def get_state(self, bot_id: str) -> BotState:
-        row = self._db.read_connection().execute(
-            "SELECT state_json FROM bot_state WHERE bot_id = ?", (bot_id,)
-        ).fetchone()
-        if row is None:
-            return BotState(bot_id=bot_id)
-        try:
-            raw = json.loads(str(row["state_json"]))
-            if isinstance(raw, dict):
-                return BotState.from_dict(bot_id, raw)
-        except (ValueError, KeyError, TypeError):
-            logger.warning("Corrupt bot state for %r; falling back to empty", bot_id, exc_info=True)
-        return BotState(bot_id=bot_id)
-
-    def save_state(self, state: BotState) -> None:
-        now = time.time()
-        with self._db.write_transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO bot_state (bot_id, state_json, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(bot_id) DO UPDATE SET
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
+                INSERT INTO bot_snapshots (bot_id, spec_json, memory_md, reason, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (state.bot_id, json.dumps(state.to_dict()), now),
+                (cleaned, spec_json, memory_md, reason, actor, now),
             )
+        return memory_md
 
-    def mark_seen(self, bot_id: str, event_key: str, max_seen: int = 500) -> bool:
-        """Record an event_key if unseen; returns True when newly added."""
+    def list_snapshots(self, bot_id: str, *, limit: int = 20) -> list[BotSnapshot]:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, bot_id, spec_json, memory_md, reason, actor, created_at
+                FROM bot_snapshots
+                WHERE bot_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (cleaned, max(1, limit)),
+            ).fetchall()
+        return [
+            BotSnapshot(
+                id=int(r[0]),
+                bot_id=str(r[1]),
+                spec_json=str(r[2]),
+                memory_md=str(r[3]),
+                reason=str(r[4]),
+                actor=str(r[5]),
+                created_at=float(r[6]),
+            )
+            for r in rows
+        ]
+
+    def rollback_snapshot(self, bot_id: str, snapshot_id: int, *, actor: str = "user") -> BotSpec:
+        cleaned = validate_bot_id(bot_id)
         now = time.time()
         with self._db.write_transaction() as conn:
-            row = conn.execute(
-                "SELECT state_json FROM bot_state WHERE bot_id = ?", (bot_id,)
+            snap = conn.execute(
+                "SELECT spec_json, memory_md FROM bot_snapshots WHERE id = ? AND bot_id = ?",
+                (snapshot_id, cleaned),
             ).fetchone()
-            state = BotState(bot_id=bot_id)
-            if row is not None:
-                try:
-                    raw = json.loads(str(row["state_json"]))
-                    if isinstance(raw, dict):
-                        state = BotState.from_dict(bot_id, raw)
-                except (ValueError, KeyError, TypeError):
-                    state = BotState(bot_id=bot_id)
-            if event_key in state.seen_event_keys:
-                return False
-            state.seen_event_keys.append(event_key)
-            if len(state.seen_event_keys) > max_seen:
-                state.seen_event_keys = state.seen_event_keys[-max_seen:]
+            if snap is None:
+                raise KeyError(f"Snapshot {snapshot_id} for bot {bot_id!r} not found")
+            spec = BotSpec.from_dict(json.loads(str(snap[0])))
+            spec.updated_at = now
+            spec_json = json.dumps(spec.to_dict(), sort_keys=True)
+            memory_md = str(snap[1])
             conn.execute(
                 """
-                INSERT INTO bot_state (bot_id, state_json, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(bot_id) DO UPDATE SET
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
+                UPDATE bot_specs
+                SET name = ?, enabled = ?, spec_json = ?, memory_md = ?, updated_at = ?
+                WHERE bot_id = ?
                 """,
-                (bot_id, json.dumps(state.to_dict()), now),
+                (spec.name, int(spec.enabled), spec_json, memory_md, now, cleaned),
             )
-            return True
+            conn.execute(
+                """
+                INSERT INTO bot_snapshots (bot_id, spec_json, memory_md, reason, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (cleaned, spec_json, memory_md, f"rollback to #{snapshot_id}", actor, now),
+            )
+        return spec
+
+    def get_thread_session(self, bot_id: str, channel: str, thread_key: str) -> str | None:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT session_id FROM bot_threads
+                WHERE bot_id = ? AND channel = ? AND thread_key = ?
+                """,
+                (cleaned, channel, thread_key),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def set_thread_session(
+        self, bot_id: str, channel: str, thread_key: str, session_id: str
+    ) -> None:
+        cleaned = validate_bot_id(bot_id)
+        now = time.time()
+        with self._db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_threads (bot_id, channel, thread_key, session_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(bot_id, channel, thread_key)
+                DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at
+                """,
+                (cleaned, channel, thread_key, session_id, now),
+            )
+
+    def record_wakeup_run(self, run: BotWakeupRun) -> None:
+        with self._db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_wakeup_runs
+                    (run_id, bot_id, source, sender, trust_level, status, summary, created_at, finished_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    status = excluded.status,
+                    summary = excluded.summary,
+                    finished_at = excluded.finished_at
+                """,
+                (
+                    run.run_id,
+                    run.bot_id,
+                    run.source,
+                    run.sender,
+                    run.trust_level,
+                    run.status,
+                    run.summary,
+                    run.created_at,
+                    run.finished_at,
+                ),
+            )
+
+    def list_wakeup_runs(self, bot_id: str, *, limit: int = 50) -> list[BotWakeupRun]:
+        cleaned = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT run_id, bot_id, source, sender, trust_level, status, summary, created_at, finished_at
+                FROM bot_wakeup_runs
+                WHERE bot_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (cleaned, max(1, limit)),
+            ).fetchall()
+        return [
+            BotWakeupRun(
+                run_id=str(r[0]),
+                bot_id=str(r[1]),
+                source=r[2],
+                sender=str(r[3]),
+                trust_level=r[4],
+                status=str(r[5]),
+                summary=str(r[6]),
+                created_at=float(r[7]),
+                finished_at=float(r[8]) if r[8] is not None else None,
+            )
+            for r in rows
+        ]
+
+
+class BotSecretStore:
+    """Write-only / masked secret store for per-bot tokens (never stored in BotSpec or snapshots)."""
+
+    def __init__(self, db_or_dir: QuartzDB | Path | str | None = None) -> None:
+        if isinstance(db_or_dir, QuartzDB):
+            self._db = db_or_dir
+        else:
+            db_path = (
+                resolve_store_db_path(
+                    Path(db_or_dir),
+                    env_var="QUARTZ_BOTS_DIR",
+                    explicit=True,
+                )
+                if db_or_dir is not None
+                else None
+            )
+            self._db = get_shared_db(db_path)
+
+    def set_secret(self, bot_id: str, name: str, value: str) -> None:
+        cleaned_id = validate_bot_id(bot_id)
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise ValueError("Secret name must not be empty")
+        if not value:
+            raise ValueError("Secret value must not be empty")
+        now = time.time()
+        with self._db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_secrets (bot_id, name, value, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(bot_id, name)
+                DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (cleaned_id, cleaned_name, value, now),
+            )
+
+    def get_secret(self, bot_id: str, name: str) -> str | None:
+        cleaned_id = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_secrets WHERE bot_id = ? AND name = ?",
+                (cleaned_id, name.strip()),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def has_secret(self, bot_id: str, name: str) -> bool:
+        return self.get_secret(bot_id, name) is not None
+
+    def list_secret_names(self, bot_id: str) -> list[str]:
+        cleaned_id = validate_bot_id(bot_id)
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                "SELECT name FROM bot_secrets WHERE bot_id = ? ORDER BY name ASC",
+                (cleaned_id,),
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def delete_secrets(self, bot_id: str) -> int:
+        cleaned_id = validate_bot_id(bot_id)
+        with self._db.write_transaction() as conn:
+            cur = conn.execute("DELETE FROM bot_secrets WHERE bot_id = ?", (cleaned_id,))
+            return cur.rowcount
+
+    @staticmethod
+    def mask_value(value: str | None) -> str:
+        if not value:
+            return ""
+        if len(value) <= 8:
+            return "****"
+        return f"{value[:4]}...{value[-4:]}"

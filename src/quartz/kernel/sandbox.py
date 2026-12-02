@@ -142,6 +142,7 @@ class SandboxConfig:
     env_passthrough: tuple[str, ...] = ()
     scratch_tmp_dir: Path | None = None
     cache_dir: Path | None = None
+    allowed_skills: tuple[str, ...] | None = None
 
 
 def _expand_home(raw: str, home: Path) -> Path:
@@ -298,6 +299,14 @@ def build_bwrap_command(
         if not target.exists():
             continue
         resolved_target = target.resolve()
+        # When allowed_skills is explicitly scoped (e.g. for a bot), bind only those
+        # skill subdirectories instead of the entire ~/.quartz/skills tree.
+        if cfg.allowed_skills is not None and raw_allow == "~/.quartz/skills":
+            for skill_name in cfg.allowed_skills:
+                skill_dir = (resolved_target / skill_name).resolve()
+                if skill_dir.is_dir() and skill_dir.is_relative_to(resolved_target):
+                    args.extend(["--ro-bind", str(skill_dir), str(skill_dir)])
+            continue
         if any(resolved_target.is_relative_to(root) for root in masked_roots):
             args.extend(["--ro-bind", str(resolved_target), str(resolved_target)])
 
