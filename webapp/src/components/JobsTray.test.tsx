@@ -79,7 +79,8 @@ describe("JobsTray", () => {
       resolveKill = resolve;
     });
 
-    vi.spyOn(globalThis, "fetch")
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -101,6 +102,15 @@ describe("JobsTray", () => {
 
     await user.click(screen.getByRole("button", { name: "Kill" }));
     expect(screen.getByRole("button", { name: "Killing…" })).toBeDisabled();
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      "/api/jobs/77/kill",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "Content-Type": "application/json" }),
+        body: "{}",
+      }),
+    );
 
     await act(async () => {
       resolveKill(
