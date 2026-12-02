@@ -60,6 +60,13 @@ class BotIdentity:
 
 
 @dataclass(slots=True)
+class BotProfile:
+    avatar: str = "bot"
+    color: str = "#6366f1"
+    bio: str = ""
+
+
+@dataclass(slots=True)
 class ModelConfig:
     provider: str | None = None
     model: str | None = None
@@ -128,6 +135,7 @@ class BotSpec:
     name: str
     identity: BotIdentity
     enabled: bool = True
+    profile: BotProfile = field(default_factory=BotProfile)
     model: ModelConfig = field(default_factory=ModelConfig)
     wakeups: WakeUpsConfig = field(default_factory=WakeUpsConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
@@ -156,6 +164,7 @@ class BotSpec:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BotSpec:
         ident_raw = raw.get("identity") or {}
+        prof_raw = raw.get("profile") or {}
         model_raw = raw.get("model") or {}
         wake_raw = raw.get("wakeups") or {}
         q_raw = wake_raw.get("quartz") or {}
@@ -172,6 +181,11 @@ class BotSpec:
             identity=BotIdentity(
                 goal=str(ident_raw.get("goal", "")),
                 responsibility=str(ident_raw.get("responsibility", "")),
+            ),
+            profile=BotProfile(
+                avatar=str(prof_raw.get("avatar") or "bot"),
+                color=str(prof_raw.get("color") or "#6366f1"),
+                bio=str(prof_raw.get("bio") or ""),
             ),
             model=ModelConfig(
                 provider=str(model_raw["provider"]) if model_raw.get("provider") else None,
@@ -306,3 +320,47 @@ class BotWakeupRun:
     summary: str = ""
     created_at: float = 0.0
     finished_at: float | None = None
+
+
+GroupSenderType = Literal["user", "bot", "system"]
+
+
+@dataclass(slots=True)
+class BotGroup:
+    group_id: str
+    name: str
+    bot_ids: list[str]
+    paused: bool = False
+    max_bot_turns: int = 4
+    consecutive_bot_turns: int = 0
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def validate(self) -> None:
+        if not self.name.strip():
+            raise BotValidationError("Group name must not be empty")
+        cleaned = [validate_bot_id(bid) for bid in self.bot_ids]
+        if len(dict.fromkeys(cleaned)) != len(cleaned):
+            raise BotValidationError("Group members must be unique")
+        if len(cleaned) < 2 or len(cleaned) > 6:
+            raise BotValidationError("Group chat must have between 2 and 6 bots")
+        if self.max_bot_turns < 1 or self.max_bot_turns > 20:
+            raise BotValidationError("max_bot_turns must be between 1 and 20")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class BotGroupMessage:
+    id: int
+    group_id: str
+    sender_type: GroupSenderType
+    sender_id: str
+    content: str
+    reply_to_id: int | None = None
+    mentions: list[str] = field(default_factory=list)
+    created_at: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

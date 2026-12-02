@@ -10,6 +10,8 @@ from typing import Any
 
 from quartz.bots import (
     ApprovalBroker,
+    ApprovalDecision,
+    ApprovalRequest,
     BotSpec,
     BotStore,
     KernelScope,
@@ -24,7 +26,39 @@ from quartz.web.push import PushStore
 from quartz.web.session import SessionManager
 from quartz.web.sidebar import SidebarStore
 
-__all__ = ["build_bot_wakeup_prompt", "run_bot_wakeup"]
+__all__ = [
+    "ApprovalGateBridge",
+    "build_bot_wakeup_prompt",
+    "run_bot_turn",
+    "run_bot_wakeup",
+]
+
+
+class ApprovalGateBridge:
+    """Maps SQLite ApprovalRequest IDs to live parked WebSession permission gates."""
+
+    def __init__(self) -> None:
+        self._pending: dict[str, tuple[Any, str]] = {}
+
+    def register(self, approval_id: str, ws: Any, perm_request_id: str) -> None:
+        self._pending[approval_id] = (ws, perm_request_id)
+
+    def resolve(self, approval_id: str, decision: ApprovalDecision) -> bool:
+        entry = self._pending.pop(approval_id, None)
+        if entry is None:
+            return False
+        ws, perm_request_id = entry
+        gate_decision = "allow_once" if decision in ("allow_once", "always_allow") else "reject"
+        resolve_fn = getattr(ws, "resolve_permission", None)
+        if callable(resolve_fn):
+            resolve_fn(perm_request_id, gate_decision)
+            return True
+        return False
+
+    def clear_session(self, ws: Any) -> None:
+        stale = [k for k, (sess, _) in self._pending.items() if sess is ws]
+        for k in stale:
+            self._pending.pop(k, None)
 
 
 def _apply_bot_model_override(rt: Any, scope: KernelScope) -> None:
@@ -53,30 +87,35 @@ def _apply_bot_model_override(rt: Any, scope: KernelScope) -> None:
 def _record_bot_session_metadata(
     rt: Any,
     bot: BotSpec,
-    event: WakeUpEvent,
+    channel: str,
+    thread_key: str,
     bot_store: BotStore,
-    sidebar: SidebarStore,
+    sidebar: SidebarStore | None,
 ) -> None:
     rt.active_session.set_origin(ORIGIN_BOT)
-    sidebar.rename(rt.active_session.id, f"[Bot] {bot.name}")
-    bot_store.set_thread_session(bot.id, event.source, event.thread_key, rt.active_session.id)
+    if sidebar is not None:
+        sidebar.rename(rt.active_session.id, f"[Bot] {bot.name}")
+    bot_store.set_thread_session(bot.id, channel, thread_key, rt.active_session.id)
 
 
 def _record_parked_approval(
     ws: Any,
     rt: Any,
     bot: BotSpec,
-    event: WakeUpEvent,
+    channel: str,
+    thread_key: str,
     approval_broker: ApprovalBroker | None,
     get_push_store: Callable[[], PushStore | None] | None,
-) -> str:
+) -> tuple[str, str, ApprovalRequest | None]:
     pending = getattr(ws, "_pending_permission", None) or {}
     command = str(pending.get("command", ""))
+    perm_id = str(pending.get("request_id", ""))
+    created_req: ApprovalRequest | None = None
     if approval_broker is not None:
-        approval_broker.create_request(
+        created_req = approval_broker.create_request(
             bot_id=bot.id,
-            channel=event.source,
-            thread_key=event.thread_key,
+            channel=channel,
+            thread_key=thread_key,
             action=command or "permission_required",
         )
     if get_push_store is not None:
@@ -87,7 +126,7 @@ def _record_parked_approval(
             ps = get_push_store()
             if ps is not None:
                 notify_bot_parked(ps, bot, rt.active_session.id, command)
-    return command
+    return command, perm_id, created_req
 
 
 def build_bot_wakeup_prompt(bot: BotSpec, event: WakeUpEvent, *, memory_md: str = "") -> str:
@@ -129,20 +168,54 @@ def _extract_last_assistant_text(rt: Any) -> str:
     return ""
 
 
-async def run_bot_wakeup(
+async def _open_or_resume_bot_session(
+    manager: SessionManager,
+    bot_store: BotStore,
     bot: BotSpec,
-    event: WakeUpEvent,
+    channel: str,
+    thread_key: str,
+    target_cwd: Path | None,
     *,
+    resume_thread: bool,
+) -> Any:
+    if resume_thread:
+        existing_sid = await asyncio.to_thread(bot_store.get_thread_session, bot.id, channel, thread_key)
+        if existing_sid:
+            with contextlib.suppress(Exception):
+                return await manager.aget_or_load_session(existing_sid)
+    return await manager.acreate_session(cwd=target_cwd)
+
+
+async def run_bot_turn(
+    bot: BotSpec,
+    prompt: str,
+    *,
+    channel: str,
+    thread_key: str,
     manager: SessionManager,
     bot_store: BotStore,
     approval_broker: ApprovalBroker | None = None,
-    get_sidebar: Callable[[], SidebarStore],
+    approval_bridge: ApprovalGateBridge | None = None,
+    get_sidebar: Callable[[], SidebarStore] | None = None,
     get_push_store: Callable[[], PushStore | None] | None = None,
-) -> tuple[TurnStatus, str]:
-    """Spawn a scoped session off the event loop and execute one bot wake-up event."""
+    resume_thread: bool = True,
+    on_approval_requested: Callable[[ApprovalRequest], Any] | None = None,
+) -> tuple[TurnStatus, str, str]:
+    """Execute one bot turn (1-on-1, group, or wake-up) and return (status, full_text, session_id)."""
     scope = KernelScope.from_bot_spec(bot)
     target_cwd = Path(scope.allowed_paths[0]) if scope.allowed_paths else None
-    ws = await manager.acreate_session(cwd=target_cwd)
+    ws = await _open_or_resume_bot_session(
+        manager,
+        bot_store,
+        bot,
+        channel,
+        thread_key,
+        target_cwd,
+        resume_thread=resume_thread,
+    )
+    set_scope = getattr(ws, "set_bot_scope", None)
+    if callable(set_scope):
+        set_scope(scope)
     ws.set_auto_allow_check(
         lambda req: evaluate_bot_command(bot.permissions, getattr(req, "command_display", ""))
         == "allow"
@@ -151,28 +224,81 @@ async def run_bot_wakeup(
     if scope.provider or scope.model or scope.effort:
         await asyncio.to_thread(_apply_bot_model_override, rt, scope)
 
-    await asyncio.to_thread(_record_bot_session_metadata, rt, bot, event, bot_store, get_sidebar())
+    sidebar = get_sidebar() if get_sidebar is not None else None
+    await asyncio.to_thread(_record_bot_session_metadata, rt, bot, channel, thread_key, bot_store, sidebar)
 
+    await ws.start_turn_async(prompt, [])
+    seen_perm_ids: set[str] = set()
+    try:
+        while ws.turn_running or ws.has_pending_permission:
+            if ws.has_pending_permission:
+                pending = getattr(ws, "_pending_permission", None) or {}
+                perm_id = str(pending.get("request_id", ""))
+                if perm_id not in seen_perm_ids:
+                    seen_perm_ids.add(perm_id)
+                    cmd, _, created_req = await asyncio.to_thread(
+                        _record_parked_approval,
+                        ws,
+                        rt,
+                        bot,
+                        channel,
+                        thread_key,
+                        approval_broker,
+                        get_push_store,
+                    )
+                    if approval_bridge is None:
+                        return (
+                            TurnStatus.WAITING_PERMISSION,
+                            f"waiting approval: {cmd}" if cmd else "waiting approval",
+                            rt.active_session.id,
+                        )
+                    if created_req is not None:
+                        approval_bridge.register(created_req.request_id, ws, perm_id)
+                        if on_approval_requested is not None:
+                            maybe = on_approval_requested(created_req)
+                            if asyncio.iscoroutine(maybe):
+                                await maybe
+            await asyncio.sleep(0.2)
+    finally:
+        if approval_bridge is not None:
+            approval_bridge.clear_session(ws)
+
+    output = _extract_last_assistant_text(rt)
+    return TurnStatus.OK, output.strip(), rt.active_session.id
+
+
+async def run_bot_wakeup(
+    bot: BotSpec,
+    event: WakeUpEvent,
+    *,
+    manager: SessionManager,
+    bot_store: BotStore,
+    approval_broker: ApprovalBroker | None = None,
+    approval_bridge: ApprovalGateBridge | None = None,
+    get_sidebar: Callable[[], SidebarStore] | None = None,
+    get_push_store: Callable[[], PushStore | None] | None = None,
+) -> tuple[TurnStatus, str]:
+    """Spawn a scoped session off the event loop and execute one bot wake-up event."""
     memory_md = ""
     with contextlib.suppress(KeyError):
         memory_md = await asyncio.to_thread(bot_store.get_memory, bot.id)
 
     prompt = build_bot_wakeup_prompt(bot, event, memory_md=memory_md)
-    await ws.start_turn_async(prompt, [])
-    while ws.turn_running:
-        if ws.has_pending_permission:
-            cmd = await asyncio.to_thread(
-                _record_parked_approval, ws, rt, bot, event, approval_broker, get_push_store
-            )
-            return TurnStatus.WAITING_PERMISSION, f"waiting approval: {cmd}" if cmd else "waiting approval"
-        await asyncio.sleep(0.2)
-    if ws.has_pending_permission:
-        cmd = await asyncio.to_thread(
-            _record_parked_approval, ws, rt, bot, event, approval_broker, get_push_store
-        )
-        return TurnStatus.WAITING_PERMISSION, f"waiting approval: {cmd}" if cmd else "waiting approval"
-
-    output = _extract_last_assistant_text(rt)
+    status, output, _ = await run_bot_turn(
+        bot,
+        prompt,
+        channel=event.source,
+        thread_key=event.thread_key,
+        manager=manager,
+        bot_store=bot_store,
+        approval_broker=approval_broker,
+        approval_bridge=approval_bridge,
+        get_sidebar=get_sidebar,
+        get_push_store=get_push_store,
+        resume_thread=False,
+    )
+    if status == TurnStatus.WAITING_PERMISSION:
+        return status, output
     if bot.wakeups.quiet_runs and is_quiet_noop(output):
         return TurnStatus.OK, "NO_OP"
-    return TurnStatus.OK, output.strip()[:240]
+    return TurnStatus.OK, output[:240]

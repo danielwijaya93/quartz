@@ -12,6 +12,7 @@ from quartz.bots import (
     ApprovalBroker,
     ApprovalRequest,
     BotIdentity,
+    BotProfile,
     BotSecretStore,
     BotSnapshot,
     BotSpec,
@@ -86,6 +87,11 @@ def _spec_from_create(req: BotCreateRequest) -> BotSpec:
         identity=BotIdentity(
             goal=req.identity.goal,
             responsibility=req.identity.responsibility,
+        ),
+        profile=BotProfile(
+            avatar=req.profile.avatar.strip() or "bot",
+            color=req.profile.color.strip() or "#6366f1",
+            bio=req.profile.bio.strip(),
         ),
         model=ModelConfig(
             provider=_normalize_optional_str(req.model.provider),
@@ -214,11 +220,29 @@ def _merge_patch(existing: BotSpec, req: BotPatchRequest) -> BotSpec:
             responsibility=req.identity.responsibility,
         )
 
+    profile = existing.profile
+    if req.profile is not None:
+        pfields = req.profile.model_fields_set
+        profile = BotProfile(
+            avatar=(
+                req.profile.avatar.strip() or "bot"
+                if "avatar" in pfields
+                else existing.profile.avatar
+            ),
+            color=(
+                req.profile.color.strip() or "#6366f1"
+                if "color" in pfields
+                else existing.profile.color
+            ),
+            bio=req.profile.bio.strip() if "bio" in pfields else existing.profile.bio,
+        )
+
     return BotSpec(
         id=existing.id,
         name=req.name.strip() if req.name is not None else existing.name,
         enabled=req.enabled if req.enabled is not None else existing.enabled,
         identity=identity,
+        profile=profile,
         model=model,
         wakeups=wakeups,
         tools=tools,

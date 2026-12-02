@@ -11,6 +11,7 @@ from quartz.bots.creator import (
     generate_bot_id,
     parse_creator_output,
 )
+from quartz.bots.groups import BotGroupStore
 from quartz.bots.mention import (
     MentionResolution,
     MentionRouteError,
@@ -26,7 +27,10 @@ from quartz.bots.models import (
     ApprovalDecision,
     ApprovalRequest,
     ApprovalStatus,
+    BotGroup,
+    BotGroupMessage,
     BotIdentity,
+    BotProfile,
     BotSnapshot,
     BotSpec,
     BotValidationError,
@@ -57,7 +61,11 @@ __all__ = [
     "ApprovalRequest",
     "ApprovalStatus",
     "BotCreatorDraft",
+    "BotGroup",
+    "BotGroupMessage",
+    "BotGroupStore",
     "BotIdentity",
+    "BotProfile",
     "BotSecretStore",
     "BotSnapshot",
     "BotSpec",

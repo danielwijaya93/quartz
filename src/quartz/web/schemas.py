@@ -299,6 +299,12 @@ class BotIdentityPayload(_WireModel):
     responsibility: str = ""
 
 
+class BotProfilePayload(_WireModel):
+    avatar: str = "bot"
+    color: str = "#6366f1"
+    bio: str = ""
+
+
 class BotModelPayload(_WireModel):
     provider: str | None = None
     model: str | None = None
@@ -359,6 +365,7 @@ class BotCreateRequest(_WireModel):
     name: str
     enabled: bool = True
     identity: BotIdentityPayload
+    profile: BotProfilePayload = Field(default_factory=BotProfilePayload)
     model: BotModelPayload = Field(default_factory=BotModelPayload)
     wakeups: BotWakeUpsPayload = Field(default_factory=BotWakeUpsPayload)
     tools: BotToolsPayload = Field(default_factory=BotToolsPayload)
@@ -372,6 +379,7 @@ class BotPatchRequest(_WireModel):
     name: str | None = None
     enabled: StrictBool | None = None
     identity: BotIdentityPayload | None = None
+    profile: BotProfilePayload | None = None
     model: BotModelPayload | None = None
     wakeups: BotWakeUpsPayload | None = None
     tools: BotToolsPayload | None = None

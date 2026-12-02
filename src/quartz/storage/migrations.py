@@ -321,6 +321,51 @@ def _apply_v6_bot_redesign_v2(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V7_BOT_GROUPS_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS bot_groups (
+        group_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        max_bot_turns INTEGER NOT NULL DEFAULT 4,
+        consecutive_bot_turns INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bot_group_members (
+        group_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        last_seen_message_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_id, bot_id),
+        FOREIGN KEY (group_id) REFERENCES bot_groups(group_id) ON DELETE CASCADE,
+        FOREIGN KEY (bot_id) REFERENCES bot_specs(bot_id) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bot_group_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id TEXT NOT NULL,
+        sender_type TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        reply_to_id INTEGER,
+        mentions_json TEXT NOT NULL DEFAULT '[]',
+        created_at REAL NOT NULL,
+        FOREIGN KEY (group_id) REFERENCES bot_groups(group_id) ON DELETE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bot_group_messages_group_id ON bot_group_messages (group_id, id ASC)",
+)
+
+
+def _apply_v7_bot_groups(conn: sqlite3.Connection) -> None:
+    for stmt in _V7_BOT_GROUPS_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
@@ -328,6 +373,7 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=4, name="usage_events_session_index", up=_apply_v4_usage_session_index),
     Migration(version=5, name="session_index_fts_rowid_and_summary", up=_apply_v5_session_index_fts_and_summary),
     Migration(version=6, name="bot_redesign_v2", up=_apply_v6_bot_redesign_v2),
+    Migration(version=7, name="bot_groups_and_messages", up=_apply_v7_bot_groups),
 )
 
 

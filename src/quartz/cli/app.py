@@ -403,6 +403,11 @@ def main() -> None:
 
         _handle_web_cli(sys.argv[2:])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "bot":
+        from quartz.cli.subcommands import _handle_bot_cli
+
+        _handle_bot_cli(sys.argv[2:])
+        return
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
         raise SystemExit(0)
 
