@@ -59,8 +59,6 @@ def test_gzip_and_cache_control_headers(tmp_path: Path) -> None:
         build=_dummy_build(tmp_path),
         cwd=tmp_path,
         static_dir=static_dir,
-        bots_dir=tmp_path / "bots",
-        enable_bot_runner=False,
     )
     with TestClient(app) as client:
         r_asset = client.get("/assets/vendor-abc123.js", headers={"Accept-Encoding": "gzip"})

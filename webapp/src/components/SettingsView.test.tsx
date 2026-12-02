@@ -107,7 +107,7 @@ describe("SettingsView", () => {
     expect(posted).toContainEqual({ key: "notifyBackground", value: "off" });
   });
 
-  it("renders Bots defaults + unified save bar, and Advanced settings", async () => {
+  it("renders Session & Context + unified save bar, and Advanced settings", async () => {
     const user = userEvent.setup();
     const posted: Array<Record<string, unknown>> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -132,7 +132,6 @@ describe("SettingsView", () => {
               bg: 300,
               idle: 2,
               sandboxEnvPassthrough: "MY_APP_ENV",
-              botMaxConsecutiveErrors: 7,
             },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -147,7 +146,6 @@ describe("SettingsView", () => {
             bg: 300,
             idle: 2,
             sandboxEnvPassthrough: "MY_APP_ENV",
-            botMaxConsecutiveErrors: 5,
           },
           defaults: {
             reserve: 16384,
@@ -156,7 +154,6 @@ describe("SettingsView", () => {
             bg: 300,
             idle: 2,
             sandboxEnvPassthrough: "",
-            botMaxConsecutiveErrors: 5,
           },
           recentModels: [{ provider: "google", model: "gemini-4-hydrogen" }],
           configPath: "~/.quartz/config.json",
@@ -167,12 +164,12 @@ describe("SettingsView", () => {
 
     render(<SettingsView onBack={vi.fn()} />);
 
-    // Bots tab
-    await user.click(await screen.findByRole("tab", { name: "Bots" }));
-    const errorsInput = await screen.findByLabelText("Default max consecutive errors");
-    expect(errorsInput).toHaveValue("5");
-    await user.clear(errorsInput);
-    await user.type(errorsInput, "7");
+    // Session & Context tab
+    await user.click(await screen.findByRole("tab", { name: "Session & Context" }));
+    const idleInput = await screen.findByLabelText("Idle session auto-close (hours)");
+    expect(idleInput).toHaveValue("2");
+    await user.clear(idleInput);
+    await user.type(idleInput, "4");
 
     // Unified save bar appears and submits batch updates
     await user.click(screen.getByRole("button", { name: "Save changes" }));

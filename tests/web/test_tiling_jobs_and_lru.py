@@ -96,8 +96,6 @@ def test_list_jobs_all_aggregates_across_live_sessions(tmp_path: Path) -> None:
         build=build,
         cwd=tmp_path,
         auth_token=None,
-        bots_dir=tmp_path / "bots",
-        enable_bot_runner=False,
     )
     manager: SessionManager = app.state.manager
     s1 = manager.create_session(tmp_path)

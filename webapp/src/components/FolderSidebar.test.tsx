@@ -780,7 +780,7 @@ describe("FolderSidebar collapse persistence", () => {
 });
 
 describe("FolderSidebar section ordering", () => {
-  it("orders Active Sessions above Workspaces and Bots when active sessions exist", async () => {
+  it("orders Active Sessions above Workspaces when active sessions exist", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(
@@ -829,11 +829,6 @@ describe("FolderSidebar section ordering", () => {
     expect(before(workspacesHeading, addFolderBtn)).toBe(true);
     expect(before(addFolderBtn, filterInput)).toBe(true);
     expect(before(filterInput, folderBtn)).toBe(true);
-
-    // Switching to Bots keeps Active Sessions on top above Bots.
-    await user.click(screen.getByRole("button", { name: "Bots" }));
-    const botsRegion = screen.getByRole("region", { name: "Bots" });
-    expect(before(screen.getByRole("region", { name: "Active Sessions" }), botsRegion)).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Close the session sidebar" }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -897,13 +892,13 @@ describe("FolderSidebar side-dock", () => {
     expect(screen.getByRole("region", { name: "Workspaces" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
 
-    // Click Bots -> switches to Bots
-    await user.click(screen.getByRole("button", { name: "Bots" }));
+    // Click Chats -> switches to Chats
+    await user.click(screen.getByRole("button", { name: "Chats" }));
     expect(screen.queryByRole("region", { name: "Workspaces" })).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Bots" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Chats" })).toBeInTheDocument();
 
-    // Click Bots again -> collapses back to dock-only
-    await user.click(screen.getByRole("button", { name: "Bots" }));
+    // Click Chats again -> collapses back to dock-only
+    await user.click(screen.getByRole("button", { name: "Chats" }));
     expect(screen.queryByTestId("sidebar-expanded-panel")).not.toBeInTheDocument();
   });
 

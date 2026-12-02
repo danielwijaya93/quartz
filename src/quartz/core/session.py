@@ -36,8 +36,7 @@ def _new_session_id() -> str:
 #: `ORIGIN_CLI` everywhere, and no old file has to be rewritten.
 ORIGIN_WEB = "web"
 ORIGIN_CLI = "cli"
-ORIGIN_BOT = "bot"
-_ORIGINS = frozenset({ORIGIN_WEB, ORIGIN_CLI, ORIGIN_BOT})
+_ORIGINS = frozenset({ORIGIN_WEB, ORIGIN_CLI})
 
 
 def _is_dir(path: str) -> bool:

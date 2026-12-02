@@ -33,7 +33,6 @@ DEFAULT_NOTIFY_ERROR = True
 DEFAULT_RICH_UI = False
 DEFAULT_BRIDGE_TIMEOUT_S = 290
 DEFAULT_BRIDGE_WORKER_TIMEOUT_S = 1800
-DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS = 5
 DEFAULT_WATCHER_PROVIDER = ""
 DEFAULT_WATCHER_MODEL = ""
 DEFAULT_WATCHER_ANTISTALL_DEFAULT = False
@@ -60,7 +59,6 @@ _MAX_BACKGROUND_CHECK_EVERY = 86_400
 _MAX_RETENTION_DAYS = 3_650
 _MAX_WEB_IDLE_HOURS = 8_760
 _MAX_WEB_MAX_LIVE_SESSIONS = 100
-_MAX_BOT_CONSECUTIVE_ERRORS = 1_000
 _MAX_WATCHER_DELAY_SECONDS = 3_600
 _MAX_WATCHER_TURNS = 100
 _MAX_WATCHER_NUDGES = 20
@@ -80,7 +78,6 @@ _PERSISTED_FIELDS = (
     "notify_error",
     "rich_ui",
     "sandbox_env_passthrough",
-    "bot_max_consecutive_errors",
     "watcher_provider",
     "watcher_model",
     "watcher_antistall_default",
@@ -95,7 +92,7 @@ _OPTIONAL_FIELDS = ("bridge_timeout_s", "bridge_worker_timeout_s")
 
 @dataclasses.dataclass(frozen=True)
 class Settings:
-    """User-tunable compaction, security, resource quota, and bot governance preferences."""
+    """User-tunable compaction, security, and resource quota preferences."""
 
     compact_reserve_tokens: int = DEFAULT_COMPACT_RESERVE_TOKENS
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS
@@ -113,7 +110,6 @@ class Settings:
     bridge_timeout_s: int | None = None
     bridge_worker_timeout_s: int | None = None
     sandbox_env_passthrough: tuple[str, ...] = ()
-    bot_max_consecutive_errors: int = DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS
     watcher_provider: str = DEFAULT_WATCHER_PROVIDER
     watcher_model: str = DEFAULT_WATCHER_MODEL
     watcher_antistall_default: bool = DEFAULT_WATCHER_ANTISTALL_DEFAULT
@@ -275,7 +271,6 @@ def load_settings(path: Path | None = None) -> Settings:
         bridge_timeout_s=_coerce_bridge_timeout(raw.get("bridge_timeout_s")),
         bridge_worker_timeout_s=_coerce_bridge_timeout(raw.get("bridge_worker_timeout_s")),
         sandbox_env_passthrough=_coerce_env_passthrough(raw.get("sandbox_env_passthrough")),
-        bot_max_consecutive_errors=_coerce_int_range(raw.get("bot_max_consecutive_errors"), DEFAULT_BOT_MAX_CONSECUTIVE_ERRORS, 0, _MAX_BOT_CONSECUTIVE_ERRORS),
         watcher_provider=str(raw.get("watcher_provider") or "").strip(),
         watcher_model=str(raw.get("watcher_model") or "").strip(),
         watcher_antistall_default=_coerce_bool(raw.get("watcher_antistall_default"), DEFAULT_WATCHER_ANTISTALL_DEFAULT),
@@ -324,10 +319,6 @@ def validate_web_max_live_sessions(value: int) -> bool:
 
 def validate_bridge_timeout(value: int | float) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
-
-
-def validate_bot_max_consecutive_errors(value: int) -> bool:
-    return _valid_int_range(value, 0, _MAX_BOT_CONSECUTIVE_ERRORS)
 
 
 def validate_watcher_delay_seconds(value: int) -> bool:

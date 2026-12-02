@@ -36,7 +36,6 @@ function makeQuartzApi(overrides: Partial<QuartzApi> = {}): QuartzApi {
     setProgressEvery: vi.fn(),
     setBackgroundCheckEvery: vi.fn(),
     respondPermission: vi.fn(),
-    respondBotApproval: vi.fn(),
     setFormState: vi.fn(),
     clearBgFailed: vi.fn(),
     dismissActiveSession: vi.fn(),
@@ -55,9 +54,6 @@ describe("SessionView", () => {
       <SessionView
         quartz={makeQuartzApi()}
         richUi={false}
-        bots={[]}
-        botRuns={[]}
-        runningBotIds={new Set()}
         sharedText={null}
         onSharedTextConsumed={vi.fn()}
         composerRef={composerRef}
@@ -67,9 +63,6 @@ describe("SessionView", () => {
         onModelPickerOpenChange={vi.fn()}
         onRunCommand={vi.fn()}
         onOpenPalette={vi.fn()}
-        onOpenBotHistory={vi.fn()}
-        onEditBot={vi.fn()}
-        onRerunBot={vi.fn()}
       />,
     );
 
@@ -99,9 +92,6 @@ describe("SessionView", () => {
       <SessionView
         quartz={quartz}
         richUi={false}
-        bots={[]}
-        botRuns={[]}
-        runningBotIds={new Set()}
         sharedText={null}
         onSharedTextConsumed={vi.fn()}
         composerRef={React.createRef<HTMLTextAreaElement>()}
@@ -111,9 +101,6 @@ describe("SessionView", () => {
         onModelPickerOpenChange={vi.fn()}
         onRunCommand={vi.fn()}
         onOpenPalette={vi.fn()}
-        onOpenBotHistory={vi.fn()}
-        onEditBot={vi.fn()}
-        onRerunBot={vi.fn()}
       />,
     );
 
@@ -123,9 +110,6 @@ describe("SessionView", () => {
   it("vertically centers the empty session welcome and composer, then docks once messages exist", () => {
     const baseProps = {
       richUi: false,
-      bots: [] as const,
-      botRuns: [] as const,
-      runningBotIds: new Set<string>(),
       sharedText: null,
       onSharedTextConsumed: vi.fn(),
       composerRef: React.createRef<HTMLTextAreaElement>(),
@@ -135,9 +119,6 @@ describe("SessionView", () => {
       onModelPickerOpenChange: vi.fn(),
       onRunCommand: vi.fn(),
       onOpenPalette: vi.fn(),
-      onOpenBotHistory: vi.fn(),
-      onEditBot: vi.fn(),
-      onRerunBot: vi.fn(),
     };
 
     const { rerender } = render(<SessionView quartz={makeQuartzApi()} {...baseProps} />);
