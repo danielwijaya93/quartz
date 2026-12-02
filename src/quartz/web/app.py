@@ -121,13 +121,10 @@ def create_app(
     bot_store = BotStore(bots_dir)
     bot_secret_store = BotSecretStore(bot_store.db)
     approval_broker = ApprovalBroker(bot_store.db)
+    from quartz.web.bot_executor import ApprovalGateBridge
     from quartz.web.telegram_adapter import TelegramAdapterManager
 
-    telegram_manager = TelegramAdapterManager(
-        bot_store,
-        bot_secret_store,
-        approval_broker,
-    )
+    approval_bridge = ApprovalGateBridge()
 
     async def _run_bot_wakeup(bot: BotSpec, event: WakeUpEvent) -> tuple[TurnStatus, str]:
         return await run_bot_wakeup(
@@ -136,6 +133,7 @@ def create_app(
             manager=manager,
             bot_store=bot_store,
             approval_broker=approval_broker,
+            approval_bridge=approval_bridge,
             get_sidebar=store,
             get_push_store=push_store,
         )
@@ -143,6 +141,16 @@ def create_app(
     bot_runner = BotRunner(
         bot_store,
         run_wakeup=_run_bot_wakeup,
+    )
+    async def _on_telegram_wakeup(event: WakeUpEvent) -> str | None:
+        bot_runner.enqueue_wakeup(event)
+        return None
+
+    telegram_manager = TelegramAdapterManager(
+        bot_store,
+        bot_secret_store,
+        approval_broker,
+        on_wakeup=_on_telegram_wakeup,
     )
     should_run_bots = (
         enable_bot_runner
@@ -246,6 +254,8 @@ def create_app(
         bot_secret_store=bot_secret_store,
         approval_broker=approval_broker,
         bot_runner=bot_runner,
+        approval_bridge=approval_bridge,
+        telegram_manager=telegram_manager,
     )
     app.state.ctx = ctx
 
