@@ -405,7 +405,7 @@ describe("FolderPicker", () => {
     const dialog = screen.getByRole("dialog");
     expect(document.body.contains(dialog)).toBe(true);
     expect(container.contains(dialog)).toBe(false);
-    expect(dialog).toHaveClass("bg-surface");
+    expect(dialog).toHaveClass("bg-background");
 
     const backdrop = dialog.closest('[data-slot="modal-backdrop"]');
     expect(backdrop).toHaveClass("z-50", "bg-black/60", "backdrop-blur-[2px]");

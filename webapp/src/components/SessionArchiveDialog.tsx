@@ -163,7 +163,7 @@ export function SessionArchiveDialog({
     <Modal state={state}>
       <Modal.Backdrop variant="blur" className="z-50 bg-black/60 backdrop-blur-[2px]">
         <Modal.Container size="md" scroll="inside" className="z-50">
-          <Modal.Dialog className="border border-border bg-surface p-0 text-foreground shadow-2xl">
+          <Modal.Dialog className="border border-border bg-background p-0 text-foreground shadow-2xl opacity-100">
             <Modal.Header className="border-b border-separator px-4 py-3">
               <Modal.Heading className="text-base font-semibold">Not in sidebar</Modal.Heading>
             </Modal.Header>
