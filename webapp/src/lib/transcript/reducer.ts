@@ -617,7 +617,15 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
       return appendToTrailing(
         state,
         "assistant",
-        () => ({ kind: "assistant", id: makeId("assistant"), text: "", formState: null }),
+        () => ({
+          kind: "assistant",
+          id: makeId("assistant"),
+          text: "",
+          formState: null,
+          ...(state.activeBot
+            ? { botId: state.activeBot.botId, botName: state.activeBot.botName }
+            : {}),
+        }),
         (row, chunk) => ({ ...row, text: row.text + chunk }),
         message.text,
       );
@@ -679,6 +687,46 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
       return cleared.session.pendingPermission?.requestId === message.requestId
         ? patchSession(cleared, { pendingPermission: null })
         : cleared;
+    }
+
+    case "bot_mention_routed":
+      return {
+        ...state,
+        activeBot: { botId: message.botId, botName: message.botName },
+      };
+
+    case "bot_reply":
+      return appendRow(state, {
+        kind: "assistant",
+        id: makeId("assistant"),
+        text: message.text,
+        formState: null,
+        botId: message.botId,
+        botName: message.botName,
+      });
+
+    case "bot_approval_request": {
+      const existing = state.session.pendingBotApprovals ?? [];
+      const nextApproval = {
+        requestId: message.requestId,
+        botId: message.botId,
+        channel: message.channel,
+        threadKey: message.threadKey,
+        action: message.action,
+        status: message.status,
+        expiresAt: message.expiresAt,
+        createdAt: message.createdAt,
+      };
+      const filtered = existing.filter((item) => item.requestId !== message.requestId);
+      return patchSession(state, { pendingBotApprovals: [...filtered, nextApproval] });
+    }
+
+    case "bot_approval_resolved": {
+      const existing = state.session.pendingBotApprovals ?? [];
+      if (existing.length === 0) return state;
+      return patchSession(state, {
+        pendingBotApprovals: existing.filter((item) => item.requestId !== message.requestId),
+      });
     }
 
     case "bg_count":
@@ -743,6 +791,7 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
           turnId: null,
           turnRunning: false,
           status: null,
+          activeBot: null,
           session:
             message.contextPct !== undefined ||
             message.maxContextTokens !== undefined ||

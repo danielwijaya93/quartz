@@ -8,6 +8,7 @@ import type {
   CommandResult,
   FileAttachment,
   ImageAttachment,
+  PendingBotApproval,
   PendingPermission,
   ProjectTrustState,
   TurnEndStatus,
@@ -36,6 +37,9 @@ export interface AssistantRow {
    * form. Null for an ordinary text reply, so markdown mode never sees it.
    */
   formState: Record<string, unknown> | null;
+  /** Present when this reply was authored by a Quartz bot. */
+  botId?: string;
+  botName?: string;
 }
 
 export interface ThinkingRow {
@@ -171,6 +175,7 @@ export interface SessionMeta {
   globalProgressEvery?: number;
   globalBackgroundCheckEvery?: number;
   pendingPermission?: PendingPermission | null;
+  pendingBotApprovals?: PendingBotApproval[];
   watcher?: WatcherState | null;
 }
 
@@ -194,6 +199,7 @@ export interface TranscriptState {
    * already ends in an assistant row from a previous turn.
    */
   openRowId: string | null;
+  activeBot?: { botId: string; botName: string } | null;
   session: SessionMeta;
   activeSessions?: ActiveSessionItem[];
 }

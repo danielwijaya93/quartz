@@ -1,110 +1,141 @@
-"""Bot management and webhook routes (`/api/bots*`)."""
+"""Bot management, creator, snapshots, memory, approvals, and webhook routes (`/api/bots*`)."""
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
+import contextlib
 import hashlib
 import json
 import time
 import uuid
-from typing import cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from quartz.bots import QueuedTrigger
+from quartz.bots import (
+    BOT_CREATOR_SYSTEM_PROMPT,
+    BotValidationError,
+    WakeUpEvent,
+    draft_bot_from_prompt,
+)
+from quartz.web.bot_permissions import add_auto_allow_rule
 from quartz.web.context import MAX_FRAME_BYTES, AppContext, bad_request, json_body
 from quartz.web.routes.bots_helpers import (
-    _config_from_create,
-    _default_bot_settings,
-    _generate_bot_id,
-    _get_bot_stores,
-    _get_history_store,
-    _merge_update,
+    _get_bot_services,
+    _merge_patch,
     _normalize_optional_str,
+    _serialize_approval,
     _serialize_bot,
+    _serialize_run,
+    _serialize_snapshot,
+    _spec_from_create,
     _verify_github_signature,
 )
-from quartz.web.schemas import BotCreateRequest, BotToggleRequest, BotUpdateRequest
+from quartz.web.schemas import (
+    BotApprovalResolveRequest,
+    BotCreateRequest,
+    BotCreatorDraftRequest,
+    BotMemoryUpdateRequest,
+    BotPatchRequest,
+)
 from quartz.web.types import (
-    BotRunPayload,
-    DeletedBotPayload,
-    QueuedTriggerPayload,
+    BotApprovalPayload,
+    BotSnapshotPayload,
+    BotWakeupRunPayload,
     SerializedBotPayload,
 )
 
 __all__ = [
-    "_config_from_create",
-    "_default_bot_settings",
-    "_generate_bot_id",
-    "_merge_update",
+    "_merge_patch",
     "_normalize_optional_str",
     "_serialize_bot",
+    "_spec_from_create",
     "_verify_github_signature",
     "create_router",
 ]
 
 
-def _register_history_routes(router: APIRouter, ctx: AppContext) -> None:
-    @router.get("/api/bots/history")
-    async def get_bots_history(
-        bot_id: str | None = None,
-        status: str | None = None,
-        session_id: str | None = None,
-        limit: int = 100,
-    ) -> JSONResponse:
-        store, _ = _get_bot_stores(ctx)
-        history = _get_history_store(ctx, store)
-        bounded_limit = max(1, min(limit, 500))
+def _register_creator_and_approval_routes(router: APIRouter, ctx: AppContext) -> None:
+    @router.post("/api/bots/creator/draft")
+    async def draft_bot(request: Request) -> JSONResponse:
+        raw = await json_body(request)
+        try:
+            req = BotCreatorDraftRequest.model_validate(raw)
+        except ValidationError as exc:
+            return bad_request(str(exc))
 
-        def _read() -> tuple[list[BotRunPayload], list[DeletedBotPayload]]:
-            runs = [
-                cast(BotRunPayload, r.to_dict())
-                for r in history.list_runs(
-                    bot_id=bot_id, status=status, session_id=session_id, limit=bounded_limit
-                )
-            ]
-            deleted = [cast(DeletedBotPayload, d.to_dict()) for d in history.list_deleted_bots()]
-            return runs, deleted
+        store, _, _ = _get_bot_services(ctx)
 
-        runs, deleted = await asyncio.to_thread(_read)
-        return JSONResponse({"runs": runs, "deletedBots": deleted})
+        def _draft() -> dict[str, object]:
+            existing_ids = {b.id for b in store.list_bots()}
+            draft = draft_bot_from_prompt(
+                req.prompt,
+                name=req.name,
+                bot_id=req.id,
+                default_cwd=req.default_cwd,
+                existing_bot_ids=existing_ids,
+            )
+            payload = draft.to_confirmation_payload()
+            payload["systemPrompt"] = BOT_CREATOR_SYSTEM_PROMPT
+            return payload
 
-    @router.post("/api/bots/history/{bot_id}/restore")
-    async def restore_deleted_bot(bot_id: str) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-        history = _get_history_store(ctx, store)
+        try:
+            payload = await asyncio.to_thread(_draft)
+        except BotValidationError as exc:
+            msg = str(exc)
+            return JSONResponse({"error": msg}, status_code=409 if "already exists" in msg else 400)
+        return JSONResponse(payload)
 
-        def _restore() -> SerializedBotPayload | None:
-            record = history.pop_deleted_bot(bot_id)
-            if record is None:
+    @router.get("/api/bots/approvals")
+    async def list_approvals(bot_id: str | None = None) -> JSONResponse:
+        _, _, approvals = _get_bot_services(ctx)
+
+        def _list() -> list[BotApprovalPayload]:
+            return [_serialize_approval(req) for req in approvals.list_pending(bot_id=bot_id)]
+
+        try:
+            items = await asyncio.to_thread(_list)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        return JSONResponse({"approvals": items})
+
+    @router.post("/api/bots/approvals/{request_id}/resolve")
+    async def resolve_approval(request_id: str, request: Request) -> JSONResponse:
+        raw = await json_body(request)
+        try:
+            req = BotApprovalResolveRequest.model_validate(raw)
+        except ValidationError as exc:
+            return bad_request(str(exc))
+
+        store, _, approvals = _get_bot_services(ctx)
+
+        def _resolve() -> tuple[bool, BotApprovalPayload] | None:
+            existing = approvals.get_request(request_id)
+            if existing is None:
                 return None
-            cfg = record.bot
-            if store.get_bot(cfg.id) is not None:
-                cfg = dataclasses.replace(
-                    cfg,
-                    id=_generate_bot_id(cfg.name),
-                    created_at=time.time(),
-                    updated_at=time.time(),
-                )
-            created = store.create_bot(cfg)
-            return _serialize_bot(created, store.get_state(created.id), queue.peek_bot_queue(created.id))
+            won = approvals.resolve(request_id, req.decision, req.actor)
+            updated = approvals.get_request(request_id) or existing
+            if won and req.decision == "always_allow" and updated.action.strip():
+                with contextlib.suppress(KeyError, ValueError):
+                    add_auto_allow_rule(store, updated.bot_id, updated.action)
+            return won, _serialize_approval(updated)
 
-        restored = await asyncio.to_thread(_restore)
-        if restored is None:
-            return JSONResponse({"error": f"Deleted bot {bot_id!r} not found"}, status_code=404)
-        return JSONResponse({"bot": restored})
+        result = await asyncio.to_thread(_resolve)
+        if result is None:
+            return JSONResponse({"error": f"Approval request {request_id!r} not found"}, status_code=404)
+        won, serialized = result
+        return JSONResponse({"ok": True, "resolved": won, "request": serialized})
 
 
 def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
     @router.get("/api/bots")
     async def list_bots() -> JSONResponse:
+        store, secrets, _ = _get_bot_services(ctx)
+
         def _load() -> list[SerializedBotPayload]:
-            store, queue = _get_bot_stores(ctx)
             return [
-                _serialize_bot(bot, store.get_state(bot.id), queue.peek_bot_queue(bot.id))
+                _serialize_bot(bot, secrets.list_secret_names(bot.id))
                 for bot in store.list_bots()
             ]
 
@@ -118,12 +149,21 @@ def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
         except ValidationError as exc:
             return bad_request(str(exc))
 
-        config = _config_from_create(req)
-        store, _ = _get_bot_stores(ctx)
+        spec = _spec_from_create(req)
+        store, secrets, _ = _get_bot_services(ctx)
 
         def _create() -> SerializedBotPayload:
-            created = store.create_bot(config)
-            return _serialize_bot(created, store.get_state(created.id), [])
+            created = store.create_bot(
+                spec,
+                memory_md=req.memory_md,
+                actor="bot_creator",
+                reason="initial creation",
+            )
+            for name, value in req.secrets.items():
+                cleaned_name = name.strip()
+                if cleaned_name and value:
+                    secrets.set_secret(created.id, cleaned_name, value)
+            return _serialize_bot(created, secrets.list_secret_names(created.id))
 
         try:
             serialized = await asyncio.to_thread(_create)
@@ -135,127 +175,192 @@ def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
             ctx.bot_runner.notify_queue()
         return JSONResponse({"bot": serialized}, status_code=201)
 
-    @router.put("/api/bots/{bot_id}")
-    async def update_bot(bot_id: str, request: Request) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-        existing = await asyncio.to_thread(store.get_bot, bot_id)
+    @router.get("/api/bots/{bot_id}")
+    async def get_bot(bot_id: str) -> JSONResponse:
+        store, secrets, _ = _get_bot_services(ctx)
+
+        def _get() -> SerializedBotPayload | None:
+            bot = store.get_bot(bot_id)
+            if bot is None:
+                return None
+            return _serialize_bot(bot, secrets.list_secret_names(bot.id))
+
+        try:
+            serialized = await asyncio.to_thread(_get)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        if serialized is None:
+            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+        return JSONResponse({"bot": serialized})
+
+    @router.patch("/api/bots/{bot_id}")
+    async def patch_bot(bot_id: str, request: Request) -> JSONResponse:
+        store, secrets, _ = _get_bot_services(ctx)
+        try:
+            existing = await asyncio.to_thread(store.get_bot, bot_id)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
         if existing is None:
             return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
 
         raw = await json_body(request)
         try:
-            req = BotUpdateRequest.model_validate(raw)
+            req = BotPatchRequest.model_validate(raw)
         except ValidationError as exc:
             return bad_request(str(exc))
 
-        merged = _merge_update(existing, req)
+        merged = _merge_patch(existing, req)
 
-        def _update_and_read() -> SerializedBotPayload:
-            updated = store.update_bot(merged)
-            return _serialize_bot(updated, store.get_state(bot_id), queue.peek_bot_queue(bot_id))
+        def _update() -> SerializedBotPayload:
+            reason = (req.reason or "").strip() or "user update"
+            updated = store.update_bot(merged, actor="user", reason=reason)
+            if req.secrets:
+                for name, value in req.secrets.items():
+                    cleaned_name = name.strip()
+                    if cleaned_name and value:
+                        secrets.set_secret(updated.id, cleaned_name, value)
+            return _serialize_bot(updated, secrets.list_secret_names(updated.id))
 
         try:
-            serialized = await asyncio.to_thread(_update_and_read)
+            serialized = await asyncio.to_thread(_update)
         except ValueError as exc:
             return bad_request(str(exc))
         return JSONResponse({"bot": serialized})
 
     @router.delete("/api/bots/{bot_id}")
     async def delete_bot(bot_id: str) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-        history = _get_history_store(ctx, store)
-
-        def _archive_and_delete() -> bool:
-            existing = store.get_bot(bot_id)
-            if existing is None:
-                return False
-            history.archive_deleted_bot(existing)
-            deleted = store.delete_bot(bot_id)
-            if deleted:
-                queue.clear_bot(bot_id)
-            return deleted
-
-        if not await asyncio.to_thread(_archive_and_delete):
+        store, _, _ = _get_bot_services(ctx)
+        try:
+            deleted = await asyncio.to_thread(store.delete_bot, bot_id)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        if not deleted:
             return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
         return JSONResponse({"ok": True, "deleted": bot_id})
 
 
-def _register_control_routes(router: APIRouter, ctx: AppContext) -> None:
-    @router.post("/api/bots/{bot_id}/toggle")
-    async def toggle_bot(bot_id: str, request: Request) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
+def _register_bot_detail_routes(router: APIRouter, ctx: AppContext) -> None:
+    @router.get("/api/bots/{bot_id}/snapshots")
+    async def list_snapshots(bot_id: str, limit: int = 20) -> JSONResponse:
+        store, _, _ = _get_bot_services(ctx)
+        bounded = max(1, min(limit, 100))
+
+        def _load() -> list[BotSnapshotPayload] | None:
+            if store.get_bot(bot_id) is None:
+                return None
+            return [_serialize_snapshot(s) for s in store.list_snapshots(bot_id, limit=bounded)]
+
+        try:
+            items = await asyncio.to_thread(_load)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        if items is None:
+            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+        return JSONResponse({"botId": bot_id, "snapshots": items})
+
+    @router.post("/api/bots/{bot_id}/rollback/{snapshot_id}")
+    async def rollback_snapshot(bot_id: str, snapshot_id: int) -> JSONResponse:
+        store, secrets, _ = _get_bot_services(ctx)
+
+        def _rollback() -> SerializedBotPayload:
+            restored = store.rollback_snapshot(bot_id, snapshot_id, actor="user")
+            return _serialize_bot(restored, secrets.list_secret_names(restored.id))
+
+        try:
+            serialized = await asyncio.to_thread(_rollback)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse({"bot": serialized})
+
+    @router.get("/api/bots/{bot_id}/runs")
+    async def list_runs(bot_id: str, limit: int = 50) -> JSONResponse:
+        store, _, _ = _get_bot_services(ctx)
+        bounded = max(1, min(limit, 200))
+
+        def _load() -> list[BotWakeupRunPayload] | None:
+            if store.get_bot(bot_id) is None:
+                return None
+            return [_serialize_run(r) for r in store.list_wakeup_runs(bot_id, limit=bounded)]
+
+        try:
+            runs = await asyncio.to_thread(_load)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        if runs is None:
+            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+        return JSONResponse({"botId": bot_id, "runs": runs})
+
+    @router.get("/api/bots/{bot_id}/memory")
+    async def get_memory(bot_id: str) -> JSONResponse:
+        store, _, _ = _get_bot_services(ctx)
+        try:
+            memory_md = await asyncio.to_thread(store.get_memory, bot_id)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        except KeyError:
+            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+        return JSONResponse({"botId": bot_id, "memoryMd": memory_md})
+
+    @router.put("/api/bots/{bot_id}/memory")
+    async def put_memory(bot_id: str, request: Request) -> JSONResponse:
         raw = await json_body(request)
         try:
-            req = BotToggleRequest.model_validate(raw)
+            req = BotMemoryUpdateRequest.model_validate(raw)
         except ValidationError as exc:
             return bad_request(str(exc))
 
-        def _toggle() -> tuple[SerializedBotPayload, bool] | None:
-            existing = store.get_bot(bot_id)
-            if existing is None:
-                return None
-            target_enabled = req.enabled if req.enabled is not None else (not existing.enabled)
-            updated = store.set_enabled(bot_id, target_enabled)
-            return (
-                _serialize_bot(updated, store.get_state(bot_id), queue.peek_bot_queue(bot_id)),
-                updated.enabled,
+        store, _, _ = _get_bot_services(ctx)
+        try:
+            saved = await asyncio.to_thread(
+                store.update_memory,
+                bot_id,
+                req.memory_md,
+                actor="user",
+                reason=req.reason,
             )
-
-        res = await asyncio.to_thread(_toggle)
-        if res is None:
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        except KeyError:
             return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
-        serialized, enabled = res
-        return JSONResponse({"bot": serialized, "enabled": enabled})
+        return JSONResponse({"botId": bot_id, "memoryMd": saved})
 
     @router.post("/api/bots/{bot_id}/run")
     async def run_bot_now(bot_id: str) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-
-        def _enqueue_manual() -> tuple[bool, str] | None:
-            bot = store.get_bot(bot_id)
-            if bot is None:
-                return None
-            trigger = QueuedTrigger(
-                trigger_id=uuid.uuid4().hex,
-                bot_id=bot.id,
-                event_key=f"manual:{int(time.time())}:{uuid.uuid4().hex[:6]}",
-                source="manual",
-                payload={},
-                enqueued_at=time.time(),
-            )
-            return queue.enqueue(trigger, bot.max_queue_depth), trigger.trigger_id
-
-        res = await asyncio.to_thread(_enqueue_manual)
-        if res is None:
-            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
-        enqueued, trigger_id = res
-        if enqueued and ctx.bot_runner is not None:
-            ctx.bot_runner.notify_queue()
-        return JSONResponse({"ok": True, "queued": enqueued, "triggerId": trigger_id})
-
-    @router.get("/api/bots/{bot_id}/queue")
-    async def get_bot_queue(bot_id: str) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-
-        def _peek() -> list[QueuedTriggerPayload] | None:
-            if store.get_bot(bot_id) is None:
-                return None
-            return [cast(QueuedTriggerPayload, item.to_dict()) for item in queue.peek_bot_queue(bot_id)]
-
-        items = await asyncio.to_thread(_peek)
-        if items is None:
-            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
-        return JSONResponse({"botId": bot_id, "items": items})
-
-
-def _register_webhook_route(router: APIRouter, ctx: AppContext) -> None:
-    @router.post("/api/bots/{bot_id}/webhook")
-    async def receive_webhook(bot_id: str, request: Request) -> JSONResponse:
-        store, queue = _get_bot_stores(ctx)
-        bot = await asyncio.to_thread(store.get_bot, bot_id)
+        store, _, _ = _get_bot_services(ctx)
+        try:
+            bot = await asyncio.to_thread(store.get_bot, bot_id)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
         if bot is None:
             return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
-        if bot.watcher_type != "webhook" or bot.webhook is None:
+
+        event = WakeUpEvent(
+            event_id=f"manual:{bot.id}:{uuid.uuid4().hex}",
+            bot_id=bot.id,
+            source="quartz",
+            sender="user",
+            thread_key=f"manual:{bot.id}",
+            trust_level="owner",
+            payload=bot.identity.goal,
+            created_at=time.time(),
+        )
+        enqueued = ctx.bot_runner.enqueue_wakeup(event) if ctx.bot_runner is not None else False
+        return JSONResponse({"ok": True, "queued": enqueued, "eventId": event.event_id})
+
+    @router.post("/api/bots/{bot_id}/webhook")
+    async def receive_webhook(bot_id: str, request: Request) -> JSONResponse:
+        store, secrets, _ = _get_bot_services(ctx)
+        try:
+            bot = await asyncio.to_thread(store.get_bot, bot_id)
+        except BotValidationError as exc:
+            return bad_request(str(exc))
+        if bot is None:
+            return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+
+        webhook_triggers = [t for t in bot.wakeups.triggers if t.type == "webhook"]
+        if not webhook_triggers:
             return bad_request("Bot is not configured for webhooks")
 
         body_buf = bytearray()
@@ -264,49 +369,50 @@ def _register_webhook_route(router: APIRouter, ctx: AppContext) -> None:
             if len(body_buf) > MAX_FRAME_BYTES:
                 return JSONResponse({"error": "Payload too large"}, status_code=413)
         raw_body = bytes(body_buf)
+
+        trigger = webhook_triggers[0]
+        secret_name = trigger.secret_name.strip() or "webhook_secret"
+        secret_val = await asyncio.to_thread(secrets.get_secret, bot.id, secret_name)
         sig = request.headers.get("x-hub-signature-256")
-        if not _verify_github_signature(bot.webhook.secret, raw_body, sig):
+        if not secret_val or not _verify_github_signature(secret_val, raw_body, sig):
             return JSONResponse({"error": "Invalid webhook signature"}, status_code=401)
         if not bot.enabled:
             return JSONResponse({"ok": True, "queued": False, "reason": "disabled"})
 
         event_name = request.headers.get("x-github-event", "").strip()
-        if bot.webhook.event_filter:
-            allowed_events = {e.strip() for e in bot.webhook.event_filter.split(",") if e.strip()}
+        if trigger.event_filter:
+            allowed_events = {e.strip() for e in trigger.event_filter.split(",") if e.strip()}
             if allowed_events and event_name not in allowed_events:
                 return JSONResponse({"ok": True, "queued": False, "reason": "filtered"})
 
         try:
-            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            payload_obj = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         except (UnicodeDecodeError, json.JSONDecodeError):
             return bad_request("Invalid JSON payload")
-        if not isinstance(payload, dict):
-            payload = {"data": payload}
 
         delivery = request.headers.get("x-github-delivery", "").strip()
-        event_key = (
+        event_id = (
             f"webhook:{delivery}"
             if delivery
             else f"webhook:{hashlib.sha256(raw_body).hexdigest()[:16]}:{time.time_ns()}"
         )
-        trigger = QueuedTrigger(
-            trigger_id=uuid.uuid4().hex,
+        event = WakeUpEvent(
+            event_id=event_id,
             bot_id=bot.id,
-            event_key=event_key,
             source="webhook",
-            payload=payload,
-            enqueued_at=time.time(),
+            sender=event_name or "webhook",
+            thread_key=f"webhook:{trigger.id}",
+            trust_level="untrusted",
+            payload=json.dumps(payload_obj, sort_keys=True),
+            created_at=time.time(),
         )
-        enqueued = await asyncio.to_thread(queue.enqueue, trigger, bot.max_queue_depth)
-        if enqueued and ctx.bot_runner is not None:
-            ctx.bot_runner.notify_queue()
-        return JSONResponse({"ok": True, "queued": enqueued, "triggerId": trigger.trigger_id})
+        enqueued = ctx.bot_runner.enqueue_wakeup(event) if ctx.bot_runner is not None else False
+        return JSONResponse({"ok": True, "queued": enqueued, "eventId": event.event_id})
 
 
 def create_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
-    _register_history_routes(router, ctx)
+    _register_creator_and_approval_routes(router, ctx)
     _register_crud_routes(router, ctx)
-    _register_control_routes(router, ctx)
-    _register_webhook_route(router, ctx)
+    _register_bot_detail_routes(router, ctx)
     return router

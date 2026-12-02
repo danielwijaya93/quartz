@@ -12,11 +12,18 @@ import pytest
 from conftest import ScriptedTurn, make_runtime
 from fastapi.testclient import TestClient
 
-from quartz.bots.models import BotConfig, CronConfig, PermissionPolicy, QueuedTrigger
+from quartz.bots.models import (
+    BotIdentity,
+    BotSpec,
+    PermissionPolicy,
+    TriggerConfig,
+    WakeUpEvent,
+    WakeUpsConfig,
+)
 from quartz.core.session import Session
 from quartz.core.turn import TurnStatus
 from quartz.web.app import create_app
-from quartz.web.bot_executor import run_bot_trigger
+from quartz.web.bot_executor import run_bot_wakeup
 from quartz.web.session_manager import SessionManager
 from quartz.web.sink_hub import SinkHub
 from quartz.web.web_session import WebSession
@@ -127,22 +134,25 @@ class TestNonBlockingBotTriggerAndLifespan:
         mgr.bind_loop(asyncio.get_running_loop())
         bot_store = BotStore(tmp_path / "bots")
         sidebar_store = SidebarStore(tmp_path / "sidebar.json")
-        bot = BotConfig(
+        bot = BotSpec(
             id="slow-bot",
             name="Slow Bot",
-            watcher_type="cron",
-            instruction="Check status",
-            cron=CronConfig(expression="0 9 * * *"),
+            identity=BotIdentity(goal="Check status"),
+            wakeups=WakeUpsConfig(
+                triggers=[TriggerConfig(id="t1", type="cron", expression="0 9 * * *")]
+            ),
             permissions=PermissionPolicy(),
         )
         bot_store.create_bot(bot)
-        trigger = QueuedTrigger(
-            trigger_id="trig-1",
+        event = WakeUpEvent(
+            event_id="trig-1",
             bot_id=bot.id,
-            event_key="k-1",
             source="cron",
-            payload={},
-            enqueued_at=time.time(),
+            sender="cron",
+            thread_key="cron:t1",
+            trust_level="owner",
+            payload="Check status",
+            created_at=time.time(),
         )
 
         # Measure event loop responsiveness while run_bot_trigger is spawning the runtime
@@ -160,9 +170,9 @@ class TestNonBlockingBotTriggerAndLifespan:
 
         probe_task = asyncio.create_task(_probe_loop())
         try:
-            status = await run_bot_trigger(
+            status, _ = await run_bot_wakeup(
                 bot,
-                trigger,
+                event,
                 manager=mgr,
                 bot_store=bot_store,
                 get_sidebar=lambda: sidebar_store,
