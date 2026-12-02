@@ -241,4 +241,10 @@ describe("HeaderBar", () => {
     await user.click(reconnectBtn);
     expect(onReconnect).toHaveBeenCalledTimes(1);
   });
+
+  it("elevates header stacking context above main transcript and OpenUI cards", () => {
+    renderHeader();
+    const header = document.querySelector("header");
+    expect(header).toHaveClass("relative", "z-30");
+  });
 });
