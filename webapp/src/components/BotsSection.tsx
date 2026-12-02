@@ -100,31 +100,33 @@ export function BotsSection({
     setExpandedBots((prev) => ({ ...prev, [botId]: !prev[botId] }));
   };
   return (
-    <section aria-label="Bots" className="mb-2 border-b border-separator/70 pb-2">
-      <div className="flex h-6 items-center gap-1 px-1.5">
-        <Bot aria-hidden="true" className="size-3 shrink-0 text-muted" />
-        <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground/90">
-          Bots
-        </span>
-        <div className="ml-auto flex items-center gap-1">
+    <section aria-label="Bots" className="pb-2">
+      <div className="flex h-7 items-center justify-between gap-2 px-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Bot aria-hidden="true" className="size-3 shrink-0 text-muted" />
+          <h2 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground/90">
+            Bots
+          </h2>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
           {onOpenHistory ? (
             <button
               type="button"
               onClick={onOpenHistory}
               aria-label="Bots history"
               title="Bots history"
-              className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
             >
-              <History aria-hidden="true" className="size-2.5" />
+              <History aria-hidden="true" className="size-3" />
               History
             </button>
           ) : null}
           <button
             type="button"
             onClick={onCreateBot}
-            className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent-soft/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-accent-soft/45 px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
           >
-            <Plus aria-hidden="true" className="size-2.5" />
+            <Plus aria-hidden="true" className="size-3" />
             Create Bot
           </button>
         </div>
@@ -136,7 +138,15 @@ export function BotsSection({
       ) : null}
 
       {bots.length === 0 ? (
-        <p className="mt-1 px-2 py-1 text-[11px] text-meta">No bots configured</p>
+        <div className="mx-1 mt-2 flex flex-col items-center rounded-lg border border-dashed border-separator/80 bg-surface-secondary/25 px-3 py-6 text-center">
+          <div className="mb-2 flex size-8 items-center justify-center rounded-full bg-surface-secondary text-muted">
+            <Bot aria-hidden="true" className="size-4" />
+          </div>
+          <p className="text-xs font-medium text-foreground/90">No bots configured</p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted">
+            Automate tasks on a schedule, GitHub events, or webhooks.
+          </p>
+        </div>
       ) : (
         <ul aria-label="Bots list" className="mt-1 space-y-1">
           {bots.map((bot) => {
