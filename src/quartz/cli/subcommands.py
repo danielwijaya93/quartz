@@ -412,14 +412,18 @@ def _is_addr_in_use(exc: BaseException) -> bool:
     return False
 
 
-def _handle_web_cli(argv: list[str]) -> None:
-    """Run `quartz web`: the browser transport over the same core as the terminal."""
-    parser = argparse.ArgumentParser(
-        prog="quartz web",
-        description="Serve the Quartz web client (one WebSocket over one AgentRuntime).",
-    )
+def _serve_web_app(
+    argv: list[str],
+    *,
+    prog: str,
+    description: str,
+    default_port: int,
+    app_factory: str,
+) -> None:
+    """Shared launcher for `quartz web` (8765) and `quartz bot` (8766)."""
+    parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback only).")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
+    parser.add_argument("--port", type=int, default=default_port, help=f"Bind port (default: {default_port}).")
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="Working directory for the agent.")
     parser.add_argument("--open", action="store_true", help="Open the default browser once listening.")
     parser.add_argument(
@@ -517,7 +521,6 @@ def _handle_web_cli(argv: list[str]) -> None:
         )
 
     from quartz.logging_config import configure_logging
-    from quartz.web.app import create_app
 
     configure_logging()
     from quartz.web.auth import default_web_token_path, load_or_create_web_token
@@ -531,7 +534,20 @@ def _handle_web_cli(argv: list[str]) -> None:
     else:
         console.print("[yellow]Web auth disabled (--no-auth).[/yellow]")
 
-    app = create_app(build=build, cwd=cwd, dev=args.dev, auth_token=auth_token)
+    if app_factory == "bot":
+        from quartz.web.bot_app import create_bot_app
+
+        app = create_bot_app(build=build, cwd=cwd, dev=args.dev, auth_token=auth_token)
+    else:
+        from quartz.web.app import create_app
+
+        app = create_app(
+            build=build,
+            cwd=cwd,
+            dev=args.dev,
+            auth_token=auth_token,
+            enable_bot_runner=False,
+        )
 
     if args.open:
         _open_browser_when_ready(args.host, args.port)
@@ -557,6 +573,28 @@ def _handle_web_cli(argv: list[str]) -> None:
             raise
         _report_port_in_use(args.host, args.port)
         sys.exit(1)
+
+
+def _handle_web_cli(argv: list[str]) -> None:
+    """Run `quartz web`: the browser transport over the same core as the terminal."""
+    _serve_web_app(
+        argv,
+        prog="quartz web",
+        description="Serve the Quartz web client (one WebSocket over one AgentRuntime).",
+        default_port=8765,
+        app_factory="web",
+    )
+
+
+def _handle_bot_cli(argv: list[str]) -> None:
+    """Run `quartz bot`: the dedicated messenger-style bot & group-chat server."""
+    _serve_web_app(
+        argv,
+        prog="quartz bot",
+        description="Serve the Quartz Bot messenger UI and background bot runner.",
+        default_port=8766,
+        app_factory="bot",
+    )
 
 
 def _open_browser_when_ready(host: str, port: int, timeout: float = 15.0) -> None:

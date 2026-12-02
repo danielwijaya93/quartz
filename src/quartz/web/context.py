@@ -58,6 +58,11 @@ class AppContext:
     bot_secret_store: BotSecretStore | None = None
     approval_broker: ApprovalBroker | None = None
     bot_runner: BotRunner | None = None
+    approval_bridge: Any = None
+    bot_group_store: Any = None
+    group_coordinator: Any = None
+    telegram_manager: Any = None
+    bot_hub_broadcast: Callable[[dict[str, Any]], Any] | None = None
 
     @property
     def cwd(self) -> Path:
