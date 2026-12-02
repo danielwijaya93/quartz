@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from quartz.core.session import ORIGIN_BOT, ORIGIN_WEB
+from quartz.core.session import ORIGIN_WEB
 from quartz.settings import Settings
 from quartz.storage import QuartzDB
 from quartz.web.sidebar import SidebarStore
@@ -136,10 +136,6 @@ def test_auto_rename_skips_bot_unconfigured_and_multi_turn(tmp_path: Path) -> No
 
     db = QuartzDB(tmp_path / "quartz.db")
     sidebar = SidebarStore(db=db)
-
-    # Bot session
-    bot_ws = _make_fake_ws("s-bot", origin=ORIGIN_BOT)
-    assert asyncio.run(maybe_auto_rename_session(bot_ws, sidebar)) is False
 
     # Multi-turn session (>1 user message)
     multi_ws = _make_fake_ws(

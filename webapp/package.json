@@ -1,7 +1,7 @@
 {
   "name": "quartz-webapp",
   "private": true,
-  "version": "0.47.0",
+  "version": "0.47.1",
   "type": "module",
   "description": "Quartz web client SPA (Vite + React) served by `quartz web`.",
   "scripts": {
@@ -9,7 +9,6 @@
     "predev": "npm run generate",
     "dev": "vite",
     "build": "vite build",
-    "build:bot": "vite build --config vite.bot.config.ts",
     "prebuild": "npm run generate",
     "preview": "vite preview",
     "mock": "node mock/server.mjs",

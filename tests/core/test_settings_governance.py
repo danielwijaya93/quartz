@@ -1,4 +1,4 @@
-"""Red-first tests for surfacing kernel quotas, security, and bot governance in /settings and /api/settings."""
+"""Tests for surfacing kernel quotas and security governance in /settings and /api/settings."""
 
 from __future__ import annotations
 
@@ -41,12 +41,10 @@ def test_settings_persists_new_governance_and_security_fields(tmp_path: Path) ->
     cfg = tmp_path / "config.json"
     s = Settings(
         sandbox_env_passthrough=("MY_APP_ENV", "CUSTOM_FLAG"),
-        bot_max_consecutive_errors=3,
     )
     save_settings(s, path=cfg)
     loaded = load_settings(path=cfg)
     assert loaded.sandbox_env_passthrough == ("MY_APP_ENV", "CUSTOM_FLAG")
-    assert loaded.bot_max_consecutive_errors == 3
 
 
 def test_sandbox_env_passthrough_honors_config_settings(
@@ -72,16 +70,12 @@ def test_tui_settings_command_updates_validates_and_blocks_host_secrets(
     overview = cmd_settings(rt, "")
     assert overview is not None
     assert "sandbox_env_passthrough" in overview.body
-    assert "bot_max_consecutive_errors" in overview.body
 
-    # Update int and passthrough settings
-    r4 = cmd_settings(rt, "bot_errors 7")
-    assert r4 is not None and r4.kind != "error"
+    # Update passthrough settings
     r6 = cmd_settings(rt, "sandbox_env MY_VAR,OTHER_VAR")
     assert r6 is not None and r6.kind != "error"
 
     loaded = load_settings(path=cfg)
-    assert loaded.bot_max_consecutive_errors == 7
     assert loaded.sandbox_env_passthrough == ("MY_VAR", "OTHER_VAR")
 
     # Attempting to add host secret to sandbox_env_passthrough MUST fail validation
@@ -96,7 +90,7 @@ def test_tui_settings_command_updates_validates_and_blocks_host_secrets(
     assert loaded2.sandbox_env_passthrough == ()
 
 
-def test_web_api_settings_and_bot_default_inheritance(
+def test_web_api_settings_roundtrip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "config.json"
@@ -110,35 +104,10 @@ def test_web_api_settings_and_bot_default_inheritance(
         cwd=tmp_path,
         build=_dummy_build,
         auth_token=token,
-        enable_bot_runner=False,
     )
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
     with TestClient(app) as client:
         r_get = client.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
         assert r_get.status_code == 200
         body = r_get.json()
-        assert body["values"]["botMaxConsecutiveErrors"] == 5
-
-        r_post = client.post(
-            "/api/settings",
-            headers=headers,
-            json={"key": "bot_errors", "value": "8"},
-        )
-        assert r_post.status_code == 200
-        assert r_post.json()["values"]["botMaxConsecutiveErrors"] == 8
-
-        # Creating a bot without explicit max_consecutive_errors inherits global Settings default!
-        r_bot = client.post(
-            "/api/bots",
-            headers=headers,
-            json={
-                "name": "Inherited Bot",
-                "watcherType": "cron",
-                "instruction": "ping",
-                "cron": {"expression": "0 * * * *", "timezone": "UTC"},
-            },
-        )
-        assert r_bot.status_code == 201
-        created = r_bot.json()["bot"]
-        assert created["max_consecutive_errors"] == 8
+        assert "reserve" in body["values"]

@@ -104,7 +104,6 @@ def test_settings_as_dict() -> None:
         "notify_error": True,
         "rich_ui": False,
         "sandbox_env_passthrough": [],
-        "bot_max_consecutive_errors": 5,
         "watcher_provider": "",
         "watcher_model": "",
         "watcher_antistall_default": False,
