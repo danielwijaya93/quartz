@@ -2,17 +2,17 @@ import * as React from "react";
 import {
   createBot,
   deleteBot,
+  fetchBotRuns,
   fetchBots,
-  fetchBotsHistory,
-  restoreDeletedBot,
+  rollbackBotSnapshot,
   runBotNow,
   toggleBot,
   updateBot,
 } from "./botsApi";
-import type { BotConfig, BotFormValues, BotRunRecord } from "@/types/bots";
+import type { BotFormValues, BotRunRecord, BotSpec } from "@/types/bots";
 
 export interface UseBotsResult {
-  bots: BotConfig[];
+  bots: BotSpec[];
   runs: BotRunRecord[];
   loading: boolean;
   togglingIds: ReadonlySet<string>;
@@ -21,54 +21,64 @@ export interface UseBotsResult {
   reload: () => Promise<void>;
   reloadRuns: () => Promise<void>;
   create: (payload: BotFormValues) => Promise<void>;
-  update: (id: string, payload: BotFormValues) => Promise<void>;
+  update: (id: string, payload: Partial<BotFormValues>) => Promise<void>;
   toggle: (id: string, enabled: boolean) => Promise<void>;
   runNow: (id: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
-  restore: (id: string) => Promise<BotConfig>;
+  rollback: (botId: string, snapshotId: number) => Promise<BotSpec>;
+}
+
+async function loadRunsForBots(
+  botList: readonly BotSpec[],
+  signal?: AbortSignal,
+): Promise<BotRunRecord[]> {
+  if (botList.length === 0) return [];
+  const perBot = await Promise.all(
+    botList.map((b) => fetchBotRuns(b.id, 20, signal).catch(() => [])),
+  );
+  return perBot.flat().sort((a, b) => b.created_at - a.created_at);
 }
 
 export function useBots(): UseBotsResult {
-  const [bots, setBots] = React.useState<BotConfig[]>([]);
+  const [bots, setBots] = React.useState<BotSpec[]>([]);
   const [runs, setRuns] = React.useState<BotRunRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [togglingIds, setTogglingIds] = React.useState<Set<string>>(() => new Set());
   const [runningIds, setRunningIds] = React.useState<Set<string>>(() => new Set());
   const [toggleError, setToggleError] = React.useState<string | null>(null);
+  const botsRef = React.useRef<BotSpec[]>([]);
+  botsRef.current = bots;
 
   const reloadRuns = React.useCallback(async () => {
     try {
-      const data = await fetchBotsHistory({ limit: 100 });
+      const merged = await loadRunsForBots(botsRef.current);
       setRuns((prev) => {
         if (
-          prev.length === data.runs.length &&
+          prev.length === merged.length &&
           prev.every(
             (r, i) =>
-              r.run_id === data.runs[i]?.run_id &&
-              r.status === data.runs[i]?.status &&
-              r.finished_at === data.runs[i]?.finished_at,
+              r.run_id === merged[i]?.run_id &&
+              r.status === merged[i]?.status &&
+              r.finished_at === merged[i]?.finished_at,
           )
         ) {
           return prev;
         }
-        return data.runs;
+        return merged;
       });
     } catch {
-      // Safe fallback if /api/bots/history is unavailable.
+      // Safe fallback if runs endpoint is unavailable.
     }
   }, []);
 
   const reload = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [list, history] = await Promise.all([
-        fetchBots(),
-        fetchBotsHistory({ limit: 100 }).catch(() => null),
-      ]);
+      const list = await fetchBots();
       setBots(list);
-      if (history) setRuns(history.runs);
+      const merged = await loadRunsForBots(list);
+      setRuns(merged);
     } catch {
-      // Safe fallback: if /api/bots is unmounted or errors on initial load, keep empty list.
       setBots([]);
     } finally {
       setLoading(false);
@@ -77,14 +87,12 @@ export function useBots(): UseBotsResult {
 
   React.useEffect(() => {
     const controller = new AbortController();
-    Promise.all([
-      fetchBots(controller.signal),
-      fetchBotsHistory({ limit: 100, signal: controller.signal }).catch(() => null),
-    ])
-      .then(([list, history]) => {
+    fetchBots(controller.signal)
+      .then(async (list) => {
         if (controller.signal.aborted) return;
         setBots(list);
-        if (history) setRuns(history.runs);
+        const merged = await loadRunsForBots(list, controller.signal);
+        if (!controller.signal.aborted) setRuns(merged);
       })
       .catch(() => {
         if (!controller.signal.aborted) setBots([]);
@@ -100,7 +108,7 @@ export function useBots(): UseBotsResult {
     setBots((prev) => [...prev, created]);
   }, []);
 
-  const update = React.useCallback(async (id: string, payload: BotFormValues) => {
+  const update = React.useCallback(async (id: string, payload: Partial<BotFormValues>) => {
     const updated = await updateBot(id, payload);
     setBots((prev) => prev.map((b) => (b.id === id ? updated : b)));
   }, []);
@@ -149,11 +157,12 @@ export function useBots(): UseBotsResult {
   const remove = React.useCallback(async (id: string) => {
     await deleteBot(id);
     setBots((prev) => prev.filter((b) => b.id !== id));
+    setRuns((prev) => prev.filter((r) => r.bot_id !== id));
   }, []);
 
-  const restore = React.useCallback(async (id: string) => {
-    const restored = await restoreDeletedBot(id);
-    setBots((prev) => [...prev, restored]);
+  const rollback = React.useCallback(async (botId: string, snapshotId: number) => {
+    const restored = await rollbackBotSnapshot(botId, snapshotId);
+    setBots((prev) => prev.map((b) => (b.id === botId ? restored : b)));
     return restored;
   }, []);
 
@@ -172,7 +181,7 @@ export function useBots(): UseBotsResult {
       toggle,
       runNow,
       remove,
-      restore,
+      rollback,
     }),
     [
       bots,
@@ -188,7 +197,7 @@ export function useBots(): UseBotsResult {
       toggle,
       runNow,
       remove,
-      restore,
+      rollback,
     ],
   );
 }
