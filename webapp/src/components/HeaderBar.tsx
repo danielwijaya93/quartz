@@ -71,7 +71,7 @@ export const HeaderBar = React.memo(function HeaderBar({
         : "bg-danger";
 
   return (
-    <header className="shrink-0 border-b border-separator/70 bg-background/85 backdrop-blur">
+    <header className="relative z-30 shrink-0 border-b border-separator/70 bg-background/85 backdrop-blur">
       <div className="mx-auto flex w-full max-w-3xl items-center gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-5">
         <Button
           isIconOnly
