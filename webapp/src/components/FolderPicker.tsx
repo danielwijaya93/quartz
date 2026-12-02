@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { Button, Input, Modal, Spinner, cn, useOverlayState } from "@heroui/react";
 import { ArrowUp, ChevronRight, CornerDownLeft, Folder, FolderPlus, RefreshCw, Search } from "lucide-react";
 import {
@@ -46,7 +47,7 @@ export function FolderPicker({
   onChoose,
   title,
   chooseLabel,
-}: FolderPickerProps): React.ReactElement {
+}: FolderPickerProps): React.ReactPortal {
   const state = useOverlayState({ isOpen: open, onOpenChange });
   const [listing, setListing] = React.useState<DirectoryListing | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -203,11 +204,11 @@ export function FolderPicker({
 
   const canChoose = choice !== null && listing !== null && listing.error === null && !busy;
 
-  return (
+  return createPortal(
     <Modal state={state}>
-      <Modal.Backdrop variant="blur">
-        <Modal.Container size="md" scroll="inside">
-          <Modal.Dialog className="p-0">
+      <Modal.Backdrop variant="blur" className="z-50 bg-black/60 backdrop-blur-[2px]">
+        <Modal.Container size="md" scroll="inside" className="z-50">
+          <Modal.Dialog className="border border-border bg-surface p-0 text-foreground shadow-2xl">
             <Modal.Header className="border-b border-separator px-4 py-3">
               <Modal.Heading className="text-base font-semibold">{title}</Modal.Heading>
             </Modal.Header>
@@ -375,18 +376,23 @@ export function FolderPicker({
                 </form>
               ) : (
                 <>
-                  <p aria-live="polite" className="w-full text-xs">
-                    <span className="text-muted">Destination </span>
+                  <p aria-live="polite" className="flex w-full min-w-0 items-baseline gap-1.5 text-xs">
+                    <span className="shrink-0 text-muted">Destination</span>
                     {choice !== null ? (
-                      <span className="font-mono break-all text-foreground">{choice}</span>
+                      <span title={choice} className="min-w-0 truncate font-mono text-foreground">
+                        {choice}
+                      </span>
                     ) : (
-                      <>
-                        <span className="text-foreground">not chosen yet</span>
-                        <span className="text-muted"> — this folder is </span>
-                        <span className="font-mono break-all text-foreground">
+                      <span className="flex min-w-0 items-baseline gap-1">
+                        <span className="shrink-0 text-foreground">not chosen yet</span>
+                        <span className="shrink-0 text-muted">— this folder is</span>
+                        <span
+                          title={listing?.path || undefined}
+                          className="min-w-0 truncate font-mono text-foreground"
+                        >
                           {listing?.path || "…"}
                         </span>
-                      </>
+                      </span>
                     )}
                   </p>
                   <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -407,7 +413,7 @@ export function FolderPicker({
                         // and back just to arm the primary action.
                         <Button
                           size="sm"
-                          variant="outline"
+                          variant="primary"
                           isDisabled={listing === null || listing.error !== null || busy}
                           onPress={chooseThisFolder}
                         >
@@ -419,7 +425,7 @@ export function FolderPicker({
                       </Button>
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant={choice === null ? "outline" : "primary"}
                         isDisabled={!canChoose}
                         onPress={() => {
                           if (choice !== null) {
@@ -438,6 +444,7 @@ export function FolderPicker({
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
-    </Modal>
+    </Modal>,
+    document.body,
   );
 }

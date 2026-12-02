@@ -1,5 +1,6 @@
 import * as React from "react";
-import { Button, Input, Modal, Spinner, useOverlayState } from "@heroui/react";
+import { createPortal } from "react-dom";
+import { Button, Input, Modal, Spinner, cn, useOverlayState } from "@heroui/react";
 import { ArchiveRestore, FolderOpen, Import, RefreshCw, Search } from "lucide-react";
 import {
   ARCHIVE_REASONS,
@@ -69,9 +70,10 @@ export function SessionArchiveDialog({
   onImport,
   onRestore,
   returnFocusTo,
-}: SessionArchiveDialogProps): React.ReactElement {
+}: SessionArchiveDialogProps): React.ReactPortal {
   const state = useOverlayState({ isOpen: open, onOpenChange });
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = React.useState(false);
   const [filter, setFilter] = React.useState<ArchiveFilter>(NO_ARCHIVE_FILTER);
   const headingId = React.useId();
 
@@ -82,6 +84,10 @@ export function SessionArchiveDialog({
     [entries, filter, data],
   );
   const groups = React.useMemo(() => groupArchive(shown), [shown]);
+  const actionableShown = React.useMemo(
+    () => shown.filter((entry) => !entry.missingFolder && (entry.needsImport || entry.hidden)),
+    [shown],
+  );
   const failure = actionError ?? error;
 
   // Opening always starts unfiltered. The row a person wants is usually the one
@@ -115,6 +121,30 @@ export function SessionArchiveDialog({
     }
   };
 
+  const actAll = async (): Promise<void> => {
+    if (actionableShown.length === 0 || busyId !== null || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      for (const entry of actionableShown) {
+        if (entry.needsImport) await onImport(entry.session.sessionId);
+        if (entry.hidden) await onRestore(entry.session.sessionId);
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const allActionableHidden =
+    actionableShown.length > 0 && actionableShown.every((entry) => entry.hidden);
+  const allActionableImportOnly =
+    actionableShown.length > 0 &&
+    actionableShown.every((entry) => !entry.hidden && entry.needsImport);
+  const bulkLabel = allActionableHidden
+    ? `Restore all (${actionableShown.length})`
+    : allActionableImportOnly
+      ? `Import all (${actionableShown.length})`
+      : `Bring all back (${actionableShown.length})`;
+
   const toggleReason = (reason: ArchiveReason): void => {
     setFilter((previous) => ({
       ...previous,
@@ -129,11 +159,11 @@ export function SessionArchiveDialog({
       ? "No session matches this filter."
       : `No session matches “${filter.query.trim()}”.`;
 
-  return (
+  return createPortal(
     <Modal state={state}>
-      <Modal.Backdrop variant="blur">
-        <Modal.Container size="md" scroll="inside">
-          <Modal.Dialog className="p-0">
+      <Modal.Backdrop variant="blur" className="z-50 bg-black/60 backdrop-blur-[2px]">
+        <Modal.Container size="md" scroll="inside" className="z-50">
+          <Modal.Dialog className="border border-border bg-surface p-0 text-foreground shadow-2xl">
             <Modal.Header className="border-b border-separator px-4 py-3">
               <Modal.Heading className="text-base font-semibold">Not in sidebar</Modal.Heading>
             </Modal.Header>
@@ -193,10 +223,15 @@ export function SessionArchiveDialog({
                         // A reason nobody has is not a filter, it is a dead end.
                         isDisabled={count === 0 && !active}
                         onPress={() => toggleReason(reason)}
-                        className="text-[11px]"
+                        className={cn(
+                          "text-[11px] transition-colors",
+                          active
+                            ? "border border-foreground bg-foreground font-semibold text-background hover:bg-foreground/90"
+                            : "border border-border bg-surface-secondary/50 font-medium text-foreground/85 hover:bg-surface-secondary",
+                        )}
                       >
                         {archiveReasonLabel(reason)}
-                        <span className="tabular-nums opacity-70">{count}</span>
+                        <span className="tabular-nums opacity-75">{count}</span>
                       </Button>
                     );
                   })}
@@ -275,7 +310,7 @@ export function SessionArchiveDialog({
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      isDisabled={busyId !== null}
+                                      isDisabled={busyId !== null || bulkBusy}
                                       onPress={() => void act(session.sessionId, hidden, needsImport)}
                                       aria-label={
                                         hidden
@@ -303,18 +338,38 @@ export function SessionArchiveDialog({
               )}
             </Modal.Body>
 
-            <Modal.Footer className="flex items-center justify-end gap-2 border-t border-separator px-4 py-3">
-              <Button size="sm" variant="ghost" onPress={onReload}>
-                <RefreshCw aria-hidden="true" className="size-3.5" />
-                Refresh
-              </Button>
-              <Button size="sm" variant="primary" onPress={() => onOpenChange(false)}>
-                Done
-              </Button>
+            <Modal.Footer className="flex flex-wrap items-center justify-between gap-2 border-t border-separator px-4 py-3">
+              {actionableShown.length > 1 ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isDisabled={busyId !== null || bulkBusy}
+                  onPress={() => void actAll()}
+                >
+                  {allActionableImportOnly ? (
+                    <Import aria-hidden="true" className="size-3.5" />
+                  ) : (
+                    <ArchiveRestore aria-hidden="true" className="size-3.5" />
+                  )}
+                  {bulkLabel}
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="ghost" onPress={onReload}>
+                  <RefreshCw aria-hidden="true" className="size-3.5" />
+                  Refresh
+                </Button>
+                <Button size="sm" variant="primary" onPress={() => onOpenChange(false)}>
+                  Done
+                </Button>
+              </div>
             </Modal.Footer>
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
-    </Modal>
+    </Modal>,
+    document.body,
   );
 }
