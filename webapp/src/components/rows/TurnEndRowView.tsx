@@ -31,7 +31,7 @@ export function TurnEndRowView({ row }: { row: TurnEndRow }): React.ReactElement
   const status = STATUS_COPY[row.status];
   const tokPerSec = formatTokPerSec(row.completionTokens, row.elapsedMs);
   return (
-    <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
+    <p className="flex flex-wrap items-center gap-2 text-xs text-meta">
       <Chip size="sm" variant="soft" color={status.color}>
         {status.label}
       </Chip>

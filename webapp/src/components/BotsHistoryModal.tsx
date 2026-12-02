@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@heroui/react";
 import { ExternalLink, History, RefreshCw, RotateCcw, X } from "lucide-react";
 import { fetchBotsHistory } from "@/lib/botsApi";
@@ -30,6 +31,42 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
+const SOURCE_LABELS: Record<string, string> = {
+  cron: "Cron",
+  manual: "Manual",
+  github: "GitHub",
+  github_poll: "GitHub",
+  webhook: "Webhook",
+};
+
+function formatSourceLabel(source: string): string {
+  const normalized = source.trim().toLowerCase();
+  if (!normalized) return "Run";
+  if (SOURCE_LABELS[normalized]) return SOURCE_LABELS[normalized];
+  return normalized.replace(/_/g, " ").replace(/^\w/, (ch) => ch.toUpperCase());
+}
+
+function formatRunMeta(source: string, eventKey: string): string {
+  const label = formatSourceLabel(source);
+  const rawKey = eventKey.trim();
+  if (!rawKey) return label;
+
+  const prefix = `${source.trim().toLowerCase()}:`;
+  const detail = rawKey.toLowerCase().startsWith(prefix)
+    ? rawKey.slice(prefix.length).trim()
+    : rawKey;
+
+  if (!detail) return label;
+  // Cron/manual event keys are often just timestamps that duplicate started_at.
+  if (
+    (source.trim().toLowerCase() === "cron" || source.trim().toLowerCase() === "manual") &&
+    (/^\d{4}-\d{2}-\d{2}/.test(detail) || /^\d+$/.test(detail))
+  ) {
+    return label;
+  }
+  return `${label} · ${detail}`;
+}
+
 function formatTime(epochSeconds: number): string {
   if (!epochSeconds) return "—";
   return new Date(epochSeconds * 1000).toLocaleString();
@@ -52,7 +89,7 @@ export function BotsHistoryModal({
   onClose,
   onOpenSession,
   onRestoreBot,
-}: BotsHistoryModalProps): React.ReactElement | null {
+}: BotsHistoryModalProps): React.ReactPortal | null {
   const headingId = React.useId();
 
   const [tab, setTab] = React.useState<"runs" | "deleted">("runs");
@@ -134,9 +171,9 @@ export function BotsHistoryModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -254,7 +291,7 @@ export function BotsHistoryModal({
               runs.map((run) => (
                 <div
                   key={run.run_id}
-                  className="rounded-lg border border-separator/80 bg-surface-secondary/30 p-3 text-xs"
+                  className="rounded-lg border border-separator/80 bg-surface-secondary/30 px-3 py-2 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
@@ -268,38 +305,34 @@ export function BotsHistoryModal({
                         {STATUS_LABELS[run.status] ?? run.status}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[11px] text-meta">
-                      {formatDuration(run.duration_ms)}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-[11px] text-meta tabular-nums">
+                        {formatDuration(run.duration_ms)}
+                      </span>
+                      {run.session_id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenSession(run.session_id!);
+                            onClose();
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft/60"
+                        >
+                          <ExternalLink aria-hidden="true" className="size-3" />
+                          Open session
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
 
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-meta">
-                    <span className="truncate">
-                      {run.source} · {run.event_key}
-                    </span>
-                    <span>{formatTime(run.started_at)}</span>
+                  <div className="mt-0.5 truncate text-[11px] text-meta">
+                    {formatRunMeta(run.source, run.event_key)} · {formatTime(run.started_at)}
                   </div>
 
                   {run.error ? (
                     <p className="mt-1.5 rounded bg-danger-soft/60 px-2 py-1 text-[11px] text-danger-soft-foreground">
                       {run.error}
                     </p>
-                  ) : null}
-
-                  {run.session_id ? (
-                    <div className="mt-2 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onOpenSession(run.session_id!);
-                          onClose();
-                        }}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft/60"
-                      >
-                        <ExternalLink aria-hidden="true" className="size-3" />
-                        Open session
-                      </button>
-                    </div>
                   ) : null}
                 </div>
               ))
@@ -341,6 +374,7 @@ export function BotsHistoryModal({
         </div>
       )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

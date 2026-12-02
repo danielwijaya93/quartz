@@ -20,7 +20,9 @@ export function ActiveSessionsSection({
   onSelectSession: (sessionId: string) => void;
   onDismiss?: (sessionId: string) => void;
   onCloseDrawer?: () => void;
-}): React.ReactElement {
+}): React.ReactElement | null {
+  if (items.length === 0) return null;
+
   return (
     <section aria-label="Active Sessions" className="mb-2 border-b border-separator/70 pb-2">
       <div className="flex h-6 items-center gap-1.5 px-1.5">
@@ -44,10 +46,7 @@ export function ActiveSessionsSection({
           </Button>
         ) : null}
       </div>
-      {items.length === 0 ? (
-        <p className="mt-1 px-2 py-1 text-[11px] text-meta">No active sessions</p>
-      ) : (
-        <ul aria-label="Active sessions" className="mt-1 space-y-1">
+      <ul aria-label="Active sessions" className="mt-1 space-y-1">
           {items.map((item) => {
             const session = sessionById.get(item.sessionId);
             const title =
@@ -142,7 +141,6 @@ export function ActiveSessionsSection({
             );
           })}
         </ul>
-      )}
     </section>
   );
 }

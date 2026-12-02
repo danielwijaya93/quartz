@@ -696,4 +696,25 @@ describe("Transcript tail following", () => {
     expect(screen.getByText("Question 0")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Show earlier messages/i })).toBeNull();
   });
+
+  it("renders an immediate optimistic Thinking 0s indicator after prompt dispatch until the first stream event arrives", () => {
+    const localPrompt: Row = { kind: "user", id: "local-user-u1", text: "hello", images: [] };
+    // Even before turn_start flips turnRunning to true, local prompt dispatch shows Thinking 0s.
+    const { rerender } = render(transcript([localPrompt], false));
+    expect(screen.getByTestId("optimistic-thinking")).toBeInTheDocument();
+    expect(screen.getByTestId("living-waveform")).toBeInTheDocument();
+    expect(screen.getByTestId("work-elapsed")).toHaveTextContent("0s");
+    expect(screen.getByTestId("turn-tray-status")).toHaveTextContent("Thinking");
+
+    // Once the first stream event arrives, the real turn takes over and optimistic indicator disappears.
+    const assistantRow: Row = { kind: "assistant", id: "a1", text: "Hi there!", formState: null };
+    rerender(transcript([localPrompt, assistantRow], true));
+    expect(screen.queryByTestId("optimistic-thinking")).toBeNull();
+    expect(screen.getByText("Hi there!")).toBeInTheDocument();
+
+    // An idle historical session ending in a persisted user row does not show optimistic thinking.
+    const histUser: Row = { kind: "user", id: "hist-0", text: "old prompt", images: [] };
+    rerender(transcript([histUser], false));
+    expect(screen.queryByTestId("optimistic-thinking")).toBeNull();
+  });
 });

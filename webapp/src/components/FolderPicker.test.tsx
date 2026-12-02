@@ -396,4 +396,31 @@ describe("FolderPicker", () => {
     // Choosing a directory we could not read would be a lie, so the action is off.
     expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled();
   });
+
+  it("portals the modal to document.body, truncates the path cleanly, and clarifies button hierarchy", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Harness />);
+    await screen.findByRole("option", { name: /alpha/ });
+
+    const dialog = screen.getByRole("dialog");
+    expect(document.body.contains(dialog)).toBe(true);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog).toHaveClass("bg-background");
+
+    const backdrop = dialog.closest('[data-slot="modal-backdrop"]');
+    expect(backdrop).toHaveClass("z-50", "bg-black/60", "backdrop-blur-[2px]");
+
+    const pathEl = screen.getByText("/home/x/project");
+    expect(pathEl).toHaveClass("truncate");
+    expect(pathEl).not.toHaveClass("break-all");
+    expect(pathEl).toHaveAttribute("title", "/home/x/project");
+
+    const useBtn = screen.getByRole("button", { name: "Use this folder" });
+    const confirmBtn = screen.getByRole("button", { name: "Start session" });
+    expect(useBtn).toHaveClass("button--primary");
+    expect(confirmBtn).toHaveClass("button--outline");
+
+    await user.click(useBtn);
+    expect(confirmBtn).toHaveClass("button--primary");
+  });
 });

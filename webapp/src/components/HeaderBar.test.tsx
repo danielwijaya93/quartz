@@ -215,4 +215,30 @@ describe("HeaderBar", () => {
       }),
     );
   });
+
+  it("hides session-specific controls when isGlobalView is true", () => {
+    renderHeader({
+      session: { ...SESSION, gitBranch: "feat/global-scope", sandboxed: true },
+      watcher: makeWatcher({ mode: "auto" }),
+      onConfigureWatcher: vi.fn(),
+      onWatcherAction: vi.fn(),
+      isGlobalView: true,
+    });
+
+    expect(screen.queryByLabelText("Git branch feat/global-scope")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Session configuration" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn Watcher controls" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide the session sidebar" })).toBeInTheDocument();
+  });
+
+  it("renders a clickable Reconnect pill when disconnected and onReconnect is provided", async () => {
+    const user = userEvent.setup();
+    const onReconnect = vi.fn();
+    renderHeader({ status: "disconnected", onReconnect });
+
+    const reconnectBtn = screen.getByRole("button", { name: "Reconnect to Quartz" });
+    expect(reconnectBtn).toHaveTextContent("Disconnected");
+    await user.click(reconnectBtn);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
 });

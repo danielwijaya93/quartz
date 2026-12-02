@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button, Spinner, cn } from "@heroui/react";
-import { MessageSquare, RefreshCw, X } from "lucide-react";
+import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ActionNotice, type Notice, type NoticeAction } from "./sidebar/ActionNotice";
 import { SideDock, type SidebarSection } from "./sidebar/SideDock";
 import { ActiveSessionsSection } from "./sidebar/ActiveSessionsSection";
@@ -384,7 +384,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
               </p>
             ) : null}
 
-            {error === null ? (
+            {error === null && activeSessions.length > 0 ? (
               <ActiveSessionsSection
                 items={activeSessions}
                 currentSessionId={currentSessionId}
@@ -394,6 +394,19 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                 onDismiss={onDismissActiveSession}
                 onCloseDrawer={drawer ? onClose : undefined}
               />
+            ) : drawer && error === null ? (
+              <div className="mb-1 flex items-center justify-end px-1">
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="ghost"
+                  aria-label="Close the session sidebar"
+                  onPress={onClose}
+                  className="size-6 min-w-6 text-muted hover:text-foreground"
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </Button>
+              </div>
             ) : null}
 
             {error === null && activeSection === "bots" ? (
@@ -527,8 +540,46 @@ export const FolderSidebar = React.memo(function FolderSidebar({
                     Chats
                   </h2>
                 </div>
-                {visibleChats.length === 0 ? (
+                <div className="px-1 py-1.5">
+                  <div className="relative flex min-w-0 items-center">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2 size-3.5 text-muted"
+                    />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Filter chats…"
+                      aria-label="Filter chats"
+                      className="h-7 w-full rounded-md border border-border/60 bg-surface-secondary/50 pl-7 pr-6 text-xs text-foreground placeholder:text-muted/80 focus:border-focus focus:bg-background focus:outline-none"
+                    />
+                    {searchQuery !== "" ? (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        aria-label="Clear filter"
+                        className="absolute right-1.5 inline-flex size-4 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground"
+                      >
+                        <X aria-hidden="true" className="size-3" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                {chatSessions.length === 0 ? (
                   <p className="px-2 py-4 text-center text-xs text-muted">No general chats yet.</p>
+                ) : visibleChats.length === 0 ? (
+                  <div className="px-2 py-4 text-center text-xs text-muted">
+                    <p>No matches for “{searchQuery.trim()}”.</p>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="mt-1.5 h-6 text-xs"
+                      onPress={() => setSearchQuery("")}
+                    >
+                      Clear filter
+                    </Button>
+                  </div>
                 ) : (
                   <ul className="space-y-0.5">
                     {visibleChats.map((session) => (

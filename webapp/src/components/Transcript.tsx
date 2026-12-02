@@ -14,7 +14,7 @@ import {
 } from "@/lib/transcript";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { FileAttachments } from "./FileAttachments";
-import { WorkSegmentRow } from "./TurnTray";
+import { WorkSegmentRow, type WorkSegment } from "./TurnTray";
 import { UserRowView } from "./rows/UserRowView";
 import { AssistantRowView } from "./rows/AssistantRowView";
 import { ThinkingRowView } from "./rows/ThinkingRowView";
@@ -209,6 +209,7 @@ export const Transcript = React.memo(function Transcript({
   turnRunning,
   richUi,
   cwd,
+  centered = false,
   onPrompt,
   onFormState,
   onRunCommand,
@@ -219,6 +220,8 @@ export const Transcript = React.memo(function Transcript({
   cwd: string;
   /** Draw openui-lang replies as a live surface rather than prose. */
   richUi: boolean;
+  /** Compact mode for vertically centering the empty-session welcome above the composer. */
+  centered?: boolean;
   /** Send a message into the session; an OpenUI form submit goes through here. */
   onPrompt: (text: string) => void;
   /** Persist surface form state onto its row so a re-render cannot reset it. */
@@ -232,7 +235,35 @@ export const Transcript = React.memo(function Transcript({
     groupedCacheRef.current = next;
     return next.items;
   }, [rows, turnRunning]);
-  const lastRowId = rows[rows.length - 1]?.id;
+  const lastRow = rows[rows.length - 1];
+  const lastRowId = lastRow?.id;
+  const lastItem = items[items.length - 1];
+  const hasLiveTurn = lastItem !== undefined && isTurn(lastItem) && lastItem.live;
+  // Show an immediate optimistic "Thinking 0s" beat right after a prompt is dispatched
+  // (before turn_start or the first stream delta arrives) so the transcript never sits blank.
+  const awaitingFirstEvent =
+    !hasLiveTurn &&
+    lastRow?.kind === "user" &&
+    (turnRunning || lastRow.id.startsWith("local-"));
+  const optimisticStartRef = React.useRef<{ rowId: string; startedAt: number } | null>(null);
+  if (awaitingFirstEvent && lastRow) {
+    if (optimisticStartRef.current?.rowId !== lastRow.id) {
+      optimisticStartRef.current = { rowId: lastRow.id, startedAt: Date.now() };
+    }
+  } else {
+    optimisticStartRef.current = null;
+  }
+  const optimisticSegment = React.useMemo<WorkSegment | null>(() => {
+    if (!awaitingFirstEvent || !lastRow || !optimisticStartRef.current) return null;
+    return {
+      kind: "work",
+      id: `optimistic-thinking-${lastRow.id}`,
+      steps: [],
+      live: true,
+      summary: "Thinking",
+      startedAt: optimisticStartRef.current.startedAt,
+    };
+  }, [awaitingFirstEvent, lastRow]);
 
   // Render the newest window of turns first so switching into a huge session
   // paints immediately instead of synchronously mounting hundreds of rows.
@@ -401,6 +432,7 @@ export const Transcript = React.memo(function Transcript({
   // focus: removing the node a keyboard user just pressed would drop focus onto
   // `<body>` and send the next Tab to the top of the page.
   const showJump = !pinned || jumpHeld;
+  const centeredEmpty = centered && rows.length === 0;
 
   return (
     <>
@@ -408,12 +440,18 @@ export const Transcript = React.memo(function Transcript({
           log, so its arrival and departure never move the transcript or the
           composer. Everything here mirrors the flex behaviour of the column it
           replaced, so the scroll area is measured exactly as before. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        className={
+          centeredEmpty
+            ? "relative flex shrink-0 flex-col"
+            : "relative flex min-h-0 flex-1 flex-col"
+        }
+      >
         <ScrollShadow
           ref={scrollRef}
           orientation="vertical"
           size={32}
-          className="min-h-0 flex-1 px-4 py-5"
+          className={centeredEmpty ? "px-4 py-0" : "min-h-0 flex-1 px-4 py-5"}
         >
           <div
             ref={contentRef}
@@ -421,7 +459,7 @@ export const Transcript = React.memo(function Transcript({
             aria-label="Session transcript"
             className="mx-auto flex w-full max-w-3xl flex-col gap-1"
           >
-            {rows.length === 0 ? <EmptyTranscript cwd={cwd} /> : null}
+            {rows.length === 0 ? <EmptyTranscript cwd={cwd} compact={centeredEmpty} /> : null}
             {hiddenCount > 0 ? (
               <div className="mb-2 flex justify-center">
                 <button
@@ -459,6 +497,11 @@ export const Transcript = React.memo(function Transcript({
                 />
               ),
             )}
+            {optimisticSegment ? (
+              <div data-testid="optimistic-thinking" className="flex flex-col gap-1">
+                <WorkSegmentRow segment={optimisticSegment} />
+              </div>
+            ) : null}
             <div ref={endRef} aria-hidden="true" className="h-px" />
           </div>
         </ScrollShadow>
@@ -533,10 +576,22 @@ function JumpToNewest({
  * messages, so it has no log and no row in the sidebar, and without its folder's
  * name here the screen would look exactly as it did before the tap.
  */
-function EmptyTranscript({ cwd }: { cwd: string }): React.ReactElement {
+function EmptyTranscript({
+  cwd,
+  compact = false,
+}: {
+  cwd: string;
+  compact?: boolean;
+}): React.ReactElement {
   const folder = cwd ? directoryLabel(cwd) : "";
   return (
-    <div className="flex flex-col items-center gap-4 py-16 text-center">
+    <div
+      className={
+        compact
+          ? "flex flex-col items-center gap-4 py-0 text-center"
+          : "flex flex-col items-center gap-4 py-16 text-center"
+      }
+    >
       <div className="space-y-1.5">
         <p className="text-lg font-semibold tracking-tight text-foreground" title={cwd || undefined}>
           {folder ? `New session in ${folder}` : "No turns yet"}

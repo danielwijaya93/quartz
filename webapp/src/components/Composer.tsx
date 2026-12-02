@@ -5,6 +5,7 @@ import { parseCommandInput } from "./CommandPalette";
 import { AttachmentStrip } from "./composer/AttachmentStrip";
 import { ComposerAlerts } from "./composer/ComposerAlerts";
 import { ComposerToolbar } from "./composer/ComposerToolbar";
+import { ComposerDisabledContext } from "./composer/ContextRing";
 import {
   MAX_FRAME_BYTES,
   MAX_TEXTAREA_PX,
@@ -59,6 +60,8 @@ export interface ComposerProps {
   sharedText?: string | null;
   /** Called after `sharedText` has been placed, so the parent stops re-sending it. */
   onSharedTextConsumed?: () => void;
+  /** Compact padding when vertically centered on an empty session. */
+  centered?: boolean;
 }
 
 /**
@@ -98,6 +101,7 @@ export const Composer = React.memo(function Composer({
   sharedText = null,
   onSharedTextConsumed,
   textareaRef: forwardedRef,
+  centered = false,
 }: ComposerProps): React.ReactElement {
   const [text, setText] = React.useState("");
   const [images, setImages] = React.useState<ImageAttachment[]>([]);
@@ -371,7 +375,11 @@ export const Composer = React.memo(function Composer({
       : "Ask Quartz anything";
 
   return (
-    <div className="shrink-0 bg-background px-4 pt-2 pb-5">
+    <div
+      className={
+        centered ? "shrink-0 bg-background px-4 py-0" : "shrink-0 bg-background px-4 pt-2 pb-5"
+      }
+    >
       <div className="relative mx-auto w-full max-w-3xl space-y-2">
         {slashOpen ? (
           <SlashMenu
@@ -474,27 +482,29 @@ export const Composer = React.memo(function Composer({
             className="quartz-bare-input max-h-[200px] min-h-[34px] w-full resize-none border-0 bg-transparent px-1 py-1 text-[0.9375rem] shadow-none"
           />
 
-          <ComposerToolbar
-            fileRef={fileRef}
-            disabled={disabled}
-            canSend={canSend}
-            turnRunning={turnRunning}
-            sendMode={sendMode}
-            onChangeSendMode={onEnqueue ? setSendMode : undefined}
-            bgCount={bgCount}
-            bgFailed={bgFailed}
-            model={model}
-            effort={effort}
-            contextPct={contextPct}
-            maxContextTokens={maxContextTokens}
-            cacheHitPct={cacheHitPct}
-            totalCostUsd={totalCostUsd}
-            onAddFiles={addFiles}
-            onOpenJobs={onOpenJobs}
-            onOpenModelPicker={onOpenModelPicker}
-            onCancel={onCancel}
-            onSubmit={submit}
-          />
+          <ComposerDisabledContext.Provider value={disabled}>
+            <ComposerToolbar
+              fileRef={fileRef}
+              disabled={disabled}
+              canSend={canSend}
+              turnRunning={turnRunning}
+              sendMode={sendMode}
+              onChangeSendMode={onEnqueue ? setSendMode : undefined}
+              bgCount={bgCount}
+              bgFailed={bgFailed}
+              model={model}
+              effort={effort}
+              contextPct={contextPct}
+              maxContextTokens={maxContextTokens}
+              cacheHitPct={cacheHitPct}
+              totalCostUsd={totalCostUsd}
+              onAddFiles={addFiles}
+              onOpenJobs={onOpenJobs}
+              onOpenModelPicker={onOpenModelPicker}
+              onCancel={onCancel}
+              onSubmit={submit}
+            />
+          </ComposerDisabledContext.Provider>
         </div>
       </div>
     </div>
