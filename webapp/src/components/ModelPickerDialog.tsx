@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { Alert, Button, Chip, Input, Modal, Spinner, cn, useOverlayState } from "@heroui/react";
 import { Check, Cpu, RefreshCw, Search, Sliders, Zap } from "lucide-react";
 import { fetchModels, selectModel, type ModelProvider, type ModelsPayload } from "@/lib/modelsApi";
@@ -19,7 +20,7 @@ export function ModelPickerDialog({
   currentModel,
   currentEffort,
   onSuccess,
-}: ModelPickerDialogProps): React.ReactElement {
+}: ModelPickerDialogProps): React.ReactPortal {
   const state = useOverlayState({ isOpen: open, onOpenChange });
   const [data, setData] = React.useState<ModelsPayload | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -116,11 +117,11 @@ export function ModelPickerDialog({
     }
   };
 
-  return (
+  return createPortal(
     <Modal state={state}>
-      <Modal.Backdrop variant="blur">
-        <Modal.Container size="md" scroll="inside">
-          <Modal.Dialog className="p-0">
+      <Modal.Backdrop variant="blur" className="z-50 bg-black/60 backdrop-blur-[2px]">
+        <Modal.Container size="md" scroll="inside" className="z-50">
+          <Modal.Dialog className="border border-border bg-background p-0 text-foreground shadow-2xl opacity-100">
             <Modal.Header className="border-b border-separator px-4 py-3">
               <div className="flex w-full items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -165,35 +166,47 @@ export function ModelPickerDialog({
               <div className="shrink-0">
                 <label className="mb-1 block text-xs font-semibold text-muted uppercase">Provider</label>
                 <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Model providers">
-                  {(data?.providers ?? []).map((provider) => {
-                    const isSelected = provider.id === activeProvider?.id;
-                    return (
-                      <button
-                        key={provider.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        onClick={() => {
-                          setSelectedProviderId(provider.id);
-                          if (!provider.models.includes(selectedModel)) {
-                            setSelectedModel(provider.defaultModel || provider.models[0] || "");
-                          }
-                        }}
-                        className={cn(
-                          "flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
-                          isSelected
-                            ? "border-foreground bg-foreground text-background font-semibold"
-                            : "border-border bg-surface-secondary/60 text-foreground/85 hover:bg-surface-secondary hover:text-foreground",
-                          !provider.ready && "opacity-60",
-                        )}
-                      >
-                        <span className="truncate">{provider.label}</span>
-                        {provider.ready ? (
-                          <span className="size-1.5 rounded-full bg-success" title="Configured" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
+                  {loading && !data ? (
+                    <div
+                      aria-hidden="true"
+                      data-testid="provider-pills-skeleton"
+                      className="flex items-center gap-1.5"
+                    >
+                      <span className="h-[30px] w-28 animate-pulse rounded-lg border border-border/60 bg-surface-secondary/70" />
+                      <span className="h-[30px] w-24 animate-pulse rounded-lg border border-border/60 bg-surface-secondary/70" />
+                      <span className="h-[30px] w-20 animate-pulse rounded-lg border border-border/60 bg-surface-secondary/70" />
+                    </div>
+                  ) : (
+                    (data?.providers ?? []).map((provider) => {
+                      const isSelected = provider.id === activeProvider?.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          onClick={() => {
+                            setSelectedProviderId(provider.id);
+                            if (!provider.models.includes(selectedModel)) {
+                              setSelectedModel(provider.defaultModel || provider.models[0] || "");
+                            }
+                          }}
+                          className={cn(
+                            "flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                            isSelected
+                              ? "border-foreground bg-foreground text-background font-semibold"
+                              : "border-border bg-surface-secondary/60 text-foreground/85 hover:bg-surface-secondary hover:text-foreground",
+                            !provider.ready && "opacity-60",
+                          )}
+                        >
+                          <span className="truncate">{provider.label}</span>
+                          {provider.ready ? (
+                            <span className="size-1.5 rounded-full bg-success" title="Configured" />
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
@@ -201,7 +214,9 @@ export function ModelPickerDialog({
               <div className="flex min-h-0 flex-1 flex-col gap-1.5">
                 <div className="flex shrink-0 items-center justify-between">
                   <label className="text-xs font-semibold text-muted uppercase">Model</label>
-                  <span className="text-[11px] text-muted">{filteredModels.length} available</span>
+                  <span className="text-[11px] text-muted">
+                    {loading && !data ? "Loading…" : `${filteredModels.length} available`}
+                  </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2 rounded-lg border border-border bg-surface-secondary/40 px-2.5 py-1 focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/15">
                   <Search aria-hidden="true" className="size-3.5 text-muted" />
@@ -313,6 +328,7 @@ export function ModelPickerDialog({
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
-    </Modal>
+    </Modal>,
+    document.body,
   );
 }

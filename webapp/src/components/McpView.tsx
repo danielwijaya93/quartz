@@ -2,7 +2,7 @@ import * as React from "react";
 import { authFetch } from "../lib/authToken";
 import { apiUrl } from "../lib/serverUrl";
 import { Button, Chip, Input, cn } from "@heroui/react";
-import { Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { CanvasPage } from "./CanvasPage";
 
 interface McpServerItem {
@@ -20,6 +20,47 @@ interface McpServerItem {
 interface McpPayload {
   configPath: string;
   servers: McpServerItem[];
+}
+
+const SENSITIVE_QUERY_KEY_RE = /(key|token|secret|auth)/i;
+
+/** Mask sensitive query parameter values so API keys/tokens never render in plaintext. */
+export function redactMcpUrl(rawUrl: string): string {
+  const qIndex = rawUrl.indexOf("?");
+  if (qIndex === -1) return rawUrl;
+  const hashIndex = rawUrl.indexOf("#", qIndex);
+  const base = rawUrl.slice(0, qIndex);
+  const query = hashIndex === -1 ? rawUrl.slice(qIndex + 1) : rawUrl.slice(qIndex + 1, hashIndex);
+  const hash = hashIndex === -1 ? "" : rawUrl.slice(hashIndex);
+  if (!query) return rawUrl;
+
+  const redacted = query
+    .split("&")
+    .map((segment) => {
+      const eq = segment.indexOf("=");
+      if (eq <= 0) return segment;
+      const rawKey = segment.slice(0, eq);
+      const rawVal = segment.slice(eq + 1);
+      if (!rawVal) return segment;
+      let decodedKey = rawKey;
+      try {
+        decodedKey = decodeURIComponent(rawKey);
+      } catch {
+        // Keep raw key if percent-encoding is malformed.
+      }
+      if (!SENSITIVE_QUERY_KEY_RE.test(decodedKey)) return segment;
+      let decodedVal = rawVal;
+      try {
+        decodedVal = decodeURIComponent(rawVal);
+      } catch {
+        // Keep raw value if percent-encoding is malformed.
+      }
+      const masked = decodedVal.length > 4 ? `••••${decodedVal.slice(-4)}` : "••••";
+      return `${rawKey}=${masked}`;
+    })
+    .join("&");
+
+  return `${base}?${redacted}${hash}`;
 }
 
 function parseKvLines(raw: string): Record<string, string> {
@@ -41,11 +82,44 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
   const [mcpBusy, setMcpBusy] = React.useState<string | null>(null);
   const [mcpStatus, setMcpStatus] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [addingMcp, setAddingMcp] = React.useState(false);
+  const [editingName, setEditingName] = React.useState<string | null>(null);
   const [newName, setNewName] = React.useState("");
   const [newTransport, setNewTransport] = React.useState<"stdio" | "http">("stdio");
   const [newUrl, setNewUrl] = React.useState("");
   const [newCmd, setNewCmd] = React.useState("");
   const [newKv, setNewKv] = React.useState("");
+
+  const resetForm = (): void => {
+    setEditingName(null);
+    setNewName("");
+    setNewTransport("stdio");
+    setNewUrl("");
+    setNewCmd("");
+    setNewKv("");
+    setAddingMcp(false);
+  };
+
+  const startAdd = (): void => {
+    setEditingName(null);
+    setNewName("");
+    setNewTransport("stdio");
+    setNewUrl("");
+    setNewCmd("");
+    setNewKv("");
+    setAddingMcp(true);
+    setMcpStatus(null);
+  };
+
+  const startEdit = (srv: McpServerItem): void => {
+    setEditingName(srv.name);
+    setNewName(srv.name);
+    setNewTransport(srv.transport);
+    setNewUrl(srv.transport === "http" ? srv.url : "");
+    setNewCmd(srv.transport === "stdio" ? [srv.command, ...srv.args].filter(Boolean).join(" ") : "");
+    setNewKv("");
+    setAddingMcp(true);
+    setMcpStatus(null);
+  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -123,11 +197,7 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
       `Saved ${cleanName}.`,
       "Failed to save MCP server.",
       () => {
-        setNewName("");
-        setNewUrl("");
-        setNewCmd("");
-        setNewKv("");
-        setAddingMcp(false);
+        resetForm();
       },
     );
   };
@@ -139,17 +209,24 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
       status={mcpStatus}
       configPath={mcpData?.configPath}
       headerAction={
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={() => {
-            setAddingMcp((prev) => !prev);
-            setMcpStatus(null);
-          }}
-        >
-          <Plus aria-hidden="true" className="size-3.5" />
-          Add MCP Server
-        </Button>
+        addingMcp ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onPress={() => {
+              resetForm();
+              setMcpStatus(null);
+            }}
+          >
+            <X aria-hidden="true" className="size-3.5" />
+            Cancel
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" onPress={startAdd}>
+            <Plus aria-hidden="true" className="size-3.5" />
+            Add MCP Server
+          </Button>
+        )
       }
     >
       <div>
@@ -171,6 +248,7 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
                 aria-label="MCP server name"
                 placeholder="e.g. exa"
                 value={newName}
+                disabled={editingName !== null}
                 onChange={(e) => setNewName(e.target.value)}
                 className="w-full text-xs"
               />
@@ -232,7 +310,7 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
           </div>
 
           <div className="flex items-center justify-end gap-2">
-            <Button size="sm" variant="ghost" onPress={() => setAddingMcp(false)}>
+            <Button size="sm" variant="ghost" onPress={resetForm}>
               Cancel
             </Button>
             <Button
@@ -241,7 +319,7 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
               isDisabled={mcpBusy !== null}
               onPress={() => void addMcp()}
             >
-              Save Server
+              {editingName ? "Save Changes" : "Save Server"}
             </Button>
           </div>
         </div>
@@ -254,7 +332,7 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
           {mcpData.servers.map((srv) => {
             const target =
               srv.transport === "http"
-                ? srv.url
+                ? redactMcpUrl(srv.url)
                 : [srv.command, ...srv.args].filter(Boolean).join(" ");
             return (
               <div
@@ -313,6 +391,17 @@ export function McpView({ onBack }: { onBack: () => void }): React.ReactElement 
                       />
                     </span>
                   </button>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Edit MCP server ${srv.name}`}
+                    isDisabled={mcpBusy === srv.name}
+                    onPress={() => startEdit(srv)}
+                    className="size-7 min-w-7 text-muted hover:text-foreground"
+                  >
+                    <Pencil aria-hidden="true" className="size-3.5" />
+                  </Button>
                   <Button
                     isIconOnly
                     size="sm"

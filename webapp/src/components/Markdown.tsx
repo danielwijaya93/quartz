@@ -128,9 +128,55 @@ function ExternalLink({
   );
 }
 
+/**
+ * Wraps GFM tables in a scroll container that only surfaces subtle edge fades
+ * when the table actually overflows horizontally (e.g. >5 columns).
+ */
+function MarkdownTable({ children }: { children?: React.ReactNode }): React.ReactElement {
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = React.useState({ left: false, right: false });
+
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    const update = (): void => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft < el.scrollWidth - el.clientWidth - 1;
+      setScrollState((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(update);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener("scroll", update);
+      ro?.disconnect();
+    };
+  }, [children]);
+
+  return (
+    <div
+      className="transcript-table-wrapper"
+      data-testid="markdown-table-wrapper"
+      data-scroll-left={scrollState.left ? "true" : undefined}
+      data-scroll-right={scrollState.right ? "true" : undefined}
+    >
+      <div ref={scrollRef} className="transcript-table-scroll">
+        <table>{children}</table>
+      </div>
+    </div>
+  );
+}
+
 const COMPONENTS: Components = {
   a: ExternalLink,
   pre: CodeBlock,
+  table: MarkdownTable,
 };
 
 const REMARK_PLUGINS = [remarkGfm];

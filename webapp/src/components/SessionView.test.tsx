@@ -118,4 +118,43 @@ describe("SessionView", () => {
 
     expect(screen.getByText(/git push origin main/)).toBeInTheDocument();
   });
+
+  it("vertically centers the empty session welcome and composer, then docks once messages exist", () => {
+    const baseProps = {
+      richUi: false,
+      bots: [] as const,
+      botRuns: [] as const,
+      runningBotIds: new Set<string>(),
+      sharedText: null,
+      onSharedTextConsumed: vi.fn(),
+      composerRef: React.createRef<HTMLTextAreaElement>(),
+      jobsOpen: false,
+      onJobsOpenChange: vi.fn(),
+      modelPickerOpen: false,
+      onModelPickerOpenChange: vi.fn(),
+      onRunCommand: vi.fn(),
+      onOpenPalette: vi.fn(),
+      onOpenBotHistory: vi.fn(),
+      onEditBot: vi.fn(),
+      onRerunBot: vi.fn(),
+    };
+
+    const { rerender } = render(<SessionView quartz={makeQuartzApi()} {...baseProps} />);
+    const stage = screen.getByTestId("session-stage");
+    expect(stage).toHaveAttribute("data-empty", "true");
+    expect(stage.className).toContain("justify-center");
+    expect(stage.className).toContain("gap-7");
+    expect(screen.getByText("New session in repo")).toBeInTheDocument();
+
+    const withRows = makeQuartzApi({
+      state: {
+        ...initialState,
+        rows: [{ kind: "user", id: "u1", text: "Hello", images: [] }],
+        session: { ...initialState.session, sessionId: "sess-1", cwd: "/repo" },
+      },
+    });
+    rerender(<SessionView quartz={withRows} {...baseProps} />);
+    expect(screen.getByTestId("session-stage")).toHaveAttribute("data-empty", "false");
+    expect(screen.getByTestId("session-stage").className).not.toContain("justify-center");
+  });
 });
