@@ -36,6 +36,7 @@ function makeQuartzApi(overrides: Partial<QuartzApi> = {}): QuartzApi {
     setProgressEvery: vi.fn(),
     setBackgroundCheckEvery: vi.fn(),
     respondPermission: vi.fn(),
+    respondBotApproval: vi.fn(),
     setFormState: vi.fn(),
     clearBgFailed: vi.fn(),
     dismissActiveSession: vi.fn(),

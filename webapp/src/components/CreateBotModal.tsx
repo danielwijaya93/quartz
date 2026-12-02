@@ -1,619 +1,351 @@
 import * as React from "react";
-import { Bot, X } from "lucide-react";
-import { QuartzSelect } from "./QuartzSelect";
-import { fetchModels, type ModelProvider, type ModelsPayload } from "@/lib/modelsApi";
-import type { BotConfig, BotFormValues, WatcherType } from "@/types/bots";
+import { createPortal } from "react-dom";
+import { Bot, CheckCircle2, Lock, Sparkles, X } from "lucide-react";
+import { draftBotFromCreator } from "@/lib/botsApi";
+import type { BotCreatePayload, BotCreatorDraft, BotTriggerConfig } from "@/types/bots";
 
 export interface CreateBotModalProps {
   open: boolean;
-  initialBot?: BotConfig | null;
   defaultCwd?: string;
   onClose: () => void;
-  onSubmit: (payload: BotFormValues) => void | Promise<void>;
-}
-
-const INPUT_CLASS =
-  "w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-meta focus:border-accent focus:outline-none focus:ring-1 focus:ring-focus";
-const LABEL_CLASS = "block text-xs font-medium text-foreground/90 mb-1";
-
-function splitList(raw: string): string[] {
-  return raw
-    .split(/[,\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  onSubmit: (payload: BotCreatePayload) => void | Promise<void>;
 }
 
 export function CreateBotModal({
   open,
-  initialBot = null,
   defaultCwd = "",
   onClose,
   onSubmit,
-}: CreateBotModalProps): React.ReactElement | null {
-  const headingId = React.useId();
-  const nameId = React.useId();
-  const watcherId = React.useId();
-  const cwdId = React.useId();
-  const instructionId = React.useId();
-  const autoAllowId = React.useId();
-  const repoId = React.useId();
-  const eventsId = React.useId();
-  const intervalId = React.useId();
-  const cronExprId = React.useId();
-  const timezoneId = React.useId();
-  const secretId = React.useId();
-  const filterId = React.useId();
-  const providerId = React.useId();
-  const modelId = React.useId();
-  const effortId = React.useId();
-  const worktreeId = React.useId();
-  const maxErrorsId = React.useId();
-
-  const isEditing = Boolean(initialBot);
-
+}: CreateBotModalProps): React.ReactPortal | null {
+  const [prompt, setPrompt] = React.useState("");
   const [name, setName] = React.useState("");
-  const [watcherType, setWatcherType] = React.useState<WatcherType>("github_poll");
-  const [cwd, setCwd] = React.useState("");
-  const [provider, setProvider] = React.useState("");
-  const [model, setModel] = React.useState("");
-  const [effort, setEffort] = React.useState("");
-  const [modelsData, setModelsData] = React.useState<ModelsPayload | null>(null);
-  const [instruction, setInstruction] = React.useState("");
-  const [autoAllowText, setAutoAllowText] = React.useState("");
-  const [enabled, setEnabled] = React.useState(true);
-  const [useWorktree, setUseWorktree] = React.useState(false);
-  const [maxConsecutiveErrors, setMaxConsecutiveErrors] = React.useState("");
-
-  // GitHub Poll fields
-  const [githubRepo, setGithubRepo] = React.useState("");
-  const [githubEvents, setGithubEvents] = React.useState("issues");
-  const [githubInterval, setGithubInterval] = React.useState("900");
-
-  // Cron fields
-  const [cronExpression, setCronExpression] = React.useState("");
-  const [cronTimezone, setCronTimezone] = React.useState("UTC");
-
-  // Webhook fields
-  const [webhookSecret, setWebhookSecret] = React.useState("");
-  const [webhookFilter, setWebhookFilter] = React.useState("");
-
-  const [error, setError] = React.useState<string | null>(null);
+  const [telegramToken, setTelegramToken] = React.useState("");
+  const [draft, setDraft] = React.useState<BotCreatorDraft | null>(null);
+  const [drafting, setDrafting] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
-    setError(null);
+    setPrompt("");
+    setName("");
+    setTelegramToken("");
+    setDraft(null);
+    setDrafting(false);
     setSubmitting(false);
-    if (initialBot) {
-      setName(initialBot.name);
-      setWatcherType(initialBot.watcher_type);
-      setCwd(initialBot.cwd ?? "");
-      setProvider(initialBot.provider ?? "");
-      setModel(initialBot.model ?? "");
-      setEffort(initialBot.effort ?? "");
-      setInstruction(initialBot.instruction);
-      setAutoAllowText(initialBot.permissions.auto_allow.join(", "));
-      setEnabled(initialBot.enabled);
-      setUseWorktree(initialBot.use_worktree);
-      setMaxConsecutiveErrors(
-        initialBot.max_consecutive_errors != null ? String(initialBot.max_consecutive_errors) : "",
-      );
-      setGithubRepo(initialBot.github?.repo ?? "");
-      setGithubEvents(initialBot.github?.events.join(", ") ?? "issues");
-      setGithubInterval(String(initialBot.github?.interval_seconds ?? 900));
-      setCronExpression(initialBot.cron?.expression ?? "");
-      setCronTimezone(initialBot.cron?.timezone ?? "UTC");
-      setWebhookSecret(initialBot.webhook?.secret ?? "");
-      setWebhookFilter(initialBot.webhook?.event_filter ?? "");
-    } else {
-      setName("");
-      setWatcherType("github_poll");
-      setCwd(defaultCwd);
-      setProvider("");
-      setModel("");
-      setEffort("");
-      setInstruction("");
-      setAutoAllowText("");
-      setEnabled(true);
-      setUseWorktree(false);
-      setMaxConsecutiveErrors("");
-      setGithubRepo("");
-      setGithubEvents("issues");
-      setGithubInterval("900");
-      setCronExpression("");
-      setCronTimezone("UTC");
-      setWebhookSecret("");
-      setWebhookFilter("");
-    }
-  }, [open, initialBot, defaultCwd]);
-
-  React.useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    void fetchModels()
-      .then((payload) => {
-        if (!cancelled) setModelsData(payload);
-      })
-      .catch(() => {
-        // Best-effort: modal remains functional with Default (inherit) when offline.
-      });
-    return () => {
-      cancelled = true;
-    };
+    setError(null);
   }, [open]);
 
-  const providers = modelsData?.providers ?? [];
-  const activeProvider: ModelProvider | undefined = React.useMemo(
-    () => providers.find((p) => p.id === provider),
-    [providers, provider],
-  );
-  const availableModels: string[] = React.useMemo(() => {
-    const base = activeProvider?.models ?? [];
-    if (model && !base.includes(model)) return [model, ...base];
-    return base;
-  }, [activeProvider, model]);
-  const availableEfforts: string[] = React.useMemo(() => {
-    const fallbackProvider =
-      activeProvider ?? providers.find((p) => p.id === modelsData?.current?.provider);
-    const perModel = model ? fallbackProvider?.modelEfforts?.[model] : undefined;
-    const base =
-      perModel && perModel.length > 0
-        ? perModel
-        : (fallbackProvider?.efforts ?? ["low", "medium", "high"]);
-    if (effort && !base.includes(effort)) return [effort, ...base];
-    return base;
-  }, [activeProvider, providers, modelsData, model, effort]);
-
   React.useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) {
-        onClose();
-      }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>): Promise<void> => {
+  if (!open) return null;
+
+  const handleDraft = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleaned = prompt.trim();
+    if (!cleaned) {
+      setError("Describe what you want this bot to do.");
+      return;
+    }
     setError(null);
-
-    const trimmedName = name.trim();
-    const trimmedInstruction = instruction.trim();
-    if (!trimmedName) {
-      setError("Bot Name is required.");
-      return;
+    setDrafting(true);
+    try {
+      const result = await draftBotFromCreator({
+        prompt: cleaned,
+        name: name.trim() || undefined,
+        defaultCwd: defaultCwd.trim() || undefined,
+      });
+      setDraft(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to draft bot.");
+    } finally {
+      setDrafting(false);
     }
-    if (!trimmedInstruction) {
-      setError("Instruction is required.");
-      return;
-    }
+  };
 
-    if (watcherType === "github_poll" && !githubRepo.trim()) {
-      setError("GitHub Repo (owner/repo) is required.");
-      return;
-    }
-    if (watcherType === "cron" && !cronExpression.trim()) {
-      setError("Cron Expression is required.");
-      return;
-    }
-    if (watcherType === "webhook" && !webhookSecret.trim()) {
-      setError("Webhook Secret is required.");
-      return;
-    }
-
-    const parsedInterval = Number.parseInt(githubInterval, 10);
-    const intervalSeconds = Number.isFinite(parsedInterval) && parsedInterval > 0 ? parsedInterval : 900;
-    const parsedEvents = splitList(githubEvents);
-
-    let parsedMaxErrors: number | undefined;
-    if (maxConsecutiveErrors.trim() !== "") {
-      const val = Number.parseInt(maxConsecutiveErrors.trim(), 10);
-      if (!Number.isFinite(val) || val < 0) {
-        setError("Max Consecutive Errors must be a non-negative integer.");
-        return;
-      }
-      parsedMaxErrors = val;
-    }
-
-    const payload: BotFormValues = {
-      ...(initialBot ? { id: initialBot.id } : {}),
-      name: trimmedName,
-      watcher_type: watcherType,
-      instruction: trimmedInstruction,
-      cwd: cwd.trim() ? cwd.trim() : null,
-      provider: provider.trim() ? provider.trim() : null,
-      model: model.trim() ? model.trim() : null,
-      effort: effort.trim() ? effort.trim() : null,
-      enabled,
-      use_worktree: useWorktree,
-      max_queue_depth: initialBot?.max_queue_depth ?? 20,
-      ...(parsedMaxErrors !== undefined ? { max_consecutive_errors: parsedMaxErrors } : {}),
-      github:
-        watcherType === "github_poll"
-          ? {
-              repo: githubRepo.trim(),
-              events: parsedEvents.length > 0 ? parsedEvents : ["issues"],
-              interval_seconds: intervalSeconds,
-            }
-          : null,
-      cron:
-        watcherType === "cron"
-          ? {
-              expression: cronExpression.trim(),
-              timezone: cronTimezone.trim() || "UTC",
-            }
-          : null,
-      webhook:
-        watcherType === "webhook"
-          ? {
-              secret: webhookSecret.trim(),
-              event_filter: webhookFilter.trim(),
-            }
-          : null,
-      permissions: {
-        auto_allow: splitList(autoAllowText),
-        require_approval: initialBot?.permissions.require_approval ?? ["git push", "gh pr create"],
-        grace_seconds: initialBot?.permissions.grace_seconds ?? 15,
-      },
-    };
-
+  const handleConfirmCreate = async () => {
+    if (!draft) return;
+    setError(null);
     setSubmitting(true);
     try {
+      const secrets: Record<string, string> = {};
+      if (telegramToken.trim()) {
+        secrets.telegram_token = telegramToken.trim();
+      }
+      const payload: BotCreatePayload = {
+        id: draft.spec.id,
+        name: draft.spec.name,
+        enabled: draft.spec.enabled,
+        identity: draft.spec.identity,
+        model: draft.spec.model,
+        wakeups: draft.spec.wakeups,
+        tools: draft.spec.tools,
+        workspace: draft.spec.workspace,
+        permissions: draft.spec.permissions,
+        ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
+      };
       await onSubmit(payload);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save bot.");
+      setError(err instanceof Error ? err.message : "Failed to create bot.");
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (!open) return null;
-
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-xs"
-      onClick={(e) => {
+      role="dialog"
+      aria-modal="true"
+      aria-label="Bot Creator"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={headingId}
-        className="my-auto w-[min(34rem,calc(100vw-2rem))] rounded-2xl border border-border bg-surface p-6 text-foreground shadow-2xl"
-      >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
-            <Bot aria-hidden="true" className="size-4" />
-          </div>
-          <h2 id={headingId} className="text-base font-semibold">
-            {isEditing ? "Edit Bot" : "Create Bot"}
-          </h2>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
-        >
-          <X aria-hidden="true" className="size-4" />
-        </button>
-      </div>
-
-      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-4 space-y-3.5">
-        {error ? (
-          <div
-            role="alert"
-            className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger-soft-foreground"
-          >
-            {error}
-          </div>
-        ) : null}
-
-        <div>
-          <label htmlFor={nameId} className={LABEL_CLASS}>
-            Bot Name
-          </label>
-          <input
-            id={nameId}
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Issue Triager"
-            required
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div>
-          <span id={watcherId} className={LABEL_CLASS}>
-            Watcher Type
-          </span>
-          <QuartzSelect
-            aria-labelledby={watcherId}
-            value={watcherType}
-            onChange={(val) => setWatcherType(val as WatcherType)}
-            options={[
-              { value: "github_poll", label: "GitHub Poll" },
-              { value: "cron", label: "Cron" },
-              { value: "webhook", label: "Webhook" },
-            ]}
-          />
-        </div>
-
-        {watcherType === "github_poll" ? (
-          <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/40 p-3">
-            <div>
-              <label htmlFor={repoId} className={LABEL_CLASS}>
-                GitHub Repo
-              </label>
-              <input
-                id={repoId}
-                type="text"
-                value={githubRepo}
-                onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="owner/repo"
-                required
-                className={INPUT_CLASS}
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor={eventsId} className={LABEL_CLASS}>
-                  Events
-                </label>
-                <input
-                  id={eventsId}
-                  type="text"
-                  value={githubEvents}
-                  onChange={(e) => setGithubEvents(e.target.value)}
-                  placeholder="issues, pull_request"
-                  className={INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label htmlFor={intervalId} className={LABEL_CLASS}>
-                  Poll Interval (seconds)
-                </label>
-                <input
-                  id={intervalId}
-                  type="number"
-                  min={30}
-                  value={githubInterval}
-                  onChange={(e) => setGithubInterval(e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {watcherType === "cron" ? (
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-separator bg-surface-secondary/40 p-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor={cronExprId} className={LABEL_CLASS}>
-                Cron Expression
-              </label>
-              <input
-                id={cronExprId}
-                type="text"
-                value={cronExpression}
-                onChange={(e) => setCronExpression(e.target.value)}
-                placeholder="0 9 * * *"
-                required
-                className={INPUT_CLASS}
-              />
-            </div>
-            <div>
-              <label htmlFor={timezoneId} className={LABEL_CLASS}>
-                Timezone
-              </label>
-              <input
-                id={timezoneId}
-                type="text"
-                value={cronTimezone}
-                onChange={(e) => setCronTimezone(e.target.value)}
-                placeholder="UTC"
-                className={INPUT_CLASS}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {watcherType === "webhook" ? (
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-separator bg-surface-secondary/40 p-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor={secretId} className={LABEL_CLASS}>
-                Webhook Secret
-              </label>
-              <input
-                id={secretId}
-                type="password"
-                value={webhookSecret}
-                onChange={(e) => setWebhookSecret(e.target.value)}
-                placeholder="whsec_..."
-                required
-                className={INPUT_CLASS}
-              />
-            </div>
-            <div>
-              <label htmlFor={filterId} className={LABEL_CLASS}>
-                Event Filter
-              </label>
-              <input
-                id={filterId}
-                type="text"
-                value={webhookFilter}
-                onChange={(e) => setWebhookFilter(e.target.value)}
-                placeholder="issues.opened"
-                className={INPUT_CLASS}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        <div>
-          <label htmlFor={cwdId} className={LABEL_CLASS}>
-            Working Directory (CWD)
-          </label>
-          <input
-            id={cwdId}
-            type="text"
-            value={cwd}
-            onChange={(e) => setCwd(e.target.value)}
-            placeholder="/path/to/repo"
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <span id={providerId} className={LABEL_CLASS}>
-              Provider
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-separator bg-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-separator px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Sparkles aria-hidden="true" className="size-4 text-accent" />
+            <h2 className="text-sm font-semibold text-foreground">
+              {draft ? "Confirm New Bot" : "Bot Creator"}
+            </h2>
+            <span className="rounded bg-accent-soft/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
+              Create-Only
             </span>
-            <QuartzSelect
-              aria-labelledby={providerId}
-              value={provider}
-              onChange={(next) => {
-                setProvider(next);
-                if (!next) {
-                  setModel("");
-                  setEffort("");
-                } else {
-                  const nextProv = providers.find((p) => p.id === next);
-                  if (nextProv && model && !nextProv.models.includes(model)) {
-                    setModel("");
-                  }
-                  if (nextProv && effort && !nextProv.efforts.includes(effort)) {
-                    setEffort("");
-                  }
-                }
-              }}
-              options={[
-                { value: "", label: "Default (inherit)" },
-                ...(provider && !providers.some((p) => p.id === provider)
-                  ? [{ value: provider, label: provider }]
-                  : []),
-                ...providers.map((p) => ({ value: p.id, label: p.label || p.id })),
-              ]}
-            />
           </div>
-          <div>
-            <span id={modelId} className={LABEL_CLASS}>
-              Model
-            </span>
-            <QuartzSelect
-              aria-labelledby={modelId}
-              value={model}
-              disabled={!provider && !model}
-              onChange={(nextModel) => {
-                setModel(nextModel);
-                const perModel = nextModel ? activeProvider?.modelEfforts?.[nextModel] : undefined;
-                const nextEfforts =
-                  perModel && perModel.length > 0 ? perModel : activeProvider?.efforts;
-                if (nextEfforts && effort && !nextEfforts.includes(effort)) {
-                  setEffort("");
-                }
-              }}
-              options={[
-                { value: "", label: "Default" },
-                ...availableModels.map((m) => ({ value: m, label: m })),
-              ]}
-            />
-          </div>
-          <div>
-            <span id={effortId} className={LABEL_CLASS}>
-              Effort
-            </span>
-            <QuartzSelect
-              aria-labelledby={effortId}
-              value={effort}
-              onChange={setEffort}
-              options={[
-                { value: "", label: "Default" },
-                ...availableEfforts.map((level) => ({ value: level, label: level })),
-              ]}
-            />
-          </div>
-        </div>
-
-        <div>
-          <label htmlFor={instructionId} className={LABEL_CLASS}>
-            Instruction
-          </label>
-          <textarea
-            id={instructionId}
-            rows={3}
-            value={instruction}
-            onChange={(e) => setInstruction(e.target.value)}
-            placeholder="Describe what the bot should do when triggered..."
-            required
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div>
-          <label htmlFor={autoAllowId} className={LABEL_CLASS}>
-            Pre-approved Commands
-          </label>
-          <input
-            id={autoAllowId}
-            type="text"
-            value={autoAllowText}
-            onChange={(e) => setAutoAllowText(e.target.value)}
-            placeholder="git status, pytest"
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div className="rounded-xl border border-separator bg-surface-secondary/30 p-3">
-          <label htmlFor={maxErrorsId} className={LABEL_CLASS}>
-            Max Consecutive Errors (auto-pause, 0 disables)
-          </label>
-          <input
-            id={maxErrorsId}
-            type="number"
-            min={0}
-            value={maxConsecutiveErrors}
-            onChange={(e) => setMaxConsecutiveErrors(e.target.value)}
-            placeholder="Default (5)"
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <label htmlFor={worktreeId} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-          <input
-            id={worktreeId}
-            type="checkbox"
-            checked={useWorktree}
-            onChange={(e) => setUseWorktree(e.target.checked)}
-            className="size-3.5 rounded border-border accent-accent"
-          />
-          Run in isolated git worktree
-        </label>
-
-        <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
           <button
             type="button"
+            aria-label="Close Bot Creator"
             onClick={onClose}
-            className="cursor-pointer rounded-lg border border-border bg-surface-secondary px-3.5 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-secondary/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
+            className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
           >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="cursor-pointer rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
-          >
-            {isEditing ? "Save Changes" : "Create Bot"}
+            <X aria-hidden="true" className="size-4" />
           </button>
         </div>
-      </form>
+
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          {error ? (
+            <p
+              role="alert"
+              className="mb-3 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger-soft-foreground"
+            >
+              {error}
+            </p>
+          ) : null}
+
+          {!draft ? (
+            <form id="bot-creator-prompt-form" onSubmit={handleDraft} className="space-y-3">
+              <p className="text-xs leading-relaxed text-muted">
+                Describe the autonomous bot you want to create. Bot Creator drafts a 5-part{" "}
+                <code className="rounded bg-surface-secondary px-1 py-0.5 text-[11px]">BotSpec</code>{" "}
+                for your confirmation. Existing bots can only be edited or paused from Bot Controls.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="bot-creator-name"
+                  className="mb-1 block text-[11px] font-medium text-foreground"
+                >
+                  Bot Name (optional)
+                </label>
+                <input
+                  id="bot-creator-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Morning CI Triage Bot"
+                  className="w-full rounded-lg border border-separator bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="bot-creator-prompt"
+                  className="mb-1 block text-[11px] font-medium text-foreground"
+                >
+                  What should this bot do?
+                </label>
+                <textarea
+                  id="bot-creator-prompt"
+                  rows={4}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="e.g. Check open GitHub issues every morning at 0 9 * * * and send a summary on Telegram."
+                  className="w-full resize-y rounded-lg border border-separator bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="bot-creator-telegram-token"
+                  className="mb-1 flex items-center gap-1 text-[11px] font-medium text-foreground"
+                >
+                  <Lock aria-hidden="true" className="size-3 text-muted" />
+                  Telegram Bot Token (optional, stored in BotSecretStore)
+                </label>
+                <input
+                  id="bot-creator-telegram-token"
+                  type="password"
+                  value={telegramToken}
+                  onChange={(e) => setTelegramToken(e.target.value)}
+                  placeholder="Never stored in BotSpec or snapshots"
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-separator bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-3" data-testid="bot-creator-preview">
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+                <span>
+                  Review the 5-part BotSpec below before creating{" "}
+                  <strong>{draft.spec.name}</strong>.
+                </span>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-separator bg-surface-secondary/25 p-3 text-xs">
+                <div>
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    1. Identity
+                  </h3>
+                  <p className="mt-0.5 font-medium text-foreground">
+                    {draft.spec.name}{" "}
+                    <span className="font-mono text-[10px] text-muted">({draft.spec.id})</span>
+                  </p>
+                  <p className="mt-0.5 text-muted">{draft.spec.identity.goal}</p>
+                </div>
+
+                <div className="border-t border-separator/70 pt-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    2. Wake-ups
+                  </h3>
+                  <p className="mt-0.5 text-foreground">
+                    Channels: {draft.spec.wakeups.quartz.enabled ? "Quartz" : ""}
+                    {draft.spec.wakeups.telegram.enabled ? " · Telegram" : ""}
+                    {draft.spec.wakeups.quiet_runs ? " · Quiet NO_OP" : ""}
+                  </p>
+                  <p className="mt-0.5 text-muted">
+                    Triggers:{" "}
+                    {draft.spec.wakeups.triggers.length > 0
+                      ? draft.spec.wakeups.triggers
+                          .map((t: BotTriggerConfig) => `${t.type}${t.expression ? ` (${t.expression})` : ""}`)
+                          .join(", ")
+                      : "On-demand only"}
+                  </p>
+                </div>
+
+                <div className="border-t border-separator/70 pt-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    3. Tools
+                  </h3>
+                  <p className="mt-0.5 text-muted">
+                    Skills:{" "}
+                    {draft.spec.tools.allowed_skills.length > 0
+                      ? draft.spec.tools.allowed_skills.join(", ")
+                      : "None"}
+                    {" · "}MCPs:{" "}
+                    {draft.spec.tools.allowed_mcps.length > 0
+                      ? draft.spec.tools.allowed_mcps.join(", ")
+                      : "None"}
+                  </p>
+                </div>
+
+                <div className="border-t border-separator/70 pt-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    4. Workspace
+                  </h3>
+                  <p className="mt-0.5 text-muted">
+                    Paths:{" "}
+                    {draft.spec.workspace.allowed_paths.length > 0
+                      ? draft.spec.workspace.allowed_paths.join(", ")
+                      : "Default"}
+                    {draft.spec.workspace.use_worktree ? " · Isolated Worktree" : ""}
+                  </p>
+                </div>
+
+                <div className="border-t border-separator/70 pt-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    5. Permissions &amp; Model
+                  </h3>
+                  <p className="mt-0.5 text-muted">
+                    Require approval: {draft.spec.permissions.require_approval.join(", ") || "None"}
+                  </p>
+                  <p className="mt-0.5 text-muted">
+                    Auto-allow: {draft.spec.permissions.auto_allow.join(", ") || "None"}
+                  </p>
+                </div>
+
+                {telegramToken.trim() || draft.secretNames.length > 0 ? (
+                  <div className="border-t border-separator/70 pt-2">
+                    <h3 className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                      <Lock aria-hidden="true" className="size-3" />
+                      Secrets (BotSecretStore)
+                    </h3>
+                    <p className="mt-0.5 text-muted">
+                      {telegramToken.trim()
+                        ? "telegram_token will be stored securely in BotSecretStore (not in BotSpec)."
+                        : `Expected secrets: ${draft.secretNames.join(", ")}`}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-separator px-4 py-3">
+          {!draft ? (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="cursor-pointer rounded-lg border border-separator px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="bot-creator-prompt-form"
+                disabled={drafting}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <Bot aria-hidden="true" className="size-3.5" />
+                {drafting ? "Drafting..." : "Draft Bot Preview"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setDraft(null)}
+                disabled={submitting}
+                className="cursor-pointer rounded-lg border border-separator px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-secondary"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCreate()}
+                disabled={submitting}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <CheckCircle2 aria-hidden="true" className="size-3.5" />
+                {submitting ? "Creating..." : "Confirm & Create Bot"}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

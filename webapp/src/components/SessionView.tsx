@@ -3,6 +3,7 @@ import { BotRunBanner } from "./BotRunBanner";
 import { Transcript } from "./Transcript";
 import { StatusLine } from "./StatusLine";
 import { JobsTray } from "./JobsTray";
+import { BotApprovalCard } from "./BotApprovalCard";
 import { PermissionPromptCard } from "./PermissionPromptCard";
 import { Composer } from "./Composer";
 import { TrustFolderDialog } from "./TrustFolderDialog";
@@ -62,6 +63,7 @@ export const SessionView = React.memo(function SessionView({
     cancel: qCancel,
     trustProject: qTrustProject,
     respondPermission: qRespondPermission,
+    respondBotApproval: qRespondBotApproval,
     setFormState: qSetFormState,
     clearBgFailed: qClearBgFailed,
   } = quartz;
@@ -168,12 +170,21 @@ export const SessionView = React.memo(function SessionView({
           />
         ) : null}
 
+        {(qState.session.pendingBotApprovals ?? []).map((approval) => (
+          <BotApprovalCard
+            key={approval.requestId}
+            approval={approval}
+            onResolve={qRespondBotApproval}
+          />
+        ))}
+
         <Composer
           connection={qStatus}
           cwd={qState.session.cwd}
           turnRunning={qState.turnRunning}
           fatalError={qState.fatalError}
           commands={qState.session.commands}
+          bots={bots}
           model={qState.session.model}
           effort={qState.session.effort}
           contextPct={qState.session.contextPct}

@@ -20,6 +20,7 @@ import { SlashMenu } from "./composer/SlashMenu";
 import { useComposerKeyboard } from "./composer/useComposerKeyboard";
 import { QueuedTray } from "./composer/QueuedTray";
 import { useComposerMenus } from "./composer/useComposerMenus";
+import type { MentionableBot } from "@/lib/botMentions";
 import type { ConnectionStatus } from "@/lib/connection";
 import type { QueuedMessage } from "@/lib/transcript";
 import type { Command, ImageAttachment } from "@/protocol";
@@ -33,6 +34,7 @@ export interface ComposerProps {
   /** Latched fatal error blocks submission, matching the server's stance. */
   fatalError: string | null;
   commands?: readonly Command[];
+  bots?: readonly MentionableBot[];
   model?: string;
   effort?: string;
   contextPct?: number;
@@ -77,6 +79,7 @@ export const Composer = React.memo(function Composer({
   turnRunning,
   fatalError,
   commands = [],
+  bots,
   model,
   effort,
   contextPct,
@@ -158,7 +161,9 @@ export const Composer = React.memo(function Composer({
     atMention,
     atOpen,
     workspaceFiles,
+    mentionBots,
     mentionFiles,
+    mentionValues,
     activeFile,
     setActiveFile,
     setAtDismissed,
@@ -173,6 +178,7 @@ export const Composer = React.memo(function Composer({
     cwd,
     disabled,
     commands,
+    bots,
     textareaRef,
     setText,
     setCaretPos,
@@ -324,7 +330,7 @@ export const Composer = React.memo(function Composer({
     slashOpen,
     atOpen,
     inlineCommands,
-    mentionFiles,
+    mentionValues,
     activeCmd,
     activeFile,
     commandsCount: commands.length,
@@ -400,6 +406,7 @@ export const Composer = React.memo(function Composer({
             query={atMention?.query}
             filesLoading={filesLoading}
             workspaceFilesCount={workspaceFiles.length}
+            mentionBots={mentionBots}
             mentionFiles={mentionFiles}
             activeFile={activeFile}
             fileListRef={fileListRef}
