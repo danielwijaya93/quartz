@@ -182,4 +182,51 @@ describe("SettingsView", () => {
     await user.click(screen.getByRole("tab", { name: "Advanced" }));
     expect(await screen.findByLabelText("Sandbox env passthrough")).toHaveValue("MY_APP_ENV");
   });
+
+  it("uses tactile pill toggle switches (no On/Off text) and compact tabular numeric inputs with units", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/health")) {
+        return new Response(JSON.stringify({ status: "ok", version: "0.21.0" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          values: { reserve: 16384, keep: 32000, progress: 5, bg: 300, idle: 2, autoRenameEnabled: true },
+          defaults: { reserve: 16384, keep: 32000, progress: 5, bg: 300, idle: 2, autoRenameEnabled: true },
+          configPath: "~/.quartz/config.json",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    render(<SettingsView onBack={vi.fn()} />);
+    await screen.findByRole("region", { name: "Notifications" });
+
+    // Notification switches use tactile track/thumb primitive, not On/Off text labels
+    const turnSwitch = screen.getByRole("switch", { name: "Turn updates" });
+    expect(turnSwitch).toHaveAttribute("aria-checked", "true");
+    expect(turnSwitch.textContent).toBe("");
+    expect(turnSwitch.querySelector("span > span")).not.toBeNull();
+
+    // Session & Context tab: tactile Auto-rename switch + compact tabular-nums inputs with units
+    await user.click(screen.getByRole("tab", { name: "Session & Context" }));
+    const autoRenameSwitch = await screen.findByRole("switch", { name: "Auto-rename web sessions" });
+    expect(autoRenameSwitch).toHaveAttribute("aria-checked", "true");
+    expect(autoRenameSwitch.textContent).toBe("");
+
+    const reserveInput = screen.getByLabelText("Reserve tokens");
+    expect(reserveInput).toHaveClass("rounded-lg", "w-28", "text-right", "tabular-nums");
+
+    const bgInput = screen.getByLabelText("Background job check (seconds)");
+    expect(bgInput).toHaveClass("rounded-lg", "w-24", "text-right", "tabular-nums");
+
+    expect(screen.getAllByText("tokens")).toHaveLength(2);
+    expect(screen.getByText("calls")).toBeInTheDocument();
+    expect(screen.getByText("s")).toBeInTheDocument();
+    expect(screen.getByText("h")).toBeInTheDocument();
+  });
 });

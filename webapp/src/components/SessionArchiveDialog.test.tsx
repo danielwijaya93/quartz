@@ -260,6 +260,47 @@ describe("SessionArchiveDialog's filter", () => {
     expect(await screen.findByRole("button", { name: /^Hidden/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /^Terminal/ })).toBeEnabled();
   });
+
+  it("portals to document.body, highlights active filter chips unambiguously, and supports bulk restore/import", async () => {
+    const user = userEvent.setup();
+    const onImport = vi.fn(async () => true);
+    const onRestore = vi.fn(async () => true);
+    const { container } = render(
+      <SessionArchiveDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        data={crowded()}
+        loading={false}
+        error={null}
+        actionError={null}
+        onReload={vi.fn()}
+        onImport={onImport}
+        onRestore={onRestore}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(document.body.contains(dialog)).toBe(true);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog).toHaveClass("bg-background");
+
+    const backdrop = dialog.closest('[data-slot="modal-backdrop"]');
+    expect(backdrop).toHaveClass("z-50", "bg-black/60", "backdrop-blur-[2px]");
+
+    const terminalChip = screen.getByRole("button", { name: /^Terminal/ });
+    expect(terminalChip).not.toHaveClass("bg-foreground");
+
+    await user.click(terminalChip);
+    expect(terminalChip).toHaveAttribute("aria-pressed", "true");
+    expect(terminalChip).toHaveClass("border-foreground", "bg-foreground", "text-background");
+
+    await user.click(screen.getByRole("button", { name: /Import all \(2\)/ }));
+    await waitFor(() => {
+      expect(onImport).toHaveBeenCalledWith("t1");
+      expect(onImport).toHaveBeenCalledWith("t2");
+    });
+    expect(onRestore).not.toHaveBeenCalled();
+  });
 });
 
 describe("SessionArchiveDialog's keyboard contract", () => {

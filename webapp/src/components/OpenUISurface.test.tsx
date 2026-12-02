@@ -6,10 +6,15 @@
  * content (a card title, a table cell, a form control) rather than on the
  * component tree.
  */
-import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { OPENUI_TURN_LANG } from "../../mock/script.mjs";
-import { buildActionUserMessage, OpenUISurface } from "./OpenUISurface";
+import {
+  buildActionUserMessage,
+  OPENUI_DARK_CHART_PALETTE,
+  OPENUI_LIGHT_CHART_PALETTE,
+  OpenUISurface,
+} from "./OpenUISurface";
 import {
   extractOpenUIUserText,
   hasOpenUILangSyntax,
@@ -103,6 +108,74 @@ describe("OpenUISurface", () => {
     expect(message).toContain("effort");
     expect(message).toContain("high");
     expect(extractOpenUIUserText(message)).toBe("Apply these settings");
+  });
+
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-openui-theme");
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.classList.remove("dark");
+  });
+
+  it("provides distinct, theme-aware categorical chart palettes for light and dark modes", () => {
+    expect(new Set(OPENUI_DARK_CHART_PALETTE).size).toBe(OPENUI_DARK_CHART_PALETTE.length);
+    expect(new Set(OPENUI_LIGHT_CHART_PALETTE).size).toBe(OPENUI_LIGHT_CHART_PALETTE.length);
+    expect(OPENUI_DARK_CHART_PALETTE.length).toBeGreaterThanOrEqual(5);
+    expect(OPENUI_LIGHT_CHART_PALETTE.length).toBe(OPENUI_DARK_CHART_PALETTE.length);
+
+    // Core dark categorical hues: Sky, Emerald, Amber, Violet, Rose.
+    expect(OPENUI_DARK_CHART_PALETTE).toContain("#38bdf8");
+    expect(OPENUI_DARK_CHART_PALETTE).toContain("#34d399");
+    expect(OPENUI_DARK_CHART_PALETTE).toContain("#fbbf24");
+    expect(OPENUI_DARK_CHART_PALETTE).toContain("#a78bfa");
+    expect(OPENUI_DARK_CHART_PALETTE).toContain("#fb7185");
+
+    // Light palette uses distinct deeper equivalents rather than reusing dark pastels.
+    for (let i = 0; i < OPENUI_DARK_CHART_PALETTE.length; i++) {
+      expect(OPENUI_LIGHT_CHART_PALETTE[i]).not.toBe(OPENUI_DARK_CHART_PALETTE[i]);
+    }
+  });
+
+  it("tracks document theme changes for OpenUI ThemeProvider mode", async () => {
+    document.documentElement.setAttribute("data-openui-theme", "dark");
+    const { container } = renderLang('root = Stack([t])\nt = TextContent("Hello")');
+    await waitFor(() =>
+      expect(
+        container.querySelector("[data-testid='openui-surface']")?.getAttribute("data-openui-theme-mode"),
+      ).toBe("dark"),
+    );
+
+    await act(async () => {
+      document.documentElement.setAttribute("data-openui-theme", "light");
+    });
+
+    await waitFor(() =>
+      expect(
+        container.querySelector("[data-testid='openui-surface']")?.getAttribute("data-openui-theme-mode"),
+      ).toBe("light"),
+    );
+  });
+
+  it("renders a 3-card KPI SnippetCardBlock in a 3-column row", async () => {
+    const threeKpis = [
+      "root = Stack([kpis])",
+      "kpis = SnippetCardBlock([k1, k2, k3])",
+      'ic = Icon("cpu", "development")',
+      'k1 = SnippetCardItem("a", l1, v1)',
+      'l1 = IconText(ic, "neutral", "m", "Metric A", "First", false, "horizontal")',
+      'v1 = BoldText("number", "100")',
+      'k2 = SnippetCardItem("b", l2, v2)',
+      'l2 = IconText(ic, "neutral", "m", "Metric B", "Second", false, "horizontal")',
+      'v2 = BoldText("number", "200")',
+      'k3 = SnippetCardItem("c", l3, v3)',
+      'l3 = IconText(ic, "neutral", "m", "Metric C", "Third", false, "horizontal")',
+      'v3 = BoldText("number", "300")',
+    ].join("\n");
+
+    const { container } = renderLang(threeKpis);
+    await waitFor(() => expect(screen.getByText("Metric C")).toBeInTheDocument());
+    const block = container.querySelector(".openui-small-card-block[data-count='3']");
+    expect(block).not.toBeNull();
+    expect(block?.querySelectorAll(".openui-small-card-block__item")).toHaveLength(3);
   });
 });
 

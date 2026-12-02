@@ -19,6 +19,7 @@ describe("TurnEndRowView", () => {
     expect(screen.getByText("13,793 tokens")).toBeInTheDocument();
     expect(screen.getByText("8.0s")).toBeInTheDocument();
     expect(screen.getByText("42 tok/s")).toBeInTheDocument();
+    expect(screen.getByText("13,793 tokens").closest("p")).toHaveClass("text-meta");
   });
 
   it("formats sub-10 tok/s with one decimal place", () => {

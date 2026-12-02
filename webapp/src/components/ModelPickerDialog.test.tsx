@@ -175,4 +175,41 @@ describe("ModelPickerDialog", () => {
     const selectedEffort = screen.getByRole("radio", { name: "high" });
     expect(selectedEffort).toHaveClass("bg-foreground", "text-background");
   });
+
+  it("portals to document.body and shows Loading… with a provider pill skeleton while fetching", async () => {
+    let resolveModels!: (value: ModelsPayload) => void;
+    fetchModelsMock.mockReturnValue(
+      new Promise<ModelsPayload>((resolve) => {
+        resolveModels = resolve;
+      }),
+    );
+
+    const { container } = render(
+      <ModelPickerDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        currentModel="gemini-3.8-flash-high"
+        currentEffort="high"
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(document.body.contains(dialog)).toBe(true);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog).toHaveClass("bg-background");
+
+    const backdrop = dialog.closest('[data-slot="modal-backdrop"]');
+    expect(backdrop).toHaveClass("z-50", "bg-black/60", "backdrop-blur-[2px]");
+
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText("0 available")).not.toBeInTheDocument();
+    expect(screen.getByTestId("provider-pills-skeleton")).toBeInTheDocument();
+
+    resolveModels(mockPayload);
+
+    await waitFor(() => {
+      expect(screen.getByText("3 available")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("provider-pills-skeleton")).not.toBeInTheDocument();
+  });
 });

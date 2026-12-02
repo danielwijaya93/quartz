@@ -57,7 +57,7 @@ describe("BotsHistoryModal", () => {
     const onOpenSession = vi.fn();
     const onRestoreBot = vi.fn().mockResolvedValue(undefined);
 
-    render(
+    const { container } = render(
       <BotsHistoryModal
         open={true}
         bots={[]}
@@ -70,8 +70,18 @@ describe("BotsHistoryModal", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Nightly Check").length).toBeGreaterThanOrEqual(1);
     });
+    const dialog = screen.getByRole("dialog");
+    expect(document.body.contains(dialog)).toBe(true);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog.parentElement).toHaveClass("z-50", "bg-black/60", "backdrop-blur-[2px]");
+
     expect(screen.getAllByText("Success").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("2.0s")).toBeInTheDocument();
+
+    // Deduplicated cron metadata: clean "Cron · <local time>", no raw "cron:2026-11-25T02:00".
+    const expectedTime = new Date(1700000000 * 1000).toLocaleString();
+    expect(screen.getByText(`Cron · ${expectedTime}`)).toBeInTheDocument();
+    expect(screen.queryByText(/cron:2026-11-25T02:00/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Open session/i }));
     expect(onOpenSession).toHaveBeenCalledWith("sess-123");
@@ -81,5 +91,41 @@ describe("BotsHistoryModal", () => {
     expect(screen.getByText("Old Triager")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Restore/i }));
     expect(onRestoreBot).toHaveBeenCalledWith("b-del");
+  });
+
+  it("preserves meaningful non-timestamp event keys while stripping duplicate source prefixes", async () => {
+    vi.mocked(botsApi.fetchBotsHistory).mockResolvedValue({
+      runs: [
+        {
+          run_id: "r2",
+          bot_id: "b2",
+          bot_name: "PR Reviewer",
+          trigger_id: "t2",
+          event_key: "github_poll:pr#42",
+          source: "github_poll",
+          status: "ok",
+          started_at: 1700000500,
+          finished_at: 1700000503,
+          duration_ms: 3000,
+          session_id: "sess-456",
+          error: null,
+        },
+      ],
+      deletedBots: [],
+    });
+
+    render(
+      <BotsHistoryModal
+        open={true}
+        bots={[]}
+        onClose={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const expectedTime = new Date(1700000500 * 1000).toLocaleString();
+    await waitFor(() => {
+      expect(screen.getByText(`GitHub · pr#42 · ${expectedTime}`)).toBeInTheDocument();
+    });
   });
 });

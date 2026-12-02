@@ -5,7 +5,7 @@ import { NativePlugin } from "../lib/nativeBridge";
 import { BiometricLockCard } from "./BiometricLockCard";
 import { TurnWatcherSettingsCard } from "./TurnWatcherSettingsCard";
 import { authFetch } from "../lib/authToken";
-import { Button, Input } from "@heroui/react";
+import { Button, Input, cn } from "@heroui/react";
 import { Bell, Bot, MessageSquare, RotateCcw, Save, Shield } from "lucide-react";
 import type { NotificationCategory } from "../lib/notifications";
 import { useNotifications, type NotificationsController } from "../lib/useNotifications";
@@ -64,14 +64,15 @@ interface SettingFieldDef {
   allowEmpty?: boolean;
   emptySubmitValue?: string;
   inputWidth?: string;
+  unit?: string;
 }
 
 const SESSION_FIELDS: readonly SettingFieldDef[] = [
-  { apiKey: "reserve", valueKey: "reserve", label: "Reserve tokens", hint: (d) => `Default ${(d.reserve ?? 16384).toLocaleString()}` },
-  { apiKey: "keep", valueKey: "keep", label: "Keep recent tokens", hint: (d) => `Default ${(d.keep ?? 32000).toLocaleString()}` },
-  { apiKey: "progress", valueKey: "progress", label: "Progress update every (calls)", hint: (d) => `Default ${d.progress ?? 5} · 0 disables` },
-  { apiKey: "bg", valueKey: "bg", label: "Background job check (seconds)", hint: (d) => `Default ${d.bg ?? 300}s · 0 disables` },
-  { apiKey: "idle", valueKey: "idle", label: "Idle session auto-close (hours)", hint: (d) => `Default ${d.idle ?? 2}h · 0 disables` },
+  { apiKey: "reserve", valueKey: "reserve", label: "Reserve tokens", unit: "tokens", inputWidth: "w-28", hint: (d) => `Default ${(d.reserve ?? 16384).toLocaleString()}` },
+  { apiKey: "keep", valueKey: "keep", label: "Keep recent tokens", unit: "tokens", inputWidth: "w-28", hint: (d) => `Default ${(d.keep ?? 32000).toLocaleString()}` },
+  { apiKey: "progress", valueKey: "progress", label: "Progress update every (calls)", unit: "calls", inputWidth: "w-24", hint: (d) => `Default ${d.progress ?? 5} · 0 disables` },
+  { apiKey: "bg", valueKey: "bg", label: "Background job check (seconds)", unit: "s", inputWidth: "w-24", hint: (d) => `Default ${d.bg ?? 300}s · 0 disables` },
+  { apiKey: "idle", valueKey: "idle", label: "Idle session auto-close (hours)", unit: "h", inputWidth: "w-24", hint: (d) => `Default ${d.idle ?? 2}h · 0 disables` },
 ];
 
 const BOT_GOVERNANCE_FIELDS: readonly SettingFieldDef[] = [
@@ -79,9 +80,52 @@ const BOT_GOVERNANCE_FIELDS: readonly SettingFieldDef[] = [
     apiKey: "bot_errors",
     valueKey: "botMaxConsecutiveErrors",
     label: "Default max consecutive errors",
+    unit: "errors",
+    inputWidth: "w-24",
     hint: (d) => `Default ${d.botMaxConsecutiveErrors ?? 5} · auto-pauses bot (0 disables)`,
   },
 ];
+
+function ToggleSwitch({
+  checked,
+  label,
+  disabled = false,
+  onToggle,
+}: {
+  checked: boolean;
+  label: string;
+  disabled?: boolean;
+  onToggle: () => void;
+}): React.ReactElement {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onToggle}
+      className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors duration-150",
+          checked
+            ? "border-success/50 bg-success/80"
+            : "border-border bg-surface-secondary",
+        )}
+      >
+        <span
+          className={cn(
+            "inline-block size-3 rounded-full transition-transform duration-150",
+            checked ? "translate-x-3.5 bg-background" : "translate-x-0.5 bg-muted",
+          )}
+        />
+      </span>
+    </button>
+  );
+}
 
 const ALL_FIELD_DEFS: readonly SettingFieldDef[] = [
   ...SESSION_FIELDS,
@@ -309,19 +353,28 @@ export function SettingsView({
                 <p className="text-sm font-medium text-foreground">{field.label}</p>
                 <p className="text-xs text-muted">{field.hint(data.defaults)}</p>
               </div>
-              <Input
-                aria-label={field.label}
-                value={val}
-                placeholder={field.placeholder}
-                onChange={(e) => setDrafts((prev) => ({ ...prev, [field.apiKey]: e.target.value }))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && dirtyCount > 0 && !saving) {
-                    e.preventDefault();
-                    void saveAllDirty();
-                  }
-                }}
-                className={`${field.inputWidth ?? "w-32"} shrink-0 font-mono text-xs`}
-              />
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Input
+                  aria-label={field.label}
+                  inputMode="numeric"
+                  value={val}
+                  placeholder={field.placeholder}
+                  onChange={(e) => setDrafts((prev) => ({ ...prev, [field.apiKey]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && dirtyCount > 0 && !saving) {
+                      e.preventDefault();
+                      void saveAllDirty();
+                    }
+                  }}
+                  className={cn(
+                    field.inputWidth ?? "w-24",
+                    "shrink-0 rounded-lg text-right font-mono text-xs tabular-nums",
+                  )}
+                />
+                {field.unit ? (
+                  <span className="min-w-10 text-xs text-muted select-none">{field.unit}</span>
+                ) : null}
+              </div>
             </div>
           );
         })}
@@ -452,19 +505,12 @@ export function SettingsView({
                       <p className="text-sm font-medium text-foreground">{item.label}</p>
                       <p className="text-xs text-muted">{item.description}</p>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={checked}
-                      aria-label={item.label}
+                    <ToggleSwitch
+                      checked={checked}
+                      label={item.label}
                       disabled={!notifications.env.supported || notifications.env.permission === "denied"}
-                      onClick={() => notifications.setCategoryEnabled(item.key, !checked)}
-                      className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                        checked ? "bg-accent text-white" : "border border-border text-foreground"
-                      } disabled:opacity-50`}
-                    >
-                      {checked ? "On" : "Off"}
-                    </button>
+                      onToggle={() => notifications.setCategoryEnabled(item.key, !checked)}
+                    />
                   </div>
                 );
               })}
@@ -532,26 +578,17 @@ export function SettingsView({
                   Automatically generate a title after the first turn using the same model as the Global Turn Watcher. Skipped if you rename the session manually.
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={data.values.autoRenameEnabled ?? true}
-                aria-label="Auto-rename web sessions"
+              <ToggleSwitch
+                checked={data.values.autoRenameEnabled ?? true}
+                label="Auto-rename web sessions"
                 disabled={saving}
-                onClick={() =>
+                onToggle={() =>
                   void saveSingleKey(
                     "auto_rename_enabled",
                     (data.values.autoRenameEnabled ?? true) ? "off" : "on",
                   )
                 }
-                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                  (data.values.autoRenameEnabled ?? true)
-                    ? "bg-accent text-white"
-                    : "border border-border text-foreground"
-                } disabled:opacity-50`}
-              >
-                {(data.values.autoRenameEnabled ?? true) ? "On" : "Off"}
-              </button>
+              />
             </div>
             {renderFieldRows(SESSION_FIELDS)}
           </section>

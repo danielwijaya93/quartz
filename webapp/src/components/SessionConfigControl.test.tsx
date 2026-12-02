@@ -60,4 +60,28 @@ describe("SessionConfigControl", () => {
     await user.click(screen.getByRole("button"));
     expect(screen.getByRole("switch", { name: "OS Sandbox" })).toBeDisabled();
   });
+
+  it("anchors the popover beneath the trigger inside its relative wrapper", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <SessionConfigControl
+        sandboxed={true}
+        onToggleSandbox={vi.fn()}
+        turnRunning={false}
+        richUiMode="markdown"
+        onRichUiModeChange={vi.fn()}
+        progressEvery={5}
+        progressEveryOverride={null}
+        globalProgressEvery={5}
+        backgroundCheckEvery={300}
+        backgroundCheckEveryOverride={null}
+        globalBackgroundCheckEvery={300}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Session configuration" }));
+    const dialog = screen.getByRole("dialog", { name: "Session configuration" });
+    expect(container.contains(dialog)).toBe(true);
+    expect(dialog).toHaveClass("sm:absolute", "sm:top-full", "sm:right-0", "sm:mt-2", "fixed", "inset-x-2");
+  });
 });

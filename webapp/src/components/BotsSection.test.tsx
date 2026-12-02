@@ -36,6 +36,9 @@ describe("BotsSection", () => {
     );
 
     expect(screen.getByText("No bots configured")).toBeInTheDocument();
+    expect(
+      screen.getByText("Automate tasks on a schedule, GitHub events, or webhooks."),
+    ).toBeInTheDocument();
     const createBtn = screen.getByRole("button", { name: /Create Bot/i });
     expect(createBtn.textContent?.trim()).toBe("Create Bot");
     await user.click(createBtn);

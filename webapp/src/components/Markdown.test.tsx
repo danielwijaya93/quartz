@@ -138,3 +138,44 @@ describe("code block copy", () => {
     expect(screen.queryByRole("button", { name: /Copy/ })).toBeNull();
   });
 });
+
+describe("markdown tables", () => {
+  const TABLE_MD = [
+    "| Feature | Status | Notes |",
+    "| --- | --- | --- |",
+    "| Wrapping | Enabled | Long descriptions wrap cleanly inside the reading column. |",
+  ].join("\n");
+
+  it("wraps GFM tables in a scroll container without edge fades when fitting", () => {
+    render(<Markdown>{TABLE_MD}</Markdown>);
+    const wrapper = screen.getByTestId("markdown-table-wrapper");
+    expect(wrapper).toHaveClass("transcript-table-wrapper");
+    expect(wrapper.querySelector(".transcript-table-scroll table")).not.toBeNull();
+    expect(wrapper.getAttribute("data-scroll-left")).toBeNull();
+    expect(wrapper.getAttribute("data-scroll-right")).toBeNull();
+  });
+
+  it("activates subtle horizontal scroll edge attributes only when overflowing", () => {
+    render(<Markdown>{TABLE_MD}</Markdown>);
+    const wrapper = screen.getByTestId("markdown-table-wrapper");
+    const scroller = wrapper.querySelector(".transcript-table-scroll") as HTMLDivElement;
+
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 600 });
+    Object.defineProperty(scroller, "scrollLeft", { configurable: true, writable: true, value: 0 });
+
+    fireEvent.scroll(scroller);
+    expect(wrapper.getAttribute("data-scroll-left")).toBeNull();
+    expect(wrapper.getAttribute("data-scroll-right")).toBe("true");
+
+    scroller.scrollLeft = 120;
+    fireEvent.scroll(scroller);
+    expect(wrapper.getAttribute("data-scroll-left")).toBe("true");
+    expect(wrapper.getAttribute("data-scroll-right")).toBe("true");
+
+    scroller.scrollLeft = 300;
+    fireEvent.scroll(scroller);
+    expect(wrapper.getAttribute("data-scroll-left")).toBe("true");
+    expect(wrapper.getAttribute("data-scroll-right")).toBeNull();
+  });
+});

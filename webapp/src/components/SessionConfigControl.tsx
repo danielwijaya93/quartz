@@ -1,5 +1,4 @@
 import * as React from "react";
-import { createPortal } from "react-dom";
 import { cn } from "@heroui/react";
 import { Activity, ChevronDown, ChevronUp, Clock, Eye, Shield, ShieldOff, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { WatcherConfigForm, watcherPillSummary, type WatcherConfigUpdate } from "./WatcherControl";
@@ -304,17 +303,16 @@ export function SessionConfigControl({
         ) : null}
       </button>
 
-      {open
-        ? createPortal(
-            <div
-              ref={dialogRef}
-              role="dialog"
-              aria-label="Session configuration"
-              className={cn(
-                "fixed inset-x-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 rounded-xl border border-border bg-surface p-3.5 shadow-xl sm:left-auto sm:right-4",
-                watcherExpanded ? "sm:w-96" : "sm:w-80",
-              )}
-            >
+      {open ? (
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-label="Session configuration"
+          className={cn(
+            "fixed inset-x-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 rounded-xl border border-border bg-surface p-3.5 shadow-xl sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2",
+            watcherExpanded ? "sm:w-96" : "sm:w-80",
+          )}
+        >
               <div className="mb-3 flex items-center justify-between">
                 <span className="text-xs font-semibold text-foreground">
                   Session Config
@@ -473,10 +471,8 @@ export function SessionConfigControl({
                   </div>
                 </>
               ) : null}
-            </div>,
-            document.body,
-          )
-        : null}
+        </div>
+      ) : null}
     </div>
   );
 }

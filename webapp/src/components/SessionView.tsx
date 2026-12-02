@@ -114,6 +114,8 @@ export const SessionView = React.memo(function SessionView({
     qTrustProject();
   }, [qTrustProject]);
 
+  const isEmptySession = qState.rows.length === 0;
+
   return (
     <section
       aria-label="Session workspace"
@@ -130,63 +132,75 @@ export const SessionView = React.memo(function SessionView({
         />
       ) : null}
 
-      <Transcript
-        rows={qState.rows}
-        turnRunning={qState.turnRunning}
-        cwd={qState.session.cwd}
-        richUi={richUi}
-        onPrompt={onPrompt}
-        onFormState={qSetFormState}
-        onRunCommand={onRunCommand}
-      />
-
-      <StatusLine label={qState.status} status={qStatus} turnRunning={qState.turnRunning} />
-
-      <JobsTray
-        open={jobsOpen}
-        sessionId={sessionId || undefined}
-        bgCount={bgCount}
-        onClose={handleCloseJobs}
-      />
-
-      {qState.session.pendingPermission ? (
-        <PermissionPromptCard
-          permission={qState.session.pendingPermission}
-          onRespond={qRespondPermission}
+      <div
+        data-testid="session-stage"
+        data-empty={isEmptySession ? "true" : "false"}
+        className={
+          isEmptySession
+            ? "flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6"
+            : "flex min-h-0 flex-1 flex-col overflow-hidden"
+        }
+      >
+        <Transcript
+          rows={qState.rows}
+          turnRunning={qState.turnRunning}
+          cwd={qState.session.cwd}
+          richUi={richUi}
+          centered={isEmptySession}
+          onPrompt={onPrompt}
+          onFormState={qSetFormState}
+          onRunCommand={onRunCommand}
         />
-      ) : null}
 
-      <Composer
-        connection={qStatus}
-        cwd={qState.session.cwd}
-        turnRunning={qState.turnRunning}
-        fatalError={qState.fatalError}
-        commands={qState.session.commands}
-        model={qState.session.model}
-        effort={qState.session.effort}
-        contextPct={qState.session.contextPct}
-        maxContextTokens={qState.session.maxContextTokens}
-        cacheHitPct={qState.session.cacheHitPct}
-        totalCostUsd={qState.session.totalCostUsd}
-        bgCount={qState.session.bgCount}
-        bgFailed={qState.session.bgFailed}
-        onOpenJobs={handleToggleJobs}
-        onOpenModelPicker={handleOpenModelPicker}
-        queuedMessages={quartz.queuedMessages}
-        onSubmit={onSubmit}
-        onSteer={qSteer}
-        onEnqueue={quartz.enqueuePrompt}
-        onRemoveQueued={quartz.removeQueuedMessage}
-        onClearQueued={quartz.clearQueuedMessages}
-        onSendQueuedNow={quartz.sendQueuedNow}
-        onSteerQueued={quartz.steerQueuedMessage}
-        onCancel={qCancel}
-        onRunCommand={onRunCommand}
-        onOpenPalette={onOpenPalette}
-        sharedText={sharedText}
-        onSharedTextConsumed={onSharedTextConsumed}
-        textareaRef={composerRef}
-      />
+        <StatusLine label={qState.status} status={qStatus} turnRunning={qState.turnRunning} />
+
+        <JobsTray
+          open={jobsOpen}
+          sessionId={sessionId || undefined}
+          bgCount={bgCount}
+          onClose={handleCloseJobs}
+        />
+
+        {qState.session.pendingPermission ? (
+          <PermissionPromptCard
+            permission={qState.session.pendingPermission}
+            onRespond={qRespondPermission}
+          />
+        ) : null}
+
+        <Composer
+          connection={qStatus}
+          cwd={qState.session.cwd}
+          turnRunning={qState.turnRunning}
+          fatalError={qState.fatalError}
+          commands={qState.session.commands}
+          model={qState.session.model}
+          effort={qState.session.effort}
+          contextPct={qState.session.contextPct}
+          maxContextTokens={qState.session.maxContextTokens}
+          cacheHitPct={qState.session.cacheHitPct}
+          totalCostUsd={qState.session.totalCostUsd}
+          bgCount={qState.session.bgCount}
+          bgFailed={qState.session.bgFailed}
+          onOpenJobs={handleToggleJobs}
+          onOpenModelPicker={handleOpenModelPicker}
+          queuedMessages={quartz.queuedMessages}
+          onSubmit={onSubmit}
+          onSteer={qSteer}
+          onEnqueue={quartz.enqueuePrompt}
+          onRemoveQueued={quartz.removeQueuedMessage}
+          onClearQueued={quartz.clearQueuedMessages}
+          onSendQueuedNow={quartz.sendQueuedNow}
+          onSteerQueued={quartz.steerQueuedMessage}
+          onCancel={qCancel}
+          onRunCommand={onRunCommand}
+          onOpenPalette={onOpenPalette}
+          sharedText={sharedText}
+          onSharedTextConsumed={onSharedTextConsumed}
+          textareaRef={composerRef}
+          centered={isEmptySession}
+        />
+      </div>
 
       <TrustFolderDialog
         open={trustPromptOpen}

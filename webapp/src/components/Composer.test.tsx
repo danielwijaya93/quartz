@@ -604,4 +604,63 @@ describe("Composer", () => {
     expect(onRemoveQueued).toHaveBeenCalledWith("q-2");
     expect(screen.getByRole("textbox", { name: "Steer the running turn" })).toHaveValue("second follow up");
   });
+
+  it("renders two-column SlashMenu rows with command+usage and description columns", async () => {
+    const user = userEvent.setup();
+    setup({
+      commands: [
+        { name: "model", usage: "<name>", description: "Switch active model" },
+        { name: "help", description: "Show available commands" },
+      ],
+    });
+
+    await user.type(screen.getByRole("textbox", { name: "Prompt quartz" }), "/");
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    const modelOption = options.find((opt) => opt.textContent?.includes("/model"));
+    expect(modelOption).toBeDefined();
+    expect(modelOption!.className).toContain("grid");
+    expect(modelOption).toHaveTextContent("<name>");
+    expect(modelOption).toHaveTextContent("Switch active model");
+  });
+
+  it("dismisses and disables ContextRing tooltip when the composer disconnects", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Composer
+        connection="connected"
+        turnRunning={false}
+        fatalError={null}
+        contextPct={42.0}
+        maxContextTokens={200_000}
+        onSubmit={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onOpenPalette={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: /Context: 42\.0%/ });
+    await user.click(trigger);
+    const status = screen.getByRole("status");
+    expect(status.className).toContain("bottom-full");
+    expect(status.className).toContain("mb-3");
+
+    rerender(
+      <Composer
+        connection="connecting"
+        turnRunning={false}
+        fatalError={null}
+        contextPct={42.0}
+        maxContextTokens={200_000}
+        onSubmit={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onOpenPalette={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("button", { name: /Context: 42\.0%/ })).toBeDisabled();
+  });
 });

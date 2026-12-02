@@ -10,7 +10,7 @@ import {
   SquarePen,
 } from "lucide-react";
 import { ThemeToggle } from "../ThemeToggle";
-import type { SidebarSession } from "@/lib/sidebar";
+import { directoryLabel, type SidebarSession } from "@/lib/sidebar";
 import type { ActiveSessionItem } from "@/protocol";
 
 export type SidebarSection = "workspaces" | "chats" | "bots";
@@ -134,12 +134,19 @@ export function SideDock({
                 const session = sessionById.get(item.sessionId);
                 const title =
                   renames[item.sessionId] ?? session?.title ?? item.title ?? "New session";
+                const cwd = session?.cwd || item.cwd || "";
+                const workspace = cwd ? directoryLabel(cwd) : "";
+                const status = statusText(item.kind);
+                const tooltipTitle = workspace
+                  ? `${title} · ${workspace} · ${status}`
+                  : `${title} · ${status}`;
                 const isCurrent = item.sessionId === currentSessionId;
                 return (
                   <Tooltip key={item.sessionId} delay={200}>
                     <button
                       type="button"
-                      aria-label={`${title} (${statusText(item.kind)})`}
+                      title={tooltipTitle}
+                      aria-label={`${title} (${status})`}
                       aria-current={isCurrent ? "true" : undefined}
                       onClick={() => {
                         onSelectSession(item.sessionId);
@@ -159,7 +166,12 @@ export function SideDock({
                       <span>{idx + 1}</span>
                     </button>
                     <Tooltip.Content>
-                      {title} · {statusText(item.kind)}
+                      <div className="flex flex-col gap-0.5 text-left">
+                        <span className="font-medium text-foreground">{title}</span>
+                        <span className="text-[11px] text-muted">
+                          {workspace ? `${workspace} · ${status}` : status}
+                        </span>
+                      </div>
                     </Tooltip.Content>
                   </Tooltip>
                 );

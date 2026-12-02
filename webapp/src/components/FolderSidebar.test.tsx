@@ -528,17 +528,15 @@ describe("FolderSidebar's undo notice", () => {
     expect(unreadTitle.className).toContain("font-semibold");
   });
 
-  it("always shows Active Sessions even when empty", () => {
+  it("hides Active Sessions when the active session count is 0", () => {
     renderSidebar({
       data: payload({
         sessions: [session({ sessionId: "s1", title: "Fix auth", cwd: "/work/api" })],
       }),
       activeSessions: [],
     });
-    const activeRegion = screen.getByRole("region", { name: "Active Sessions" });
-    expect(activeRegion).toBeInTheDocument();
-    expect(within(activeRegion).getByText("0")).toBeInTheDocument();
-    expect(within(activeRegion).getByText("No active sessions")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Active Sessions" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Workspaces" })).toBeInTheDocument();
   });
 
   it("renders Active Sessions with working, done, and needs you statuses and selects on click", async () => {
@@ -782,7 +780,7 @@ describe("FolderSidebar collapse persistence", () => {
 });
 
 describe("FolderSidebar section ordering", () => {
-  it("orders Active Sessions, then Bots, then Workspaces with Add Folder and Filter below Workspaces", async () => {
+  it("orders Active Sessions above Workspaces and Bots when active sessions exist", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(
@@ -796,6 +794,15 @@ describe("FolderSidebar section ordering", () => {
         currentSessionId="s1"
         currentCwd="/work/api"
         variant="drawer"
+        activeSessions={[
+          {
+            sessionId: "s1",
+            cwd: "/work/api",
+            title: "Alpha",
+            kind: "working",
+            updatedAt: new Date().toISOString(),
+          },
+        ]}
         onClose={onClose}
         onReload={vi.fn()}
         onSelectSession={vi.fn()}
@@ -912,8 +919,41 @@ describe("FolderSidebar side-dock", () => {
     expect(screen.queryByTestId("sidebar-expanded-panel")).not.toBeInTheDocument();
     const liveBtn = screen.getByRole("button", { name: "first prompt (Working)" });
     expect(liveBtn).toBeInTheDocument();
+    expect(liveBtn).toHaveAttribute("title", "first prompt · project · Working");
     await user.click(liveBtn);
     expect(props.onSelectSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("filters general chats with the Filter chats search input", async () => {
+    const user = userEvent.setup();
+    const chatsDir = "/home/u/.quartz/chats";
+    renderSidebar({
+      data: {
+        ...payload({
+          sessions: [
+            session({ sessionId: "c1", title: "SQL optimization", cwd: chatsDir }),
+            session({ sessionId: "c2", title: "Trip itinerary", cwd: chatsDir }),
+          ],
+        }),
+        generalChatsDir: chatsDir,
+      },
+      defaultSection: "chats",
+    });
+
+    const filterInput = screen.getByRole("searchbox", { name: "Filter chats" });
+    expect(filterInput).toHaveAttribute("placeholder", "Filter chats…");
+    expect(screen.getByText("SQL optimization")).toBeInTheDocument();
+    expect(screen.getByText("Trip itinerary")).toBeInTheDocument();
+
+    await user.type(filterInput, "SQL");
+    expect(screen.getByText("SQL optimization")).toBeInTheDocument();
+    expect(screen.queryByText("Trip itinerary")).not.toBeInTheDocument();
+
+    await user.clear(filterInput);
+    await user.type(filterInput, "nonexistent");
+    expect(screen.getByText(/No matches for/)).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Clear filter" })[0]!);
+    expect(screen.getByText("Trip itinerary")).toBeInTheDocument();
   });
 
   it("defaults to Workspaces expanded in mobile drawer and switches without collapsing", async () => {

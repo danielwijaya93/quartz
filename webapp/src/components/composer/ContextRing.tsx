@@ -2,17 +2,23 @@ import * as React from "react";
 import { cn } from "@heroui/react";
 import { formatCostUsd, formatTokenWindow } from "./composerHelpers";
 
+export const ComposerDisabledContext = React.createContext(false);
+
 export function ContextRing({
   pct,
   maxTokens,
   cacheHitPct,
   totalCostUsd,
+  disabled = false,
 }: {
   pct: number;
   maxTokens?: number;
   cacheHitPct?: number;
   totalCostUsd?: number;
+  disabled?: boolean;
 }): React.ReactElement {
+  const composerDisabled = React.useContext(ComposerDisabledContext);
+  const isDisabled = disabled || composerDisabled;
   const [open, setOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const clamped = Math.max(0, Math.min(100, pct));
@@ -34,7 +40,11 @@ export function ContextRing({
     clamped >= 90 ? "text-danger" : clamped >= 75 ? "text-warning" : "text-foreground/75";
 
   React.useEffect(() => {
-    if (!open) return;
+    if (isDisabled) setOpen(false);
+  }, [isDisabled]);
+
+  React.useEffect(() => {
+    if (!open || isDisabled) return;
     const onPointerDown = (event: PointerEvent): void => {
       if (!containerRef.current?.contains(event.target as Node)) {
         setOpen(false);
@@ -49,18 +59,22 @@ export function ContextRing({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, isDisabled]);
 
   return (
     <div ref={containerRef} className="relative inline-flex shrink-0 items-center">
       <button
         type="button"
+        disabled={isDisabled}
         aria-label={label}
-        aria-expanded={open}
-        title={label}
-        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open && !isDisabled}
+        title={isDisabled ? undefined : label}
+        onClick={() => {
+          if (isDisabled) return;
+          setOpen((prev) => !prev);
+        }}
         className={cn(
-          "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-default/50",
+          "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-default/50 disabled:cursor-not-allowed disabled:opacity-50",
           toneClass,
         )}
       >
@@ -87,10 +101,10 @@ export function ContextRing({
           />
         </svg>
       </button>
-      {open ? (
+      {open && !isDisabled ? (
         <div
           role="status"
-          className="absolute right-0 bottom-full z-30 mb-2 w-max max-w-[240px] rounded-lg border border-border bg-content1 px-3 py-2 text-xs text-foreground shadow-md"
+          className="absolute right-0 bottom-full z-30 mb-3 w-max max-w-[240px] rounded-lg border border-border bg-content1 px-3 py-2 text-xs text-foreground shadow-md"
         >
           <div className="flex items-center justify-between gap-4">
             <span className="text-muted">Context</span>

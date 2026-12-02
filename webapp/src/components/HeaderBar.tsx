@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button, Chip, cn } from "@heroui/react";
-import { GitBranch, PanelLeft } from "lucide-react";
+import { GitBranch, PanelLeft, RefreshCw } from "lucide-react";
 import { SessionConfigControl } from "./SessionConfigControl";
 import { WatcherControl, type WatcherConfigUpdate } from "./WatcherControl";
 import type { ConnectionStatus } from "@/lib/connection";
@@ -35,6 +35,8 @@ export const HeaderBar = React.memo(function HeaderBar({
   onConfigureWatcher,
   onWatcherAction,
   onOpenSettings,
+  isGlobalView = false,
+  onReconnect,
 }: {
   session: SessionMeta;
   status: ConnectionStatus;
@@ -54,6 +56,10 @@ export const HeaderBar = React.memo(function HeaderBar({
   onConfigureWatcher?: (config: WatcherConfigUpdate) => void;
   onWatcherAction?: (action: WatcherAction) => void;
   onOpenSettings?: () => void;
+  /** Hide session-specific controls when viewing global Settings or MCP Servers. */
+  isGlobalView?: boolean;
+  /** Trigger an immediate manual reconnect when disconnected. */
+  onReconnect?: () => void;
 }): React.ReactElement {
   const copy = STATUS_COPY[status];
 
@@ -90,7 +96,7 @@ export const HeaderBar = React.memo(function HeaderBar({
         </div>
 
         <ul className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden sm:gap-1.5">
-          {session.gitBranch ? (
+          {!isGlobalView && session.gitBranch ? (
             <li className="flex min-w-0 shrink overflow-hidden sm:shrink-0">
               <Chip
                 size="sm"
@@ -113,6 +119,18 @@ export const HeaderBar = React.memo(function HeaderBar({
           <span role="status" aria-label={`Connection ${copy.label}`}>
             {status === "connected" ? (
               <span className="sr-only">{copy.label}</span>
+            ) : status === "disconnected" && onReconnect ? (
+              <button
+                type="button"
+                onClick={onReconnect}
+                aria-label="Reconnect to Quartz"
+                title="Click to reconnect"
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-danger/15 px-2.5 text-xs font-medium text-danger transition-colors hover:bg-danger/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+                <span className="hidden md:inline">{copy.label}</span>
+                <RefreshCw aria-hidden="true" className="size-3 shrink-0" />
+              </button>
             ) : (
               <Chip size="sm" variant="soft" color={copy.color} className="h-7 text-xs font-medium">
                 <span className="flex items-center gap-1.5">
@@ -122,7 +140,7 @@ export const HeaderBar = React.memo(function HeaderBar({
               </Chip>
             )}
           </span>
-          {watcher && onConfigureWatcher && onWatcherAction ? (
+          {!isGlobalView && watcher && onConfigureWatcher && onWatcherAction ? (
             <WatcherControl
               watcher={watcher}
               onConfigure={onConfigureWatcher}
@@ -130,25 +148,27 @@ export const HeaderBar = React.memo(function HeaderBar({
               onOpenSettings={onOpenSettings}
             />
           ) : null}
-          <SessionConfigControl
-            sandboxed={Boolean(session.sandboxed)}
-            onToggleSandbox={onToggleSandbox}
-            turnRunning={turnRunning}
-            richUiMode={richUiMode}
-            onRichUiModeChange={onRichUiModeChange}
-            progressEvery={session.progressEvery ?? session.globalProgressEvery ?? 5}
-            progressEveryOverride={session.progressEveryOverride ?? null}
-            globalProgressEvery={session.globalProgressEvery ?? 5}
-            onSetProgressEvery={onSetProgressEvery}
-            backgroundCheckEvery={session.backgroundCheckEvery ?? session.globalBackgroundCheckEvery ?? 300}
-            backgroundCheckEveryOverride={session.backgroundCheckEveryOverride ?? null}
-            globalBackgroundCheckEvery={session.globalBackgroundCheckEvery ?? 300}
-            onSetBackgroundCheckEvery={onSetBackgroundCheckEvery}
-            watcher={watcher}
-            onConfigureWatcher={onConfigureWatcher}
-            onWatcherAction={onWatcherAction}
-            onOpenSettings={onOpenSettings}
-          />
+          {!isGlobalView ? (
+            <SessionConfigControl
+              sandboxed={Boolean(session.sandboxed)}
+              onToggleSandbox={onToggleSandbox}
+              turnRunning={turnRunning}
+              richUiMode={richUiMode}
+              onRichUiModeChange={onRichUiModeChange}
+              progressEvery={session.progressEvery ?? session.globalProgressEvery ?? 5}
+              progressEveryOverride={session.progressEveryOverride ?? null}
+              globalProgressEvery={session.globalProgressEvery ?? 5}
+              onSetProgressEvery={onSetProgressEvery}
+              backgroundCheckEvery={session.backgroundCheckEvery ?? session.globalBackgroundCheckEvery ?? 300}
+              backgroundCheckEveryOverride={session.backgroundCheckEveryOverride ?? null}
+              globalBackgroundCheckEvery={session.globalBackgroundCheckEvery ?? 300}
+              onSetBackgroundCheckEvery={onSetBackgroundCheckEvery}
+              watcher={watcher}
+              onConfigureWatcher={onConfigureWatcher}
+              onWatcherAction={onWatcherAction}
+              onOpenSettings={onOpenSettings}
+            />
+          ) : null}
         </div>
       </div>
     </header>

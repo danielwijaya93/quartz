@@ -48,6 +48,12 @@ type PickerMode = "session" | "workspace";
 const LAST_SESSION_STORAGE_KEY = "quartz:last-session-id";
 const LEGACY_TILING_STORAGE_KEY = "quartz:tiling:v1";
 
+function triggerManualReconnect(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("online"));
+  }
+}
+
 function readInitialSessionId(): string | null {
   try {
     if (typeof window === "undefined") return null;
@@ -510,6 +516,8 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           onConfigureWatcher={qConfigureWatcher}
           onWatcherAction={qWatcherAction}
           onOpenSettings={openSettings}
+          isGlobalView={settingsOpen || mcpOpen}
+          onReconnect={triggerManualReconnect}
         />
 
         {settingsOpen || mcpOpen ? (

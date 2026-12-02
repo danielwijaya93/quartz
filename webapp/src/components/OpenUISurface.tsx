@@ -10,7 +10,77 @@ import {
   buildMessage,
   type ActionEvent,
 } from "@openuidev/react-lang";
+import { ThemeProvider, type Theme } from "@openuidev/react-ui";
 import { openuiLibrary } from "@openuidev/react-ui/genui-lib";
+
+/**
+ * Curated categorical palettes for OpenUI charts, replacing the library's
+ * monochromatic blue ramp. Ordered so OpenUI's midpoint-outward distributor
+ * picks Sky for single-series charts and distinct hues (Sky, Emerald, Amber,
+ * Violet, Rose, ...) for multi-series / multi-category charts.
+ */
+export const OPENUI_DARK_CHART_PALETTE: readonly string[] = [
+  "#818cf8", // Indigo
+  "#2dd4bf", // Teal
+  "#fb7185", // Rose
+  "#34d399", // Emerald
+  "#38bdf8", // Sky (midpoint: primary 1-series color)
+  "#fbbf24", // Amber
+  "#a78bfa", // Violet
+  "#fb923c", // Orange
+];
+
+export const OPENUI_LIGHT_CHART_PALETTE: readonly string[] = [
+  "#4f46e5", // Indigo
+  "#0d9488", // Teal
+  "#e11d48", // Rose
+  "#059669", // Emerald
+  "#0284c7", // Sky (midpoint: primary 1-series color)
+  "#d97706", // Amber
+  "#7c3aed", // Violet
+  "#ea580c", // Orange
+];
+
+const OPENUI_LIGHT_THEME: Theme = {
+  defaultChartPalette: [...OPENUI_LIGHT_CHART_PALETTE],
+};
+
+const OPENUI_DARK_THEME: Theme = {
+  defaultChartPalette: [...OPENUI_DARK_CHART_PALETTE],
+};
+
+function readDocumentOpenUITheme(): "light" | "dark" {
+  if (typeof document === "undefined") return "light";
+  const root = document.documentElement;
+  if (
+    root.getAttribute("data-openui-theme") === "dark" ||
+    root.getAttribute("data-theme") === "dark" ||
+    root.classList.contains("dark")
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
+function useOpenUIThemeMode(): "light" | "dark" {
+  const [mode, setMode] = React.useState<"light" | "dark">(readDocumentOpenUITheme);
+
+  React.useEffect(() => {
+    setMode(readDocumentOpenUITheme());
+    if (typeof MutationObserver === "undefined") return;
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      setMode(readDocumentOpenUITheme());
+    });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-openui-theme", "data-theme", "class"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  return mode;
+}
 
 /**
  * Draws one openui-lang program as a live surface.
@@ -127,6 +197,7 @@ export const OpenUISurface = React.memo(function OpenUISurface({
   }, [response, isStreaming]);
 
   const effectiveResponse = isStreaming ? renderedResponse : response;
+  const themeMode = useOpenUIThemeMode();
 
   const handleAction = React.useCallback(
     (event: ActionEvent) => {
@@ -140,15 +211,26 @@ export const OpenUISurface = React.memo(function OpenUISurface({
   );
 
   return (
-    <div className="openui-surface" data-testid="openui-surface">
-      <Renderer
-        response={effectiveResponse}
-        library={openuiLibrary}
-        isStreaming={isStreaming}
-        onAction={handleAction}
-        onStateUpdate={onStateUpdate}
-        initialState={initialState}
-      />
-    </div>
+    <ThemeProvider
+      mode={themeMode}
+      lightTheme={OPENUI_LIGHT_THEME}
+      darkTheme={OPENUI_DARK_THEME}
+      cssSelector=".openui-surface"
+    >
+      <div
+        className="openui-surface"
+        data-testid="openui-surface"
+        data-openui-theme-mode={themeMode}
+      >
+        <Renderer
+          response={effectiveResponse}
+          library={openuiLibrary}
+          isStreaming={isStreaming}
+          onAction={handleAction}
+          onStateUpdate={onStateUpdate}
+          initialState={initialState}
+        />
+      </div>
+    </ThemeProvider>
   );
 });
