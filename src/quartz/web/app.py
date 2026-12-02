@@ -16,10 +16,10 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from quartz.bots import BotConfig, BotHistoryStore, BotQueue, BotStore, QueuedTrigger
+from quartz.bots import ApprovalBroker, BotSecretStore, BotSpec, BotStore, WakeUpEvent
 from quartz.core.turn import TurnStatus, run_interactive_turn
 from quartz.web.auth import extract_request_token, verify_token
-from quartz.web.bot_executor import run_bot_trigger
+from quartz.web.bot_executor import run_bot_wakeup
 from quartz.web.bot_runner import BotRunner
 from quartz.web.context import (
     MAX_FRAME_BYTES,
@@ -119,25 +119,23 @@ def create_app(
     """Build the app around one `WebSession`."""
     manager = SessionManager(build, cwd=cwd, runner=runner)
     bot_store = BotStore(bots_dir)
-    bot_queue = BotQueue(bots_dir)
-    bot_history = BotHistoryStore(bots_dir, max_runs_per_bot=50, max_age_seconds=7 * 24 * 3600)
+    bot_secret_store = BotSecretStore(bot_store.db)
+    approval_broker = ApprovalBroker(bot_store.db)
 
-
-    async def _run_bot_trigger(bot: BotConfig, trigger: QueuedTrigger) -> TurnStatus:
-        return await run_bot_trigger(
+    async def _run_bot_wakeup(bot: BotSpec, event: WakeUpEvent) -> tuple[TurnStatus, str]:
+        return await run_bot_wakeup(
             bot,
-            trigger,
+            event,
             manager=manager,
             bot_store=bot_store,
+            approval_broker=approval_broker,
             get_sidebar=store,
             get_push_store=push_store,
         )
 
     bot_runner = BotRunner(
         bot_store,
-        bot_queue,
-        run_trigger=_run_bot_trigger,
-        history=bot_history,
+        run_wakeup=_run_bot_wakeup,
     )
     should_run_bots = (
         enable_bot_runner
@@ -232,8 +230,8 @@ def create_app(
         dev=dev,
         auth_token=normalized_token,
         bot_store=bot_store,
-        bot_queue=bot_queue,
-        bot_history=bot_history,
+        bot_secret_store=bot_secret_store,
+        approval_broker=approval_broker,
         bot_runner=bot_runner,
     )
     app.state.ctx = ctx
@@ -242,14 +240,14 @@ def create_app(
     async def _security_middleware(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
             if not _is_allowed_origin(
                 request.headers.get("origin"),
                 request.headers.get("host"),
                 dev=dev,
             ):
                 return JSONResponse({"error": "Forbidden origin"}, status_code=403)
-            if request.method in ("POST", "PUT"):
+            if request.method in ("POST", "PUT", "PATCH"):
                 content_type = request.headers.get("content-type", "")
                 media_type = content_type.split(";", 1)[0].strip().lower()
                 if media_type != "application/json":

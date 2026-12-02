@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from quartz.bots.approvals import ApprovalBroker
-
 from quartz.bots.models import ApprovalRequest
 from quartz.storage.db import QuartzDB
 

@@ -7,9 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from quartz.bots.channels import is_quiet_noop
-from quartz.bots.scoping import KernelScope, validate_trigger_update, wrap_untrusted_payload
-
 from quartz.bots.models import BotIdentity, BotSpec, WakeUpEvent
+from quartz.bots.scoping import KernelScope, validate_trigger_update, wrap_untrusted_payload
 from quartz.bots.store import BotStore
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.sandbox import SandboxConfig, build_bwrap_command
