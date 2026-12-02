@@ -6,7 +6,7 @@ export function useComposerKeyboard({
   slashOpen,
   atOpen,
   inlineCommands,
-  mentionFiles,
+  mentionValues,
   activeCmd,
   activeFile,
   commandsCount,
@@ -30,7 +30,7 @@ export function useComposerKeyboard({
   slashOpen: boolean;
   atOpen: boolean;
   inlineCommands: readonly Command[];
-  mentionFiles: readonly string[];
+  mentionValues: readonly string[];
   activeCmd: number;
   activeFile: number;
   commandsCount: number;
@@ -90,19 +90,23 @@ export function useComposerKeyboard({
         if (event.key === "ArrowDown") {
           event.preventDefault();
           keyboardNavRef.current = true;
-          setActiveFile((prev) => (mentionFiles.length === 0 ? 0 : (prev + 1) % mentionFiles.length));
+          setActiveFile((prev) =>
+            mentionValues.length === 0 ? 0 : (prev + 1) % mentionValues.length,
+          );
           return;
         }
         if (event.key === "ArrowUp") {
           event.preventDefault();
           keyboardNavRef.current = true;
           setActiveFile((prev) =>
-            mentionFiles.length === 0 ? 0 : (prev - 1 + mentionFiles.length) % mentionFiles.length,
+            mentionValues.length === 0
+              ? 0
+              : (prev - 1 + mentionValues.length) % mentionValues.length,
           );
           return;
         }
         if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
-          const selected = mentionFiles[activeFile];
+          const selected = mentionValues[activeFile];
           if (selected) {
             event.preventDefault();
             selectMention(selected);
@@ -165,7 +169,7 @@ export function useComposerKeyboard({
       historyIndex,
       inlineCommands,
       keyboardNavRef,
-      mentionFiles,
+      mentionValues,
       onCancel,
       onOpenPalette,
       selectMention,

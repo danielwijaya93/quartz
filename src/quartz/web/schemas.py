@@ -19,6 +19,7 @@ def _coerce_optional_str(value: Any) -> str | None:
 # ------------------------------------------------------------------ shared types
 
 PermissionDecision = Literal["allow_once", "allow_session", "reject"]
+BotApprovalDecision = Literal["allow_once", "always_allow", "deny"]
 CommandResultKind = Literal["text", "list", "error", "needs_terminal"]
 BotWatcherType = Literal["cron", "github_poll", "webhook"]
 
@@ -140,6 +141,12 @@ class PermissionResponseFrame(_WireModel):
     decision: PermissionDecision = "reject"
 
 
+class BotApprovalResponseFrame(_WireModel):
+    type: Literal["bot_approval_response"]
+    request_id: str = Field(default="", alias="requestId")
+    decision: BotApprovalDecision = "deny"
+
+
 class ActiveSessionDismissFrame(_WireModel):
     type: Literal["active_session_dismiss"]
     session_id: str = Field(default="", alias="sessionId")
@@ -185,6 +192,7 @@ ClientFrame = Annotated[
     | SetProgressEveryFrame
     | SetBackgroundCheckEveryFrame
     | PermissionResponseFrame
+    | BotApprovalResponseFrame
     | ActiveSessionDismissFrame
     | ActiveSessionsClearReadFrame
     | NotificationsReadFrame
@@ -209,6 +217,7 @@ CLIENT_FRAME_TYPES: frozenset[str] = frozenset(
         "set_progress_every",
         "set_background_check_every",
         "permission_response",
+        "bot_approval_response",
         "active_session_dismiss",
         "active_sessions_clear_read",
         "notifications_read",

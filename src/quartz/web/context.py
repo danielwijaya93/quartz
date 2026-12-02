@@ -13,9 +13,8 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from quartz.bots import BotHistoryStore, BotQueue, BotStore
+from quartz.bots import ApprovalBroker, BotStore
 from quartz.web.attachments import AttachedFileRegistry
-from quartz.web.bot_runner import BotRunner
 from quartz.web.push import PushStore
 from quartz.web.session import SessionManager, WebSession
 from quartz.web.sidebar import SidebarStore, default_chats_dir
@@ -55,9 +54,10 @@ class AppContext:
     dev: bool
     auth_token: str | None = None
     bot_store: BotStore | None = None
-    bot_queue: BotQueue | None = None
-    bot_history: BotHistoryStore | None = None
-    bot_runner: BotRunner | None = None
+    approval_broker: ApprovalBroker | None = None
+    bot_queue: Any = None
+    bot_history: Any = None
+    bot_runner: Any = None
 
     @property
     def cwd(self) -> Path:

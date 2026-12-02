@@ -488,6 +488,13 @@ export class Connection {
     return this.send({ type: "permission_response", requestId, decision });
   }
 
+  sendBotApprovalResponse(
+    requestId: string,
+    decision: "allow_once" | "always_allow" | "deny",
+  ): boolean {
+    return this.send({ type: "bot_approval_response", requestId, decision });
+  }
+
   sendLoadSession(sessionId: string): boolean {
     this.currentSessionId = sessionId;
     const append = this.systemPromptAppend;

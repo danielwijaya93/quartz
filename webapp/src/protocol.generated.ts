@@ -99,6 +99,12 @@ export interface PermissionResponseFrame {
   decision?: "allow_once" | "allow_session" | "reject";
 }
 
+export interface BotApprovalResponseFrame {
+  type: "bot_approval_response";
+  requestId?: string;
+  decision?: "allow_once" | "always_allow" | "deny";
+}
+
 export interface ActiveSessionDismissFrame {
   type: "active_session_dismiss";
   sessionId?: string;
@@ -144,6 +150,7 @@ export type GeneratedClientFrame =
   | SetProgressEveryFrame
   | SetBackgroundCheckEveryFrame
   | PermissionResponseFrame
+  | BotApprovalResponseFrame
   | ActiveSessionDismissFrame
   | ActiveSessionsClearReadFrame
   | NotificationsReadFrame

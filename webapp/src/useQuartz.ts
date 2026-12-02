@@ -15,6 +15,7 @@ import {
   type TranscriptState,
 } from "./lib/transcript";
 import type {
+  BotApprovalDecision,
   ImageAttachment,
   PermissionDecision,
   ServerMessage,
@@ -50,6 +51,7 @@ export interface QuartzApi {
   /** Set or clear per-session background_check_every (null inherits global). */
   setBackgroundCheckEvery: (value: number | null) => void;
   respondPermission: (requestId: string, decision: PermissionDecision) => void;
+  respondBotApproval: (requestId: string, decision: BotApprovalDecision) => void;
   /** Persist an OpenUI surface's form state onto the row that rendered it. */
   setFormState: (id: string, formState: Record<string, unknown>) => void;
   /** Clear the failed background job badge once the user opens /jobs. */
@@ -361,6 +363,22 @@ export function useQuartz(
     [],
   );
 
+  const respondBotApproval = React.useCallback(
+    (requestId: string, decision: BotApprovalDecision) => {
+      const sent = connectionRef.current?.sendBotApprovalResponse(requestId, decision) ?? false;
+      if (!sent) {
+        setState((prev) =>
+          reduce(prev, {
+            type: "error",
+            message: "Could not send bot approval decision while disconnected. Please retry once reconnected.",
+            fatal: false,
+          }),
+        );
+      }
+    },
+    [],
+  );
+
   const setFormState = React.useCallback(
     (id: string, formState: Record<string, unknown>) => {
       setState((prev) => setRowFormState(prev, id, formState));
@@ -423,6 +441,7 @@ export function useQuartz(
       setProgressEvery,
       setBackgroundCheckEvery,
       respondPermission,
+      respondBotApproval,
       setFormState,
       clearBgFailed,
       dismissActiveSession,
@@ -452,6 +471,7 @@ export function useQuartz(
       setProgressEvery,
       setBackgroundCheckEvery,
       respondPermission,
+      respondBotApproval,
       setFormState,
       clearBgFailed,
       dismissActiveSession,

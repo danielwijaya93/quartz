@@ -2,6 +2,14 @@
 
 from quartz.bots.approvals import ApprovalBroker
 from quartz.bots.channels import ChannelAdapter, is_quiet_noop
+from quartz.bots.mention import (
+    MentionResolution,
+    MentionRouteError,
+    ParsedMention,
+    QuartzChannelAdapter,
+    parse_leading_mention,
+    resolve_bot_mention,
+)
 from quartz.bots.models import (
     MAX_MEMORY_CHARS,
     MAX_TRIGGERS_PER_BOT,
@@ -47,8 +55,12 @@ __all__ = [
     "BotWakeupRun",
     "ChannelAdapter",
     "KernelScope",
+    "MentionResolution",
+    "MentionRouteError",
     "ModelConfig",
+    "ParsedMention",
     "PermissionPolicy",
+    "QuartzChannelAdapter",
     "QuartzChannelConfig",
     "TelegramChannelConfig",
     "ToolsConfig",
@@ -60,6 +72,8 @@ __all__ = [
     "WakeUpsConfig",
     "WorkspaceConfig",
     "is_quiet_noop",
+    "parse_leading_mention",
+    "resolve_bot_mention",
     "scrub_telegram_tokens",
     "validate_trigger_update",
     "wrap_untrusted_payload",
