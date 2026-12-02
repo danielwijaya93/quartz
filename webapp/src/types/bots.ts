@@ -5,6 +5,12 @@ export interface BotIdentity {
   responsibility: string;
 }
 
+export interface BotProfile {
+  avatar: string;
+  color: string;
+  bio: string;
+}
+
 export interface BotModelConfig {
   provider?: string | null;
   model?: string | null;
@@ -62,6 +68,7 @@ export interface BotSpec {
   name: string;
   enabled: boolean;
   identity: BotIdentity;
+  profile?: BotProfile;
   model: BotModelConfig;
   wakeups: BotWakeUpsConfig;
   tools: BotToolsConfig;

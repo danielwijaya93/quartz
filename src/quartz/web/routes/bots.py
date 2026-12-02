@@ -125,6 +125,12 @@ def _register_creator_and_approval_routes(router: APIRouter, ctx: AppContext) ->
         if result is None:
             return JSONResponse({"error": f"Approval request {request_id!r} not found"}, status_code=404)
         won, serialized = result
+        if won and ctx.approval_bridge is not None:
+            ctx.approval_bridge.resolve(request_id, req.decision)
+        if won and ctx.bot_hub_broadcast is not None:
+            maybe = ctx.bot_hub_broadcast({"type": "approval_resolved", "request": serialized})
+            if asyncio.iscoroutine(maybe):
+                await maybe
         return JSONResponse({"ok": True, "resolved": won, "request": serialized})
 
 
@@ -173,6 +179,9 @@ def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
 
         if ctx.bot_runner is not None:
             ctx.bot_runner.notify_queue()
+        if ctx.telegram_manager is not None:
+            with contextlib.suppress(Exception):
+                await ctx.telegram_manager.refresh()
         return JSONResponse({"bot": serialized}, status_code=201)
 
     @router.get("/api/bots/{bot_id}")
@@ -225,6 +234,9 @@ def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
             serialized = await asyncio.to_thread(_update)
         except ValueError as exc:
             return bad_request(str(exc))
+        if ctx.telegram_manager is not None:
+            with contextlib.suppress(Exception):
+                await ctx.telegram_manager.refresh()
         return JSONResponse({"bot": serialized})
 
     @router.delete("/api/bots/{bot_id}")
@@ -236,6 +248,9 @@ def _register_crud_routes(router: APIRouter, ctx: AppContext) -> None:
             return bad_request(str(exc))
         if not deleted:
             return JSONResponse({"error": f"Bot {bot_id!r} not found"}, status_code=404)
+        if ctx.telegram_manager is not None:
+            with contextlib.suppress(Exception):
+                await ctx.telegram_manager.refresh()
         return JSONResponse({"ok": True, "deleted": bot_id})
 
 
