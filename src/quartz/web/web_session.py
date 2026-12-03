@@ -451,12 +451,24 @@ class WebSession:
     def turn_running(self) -> bool:
         return self._turns.turn_running
 
-    async def start_turn_async(self, text: str, images: list[ImageAttachment]) -> str:
+    async def start_turn_async(
+        self,
+        text: str,
+        images: list[ImageAttachment],
+        *,
+        on_done: Callable[[], None] | None = None,
+    ) -> str:
         self.bind_loop(asyncio.get_running_loop())
-        return self._turns.start_turn(text, images)
+        return self._turns.start_turn(text, images, on_done=on_done)
 
-    def start_turn(self, text: str, images: list[ImageAttachment]) -> str:
-        return self._turns.start_turn(text, images)
+    def start_turn(
+        self,
+        text: str,
+        images: list[ImageAttachment],
+        *,
+        on_done: Callable[[], None] | None = None,
+    ) -> str:
+        return self._turns.start_turn(text, images, on_done=on_done)
 
     def steer(self, text: str) -> None:
         self._turns.steer(text)
@@ -489,7 +501,7 @@ class WebSession:
         self._record_command_activity(ok, result)
         return ok, result
 
-    def snapshot(self) -> Frame:
+    def snapshot(self, *, settings: Any | None = None) -> Frame:
         turn_running = self.turn_running
         return build_session_snapshot(
             self.runtime,
@@ -498,7 +510,8 @@ class WebSession:
             messages=list(self.runtime.messages),
             commands=self.commands(),
             pending_permission=self._pending_permission,
+            settings=settings,
         )
 
-    async def asnapshot(self) -> Frame:
-        return await asyncio.to_thread(self.snapshot)
+    async def asnapshot(self, *, settings: Any | None = None) -> Frame:
+        return await asyncio.to_thread(self.snapshot, settings=settings)

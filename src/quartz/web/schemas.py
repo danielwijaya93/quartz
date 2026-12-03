@@ -284,6 +284,19 @@ class ModelSelectRequest(_WireModel):
     session_id: str | None = Field(default=None, alias="sessionId")
 
 
+class BotUpdateRequest(_WireModel):
+    name: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    rich_ui: bool | None = Field(default=None, alias="richUi")
+    push_notifications: bool | None = Field(default=None, alias="pushNotifications")
+    allowed_mcps: list[str] | None = Field(default=None, alias="allowedMcps")
+    allowed_skills: list[str] | None = Field(default=None, alias="allowedSkills")
+    agents_md: str | None = Field(default=None, alias="agentsMd")
+    memory_md: str | None = Field(default=None, alias="memoryMd")
+
+
 REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
     AuthLoginRequest,
     SettingsUpdateRequest,
@@ -295,4 +308,5 @@ REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
     WorkspacePathRequest,
     MkdirRequest,
     ModelSelectRequest,
+    BotUpdateRequest,
 )

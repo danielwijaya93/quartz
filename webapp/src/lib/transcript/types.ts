@@ -194,6 +194,8 @@ export interface TranscriptState {
    * already ends in an assistant row from a previous turn.
    */
   openRowId: string | null;
+  /** True while waiting for a cold session_state after switching sessions. */
+  switchingSession?: boolean;
   session: SessionMeta;
   activeSessions?: ActiveSessionItem[];
 }

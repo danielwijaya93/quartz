@@ -184,3 +184,16 @@ export interface ModelSelectRequest {
   effort?: string | null;
   sessionId?: string | null;
 }
+
+export interface BotUpdateRequest {
+  name?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  richUi?: boolean | null;
+  pushNotifications?: boolean | null;
+  allowedMcps?: string[] | null;
+  allowedSkills?: string[] | null;
+  agentsMd?: string | null;
+  memoryMd?: string | null;
+}

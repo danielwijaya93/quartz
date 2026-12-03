@@ -222,3 +222,44 @@ def test_idle_watcher_disabled_when_hours_is_zero(tmp_path: Path) -> None:
     ws.mark_active(now=now - 10 * 3600)
     assert manager.check_idle_sessions(now=now) == []
     manager.close_all()
+
+
+def test_new_session_prompt_followed_immediately_by_load_session_keeps_turn_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: Any
+) -> None:
+    monkeypatch.setenv("SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("QUARTZ_WEB_SIDEBAR", str(tmp_path / "sidebar.json"))
+    runner = _PerSessionRunner()
+    client, app = _make_multi_app(tmp_path, runner, wire)
+
+    with client, client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "hello", "clientVersion": 1})
+        state_a = wire.drain(ws, until="session_state")[-1]
+        sid_a = state_a["sessionId"]
+
+        # Start a new session, immediately send a prompt, and immediately switch back to A
+        # without waiting for the agent to start working.
+        ws.send_json({"type": "new_session"})
+        ws.send_json({"type": "prompt", "text": "run in background"})
+        ws.send_json({"type": "load_session", "sessionId": sid_a})
+
+        state_b = wire.drain(ws, until="session_state")[-1]
+        sid_b = state_b["sessionId"]
+        assert sid_b != sid_a
+        gate_b = runner.gate_for(sid_b)
+
+        reattached_a = wire.drain(ws, until="session_state")[-1]
+        assert reattached_a["sessionId"] == sid_a
+
+        # The new session's turn must have started and remain running after switching away.
+        assert runner.started[sid_b].wait(timeout=2.0)
+        ws_b = app.state.manager.get_session(sid_b)
+        assert ws_b is not None
+        assert ws_b.turn_running is True
+
+        gate_b.set()
+        deadline = time.monotonic() + 2.0
+        while ws_b.turn_running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ws_b.turn_running is False
+        assert runner.aborted[sid_b] is False

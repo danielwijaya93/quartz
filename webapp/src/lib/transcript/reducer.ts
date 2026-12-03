@@ -565,6 +565,7 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
       const merged = withLiveText(mergeHistory(base, message.messages, message.cellFiles), message.streamingText);
       return {
         ...merged,
+        switchingSession: false,
         turnRunning: message.turnRunning,
         session: {
           sessionId: message.sessionId,

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { authFetch } from "@/lib/authToken";
+import { fetchBotState } from "@/lib/botApi";
 import { apiUrl } from "@/lib/serverUrl";
 import { isProseQuery } from "@/lib/commandText";
 import { detectAtMention, filterMentionFiles, insertAtMention } from "@/lib/fileMentions";
@@ -31,6 +32,7 @@ export function useComposerMenus({
   const [activeFile, setActiveFile] = React.useState(0);
   const [filesByCwd, setFilesByCwd] = React.useState<Readonly<Record<string, string[]>>>({});
   const [filesLoading, setFilesLoading] = React.useState(false);
+  const [botName, setBotName] = React.useState<string | null>(null);
   const cmdListRef = React.useRef<HTMLUListElement | null>(null);
   const fileListRef = React.useRef<HTMLUListElement | null>(null);
   const keyboardNavRef = React.useRef(false);
@@ -59,11 +61,29 @@ export function useComposerMenus({
     [slashOpen, text, caretPos],
   );
   const atOpen = !disabled && !slashOpen && !atDismissed && atMention !== null;
+  React.useEffect(() => {
+    let cancelled = false;
+    void fetchBotState()
+      .then((state) => {
+        if (!cancelled && state.config.name) {
+          setBotName(state.config.name);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const workspaceFiles = filesByCwd[cwd] ?? [];
-  const mentionFiles = React.useMemo(
-    () => (atMention ? filterMentionFiles(workspaceFiles, atMention.query) : []),
-    [atMention, workspaceFiles],
-  );
+  const mentionFiles = React.useMemo(() => {
+    if (!atMention) return [];
+    const files = filterMentionFiles(workspaceFiles, atMention.query);
+    if (botName && botName.toLowerCase().includes(atMention.query.toLowerCase())) {
+      return [botName, ...files.filter((f) => f !== botName)];
+    }
+    return files;
+  }, [atMention, botName, workspaceFiles]);
   const mentionValues = mentionFiles;
 
   React.useEffect(() => {

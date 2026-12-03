@@ -29,6 +29,12 @@ const { FakeConnection, state: mockConnState } = vi.hoisted(() => {
     sendPermissionResponse(): boolean {
       return true;
     }
+    sendNewSession(): boolean {
+      return true;
+    }
+    sendLoadSession(): boolean {
+      return true;
+    }
     connect(): void {}
     close(): void {}
   }
@@ -200,5 +206,107 @@ describe("useQuartz streaming delta coalescing", () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatchObject({ fatal: false, message: expect.stringContaining("steering") });
     expect(errors[1]).toMatchObject({ fatal: false, message: expect.stringContaining("permission") });
+  });
+
+  it("caches visited sessions for instant switching and shows switchingSession for cold targets", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
+
+    const baseSession = {
+      type: "session_state" as const,
+      cwd: "/tmp/proj",
+      model: "gpt-4o",
+      effort: "medium",
+      commands: [],
+      turnRunning: false,
+      streamingText: "",
+    };
+
+    act(() => {
+      emit({
+        ...baseSession,
+        sessionId: "s-1",
+        messages: [{ role: "user", content: "hello from s1" }],
+      });
+    });
+    expect(result.current.state.session.sessionId).toBe("s-1");
+    expect(result.current.state.rows).toHaveLength(1);
+
+    // Cold switch to s-2 immediately sets switchingSession and clears stale rows
+    act(() => {
+      result.current.loadSession("s-2");
+    });
+    expect(result.current.state.session.sessionId).toBe("s-2");
+    expect(result.current.state.switchingSession).toBe(true);
+    expect(result.current.state.rows).toHaveLength(0);
+
+    act(() => {
+      emit({
+        ...baseSession,
+        sessionId: "s-2",
+        messages: [{ role: "user", content: "hello from s2" }],
+      });
+    });
+    expect(result.current.state.switchingSession).toBe(false);
+    expect(result.current.state.rows[0]).toMatchObject({ kind: "user", text: "hello from s2" });
+
+    // Switching back to cached s-1 renders immediately before server session_state arrives
+    act(() => {
+      result.current.loadSession("s-1");
+    });
+    expect(result.current.state.switchingSession).toBe(false);
+    expect(result.current.state.session.sessionId).toBe("s-1");
+    expect(result.current.state.rows[0]).toMatchObject({ kind: "user", text: "hello from s1" });
+  });
+
+  it("preserves an optimistic prompt sent during newSession and clears stale sessionId", () => {
+    const { result } = renderHook(() => useQuartz("ws://test"));
+    const emit = (msg: ServerMessage) => mockConnState.latest!.emit("message", msg);
+
+    act(() => {
+      emit({
+        type: "session_state",
+        sessionId: "s-old",
+        cwd: "/tmp/proj",
+        model: "gpt-4o",
+        effort: "medium",
+        commands: [],
+        messages: [{ role: "user", content: "old msg" }],
+        turnRunning: false,
+        streamingText: "",
+      });
+    });
+
+    act(() => {
+      result.current.newSession("/tmp/proj");
+    });
+    expect(result.current.state.session.sessionId).toBe("");
+
+    act(() => {
+      result.current.prompt("new prompt", []);
+    });
+    expect(result.current.state.rows).toContainEqual(
+      expect.objectContaining({ kind: "user", text: "new prompt" }),
+    );
+
+    // Server's initial empty session_state for the new session arrives after prompt was sent
+    act(() => {
+      emit({
+        type: "session_state",
+        sessionId: "s-new",
+        cwd: "/tmp/proj",
+        model: "gpt-4o",
+        effort: "medium",
+        commands: [],
+        messages: [],
+        turnRunning: false,
+        streamingText: "",
+      });
+    });
+
+    expect(result.current.state.session.sessionId).toBe("s-new");
+    expect(result.current.state.rows).toContainEqual(
+      expect.objectContaining({ kind: "user", text: "new prompt" }),
+    );
   });
 });
