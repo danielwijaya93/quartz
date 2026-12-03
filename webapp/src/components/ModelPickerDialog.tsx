@@ -2,7 +2,15 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { Alert, Button, Chip, Input, Modal, Spinner, cn, useOverlayState } from "@heroui/react";
 import { Check, Cpu, RefreshCw, Search, Sliders, Zap } from "lucide-react";
-import { fetchModels, selectModel, type ModelProvider, type ModelsPayload } from "@/lib/modelsApi";
+import {
+  fetchModels,
+  getCachedModels,
+  isModelsCacheFresh,
+  selectModel,
+  updateCachedCurrentModel,
+  type ModelProvider,
+  type ModelsPayload,
+} from "@/lib/modelsApi";
 
 export interface ModelPickerDialogProps {
   open: boolean;
@@ -33,27 +41,49 @@ export function ModelPickerDialog({
   const [selectedEffort, setSelectedEffort] = React.useState<string>("medium");
   const [search, setSearch] = React.useState<string>("");
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const payload = await fetchModels(sessionId);
-      setData(payload);
-      if (payload.current) {
-        setSelectedProviderId(payload.current.provider || "");
-        setSelectedModel(currentModel || payload.current.model || "");
-        setSelectedEffort(currentEffort || payload.current.effort || "medium");
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load models");
-    } finally {
-      setLoading(false);
+  const currentModelRef = React.useRef(currentModel);
+  currentModelRef.current = currentModel;
+  const currentEffortRef = React.useRef(currentEffort);
+  currentEffortRef.current = currentEffort;
+
+  const applyPayload = React.useCallback((payload: ModelsPayload, preserveSelection: boolean) => {
+    setData(payload);
+    if (!preserveSelection && payload.current) {
+      setSelectedProviderId(payload.current.provider || "");
+      setSelectedModel(currentModelRef.current || payload.current.model || "");
+      setSelectedEffort(currentEffortRef.current || payload.current.effort || "medium");
     }
-  }, [sessionId, currentModel, currentEffort]);
+  }, []);
+
+  const load = React.useCallback(
+    async (force = false) => {
+      const cached = !force ? getCachedModels() : null;
+      if (cached) {
+        applyPayload(cached, false);
+        setError(null);
+        if (isModelsCacheFresh()) {
+          return;
+        }
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const payload = await fetchModels(sessionId, force ? { force: true } : undefined);
+        applyPayload(payload, cached !== null);
+      } catch (err) {
+        if (!cached) {
+          setError(err instanceof Error ? err.message : "Failed to load models");
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [sessionId, applyPayload],
+  );
 
   React.useEffect(() => {
     if (open) {
-      void load();
+      void load(false);
       setActionError(null);
       setSearch("");
     }
@@ -108,6 +138,7 @@ export function ModelPickerDialog({
         setActionError(res.error || "Failed to switch model");
         return;
       }
+      updateCachedCurrentModel(activeProvider.id, selectedModel, selectedEffort);
       onSuccess?.(activeProvider.id, selectedModel, selectedEffort);
       onOpenChange(false);
     } catch (err) {
@@ -133,7 +164,7 @@ export function ModelPickerDialog({
                   variant="ghost"
                   isIconOnly
                   isDisabled={loading}
-                  onPress={() => void load()}
+                  onPress={() => void load(true)}
                   aria-label="Reload model list"
                 >
                   <RefreshCw aria-hidden="true" className={cn("size-3.5", loading && "animate-spin")} />
