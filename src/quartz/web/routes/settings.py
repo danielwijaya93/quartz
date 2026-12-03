@@ -351,7 +351,9 @@ def _register_model_routes(router: APIRouter, ensure_session: EnsureSessionFn) -
         )
         if not ok:
             return _fail(msg)
-        target.emit(await target.asnapshot())
+        from quartz.web.snapshot import build_session_meta_frame
+
+        target.emit(build_session_meta_frame(target.runtime))
         return JSONResponse({
             "ok": True,
             "provider": target.runtime.provider_name,

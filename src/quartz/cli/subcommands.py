@@ -515,6 +515,7 @@ def _serve_web_app(
                 transport="web",
                 sandbox=args.sandbox if sandbox is None else sandbox,
                 shared_resources=True,
+                lazy_provider=True,
                 lazy_kernel=True,
             )
         )

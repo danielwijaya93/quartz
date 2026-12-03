@@ -48,7 +48,7 @@ from quartz.kernel.client import KernelClient
 from quartz.kernel.sandbox import SandboxConfig
 from quartz.providers.base import ProviderCapabilities
 from quartz.providers.registry import resolve_context_tokens
-from quartz.providers.selection import build_provider
+from quartz.providers.selection import build_provider, resolve_provider_selection
 from quartz.settings import load_settings, trust_project
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,16 @@ class LazyClient:
 
     def list_models(self) -> list[str]:
         return self.client.list_models()
+
+    def close(self) -> None:
+        with self._lock:
+            resolved = self._resolved
+            self._resolved = None
+        if resolved is not None:
+            c = resolved[0]
+            if hasattr(c, "close"):
+                with contextlib.suppress(Exception):
+                    c.close()
 
     async def aclose(self) -> None:
         with self._lock:
@@ -262,6 +272,16 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 model = ""
                 effort = ""
                 max_context_tokens = options.max_context_tokens or 128_000
+                if options.client_factory is None:
+                    with contextlib.suppress(Exception):
+                        provider_name, model, effort = resolve_provider_selection(
+                            provider=options.provider or "auto",
+                            model_override=options.model,
+                            effort_override=options.effort,
+                            allow_network=False,
+                        )
+                        max_ctx = resolve_context_tokens(provider_name, model, client=None)
+                        max_context_tokens = options.max_context_tokens or max_ctx
             elif options.client_factory is not None:
                 factory_res = options.client_factory()
                 if len(factory_res) == 5:

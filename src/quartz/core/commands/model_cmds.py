@@ -139,10 +139,31 @@ def apply_model_switch(
     except Exception:
         logger.debug("Failed to save model config", exc_info=True)
 
+    # Resolve from the offline table immediately so model switching never blocks
+    # on a /models HTTP round-trip; refresh from the provider in the background.
     try:
-        rt.max_context_tokens = resolve_context_tokens(rt.provider_name, rt.model, rt.client)
+        rt.max_context_tokens = resolve_context_tokens(rt.provider_name, rt.model, client=None)
     except Exception:
-        logger.debug("Failed to resolve context tokens", exc_info=True)
+        logger.debug("Failed to resolve offline context tokens", exc_info=True)
+
+    if callable(getattr(rt.client, "list_model_details", None)) or callable(
+        getattr(rt.client, "list_models", None)
+    ):
+        import threading
+
+        target_client = rt.client
+        target_provider = rt.provider_name
+        target_model = rt.model
+
+        def _refresh_context_tokens() -> None:
+            try:
+                discovered = resolve_context_tokens(target_provider, target_model, target_client)
+                if discovered > 0 and rt.client is target_client and rt.model == target_model:
+                    rt.max_context_tokens = discovered
+            except Exception:
+                logger.debug("Background context token refresh failed", exc_info=True)
+
+        threading.Thread(target=_refresh_context_tokens, daemon=True).start()
 
     return True, f"Switched to {rt.provider_name} / {rt.model} (effort: {rt.effort})."
 

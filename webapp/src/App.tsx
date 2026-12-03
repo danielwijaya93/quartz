@@ -223,9 +223,16 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   const sidebar = useSidebar();
   sidebarReloadRef.current = sidebar.reload;
 
+  const sidebarSessionsRef = React.useRef(sidebar.data?.sessions);
+  sidebarSessionsRef.current = sidebar.data?.sessions;
+
   React.useEffect(() => {
-    if (sessionId) {
-      writeLastSessionId(sessionId);
+    if (!sessionId) return;
+    writeLastSessionId(sessionId);
+    // Only reload the sidebar when the active session isn't listed yet;
+    // switching between already-listed sessions doesn't need an extra /api/sidebar RTT.
+    const known = sidebarSessionsRef.current?.some((s) => s.sessionId === sessionId) ?? false;
+    if (!known) {
       sidebar.reload();
     }
   }, [sessionId, sidebar.reload]);

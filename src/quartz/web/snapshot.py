@@ -22,6 +22,7 @@ __all__ = [
     "_git_branch",
     "_turn_end_frame",
     "build_command_descriptors",
+    "build_session_meta_frame",
     "build_session_snapshot",
     "clear_git_branch_cache",
     "resolve_cwd",
@@ -147,6 +148,20 @@ def build_session_snapshot(
         "globalProgressEvery": loaded_settings.progress_every,
         "globalBackgroundCheckEvery": loaded_settings.background_check_every,
         "pendingPermission": pending_permission,
+    }
+
+
+def build_session_meta_frame(runtime: AgentRuntime) -> Frame:
+    """Compact metadata patch emitted on model/effort changes instead of a full transcript snapshot."""
+    max_ctx = runtime.max_context_tokens
+    ctx_pct = round(runtime.usage_stats.context_pct(max_ctx), 1) if max_ctx > 0 else 0.0
+    return {
+        "type": "session_meta",
+        "sessionId": runtime.active_session.id,
+        "model": runtime.model,
+        "effort": runtime.effort,
+        "maxContextTokens": max_ctx,
+        "contextPct": ctx_pct,
     }
 
 

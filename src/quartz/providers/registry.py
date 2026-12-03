@@ -335,14 +335,30 @@ def discover_models(
         owned_client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
         client = owned_client
 
+    raw_items: list[Any] = []
+    details_list: list[Any] | None = None
     try:
-        raw_items = client.list_models()
+        list_details = getattr(client, "list_model_details", None)
+        if spec is not None and spec.backend == "openai" and callable(list_details):
+            # Single GET /models call populates both model IDs and per-model effort metadata.
+            fetched = list_details()
+            if isinstance(fetched, (list, tuple)):
+                details_list = list(fetched)
+                raw_items = [getattr(d, "id", None) for d in details_list]
+        if not raw_items:
+            raw_items = list(client.list_models() or [])
     except Exception as exc:
         return fallback, str(exc)
+    finally:
+        if owned_client is not None:
+            close_fn = getattr(owned_client, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(Exception):
+                    close_fn()
 
     discovered: list[str] = []
     seen: set[str] = set()
-    for mid in raw_items or []:
+    for mid in raw_items:
         if isinstance(mid, str) and mid.strip() and mid not in seen:
             seen.add(mid)
             discovered.append(mid.strip())
@@ -351,8 +367,19 @@ def discover_models(
         return fallback, "Provider returned an empty model list"
     discovered.sort()
     if cache_key is not None and use_cache:
+        now = time.monotonic()
         with _MODELS_CACHE_LOCK:
-            _MODELS_CACHE[cache_key] = (time.monotonic(), list(discovered))
+            _MODELS_CACHE[cache_key] = (now, list(discovered))
+        if details_list is not None:
+            with _EFFORT_CACHE_LOCK:
+                _MODEL_DETAILS_CACHE[cache_key] = (now, details_list)
+                for details in details_list:
+                    detail_id = getattr(details, "id", None)
+                    if isinstance(detail_id, str) and detail_id:
+                        _EFFORT_CACHE[(provider, detail_id)] = (
+                            getattr(details, "supported_efforts", None),
+                            getattr(details, "default_effort", None),
+                        )
     return discovered, None
 
 
@@ -479,6 +506,7 @@ def resolve_effort(
     override: str | None = None,
     override_source: str = "cli",
     use_cache: bool = True,
+    allow_network: bool = True,
 ) -> str:
     """Resolve the reasoning effort for (provider, model).
 
@@ -488,9 +516,13 @@ def resolve_effort(
     """
     spec = PROVIDERS.get(provider)
     static_default = spec.default_effort if spec else ""
-    levels, discovered_default = discover_model_efforts(
-        provider, model, use_cache=use_cache
-    )
+    if allow_network:
+        levels, discovered_default = discover_model_efforts(
+            provider, model, use_cache=use_cache
+        )
+    else:
+        with _EFFORT_CACHE_LOCK:
+            levels, discovered_default = _EFFORT_CACHE.get((provider, model), (None, None))
 
     fallback = discovered_default or (levels[0] if levels else static_default)
 
