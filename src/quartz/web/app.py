@@ -27,7 +27,7 @@ from quartz.web.context import (
     is_allowed_origin as _is_allowed_origin,
 )
 from quartz.web.push import PushStore, format_push_payload, should_send_push
-from quartz.web.routes import auth, files, metrics, push, sessions, settings, ws
+from quartz.web.routes import auth, bot, files, metrics, push, sessions, settings, ws
 from quartz.web.session import BuildRuntime, SessionManager, TurnRunner, WebSession
 from quartz.web.sidebar import SidebarStore
 
@@ -233,6 +233,7 @@ def create_app(
     app.include_router(auth.create_router(ctx))
     app.include_router(push.create_router(ctx))
     app.include_router(settings.create_router(ctx))
+    app.include_router(bot.create_router(ctx))
     app.include_router(sessions.create_router(ctx))
     app.include_router(files.create_router(ctx))
     app.include_router(metrics.create_router(ctx))

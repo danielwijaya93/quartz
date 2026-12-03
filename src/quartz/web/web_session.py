@@ -451,12 +451,24 @@ class WebSession:
     def turn_running(self) -> bool:
         return self._turns.turn_running
 
-    async def start_turn_async(self, text: str, images: list[ImageAttachment]) -> str:
+    async def start_turn_async(
+        self,
+        text: str,
+        images: list[ImageAttachment],
+        *,
+        on_done: Callable[[], None] | None = None,
+    ) -> str:
         self.bind_loop(asyncio.get_running_loop())
-        return self._turns.start_turn(text, images)
+        return self._turns.start_turn(text, images, on_done=on_done)
 
-    def start_turn(self, text: str, images: list[ImageAttachment]) -> str:
-        return self._turns.start_turn(text, images)
+    def start_turn(
+        self,
+        text: str,
+        images: list[ImageAttachment],
+        *,
+        on_done: Callable[[], None] | None = None,
+    ) -> str:
+        return self._turns.start_turn(text, images, on_done=on_done)
 
     def steer(self, text: str) -> None:
         self._turns.steer(text)

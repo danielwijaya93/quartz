@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from quartz.bots import BotStore, is_bot_mention
 from quartz.core.event_bus import SessionEvent
 from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
@@ -207,10 +208,22 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
     loop = asyncio.get_running_loop()
     session.bind_loop(loop)
     ctx.manager.watcher.bind_loop(loop)
+    active_sid = session.runtime.active_session.id
     ctx.manager.event_bus.publish(
-        SessionEvent(kind="user_message", session_id=session.runtime.active_session.id)
+        SessionEvent(kind="user_message", session_id=active_sid)
     )
-    session.start_turn(text, images)
+
+    def _maybe_prepare_bot() -> Any:
+        from quartz.bots.turn import prepare_bot_turn
+
+        store = BotStore()
+        cfg = store.load_config()
+        if active_sid == cfg.session_id or is_bot_mention(text, cfg.name):
+            return prepare_bot_turn(session.runtime, store, cfg)
+        return None
+
+    restore_bot = await asyncio.to_thread(_maybe_prepare_bot)
+    session.start_turn(text, images, on_done=restore_bot)
 
 
 async def _handle_steer(ctx: _DispatchContext, frame: SteerFrame) -> None:
