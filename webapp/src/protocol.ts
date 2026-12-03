@@ -227,6 +227,14 @@ export interface SessionStateMessage {
 
 export type ServerMessage =
   | SessionStateMessage
+  | {
+      type: "session_meta";
+      sessionId: string;
+      model: string;
+      effort: string;
+      maxContextTokens: number;
+      contextPct: number;
+    }
   | { type: "turn_start"; turnId: string }
   | { type: "status"; label: string | null }
   | { type: "text_delta"; text: string }
@@ -310,6 +318,7 @@ export type ServerMessageType = ServerMessage["type"];
 
 const SERVER_MESSAGE_TYPES: ReadonlySet<string> = new Set<ServerMessageType>([
   "session_state",
+  "session_meta",
   "turn_start",
   "status",
   "text_delta",

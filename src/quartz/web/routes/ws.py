@@ -51,13 +51,25 @@ from quartz.web.schemas import (
 )
 from quartz.web.session import SessionManager, TurnBusyError, WebSession, resolve_cwd
 from quartz.web.sidebar import SidebarStore, default_chats_dir
+from quartz.web.snapshot import build_session_meta_frame
 
 
 class _ConnState:
-    """Per-WebSocket active session pointer."""
+    """Per-WebSocket active session pointer and in-flight load tracker."""
 
     def __init__(self) -> None:
         self.session: WebSession | None = None
+        self.load_gen: int = 0
+        self.load_task: asyncio.Task[None] | None = None
+
+    def cancel_pending_load(self) -> int:
+        """Advance load generation and cancel any superseded in-flight session load."""
+        self.load_gen += 1
+        task = self.load_task
+        self.load_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        return self.load_gen
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,6 +101,10 @@ async def _ensure_conn_session(
     ctx: _DispatchContext,
     cwd: Path | None = None,
 ) -> WebSession:
+    pending = ctx.conn.load_task
+    if pending is not None and not pending.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await pending
     if ctx.conn.session is not None and ctx.conn.session.built:
         return ctx.conn.session
     try:
@@ -177,6 +193,7 @@ async def _handle_ping(ctx: _DispatchContext, _frame: PingFrame) -> None:
 
 
 async def _handle_hello(ctx: _DispatchContext, frame: HelloFrame) -> None:
+    ctx.conn.cancel_pending_load()
     session: WebSession | None = None
     if isinstance(frame.session_id, str) and frame.session_id.strip():
         with contextlib.suppress(Exception):
@@ -249,12 +266,15 @@ async def _handle_command(ctx: _DispatchContext, frame: CommandFrame) -> None:
         {"type": "command_result", "name": frame.name.lstrip("/"), "ok": ok, "result": command_payload(result)}
     )
     if session.runtime.active_session.id != before[0]:
-        _sync_session_rich_ui_prompt(session, ctx.manager, await asyncio.to_thread(load_settings))
-    if (session.runtime.active_session.id, session.runtime.model, session.runtime.effort) != before:
-        ctx.push(await session.asnapshot())
+        loaded = await asyncio.to_thread(load_settings)
+        _sync_session_rich_ui_prompt(session, ctx.manager, loaded)
+        ctx.push(await session.asnapshot(settings=loaded))
+    elif (session.runtime.model, session.runtime.effort) != before[1:]:
+        ctx.push(build_session_meta_frame(session.runtime))
 
 
 async def _handle_new_session(ctx: _DispatchContext, frame: NewSessionFrame) -> None:
+    ctx.conn.cancel_pending_load()
     if frame.cwd is not None:
         chats_dir = default_chats_dir()
         try:
@@ -280,11 +300,31 @@ async def _handle_load_session(ctx: _DispatchContext, frame: LoadSessionFrame) -
     if not session_id:
         _err(ctx.push, "Missing sessionId.")
         return
-    session = await ctx.manager.aget_or_load_session(session_id)
-    _switch_connection(ctx.conn, session, ctx.push, ctx.app)
-    loaded = await asyncio.to_thread(load_settings)
-    _sync_session_rich_ui_prompt(session, ctx.manager, loaded, frame.system_prompt_append)
-    await _push_session_bootstrap(ctx, session, settings=loaded, replay_live=True)
+    gen = ctx.conn.cancel_pending_load()
+
+    async def _run_load() -> None:
+        try:
+            session = await ctx.manager.aget_or_load_session(session_id)
+            if gen != ctx.conn.load_gen:
+                return
+            _switch_connection(ctx.conn, session, ctx.push, ctx.app)
+            loaded = await asyncio.to_thread(load_settings)
+            if gen != ctx.conn.load_gen:
+                return
+            _sync_session_rich_ui_prompt(session, ctx.manager, loaded, frame.system_prompt_append)
+            await _push_session_bootstrap(ctx, session, settings=loaded, replay_live=True)
+        except asyncio.CancelledError:
+            return
+        except AlreadyReported:
+            return
+        except Exception as exc:
+            if gen == ctx.conn.load_gen:
+                _err(ctx.push, f"{exc.__class__.__name__}: {exc}")
+
+    task = asyncio.create_task(_run_load())
+    ctx.conn.load_task = task
+    # Yield once so already-warm sessions finish immediately without waiting for another tick.
+    await asyncio.sleep(0)
 
 
 async def _handle_trust_project(ctx: _DispatchContext, _frame: TrustProjectFrame) -> None:
@@ -579,6 +619,7 @@ def create_router(ctx: AppContext) -> APIRouter:
             except WebSocketDisconnect:
                 pass
             finally:
+                conn.cancel_pending_load()
                 manager.unregister_sink(push)
                 if conn.session is not None:
                     conn.session.detach(push)

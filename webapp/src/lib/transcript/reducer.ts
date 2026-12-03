@@ -666,6 +666,17 @@ export function reduce(state: TranscriptState, message: ServerMessage): Transcri
       return patchToolRow(state, message.id, (row) => ({ ...row, ...update }));
     }
 
+    case "session_meta":
+      if (state.session.sessionId && state.session.sessionId !== message.sessionId) {
+        return state;
+      }
+      return patchSession(state, {
+        model: message.model,
+        effort: message.effort,
+        maxContextTokens: message.maxContextTokens,
+        contextPct: message.contextPct,
+      });
+
     case "watcher_state":
       return patchSession(state, { watcher: message.watcher });
 

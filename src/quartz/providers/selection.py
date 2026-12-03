@@ -24,7 +24,7 @@ from quartz.providers.registry import (
     resolve_provider_credentials,
 )
 
-__all__ = ["_provider_ready", "_provider_status_label", "build_provider"]
+__all__ = ["_provider_ready", "_provider_status_label", "build_provider", "resolve_provider_selection"]
 
 
 def _provider_ready(provider: str) -> bool:
@@ -47,18 +47,14 @@ def _provider_status_label(provider: str) -> str:
     return "not configured • api key"
 
 
-def build_provider(
+def resolve_provider_selection(
     provider: str = "auto",
     model_override: str | None = None,
     effort_override: str | None = None,
     *,
-    shared_http: bool = False,
-) -> tuple[LLMProvider, str, str, str]:
-    """Instantiate an LLMProvider, returning (client, provider_name, model, effort).
-
-    Raises EndpointConfigError for unknown providers and CredentialError when
-    required credentials are missing.
-    """
+    allow_network: bool = True,
+) -> tuple[str, str, str]:
+    """Resolve (provider_name, model, effort) without instantiating a client."""
     has_google = load_google_credentials() is not None
     logged_in = list_logged_in_providers()
     saved = load_model_config()
@@ -109,10 +105,32 @@ def build_provider(
         model,
         override=requested_effort,
         override_source=effort_source,
+        allow_network=allow_network,
     )
+    return chosen_provider, model, effort
 
+
+def build_provider(
+    provider: str = "auto",
+    model_override: str | None = None,
+    effort_override: str | None = None,
+    *,
+    shared_http: bool = False,
+) -> tuple[LLMProvider, str, str, str]:
+    """Instantiate an LLMProvider, returning (client, provider_name, model, effort).
+
+    Raises EndpointConfigError for unknown providers and CredentialError when
+    required credentials are missing.
+    """
+    chosen_provider, model, effort = resolve_provider_selection(
+        provider=provider,
+        model_override=model_override,
+        effort_override=effort_override,
+        allow_network=True,
+    )
+    spec = PROVIDERS[chosen_provider]
     if spec.backend == "google":
-        if not has_google:
+        if load_google_credentials() is None:
             raise CredentialError(
                 "Not logged in to Google. Run `/login google` or `quartz auth login google` first."
             )

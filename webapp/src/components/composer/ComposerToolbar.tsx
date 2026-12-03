@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Button, cn } from "@heroui/react";
 import { ArrowUp, ChevronDown, Clock, CornerDownRight, Plus, Square } from "lucide-react";
+import { prefetchModels } from "@/lib/modelsApi";
 import { ContextRing } from "./ContextRing";
 import { formatEffortLabel } from "./composerHelpers";
 
@@ -111,6 +112,8 @@ export function ComposerToolbar({
           <button
             type="button"
             onClick={onOpenModelPicker}
+            onMouseEnter={() => prefetchModels()}
+            onFocus={() => prefetchModels()}
             aria-label={
               model
                 ? `Switch model (current: ${model}${effort ? ` ${formatEffortLabel(effort)}` : ""})`
