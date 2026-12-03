@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from quartz.bots import BotStore, is_bot_mention
 from quartz.core.event_bus import SessionEvent
 from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
@@ -155,9 +156,10 @@ async def _push_session_bootstrap(
     session: WebSession,
     *,
     include_settings: Any | None = None,
+    settings: Any | None = None,
     replay_live: bool = True,
 ) -> None:
-    snapshot = await session.asnapshot()
+    snapshot = await session.asnapshot(settings=settings or include_settings)
     if include_settings is not None:
         snapshot["settings"] = _settings_payload(include_settings)
     snapshot["watcher"] = ctx.manager.watcher.state_payload(session.runtime.active_session.id)
@@ -183,8 +185,10 @@ async def _handle_hello(ctx: _DispatchContext, frame: HelloFrame) -> None:
         session = await _ensure_conn_session(ctx, resolve_cwd(frame.cwd, ctx.manager.cwd))
     else:
         _switch_connection(ctx.conn, session, ctx.push, ctx.app)
-    await asyncio.to_thread(remember_workspace, ctx.sidebar, session)
-    loaded = await asyncio.to_thread(load_settings)
+    _, loaded = await asyncio.gather(
+        asyncio.to_thread(remember_workspace, ctx.sidebar, session),
+        asyncio.to_thread(load_settings),
+    )
     _sync_session_rich_ui_prompt(
         session, ctx.manager, loaded, frame.system_prompt_append, allow_explicit=True
     )
@@ -207,10 +211,25 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
     loop = asyncio.get_running_loop()
     session.bind_loop(loop)
     ctx.manager.watcher.bind_loop(loop)
+    active_sid = session.runtime.active_session.id
     ctx.manager.event_bus.publish(
-        SessionEvent(kind="user_message", session_id=session.runtime.active_session.id)
+        SessionEvent(kind="user_message", session_id=active_sid)
     )
-    session.start_turn(text, images)
+
+    def _maybe_prepare_bot() -> Any:
+        from quartz.bots.turn import prepare_bot_turn
+
+        store = BotStore()
+        cfg = store.load_config()
+        if active_sid == cfg.session_id or is_bot_mention(text, cfg.name):
+            return prepare_bot_turn(session.runtime, store, cfg)
+        return None
+
+    restore_bot = await asyncio.to_thread(_maybe_prepare_bot)
+    session.start_turn(text, images, on_done=restore_bot)
+    # Yield once so the newly scheduled turn task begins executing before any
+    # immediately following `load_session` frame is dispatched on this socket.
+    await asyncio.sleep(0)
 
 
 async def _handle_steer(ctx: _DispatchContext, frame: SteerFrame) -> None:
@@ -246,12 +265,14 @@ async def _handle_new_session(ctx: _DispatchContext, frame: NewSessionFrame) -> 
     resolved_cwd = None if frame.cwd is None else resolve_cwd(frame.cwd, ctx.manager.cwd)
     session = await ctx.manager.acreate_session(resolved_cwd)
     _switch_connection(ctx.conn, session, ctx.push, ctx.app)
-    await asyncio.to_thread(remember_workspace, ctx.sidebar, session)
-    loaded = await asyncio.to_thread(load_settings)
+    _, loaded = await asyncio.gather(
+        asyncio.to_thread(remember_workspace, ctx.sidebar, session),
+        asyncio.to_thread(load_settings),
+    )
     _sync_session_rich_ui_prompt(
         session, ctx.manager, loaded, frame.system_prompt_append, clear_when_off=False
     )
-    await _push_session_bootstrap(ctx, session, replay_live=False)
+    await _push_session_bootstrap(ctx, session, settings=loaded, replay_live=False)
 
 
 async def _handle_load_session(ctx: _DispatchContext, frame: LoadSessionFrame) -> None:
@@ -263,7 +284,7 @@ async def _handle_load_session(ctx: _DispatchContext, frame: LoadSessionFrame) -
     _switch_connection(ctx.conn, session, ctx.push, ctx.app)
     loaded = await asyncio.to_thread(load_settings)
     _sync_session_rich_ui_prompt(session, ctx.manager, loaded, frame.system_prompt_append)
-    await _push_session_bootstrap(ctx, session, replay_live=True)
+    await _push_session_bootstrap(ctx, session, settings=loaded, replay_live=True)
 
 
 async def _handle_trust_project(ctx: _DispatchContext, _frame: TrustProjectFrame) -> None:

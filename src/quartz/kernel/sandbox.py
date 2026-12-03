@@ -138,6 +138,7 @@ class SandboxConfig:
     deny_write: tuple[str, ...] = DEFAULT_DENY_WRITE
     mask_dirs: tuple[str, ...] = DEFAULT_MASK_DIRS
     allow_ro_paths: tuple[str, ...] = DEFAULT_ALLOW_RO_PATHS
+    allow_rw_paths: tuple[str, ...] = ()
     mask_files: tuple[str, ...] = DEFAULT_MASK_FILES
     env_passthrough: tuple[str, ...] = ()
     scratch_tmp_dir: Path | None = None
@@ -310,6 +311,14 @@ def build_bwrap_command(
         if any(resolved_target.is_relative_to(root) for root in masked_roots):
             args.extend(["--ro-bind", str(resolved_target), str(resolved_target)])
 
+    for raw_rw in cfg.allow_rw_paths:
+        target = _expand_home(raw_rw, resolved_home)
+        if not target.exists():
+            continue
+        resolved_target = target.resolve()
+        if any(resolved_target.is_relative_to(root) for root in masked_roots) or resolved_target.is_relative_to(resolved_cwd):
+            args.extend(["--bind", str(resolved_target), str(resolved_target)])
+
     for raw_file in cfg.mask_files:
         target = _expand_home(raw_file, resolved_home)
         if target.is_file():
@@ -380,6 +389,13 @@ def build_seatbelt_profile(
         resolved_target = target.resolve()
         op = "subpath" if resolved_target.is_dir() else "literal"
         lines.append(f"(allow file-read* ({op} {_seatbelt_quote(str(resolved_target))}))")
+    for raw_rw in cfg.allow_rw_paths:
+        target = _expand_home(raw_rw, resolved_home)
+        if not target.exists():
+            continue
+        resolved_target = target.resolve()
+        op = "subpath" if resolved_target.is_dir() else "literal"
+        lines.append(f"(allow file-read* file-write* ({op} {_seatbelt_quote(str(resolved_target))}))")
     for raw_file in cfg.mask_files:
         target = _expand_home(raw_file, resolved_home).resolve()
         lines.append(f"(deny file-read* file-write* (literal {_seatbelt_quote(str(target))}))")
