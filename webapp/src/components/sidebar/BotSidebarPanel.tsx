@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button, cn } from "@heroui/react";
-import { Bot, Settings } from "lucide-react";
+import { Settings } from "lucide-react";
 import { fetchBotState, type BotStateResponse } from "@/lib/botApi";
 import { BotConfigModal } from "../BotConfigModal";
 
@@ -43,8 +43,7 @@ export function BotSidebarPanel({
 
   return (
     <section aria-label="Bots">
-      <div className="flex h-7 items-center gap-1.5 px-1.5">
-        <Bot aria-hidden="true" className="size-3 shrink-0 text-muted" />
+      <div className="flex h-7 items-center px-1.5">
         <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground/90">
           Bots
         </h2>
@@ -77,8 +76,8 @@ export function BotSidebarPanel({
               }}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
             >
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
-                <Bot aria-hidden="true" className="size-4" />
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-xs font-semibold text-accent">
+                {botState.config.name.slice(0, 1).toUpperCase() || "B"}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-semibold text-foreground">

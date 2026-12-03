@@ -7,6 +7,7 @@ import {
   updateBotState,
   type BotStateResponse,
 } from "@/lib/botApi";
+import { fetchModels, type ModelsPayload } from "@/lib/modelsApi";
 
 type TabId = "general" | "agents" | "memory" | "tools";
 
@@ -41,6 +42,7 @@ export function BotConfigModal({
   const [saving, setSaving] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [modelsData, setModelsData] = React.useState<ModelsPayload | null>(null);
 
   React.useEffect(() => {
     if (!open || !botState) return;
@@ -67,6 +69,15 @@ export function BotConfigModal({
       setSelectedSkills(botState.config.allowedSkills);
     }
     setError(null);
+    let cancelled = false;
+    void fetchModels(botState.config.sessionId)
+      .then((payload) => {
+        if (!cancelled) setModelsData(payload);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [open, botState]);
 
   React.useEffect(() => {
@@ -208,27 +219,45 @@ export function BotConfigModal({
                   <label className="mb-1 block font-medium text-foreground" htmlFor="bot-provider-input">
                     Provider
                   </label>
-                  <input
+                  <select
                     id="bot-provider-input"
-                    type="text"
                     value={provider}
-                    onChange={(e) => setProvider(e.target.value)}
-                    placeholder="Default"
-                    className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground focus:border-focus focus:outline-none"
-                  />
+                    onChange={(e) => {
+                      const nextProv = e.target.value;
+                      setProvider(nextProv);
+                      setModel("");
+                    }}
+                    className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs text-foreground focus:border-focus focus:outline-none"
+                  >
+                    <option value="">Default</option>
+                    {(modelsData?.providers ?? []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label || p.id}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-foreground" htmlFor="bot-model-input">
                     Model
                   </label>
-                  <input
+                  <select
                     id="bot-model-input"
-                    type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="Default"
-                    className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground focus:border-focus focus:outline-none"
-                  />
+                    className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs text-foreground focus:border-focus focus:outline-none"
+                  >
+                    <option value="">Default</option>
+                    {(
+                      modelsData?.providers.find(
+                        (p) => p.id === (provider || modelsData.current?.provider),
+                      )?.models ?? []
+                    ).map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-foreground" htmlFor="bot-effort-input">
