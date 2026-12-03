@@ -501,7 +501,7 @@ class WebSession:
         self._record_command_activity(ok, result)
         return ok, result
 
-    def snapshot(self) -> Frame:
+    def snapshot(self, *, settings: Any | None = None) -> Frame:
         turn_running = self.turn_running
         return build_session_snapshot(
             self.runtime,
@@ -510,7 +510,8 @@ class WebSession:
             messages=list(self.runtime.messages),
             commands=self.commands(),
             pending_permission=self._pending_permission,
+            settings=settings,
         )
 
-    async def asnapshot(self) -> Frame:
-        return await asyncio.to_thread(self.snapshot)
+    async def asnapshot(self, *, settings: Any | None = None) -> Frame:
+        return await asyncio.to_thread(self.snapshot, settings=settings)
