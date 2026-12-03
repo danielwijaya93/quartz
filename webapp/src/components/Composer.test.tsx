@@ -559,6 +559,7 @@ describe("Composer", () => {
       name: "Switch model (current: gemini-4-hydrogen Med)",
     });
     expect(modelBtn.className).toContain("min-w-0");
+    expect(modelBtn.className).toContain("overflow-hidden");
 
     const stopBtn = screen.getByRole("button", { name: "Cancel the running turn" });
     expect(stopBtn.textContent).toBe("");
@@ -570,6 +571,9 @@ describe("Composer", () => {
     const onSteer = vi.fn();
     const onEnqueue = vi.fn();
     setup({ turnRunning: true, onSteer, onEnqueue });
+
+    expect(screen.getByText("Steer").className).toContain("hidden sm:inline");
+    expect(screen.getByText("Queue").className).toContain("hidden sm:inline");
 
     await user.click(screen.getByRole("button", { name: "Queue" }));
     const textarea = screen.getByRole("textbox", { name: "Queue for after this turn" });
