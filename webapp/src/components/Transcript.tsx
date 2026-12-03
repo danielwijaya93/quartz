@@ -207,6 +207,7 @@ const TurnView = React.memo(
 export const Transcript = React.memo(function Transcript({
   rows,
   turnRunning,
+  switchingSession = false,
   richUi,
   cwd,
   centered = false,
@@ -216,6 +217,8 @@ export const Transcript = React.memo(function Transcript({
 }: {
   rows: readonly Row[];
   turnRunning: boolean;
+  /** True while a cold session switch is waiting for its initial snapshot. */
+  switchingSession?: boolean;
   /** Where the session runs: the empty state says so instead of saying nothing. */
   cwd: string;
   /** Draw openui-lang replies as a live surface rather than prose. */
@@ -459,7 +462,15 @@ export const Transcript = React.memo(function Transcript({
             aria-label="Session transcript"
             className="mx-auto flex w-full max-w-3xl flex-col gap-1"
           >
-            {rows.length === 0 ? <EmptyTranscript cwd={cwd} compact={centeredEmpty} /> : null}
+            {rows.length === 0 ? (
+              switchingSession ? (
+                <div className="flex items-center justify-center py-12 text-sm text-muted">
+                  Loading session...
+                </div>
+              ) : (
+                <EmptyTranscript cwd={cwd} compact={centeredEmpty} />
+              )
+            ) : null}
             {hiddenCount > 0 ? (
               <div className="mb-2 flex justify-center">
                 <button

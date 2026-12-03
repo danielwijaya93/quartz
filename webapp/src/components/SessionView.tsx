@@ -112,6 +112,7 @@ export const SessionView = React.memo(function SessionView({
         <Transcript
           rows={qState.rows}
           turnRunning={qState.turnRunning}
+          switchingSession={Boolean(qState.switchingSession)}
           cwd={qState.session.cwd}
           richUi={richUi}
           centered={isEmptySession}

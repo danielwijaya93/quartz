@@ -43,6 +43,7 @@ class _Turn:
     task: asyncio.Task[None] | None = None
     loop: asyncio.AbstractEventLoop | None = None
     parked: bool = False
+    on_done: Callable[[], None] | None = None
 
 
 class TurnCoordinator:
@@ -115,14 +116,20 @@ class TurnCoordinator:
             register_file=reg.register if reg is not None else None,
         )
 
-    def start_turn(self, text: str, images: list[ImageAttachment]) -> str:
+    def start_turn(
+        self,
+        text: str,
+        images: list[ImageAttachment],
+        *,
+        on_done: Callable[[], None] | None = None,
+    ) -> str:
         """Record the user message and run one turn (native asyncio task or thread)."""
         self._sink_hub.mark_active()
         runtime = self._require_runtime()
         with self._lock:
             if self._turn is not None:
                 raise TurnBusyError("A turn is already running.")
-            turn = _Turn(id=f"turn-{uuid.uuid4().hex[:12]}")
+            turn = _Turn(id=f"turn-{uuid.uuid4().hex[:12]}", on_done=on_done)
             self._turn = turn
             self._bg_watcher.clear_turn_done()
             self._sink_hub.reset_turn_buffer()
@@ -237,6 +244,9 @@ class TurnCoordinator:
                     cleared = True
             # Signal bg_watcher AFTER `turn_end` is emitted so any auto-wake turn's
             # `turn_start` is strictly ordered after this turn's `turn_end`.
+            if turn.on_done is not None:
+                with contextlib.suppress(Exception):
+                    turn.on_done()
             if cleared:
                 self._bg_watcher.mark_turn_done()
 

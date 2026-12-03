@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 import threading
@@ -26,7 +27,7 @@ __all__ = [
     "resolve_cwd",
 ]
 
-_GIT_BRANCH_TTL_S = 3.0
+_GIT_BRANCH_TTL_S = 60.0
 _GIT_BRANCH_CACHE_MAX = 256
 _GIT_BRANCH_LOCK = threading.Lock()
 # Maps resolved cwd -> (expires_at, head_mtime_ns, branch_name)
@@ -65,6 +66,19 @@ def _git_head_mtime_ns(cwd: Path) -> int | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _cached_command_descriptors() -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {
+            "name": command.name.lstrip("/"),
+            "description": command.description,
+            "usage": command.usage,
+            "needsTerminal": command.needs_terminal and not serves_web(command),
+        }
+        for command in COMMAND_REGISTRY.list_commands()
+    )
+
+
 def build_command_descriptors() -> list[dict[str, Any]]:
     """The registry as the browser's palette needs it. Names carry no slash.
 
@@ -73,15 +87,7 @@ def build_command_descriptors() -> list[dict[str, Any]]:
     maintained here as a second list, so a command cannot be badged as
     terminal-only while it is quietly answering in the browser.
     """
-    return [
-        {
-            "name": command.name.lstrip("/"),
-            "description": command.description,
-            "usage": command.usage,
-            "needsTerminal": command.needs_terminal and not serves_web(command),
-        }
-        for command in COMMAND_REGISTRY.list_commands()
-    ]
+    return [dict(item) for item in _cached_command_descriptors()]
 
 
 def build_session_snapshot(
@@ -92,6 +98,7 @@ def build_session_snapshot(
     messages: list[dict[str, Any]],
     commands: list[dict[str, Any]],
     pending_permission: dict[str, Any] | None,
+    settings: Any | None = None,
 ) -> Frame:
     """Build the `session_state` frame: everything a client needs to draw the session."""
     max_ctx = runtime.max_context_tokens
@@ -104,7 +111,7 @@ def build_session_snapshot(
         for tc_id, meta in raw_cell_meta.items()
         if isinstance(meta, dict) and isinstance(meta.get("files"), list) and meta["files"]
     }
-    loaded_settings = load_settings()
+    loaded_settings = settings if settings is not None else load_settings()
     return {
         "type": "session_state",
         "sessionId": runtime.active_session.id,

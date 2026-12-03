@@ -8,6 +8,7 @@ import {
   addPendingSteering,
   addUserPrompt,
   clearBgFailed as clearBgFailedState,
+  EMPTY_SESSION,
   initialState,
   reduce,
   setRowFormState,
@@ -98,6 +99,8 @@ export function useQuartz(
   const queuedRef = React.useRef<QueuedMessage[]>(queuedMessages);
   queuedRef.current = queuedMessages;
   const activeSessionIdRef = React.useRef<string>("");
+  const pendingSwitchIdRef = React.useRef<string | null>(null);
+  const sessionCacheRef = React.useRef<Map<string, TranscriptState>>(new Map());
   const nextQueueIdRef = React.useRef<number>(1);
   const connectionRef = React.useRef<Connection | null>(null);
   // Read by the connection effect so a re-created connection (url change, remount)
@@ -175,16 +178,51 @@ export function useQuartz(
 
       if (message.type === "session_state") {
         const nextId = message.sessionId;
+        const pendingTarget = pendingSwitchIdRef.current;
+        if (pendingTarget && pendingTarget !== nextId) {
+          // A newer switch is already in flight; refresh the cache entry in the
+          // background without flashing this stale session onto the screen.
+          const cached = sessionCacheRef.current.get(nextId) ?? initialState;
+          const updated = reduce(cached, message);
+          sessionCacheRef.current.delete(nextId);
+          sessionCacheRef.current.set(nextId, updated);
+          if (sessionCacheRef.current.size > 12) {
+            const oldest = sessionCacheRef.current.keys().next().value;
+            if (oldest !== undefined) sessionCacheRef.current.delete(oldest);
+          }
+          onMessageRef.current?.(message);
+          return;
+        }
+        pendingSwitchIdRef.current = null;
         if (activeSessionIdRef.current && activeSessionIdRef.current !== nextId) {
           queuedRef.current = [];
           setQueuedMessages([]);
         }
         activeSessionIdRef.current = nextId;
+        setState((prev) => {
+          const reduced = reduce(prev, message);
+          const nextState =
+            prev.session.sessionId === "" &&
+            prev.rows.length > 0 &&
+            message.messages.length === 0
+              ? { ...reduced, rows: prev.rows, seen: prev.seen }
+              : reduced;
+          sessionCacheRef.current.delete(nextId);
+          sessionCacheRef.current.set(nextId, nextState);
+          if (sessionCacheRef.current.size > 12) {
+            const oldest = sessionCacheRef.current.keys().next().value;
+            if (oldest !== undefined) sessionCacheRef.current.delete(oldest);
+          }
+          return nextState;
+        });
+        if (!message.turnRunning) {
+          flushQueued();
+        }
+        onMessageRef.current?.(message);
+        return;
       }
       setState((prev) => reduce(prev, message));
-      if (message.type === "session_state" && !message.turnRunning) {
-        flushQueued();
-      } else if (
+      if (
         message.type === "turn_end" &&
         message.status !== "aborted" &&
         message.status !== "error"
@@ -308,20 +346,58 @@ export function useQuartz(
   }, []);
 
   const newSession = React.useCallback((cwd?: string) => {
+    pendingSwitchIdRef.current = null;
+    activeSessionIdRef.current = "";
     queuedRef.current = [];
     setQueuedMessages([]);
-    setState((prev) => ({
-      ...initialState,
-      session: prev.session,
-      ...(prev.activeSessions !== undefined ? { activeSessions: prev.activeSessions } : {}),
-    }));
+    setState((prev) => {
+      if (prev.session.sessionId && !prev.switchingSession) {
+        sessionCacheRef.current.delete(prev.session.sessionId);
+        sessionCacheRef.current.set(prev.session.sessionId, prev);
+      }
+      return {
+        ...initialState,
+        switchingSession: false,
+        session: {
+          ...EMPTY_SESSION,
+          ...(cwd ? { cwd } : {}),
+        },
+        ...(prev.activeSessions !== undefined ? { activeSessions: prev.activeSessions } : {}),
+      };
+    });
     connectionRef.current?.sendNewSession(cwd);
   }, []);
 
   const loadSession = React.useCallback((sessionId: string) => {
-    // No local reset here: the reducer retires the old transcript when
-    // `session_state` arrives for a different session id, which also covers a
-    // session switched from somewhere else.
+    pendingSwitchIdRef.current = sessionId;
+    activeSessionIdRef.current = sessionId;
+    queuedRef.current = [];
+    setQueuedMessages([]);
+    setState((prev) => {
+      if (prev.session.sessionId && prev.session.sessionId !== sessionId && !prev.switchingSession) {
+        sessionCacheRef.current.delete(prev.session.sessionId);
+        sessionCacheRef.current.set(prev.session.sessionId, prev);
+      }
+      const cached = sessionCacheRef.current.get(sessionId);
+      if (cached) {
+        sessionCacheRef.current.delete(sessionId);
+        sessionCacheRef.current.set(sessionId, cached);
+        return {
+          ...cached,
+          switchingSession: false,
+          ...(prev.activeSessions !== undefined ? { activeSessions: prev.activeSessions } : {}),
+        };
+      }
+      return {
+        ...initialState,
+        switchingSession: true,
+        session: {
+          ...EMPTY_SESSION,
+          sessionId,
+        },
+        ...(prev.activeSessions !== undefined ? { activeSessions: prev.activeSessions } : {}),
+      };
+    });
     connectionRef.current?.sendLoadSession(sessionId);
   }, []);
 
