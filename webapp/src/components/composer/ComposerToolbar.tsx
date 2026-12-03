@@ -46,7 +46,7 @@ export function ComposerToolbar({
   onSubmit: () => void;
 }): React.ReactElement {
   return (
-    <div className="mt-1 flex items-center gap-1.5">
+    <div className="mt-1 flex items-center gap-1 sm:gap-1.5">
       <input
         ref={fileRef}
         type="file"
@@ -70,7 +70,7 @@ export function ComposerToolbar({
         <Plus aria-hidden="true" className="size-4" />
       </Button>
 
-      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5">
+      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1 sm:gap-1.5">
         {bgCount > 0 || bgFailed > 0 ? (
           <button
             type="button"
@@ -116,7 +116,7 @@ export function ComposerToolbar({
                 ? `Switch model (current: ${model}${effort ? ` ${formatEffortLabel(effort)}` : ""})`
                 : "Choose a model"
             }
-            className="inline-flex h-7 min-w-0 max-w-[16rem] cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex h-7 min-w-0 max-w-[16rem] cursor-pointer items-center gap-1 overflow-hidden rounded-lg px-1.5 text-xs text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:px-2"
           >
             <span className="truncate font-medium">{model || "Model"}</span>
             {effort ? (
@@ -142,30 +142,34 @@ export function ComposerToolbar({
             <button
               type="button"
               onClick={() => onChangeSendMode("steer")}
+              aria-label="Steer"
               aria-pressed={sendMode === "steer"}
+              title="Steer"
               className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:px-2",
                 sendMode === "steer"
                   ? "bg-surface text-foreground shadow-xs"
                   : "text-muted hover:text-foreground",
               )}
             >
               <CornerDownRight aria-hidden="true" className="size-3" />
-              <span>Steer</span>
+              <span className="hidden sm:inline">Steer</span>
             </button>
             <button
               type="button"
               onClick={() => onChangeSendMode("queue")}
+              aria-label="Queue"
               aria-pressed={sendMode === "queue"}
+              title="Queue"
               className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:px-2",
                 sendMode === "queue"
                   ? "bg-surface text-foreground shadow-xs"
                   : "text-muted hover:text-foreground",
               )}
             >
               <Clock aria-hidden="true" className="size-3" />
-              <span>Queue</span>
+              <span className="hidden sm:inline">Queue</span>
             </button>
           </div>
         ) : null}
