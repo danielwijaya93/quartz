@@ -7,8 +7,16 @@ import type { ModelsPayload } from "@/lib/modelsApi";
 const fetchModelsMock = vi.fn<(sessionId?: string) => Promise<ModelsPayload>>();
 const selectModelMock = vi.fn<(provider: string, model?: string, effort?: string, sessionId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>>();
 
+const getCachedModelsMock = vi.fn<() => ModelsPayload | null>(() => null);
+const isModelsCacheFreshMock = vi.fn<() => boolean>(() => false);
+const updateCachedCurrentModelMock = vi.fn();
+
 vi.mock("@/lib/modelsApi", () => ({
   fetchModels: (sessionId?: string) => fetchModelsMock(sessionId),
+  getCachedModels: () => getCachedModelsMock(),
+  isModelsCacheFresh: () => isModelsCacheFreshMock(),
+  updateCachedCurrentModel: (provider: string, model: string, effort: string) =>
+    updateCachedCurrentModelMock(provider, model, effort),
   selectModel: (provider: string, model?: string, effort?: string, sessionId?: string) =>
     selectModelMock(provider, model, effort, sessionId),
 }));
@@ -211,5 +219,32 @@ describe("ModelPickerDialog", () => {
       expect(screen.getByText("3 available")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("provider-pills-skeleton")).not.toBeInTheDocument();
+  });
+
+  it("renders immediately from fresh cache without refetching or showing skeleton", async () => {
+    getCachedModelsMock.mockReturnValue(mockPayload);
+    isModelsCacheFreshMock.mockReturnValue(true);
+
+    render(
+      <ModelPickerDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        currentModel="gemini-3.8-flash-high"
+        currentEffort="high"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("gemini-2.5-pro")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("provider-pills-skeleton")).not.toBeInTheDocument();
+    expect(fetchModelsMock).not.toHaveBeenCalled();
+
+    // Explicit reload button forces a fresh network fetch.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Reload model list" }));
+    await waitFor(() => {
+      expect(fetchModelsMock).toHaveBeenCalledTimes(1);
+    });
   });
 });
