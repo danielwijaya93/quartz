@@ -605,6 +605,10 @@ class Session:
             forked.save_usage(src.last_usage)
         return forked, messages
 
+    def ensure_persisted(self) -> None:
+        """Write the initial session metadata record to disk if still pending."""
+        self._ensure_meta_written()
+
     def _ensure_meta_written(self) -> None:
         with self._io_lock:
             if self._pending_meta is not None:

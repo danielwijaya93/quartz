@@ -21,8 +21,13 @@ def test_bot_routes_get_put_reset(
     assert body["config"]["name"] == "Imu"
     assert body["config"]["richUi"] is True
     assert body["config"]["pushNotifications"] is True
+    from quartz.core.session import Session
+
     first_sid = body["config"]["sessionId"]
     assert isinstance(first_sid, str) and first_sid
+    loaded_sess, loaded_msgs = Session.load(first_sid)
+    assert loaded_sess.id == first_sid
+    assert loaded_msgs == []
 
     upd = app_client.client.put(
         "/api/bot",

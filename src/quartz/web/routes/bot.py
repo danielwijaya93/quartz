@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def _ensure_bot_session_id(ctx: AppContext, store: BotStore, cfg: BotConfig) -> str:
     """Return the bot's long-term session ID, creating a fresh session if needed."""
-    from quartz.core.session import Session
+    from quartz.core.session import ORIGIN_WEB, Session
     if cfg.session_id:
         try:
             existing, _msgs = Session.load(cfg.session_id)
@@ -27,7 +27,8 @@ def _ensure_bot_session_id(ctx: AppContext, store: BotStore, cfg: BotConfig) -> 
             logger.debug("Bot session %s unavailable; creating a new one", cfg.session_id, exc_info=True)
     bot_cwd = store.root
     bot_cwd.mkdir(parents=True, exist_ok=True)
-    session = Session.create(bot_cwd)
+    session = Session.create(bot_cwd, origin=ORIGIN_WEB)
+    session.ensure_persisted()
     cfg.session_id = session.id
     store.save_config(cfg)
     ctx.sidebar().rename_if_unset(session.id, cfg.name)
@@ -123,7 +124,7 @@ def create_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/bot/reset")
     async def reset_bot_chat() -> dict[str, Any]:
         def _reset() -> dict[str, Any]:
-            from quartz.core.session import Session
+            from quartz.core.session import ORIGIN_WEB, Session
 
             store = BotStore()
             cfg = store.load_config()
@@ -132,7 +133,8 @@ def create_router(ctx: AppContext) -> APIRouter:
                 ctx.sidebar().hide(old_sid)
             bot_cwd = store.root
             bot_cwd.mkdir(parents=True, exist_ok=True)
-            new_sess = Session.create(bot_cwd)
+            new_sess = Session.create(bot_cwd, origin=ORIGIN_WEB)
+            new_sess.ensure_persisted()
             cfg.session_id = new_sess.id
             cfg = store.save_config(cfg)
             ctx.sidebar().rename(new_sess.id, cfg.name)
