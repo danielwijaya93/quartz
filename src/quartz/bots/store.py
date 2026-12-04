@@ -15,8 +15,13 @@ DEFAULT_AGENTS_MD = """# Bot Identity & Rules
 
 - You are a personal AI assistant running inside Quartz.
 - Be concise, practical, and proactive in helping the user.
-- Read your MEMORY.md to stay consistent across all chats and workspaces.
-- When the user shares important preferences, facts, goals, or asks you to remember/forget something, update MEMORY.md cleanly.
+- Check `INDEX.md` and use `search_history(query)` / `read_session(session_id)` in `ipython` to recall past conversations, facts, and decisions across all chats.
+- When a new topic, preference, or decision comes up, append a concise 1-line pointer (`- YYYY-MM-DD | [session: <id>] | <topic>`) to `INDEX.md` instead of summarizing details.
+"""
+
+DEFAULT_INDEX_MD = """# History Index
+
+_Lightweight topic pointers (`YYYY-MM-DD | [session: <id>] | <topic>`). Use `search_history()` for details._
 """
 
 DEFAULT_MEMORY_MD = """# Memory
@@ -121,14 +126,20 @@ class BotStore:
         return self.root / "AGENTS.md"
 
     @property
+    def index_path(self) -> Path:
+        return self.root / "INDEX.md"
+
+    @property
     def memory_path(self) -> Path:
         return self.root / "MEMORY.md"
 
     def ensure_initialized(self) -> None:
-        """Ensure bot directory and starter AGENTS.md / MEMORY.md / config.json exist."""
+        """Ensure bot directory and starter AGENTS.md / INDEX.md / MEMORY.md / config.json exist."""
         self.root.mkdir(parents=True, exist_ok=True)
         if not self.agents_path.exists():
             self.agents_path.write_text(DEFAULT_AGENTS_MD, encoding="utf-8")
+        if not self.index_path.exists():
+            self.index_path.write_text(DEFAULT_INDEX_MD, encoding="utf-8")
         if not self.memory_path.exists():
             self.memory_path.write_text(DEFAULT_MEMORY_MD, encoding="utf-8")
         if not self.config_path.exists():
@@ -157,6 +168,14 @@ class BotStore:
     def write_agents(self, content: str) -> None:
         self.ensure_initialized()
         self.agents_path.write_text(content, encoding="utf-8")
+
+    def read_index(self) -> str:
+        self.ensure_initialized()
+        return self.index_path.read_text(encoding="utf-8")
+
+    def write_index(self, content: str) -> None:
+        self.ensure_initialized()
+        self.index_path.write_text(content, encoding="utf-8")
 
     def read_memory(self) -> str:
         self.ensure_initialized()

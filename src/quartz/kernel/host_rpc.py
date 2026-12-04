@@ -124,6 +124,21 @@ class HostRpcHandler:
         for ev in events:
             ev.set()
 
+    async def _handle_history_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        from quartz.kernel.history import read_session, search_history
+
+        if method == "history.search":
+            query = str(params.get("query") or "")
+            limit = int(params.get("limit", 10))
+            results = await asyncio.to_thread(search_history, query, limit=limit)
+            return {"results": results}
+        if method == "history.read_session":
+            session_id = str(params.get("session_id") or "")
+            limit = int(params.get("limit", 40))
+            offset = int(params.get("offset", 0))
+            return await asyncio.to_thread(read_session, session_id, limit=limit, offset=offset)
+        raise ValueError(f"Unknown history RPC method: {method!r}")
+
     async def _handle_bash_rpc(self, method: str, params: Mapping[str, Any]) -> Any:
         bm = self.bash_manager
         if bm is None:
@@ -176,9 +191,12 @@ class HostRpcHandler:
         req_id = str(msg.get("id") or "")
         method = str(msg.get("method") or "")
         params = msg.get("params") or {}
-        if method.startswith("bash."):
+        if method.startswith(("bash.", "history.")):
             try:
-                result = await self._handle_bash_rpc(method, params)
+                if method.startswith("bash."):
+                    result = await self._handle_bash_rpc(method, params)
+                else:
+                    result = await self._handle_history_rpc(method, params)
                 write_frame({"type": "host_response", "id": req_id, "ok": True, "result": result})
             except Exception as exc:
                 write_frame(

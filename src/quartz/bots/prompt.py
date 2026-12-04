@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from quartz.bots.store import BotConfig, BotStore
+from quartz.bots.store import DEFAULT_MEMORY_MD, BotConfig, BotStore
 from quartz.kernel.sandbox import DEFAULT_ALLOW_RO_PATHS, SandboxConfig
 
 
 def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
-    """Build the Bot Identity & Memory prompt section for a bot turn."""
+    """Build the Bot Identity, History Search, and Index prompt section for a bot turn."""
     agents_text = store.read_agents().strip()
+    index_text = store.read_index().strip()
     memory_text = store.read_memory().strip()
 
     parts: list[str] = [
@@ -23,13 +24,23 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
         parts.append(f"### Bot Instructions (`{store.agents_path}`)\n\n{agents_text}")
 
     parts.append(
-        f"### Bot Memory (`{store.memory_path}`)\n\n"
-        f"Your persistent memory file is `{store.memory_path}` (writable in this turn). "
-        "When the user shares important preferences, personal facts, ongoing goals, or asks you "
-        "to remember or forget something, update that file cleanly using `ipython` (keep it concise, "
-        "organized by topic, and avoid duplicates).\n\n"
-        f"Current `MEMORY.md`:\n```markdown\n{memory_text}\n```"
+        f"### History Search & Index (`{store.index_path}`)\n\n"
+        "Prefer searching past transcripts over summarizing facts into static memory:\n"
+        "- `search_history(query, limit=10)` in `ipython`: full-text search across all Quartz "
+        "session transcripts (returns `sessionId`, `title`, `updatedAt`, `cwd`, `snippet`).\n"
+        "- `read_session(session_id, limit=40, offset=0)` in `ipython`: load exact conversation "
+        "turns from a session.\n"
+        f"- Your topic index file is `{store.index_path}` (writable in this turn). When a new "
+        "topic, preference, or decision comes up, append a concise 1-line pointer "
+        "(`- YYYY-MM-DD | [session: <id>] | <topic/keywords>`) instead of storing long prose.\n\n"
+        f"Current `INDEX.md`:\n```markdown\n{index_text}\n```"
     )
+
+    if memory_text and memory_text != DEFAULT_MEMORY_MD.strip():
+        parts.append(
+            f"### Pinned Rules (`{store.memory_path}`)\n\n"
+            f"```markdown\n{memory_text}\n```"
+        )
 
     if config.allowed_mcps is not None:
         allowed_str = (
@@ -48,16 +59,17 @@ def build_bot_sandbox_config(
     store: BotStore,
     config: BotConfig,
 ) -> SandboxConfig:
-    """Return a SandboxConfig that exposes Bot AGENTS.md (ro) and MEMORY.md (rw)."""
+    """Return a SandboxConfig that exposes Bot AGENTS.md/MEMORY.md (ro) and INDEX.md (rw)."""
     ro_paths = list(base.allow_ro_paths or DEFAULT_ALLOW_RO_PATHS)
-    agents_str = str(store.agents_path)
-    if agents_str not in ro_paths:
-        ro_paths.append(agents_str)
+    for ro_path in (store.agents_path, store.memory_path):
+        ro_str = str(ro_path)
+        if ro_str not in ro_paths:
+            ro_paths.append(ro_str)
 
     rw_paths = list(base.allow_rw_paths)
-    memory_str = str(store.memory_path)
-    if memory_str not in rw_paths:
-        rw_paths.append(memory_str)
+    index_str = str(store.index_path)
+    if index_str not in rw_paths:
+        rw_paths.append(index_str)
 
     allowed_skills = (
         tuple(config.allowed_skills) if config.allowed_skills is not None else base.allowed_skills
