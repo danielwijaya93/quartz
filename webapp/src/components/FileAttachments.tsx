@@ -107,8 +107,16 @@ function ImagePreviewModal({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
+    const onBackClose = (event: Event) => {
+      event.preventDefault();
+      onClose();
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("quartz:close-preview", onBackClose);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("quartz:close-preview", onBackClose);
+    };
   }, [onClose]);
 
   const sizeLabel = formatBytes(file.size);
@@ -118,7 +126,7 @@ function ImagePreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Image preview: ${file.name}`}
-      className="fixed inset-0 z-50 flex flex-col bg-black/85 p-3 backdrop-blur-xs sm:p-6"
+      className="fixed inset-0 z-50 flex flex-col bg-black/85 px-3 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur-xs sm:p-6"
       onClick={onClose}
     >
       <div
@@ -146,7 +154,7 @@ function ImagePreviewModal({
             type="button"
             onClick={onClose}
             aria-label="Close preview"
-            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
+            className="inline-flex size-10 items-center justify-center rounded-lg border border-white/20 bg-white/10 text-white transition hover:bg-white/20 sm:size-8"
           >
             <X aria-hidden="true" className="size-4" />
           </button>

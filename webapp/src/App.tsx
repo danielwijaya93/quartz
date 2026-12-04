@@ -298,6 +298,9 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   }, [mergedActiveSessions]);
 
   const handleAndroidBack = React.useCallback((): boolean => {
+    if (!window.dispatchEvent(new CustomEvent("quartz:close-preview", { cancelable: true }))) {
+      return true;
+    }
     if (palette.open) {
       palette.onOpenChange(false);
       return true;
