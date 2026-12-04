@@ -181,6 +181,7 @@ class KernelWorker:
             "bash_jobs": self._bash_jobs,
             "kill_job": self._kill_job,
             "launch_worker": self._launch_worker,
+            "list_sessions": self._list_sessions,
             "search_history": self._search_history,
             "read_session": self._read_session,
             "BashHandle": RemoteBashHandle if self._host_bash else BashHandle,
@@ -358,6 +359,21 @@ class KernelWorker:
             for h in self._handles
             if h.running
         ]
+
+    def _list_sessions(
+        self, limit: int = 20, offset: int = 0, cwd: str | None = None
+    ) -> list[dict[str, Any]]:
+        if self._host_bash:
+            resp = self._host_rpc_sync(
+                "history.list_sessions",
+                {"limit": int(limit), "offset": int(offset), "cwd": cwd},
+                15.0,
+            )
+            sessions = resp.get("sessions") if isinstance(resp, dict) else None
+            return list(sessions) if isinstance(sessions, list) else []
+        from quartz.kernel.history import list_sessions
+
+        return list_sessions(limit=int(limit), offset=int(offset), cwd=cwd)
 
     def _search_history(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         if self._host_bash:

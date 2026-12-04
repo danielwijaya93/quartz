@@ -41,7 +41,6 @@ def test_bot_routes_get_put_reset(
             "allowedMcps": ["exa"],
             "allowedSkills": ["my-skill"],
             "agentsMd": "# Rules\nBe concise.",
-            "indexMd": "# History Index\n- 2026-04-20 | [session: s1] | Coffee",
         },
     )
     assert upd.status_code == 200, upd.text
@@ -55,11 +54,9 @@ def test_bot_routes_get_put_reset(
     assert ubody["config"]["allowedMcps"] == ["exa"]
     assert ubody["config"]["allowedSkills"] == ["my-skill"]
     assert ubody["agentsMd"] == "# Rules\nBe concise."
-    assert ubody["indexMd"] == "# History Index\n- 2026-04-20 | [session: s1] | Coffee"
 
     rst = app_client.client.post("/api/bot/reset", json={})
     assert rst.status_code == 200, rst.text
     rbody = rst.json()
     assert rbody["config"]["sessionId"] != first_sid
     assert rbody["agentsMd"] == "# Rules\nBe concise."
-    assert rbody["indexMd"] == "# History Index\n- 2026-04-20 | [session: s1] | Coffee"

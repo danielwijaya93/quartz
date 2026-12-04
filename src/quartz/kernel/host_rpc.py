@@ -125,8 +125,19 @@ class HostRpcHandler:
             ev.set()
 
     async def _handle_history_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        from quartz.kernel.history import read_session, search_history
+        from quartz.kernel.history import list_sessions, read_session, search_history
 
+        if method == "history.list_sessions":
+            limit = int(params.get("limit", 20))
+            offset = int(params.get("offset", 0))
+            cwd = params.get("cwd")
+            sessions = await asyncio.to_thread(
+                list_sessions,
+                limit=limit,
+                offset=offset,
+                cwd=str(cwd) if cwd is not None else None,
+            )
+            return {"sessions": sessions}
         if method == "history.search":
             query = str(params.get("query") or "")
             limit = int(params.get("limit", 10))
