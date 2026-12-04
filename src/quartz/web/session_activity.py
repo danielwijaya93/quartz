@@ -69,7 +69,7 @@ class SessionActivityTracker:
                 if isinstance(renamed, str) and renamed.strip():
                     return clip(renamed.strip(), 80)
         for msg in getattr(ws.runtime, "messages", ()):
-            if msg.get("role") != "user":
+            if not isinstance(msg, dict) or msg.get("role") != "user":
                 continue
             content = msg.get("content")
             if isinstance(content, str):
@@ -109,8 +109,34 @@ class SessionActivityTracker:
             sid, ws, kind, seq=self._active_sessions_seq, preview=preview
         )
 
+    def _reconcile_stale_working_locked(self) -> None:
+        """Downgrade stale `working` entries whose live session is no longer running a turn."""
+        for ws in self._sessions.values():
+            if not ws.built:
+                continue
+            sid = ws.runtime.active_session.id
+            existing = self._active_sessions.get(sid)
+            if (
+                existing is None
+                or existing["kind"] != "working"
+                or ws.turn_running
+                or getattr(ws, "turn_finalizing", False)
+            ):
+                continue
+            if ws.has_pending_permission:
+                perm = getattr(ws, "_pending_permission", None) or {}
+                tool = str(perm.get("tool") or "").strip()
+                command = str(perm.get("command") or "").strip()
+                preview = f"{tool}: {command}" if tool and command else (command or tool or "Permission required")
+                self.set_active_locked(sid, ws, "permission", preview)
+            elif ws.has_running_background_jobs:
+                self.set_active_locked(sid, ws, "waiting")
+            else:
+                self.set_active_locked(sid, ws, "done")
+
     def active_sessions_items(self) -> list[ActiveSessionWireItem]:
         with self._lock:
+            self._reconcile_stale_working_locked()
             by_id = dict(self._active_sessions)
             for ws in self._sessions.values():
                 if ws.built:
@@ -149,6 +175,7 @@ class SessionActivityTracker:
 
     def dismiss_active_session(self, session_id: str) -> bool:
         with self._lock:
+            self._reconcile_stale_working_locked()
             existing = self._active_sessions.get(session_id)
             if existing is None or existing["kind"] in ("permission", "working", "waiting"):
                 return False
@@ -158,6 +185,7 @@ class SessionActivityTracker:
 
     def clear_read_active_sessions(self) -> int:
         with self._lock:
+            self._reconcile_stale_working_locked()
             to_remove = [
                 sid
                 for sid, item in self._active_sessions.items()
@@ -304,7 +332,10 @@ class SessionActivityTracker:
         if changed:
             self.broadcast_active_sessions()
         if kind in ("turn_end", "permission_request", "bash_notice", "error"):
-            self._fanout.broadcast_notification({**frame, "sessionId": sid, "sessionTitle": self.session_title(ws)})
+            try:
+                self._fanout.broadcast_notification({**frame, "sessionId": sid, "sessionTitle": self.session_title(ws)})
+            except Exception:
+                logger.warning("Failed to broadcast notification for session %s", sid, exc_info=True)
         if kind == "_closed":
             self._event_bus.publish(SessionEvent(kind="session_closed", session_id=sid))
         elif kind == "turn_start":
