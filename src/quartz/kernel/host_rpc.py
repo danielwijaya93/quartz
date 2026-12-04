@@ -157,6 +157,8 @@ class HostRpcHandler:
         if method == "bash.output":
             found, output = bm.output_job(int(params["pid"]))
             return {"found": found, "output": output}
+        if method == "bash.jobs":
+            return {"jobs": bm.running_jobs()}
         if method == "bash.kill":
             killed = bm.kill_job(
                 int(params["pid"]),
