@@ -178,6 +178,8 @@ class KernelWorker:
             "time": time,
             "shutil": shutil,
             "bash": lambda command, timeout=600: self._start_bash(command, timeout),
+            "bash_jobs": self._bash_jobs,
+            "kill_job": self._kill_job,
             "launch_worker": self._launch_worker,
             "BashHandle": RemoteBashHandle if self._host_bash else BashHandle,
             "BashResult": BashResult,
@@ -343,8 +345,8 @@ class KernelWorker:
         )
         return self._start_bash(command, timeout)
 
-    def _send_bg_count(self) -> None:
-        jobs = [
+    def _local_running_jobs(self) -> list[dict[str, Any]]:
+        return [
             {
                 "pid": h.pid,
                 "command": h.command,
@@ -354,6 +356,31 @@ class KernelWorker:
             for h in self._handles
             if h.running
         ]
+
+    def _bash_jobs(self) -> list[dict[str, Any]]:
+        if self._host_bash:
+            resp = self._host_rpc_sync("bash.jobs", {}, 15.0)
+            jobs = resp.get("jobs") if isinstance(resp, dict) else None
+            return list(jobs) if isinstance(jobs, list) else []
+        return self._local_running_jobs()
+
+    def _kill_job(self, pid: int, sig: int = signal.SIGTERM, grace: float = 5.0) -> bool:
+        target_pid = int(pid)
+        if self._host_bash:
+            resp = self._host_rpc_sync(
+                "bash.kill",
+                {"pid": target_pid, "sig": int(sig), "grace": float(grace)},
+                15.0,
+            )
+            return bool(resp.get("killed", False)) if isinstance(resp, dict) else False
+        for h in self._handles:
+            if h.pid == target_pid and h.running:
+                h.kill(sig=sig, grace=grace)
+                return True
+        return False
+
+    def _send_bg_count(self) -> None:
+        jobs = self._local_running_jobs()
         self._send({"type": "bg_count", "count": len(jobs)})
         self._send({"type": "bg_jobs", "jobs": jobs})
 
