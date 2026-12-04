@@ -60,3 +60,9 @@ def test_bot_routes_get_put_reset(
     rbody = rst.json()
     assert rbody["config"]["sessionId"] != first_sid
     assert rbody["agentsMd"] == "# Rules\nBe concise."
+
+    from quartz.bots import DEFAULT_AGENTS_MD
+
+    rst_agents = app_client.client.post("/api/bot/reset-agents", json={})
+    assert rst_agents.status_code == 200, rst_agents.text
+    assert rst_agents.json()["agentsMd"] == DEFAULT_AGENTS_MD
