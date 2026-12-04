@@ -20,6 +20,7 @@ def test_bot_store_initializes_defaults(tmp_path: Path) -> None:
     cfg = store.load_config()
     assert cfg.name == DEFAULT_BOT_NAME
     assert store.agents_path.is_file()
+    assert "Do Not Edit" in store.read_agents()
     assert store.config_path.is_file()
 
 
