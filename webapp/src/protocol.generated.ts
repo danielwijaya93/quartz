@@ -195,5 +195,4 @@ export interface BotUpdateRequest {
   allowedMcps?: string[] | null;
   allowedSkills?: string[] | null;
   agentsMd?: string | null;
-  indexMd?: string | null;
 }
