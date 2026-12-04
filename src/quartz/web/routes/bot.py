@@ -1,4 +1,4 @@
-"""Bot config, AGENTS.md, MEMORY.md, and long-term session routes."""
+"""Bot config, AGENTS.md, INDEX.md, and long-term session routes."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _bot_state_payload(ctx: AppContext, store: BotStore, cfg: BotConfig) -> dict
             "sessionId": session_id,
         },
         "agentsMd": store.read_agents(),
-        "memoryMd": store.read_memory(),
+        "indexMd": store.read_index(),
         "availableMcps": tools["mcps"],
         "availableSkills": tools["skills"],
         "botDir": str(store.root),
@@ -115,8 +115,8 @@ def create_router(ctx: AppContext) -> APIRouter:
                 ctx.sidebar().rename(cfg.session_id, cfg.name)
             if parsed.agents_md is not None:
                 store.write_agents(parsed.agents_md)
-            if parsed.memory_md is not None:
-                store.write_memory(parsed.memory_md)
+            if parsed.index_md is not None:
+                store.write_index(parsed.index_md)
             return _bot_state_payload(ctx, store, cfg)
 
         return await asyncio.to_thread(_save)
