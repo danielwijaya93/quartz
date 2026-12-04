@@ -271,7 +271,23 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
       : (qState.activeSessions ?? serverActiveSessions);
 
   const mergedActiveSessions = React.useMemo<readonly ActiveSessionItem[]>(() => {
-    if (!turnRunning || !sessionId || rawActiveSessions.some((item) => item.sessionId === sessionId)) {
+    if (!sessionId) {
+      return rawActiveSessions;
+    }
+    if (!turnRunning) {
+      const hasStaleWorking = rawActiveSessions.some(
+        (item) => item.sessionId === sessionId && item.kind === "working",
+      );
+      if (!hasStaleWorking) {
+        return rawActiveSessions;
+      }
+      return rawActiveSessions.map((item) =>
+        item.sessionId === sessionId && item.kind === "working"
+          ? { ...item, kind: "done" }
+          : item,
+      );
+    }
+    if (rawActiveSessions.some((item) => item.sessionId === sessionId)) {
       return rawActiveSessions;
     }
     return [

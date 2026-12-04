@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -10,6 +10,8 @@ from collections.abc import Callable
 from quartz.web.bridge import Frame, Push
 
 __all__ = ["SinkHub"]
+
+logger = logging.getLogger(__name__)
 
 
 class SinkHub:
@@ -100,8 +102,10 @@ class SinkHub:
     def notify_event(self, frame: Frame) -> None:
         cb = self._on_event
         if cb is not None:
-            with contextlib.suppress(Exception):
+            try:
                 cb(frame)
+            except Exception:
+                logger.warning("SinkHub event callback failed for %s", frame.get("type"), exc_info=True)
 
     def emit(self, frame: Frame) -> None:
         """Send a frame to every attached socket. Safe from a turn thread.

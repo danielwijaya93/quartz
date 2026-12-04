@@ -349,8 +349,10 @@ class WebSession:
 
     def _notify_event(self, frame: Frame) -> None:
         if self._on_event is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._on_event(self, frame)
+            except Exception:
+                logger.warning("WebSession event callback failed for %s", frame.get("type"), exc_info=True)
 
     def _retire(self, *, notify_closed: bool = True, reason: str | None = "session closed") -> None:
         self._bg_watcher.stop(self._runtime)
@@ -450,6 +452,10 @@ class WebSession:
     @property
     def turn_running(self) -> bool:
         return self._turns.turn_running
+
+    @property
+    def turn_finalizing(self) -> bool:
+        return self._turns.turn_finalizing
 
     async def start_turn_async(
         self,

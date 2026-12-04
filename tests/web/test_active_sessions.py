@@ -24,9 +24,10 @@ def _build_factory(tmp_path: Path):
 
 def _wait_turn(ws: WebSession, timeout: float = 2.0) -> None:
     deadline = time.monotonic() + timeout
-    while ws.turn_running and time.monotonic() < deadline:
+    while (ws.turn_running or ws.turn_finalizing) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not ws.turn_running
+    assert not ws.turn_finalizing
 
 
 def test_background_turn_end_adds_done_and_clears_on_attach(tmp_path: Path) -> None:
@@ -485,5 +486,49 @@ def test_kill_last_background_job_while_waiting_transitions_to_done(tmp_path: Pa
             and f["items"][0]["kind"] == "done"
             for f in events
         )
+    finally:
+        manager.close_all()
+
+
+def test_stale_working_entry_reconciles_to_done_and_can_be_dismissed(tmp_path: Path) -> None:
+    manager = SessionManager(_build_factory(tmp_path), cwd=tmp_path)
+    try:
+        s1 = manager.create_session(tmp_path)
+        s1.ensure_runtime()
+        sid1 = s1.runtime.active_session.id
+
+        # Simulate a stale "working" entry after the turn is no longer running.
+        manager._activity.set_active_locked(sid1, s1, "working")
+        assert s1.turn_running is False
+
+        items = manager.active_sessions_items()
+        assert len(items) == 1
+        assert items[0]["sessionId"] == sid1
+        assert items[0]["kind"] == "done"
+
+        # Dismissing a stale "working" entry also reconciles and succeeds.
+        manager._activity.set_active_locked(sid1, s1, "working")
+        assert manager.dismiss_active_session(sid1) is True
+        assert manager.active_sessions_items() == []
+    finally:
+        manager.close_all()
+
+
+def test_stale_working_entry_reconciles_to_waiting_when_bg_jobs_running(tmp_path: Path) -> None:
+    manager = SessionManager(_build_factory(tmp_path), cwd=tmp_path)
+    try:
+        s1 = manager.create_session(tmp_path)
+        s1.ensure_runtime()
+        sid1 = s1.runtime.active_session.id
+        s1.runtime.kernel._running_bash_count = 1
+
+        manager._activity.set_active_locked(sid1, s1, "working")
+        assert s1.turn_running is False
+
+        items = manager.active_sessions_items()
+        assert len(items) == 1
+        assert items[0]["sessionId"] == sid1
+        assert items[0]["kind"] == "waiting"
+        assert manager.dismiss_active_session(sid1) is False
     finally:
         manager.close_all()

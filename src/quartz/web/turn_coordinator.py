@@ -71,6 +71,7 @@ class TurnCoordinator:
         self._file_registry = file_registry
         self._lock = threading.Lock()
         self._turn: _Turn | None = None
+        self._finalizing_count = 0
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
@@ -83,6 +84,11 @@ class TurnCoordinator:
     def turn_running(self) -> bool:
         with self._lock:
             return self._turn is not None and not self._turn.parked
+
+    @property
+    def turn_finalizing(self) -> bool:
+        with self._lock:
+            return self._finalizing_count > 0
 
     def bind_loop(
         self, loop: asyncio.AbstractEventLoop | None = None
@@ -227,6 +233,8 @@ class TurnCoordinator:
 
     def _finalize_turn(self, turn: _Turn, outcome: TurnOutcome) -> None:
         cleared = False
+        with self._lock:
+            self._finalizing_count += 1
         try:
             # Settle interrupted text and clear `_turn` BEFORE emitting `turn_end` so
             # a client that immediately sends the next prompt upon receiving `turn_end`
@@ -242,6 +250,7 @@ class TurnCoordinator:
                 if self._turn is turn:
                     self._turn = None
                     cleared = True
+                self._finalizing_count = max(0, self._finalizing_count - 1)
             # Signal bg_watcher AFTER `turn_end` is emitted so any auto-wake turn's
             # `turn_start` is strictly ordered after this turn's `turn_end`.
             if turn.on_done is not None:
