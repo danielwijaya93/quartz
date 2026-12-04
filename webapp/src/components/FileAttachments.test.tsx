@@ -78,6 +78,50 @@ describe("FileAttachments", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("closes image preview on Escape and on quartz:close-preview (Android Back)", async () => {
+    const user = userEvent.setup();
+    render(
+      <FileAttachments
+        files={[
+          {
+            id: "img1",
+            name: "photo.png",
+            mimeType: "image/png",
+            size: 2048,
+            url: "/api/files/img1",
+          },
+        ]}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Preview photo.png" }));
+    expect(screen.getByRole("dialog", { name: "Image preview: photo.png" })).toBeInTheDocument();
+
+    const notHandled = window.dispatchEvent(
+      new CustomEvent("quartz:close-preview", { cancelable: true }),
+    );
+    expect(notHandled).toBe(false);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Image preview: photo.png" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // When no preview is open, the event is not prevented.
+    const stillNotHandled = window.dispatchEvent(
+      new CustomEvent("quartz:close-preview", { cancelable: true }),
+    );
+    expect(stillNotHandled).toBe(true);
+
+    // Re-open and close via Escape.
+    await user.click(screen.getByRole("button", { name: "Preview photo.png" }));
+    expect(screen.getByRole("dialog", { name: "Image preview: photo.png" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Image preview: photo.png" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("hides broken image and marks file unavailable when image fails to load", () => {
     render(
       <FileAttachments
