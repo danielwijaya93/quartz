@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from quartz.bots import BotConfig, BotStore
+from quartz.bots import DEFAULT_AGENTS_MD, BotConfig, BotStore
 from quartz.web.context import AppContext, bad_request, json_body
 from quartz.web.schemas import BotUpdateRequest
 
@@ -138,5 +138,15 @@ def create_router(ctx: AppContext) -> APIRouter:
             return _bot_state_payload(ctx, store, cfg)
 
         return await asyncio.to_thread(_reset)
+
+    @router.post("/api/bot/reset-agents")
+    async def reset_bot_agents() -> dict[str, Any]:
+        def _reset_agents() -> dict[str, Any]:
+            store = BotStore()
+            cfg = store.load_config()
+            store.write_agents(DEFAULT_AGENTS_MD)
+            return _bot_state_payload(ctx, store, cfg)
+
+        return await asyncio.to_thread(_reset_agents)
 
     return router
