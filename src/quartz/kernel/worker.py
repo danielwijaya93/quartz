@@ -181,6 +181,8 @@ class KernelWorker:
             "bash_jobs": self._bash_jobs,
             "kill_job": self._kill_job,
             "launch_worker": self._launch_worker,
+            "search_history": self._search_history,
+            "read_session": self._read_session,
             "BashHandle": RemoteBashHandle if self._host_bash else BashHandle,
             "BashResult": BashResult,
             "mcp": _LazyMCPProxy(self),
@@ -356,6 +358,33 @@ class KernelWorker:
             for h in self._handles
             if h.running
         ]
+
+    def _search_history(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        if self._host_bash:
+            resp = self._host_rpc_sync(
+                "history.search",
+                {"query": str(query), "limit": int(limit)},
+                15.0,
+            )
+            results = resp.get("results") if isinstance(resp, dict) else None
+            return list(results) if isinstance(results, list) else []
+        from quartz.kernel.history import search_history
+
+        return search_history(str(query), limit=int(limit))
+
+    def _read_session(
+        self, session_id: str, limit: int = 40, offset: int = 0
+    ) -> dict[str, Any]:
+        if self._host_bash:
+            resp = self._host_rpc_sync(
+                "history.read_session",
+                {"session_id": str(session_id), "limit": int(limit), "offset": int(offset)},
+                15.0,
+            )
+            return dict(resp) if isinstance(resp, dict) else {}
+        from quartz.kernel.history import read_session
+
+        return read_session(str(session_id), limit=int(limit), offset=int(offset))
 
     def _bash_jobs(self) -> list[dict[str, Any]]:
         if self._host_bash:
