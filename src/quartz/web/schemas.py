@@ -294,7 +294,6 @@ class BotUpdateRequest(_WireModel):
     allowed_mcps: list[str] | None = Field(default=None, alias="allowedMcps")
     allowed_skills: list[str] | None = Field(default=None, alias="allowedSkills")
     agents_md: str | None = Field(default=None, alias="agentsMd")
-    index_md: str | None = Field(default=None, alias="indexMd")
 
 
 REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (

@@ -73,6 +73,56 @@ def _format_message_text(msg: dict[str, Any]) -> str:
     return _truncate_text("\n".join(parts))
 
 
+def list_sessions(
+    *,
+    limit: int = 20,
+    offset: int = 0,
+    cwd: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """List recent non-empty Quartz sessions from SQLite sessions_index."""
+    target_db = (db_path or default_db_path()).resolve()
+    if not target_db.is_file():
+        return []
+    capped_limit = max(1, min(int(limit), _MAX_READ_LIMIT))
+    safe_offset = max(0, int(offset))
+    params: list[Any] = []
+    cwd_clause = ""
+    if cwd is not None and str(cwd).strip():
+        cwd_clause = "AND cwd = ?"
+        params.append(str(Path(str(cwd)).expanduser().resolve()))
+    params.extend([capped_limit, safe_offset])
+
+    db = QuartzDB(target_db)
+    try:
+        rows = db.read_connection().execute(
+            f"""
+            SELECT session_id, cwd, origin, title, updated_at
+            FROM sessions_index
+            WHERE has_messages = 1 AND cwd != '' {cwd_clause}
+            ORDER BY updated_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params,
+        ).fetchall()
+    finally:
+        db.close()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        entry: dict[str, Any] = {
+            "sessionId": str(row["session_id"]),
+            "updatedAt": datetime.fromtimestamp(float(row["updated_at"]), tz=UTC).isoformat(),
+            "cwd": str(row["cwd"]),
+            "origin": str(row["origin"]),
+        }
+        title = str(row["title"] or "")
+        if title:
+            entry["title"] = title
+        out.append(entry)
+    return out
+
+
 def search_history(
     query: str,
     *,

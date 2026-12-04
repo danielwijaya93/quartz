@@ -6,7 +6,7 @@ from pathlib import Path
 
 from quartz.core.session import Session
 from quartz.core.session_index import get_session_index
-from quartz.kernel.history import read_session, search_history
+from quartz.kernel.history import list_sessions, read_session, search_history
 
 
 def test_search_history_and_read_session(tmp_path: Path) -> None:
@@ -44,6 +44,13 @@ def test_search_history_and_read_session(tmp_path: Path) -> None:
     idx = get_session_index(sessions_dir)
     idx.sync_dir(sessions_dir)
     db_path = idx._db.path
+
+    listed = list_sessions(limit=10, db_path=db_path)
+    assert len(listed) == 2
+    assert {item["sessionId"] for item in listed} == {s1.id, s2.id}
+
+    filtered = list_sessions(limit=10, cwd=str(proj_a), db_path=db_path)
+    assert [item["sessionId"] for item in filtered] == [s1.id]
 
     hits = search_history("tailscale", db_path=db_path)
     assert len(hits) == 1

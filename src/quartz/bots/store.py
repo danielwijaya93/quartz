@@ -1,4 +1,4 @@
-"""Persistent bot config, AGENTS.md, and INDEX.md under ~/.quartz/bot/."""
+"""Persistent bot config and AGENTS.md under ~/.quartz/bot/."""
 
 from __future__ import annotations
 
@@ -15,13 +15,7 @@ DEFAULT_AGENTS_MD = """# Bot Identity & Rules
 
 - You are a personal AI assistant running inside Quartz.
 - Be concise, practical, and proactive in helping the user.
-- Check `INDEX.md` and use `search_history(query)` / `read_session(session_id)` in `ipython` to recall past conversations, facts, and decisions across all chats.
-- When a new topic, preference, or decision comes up, append a concise 1-line pointer (`- YYYY-MM-DD | [session: <id>] | <topic>`) to `INDEX.md` instead of summarizing details.
-"""
-
-DEFAULT_INDEX_MD = """# History Index
-
-_Lightweight topic pointers (`YYYY-MM-DD | [session: <id>] | <topic>`). Use `search_history()` for details._
+- Use `list_sessions()`, `search_history(query)`, and `read_session(session_id)` in `ipython` to recall past conversations, facts, and decisions across all chats.
 """
 
 
@@ -109,7 +103,7 @@ def is_bot_mention(text: str, bot_name: str) -> bool:
 
 
 class BotStore:
-    """Manages config.json, AGENTS.md, and INDEX.md inside a bot directory."""
+    """Manages config.json and AGENTS.md inside a bot directory."""
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = (root or default_bot_dir()).resolve()
@@ -122,17 +116,11 @@ class BotStore:
     def agents_path(self) -> Path:
         return self.root / "AGENTS.md"
 
-    @property
-    def index_path(self) -> Path:
-        return self.root / "INDEX.md"
-
     def ensure_initialized(self) -> None:
-        """Ensure bot directory and starter AGENTS.md / INDEX.md / config.json exist."""
+        """Ensure bot directory and starter AGENTS.md / config.json exist."""
         self.root.mkdir(parents=True, exist_ok=True)
         if not self.agents_path.exists():
             self.agents_path.write_text(DEFAULT_AGENTS_MD, encoding="utf-8")
-        if not self.index_path.exists():
-            self.index_path.write_text(DEFAULT_INDEX_MD, encoding="utf-8")
         if not self.config_path.exists():
             self.save_config(BotConfig())
 
@@ -160,12 +148,6 @@ class BotStore:
         self.ensure_initialized()
         self.agents_path.write_text(content, encoding="utf-8")
 
-    def read_index(self) -> str:
-        self.ensure_initialized()
-        return self.index_path.read_text(encoding="utf-8")
 
-    def write_index(self, content: str) -> None:
-        self.ensure_initialized()
-        self.index_path.write_text(content, encoding="utf-8")
 
 

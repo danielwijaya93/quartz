@@ -7,9 +7,8 @@ from quartz.kernel.sandbox import DEFAULT_ALLOW_RO_PATHS, SandboxConfig
 
 
 def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
-    """Build the Bot Identity, History Search, and Index prompt section for a bot turn."""
+    """Build the Bot Identity and History Search prompt section for a bot turn."""
     agents_text = store.read_agents().strip()
-    index_text = store.read_index().strip()
 
     parts: list[str] = [
         f"## Bot Mode ({config.name})",
@@ -23,16 +22,11 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
         parts.append(f"### Bot Instructions (`{store.agents_path}`)\n\n{agents_text}")
 
     parts.append(
-        f"### History Search & Index (`{store.index_path}`)\n\n"
-        "Prefer searching past transcripts over summarizing facts into static memory:\n"
-        "- `search_history(query, limit=10)` in `ipython`: full-text search across all Quartz "
-        "session transcripts (returns `sessionId`, `title`, `updatedAt`, `cwd`, `snippet`).\n"
-        "- `read_session(session_id, limit=40, offset=0)` in `ipython`: load exact conversation "
-        "turns from a session.\n"
-        f"- Your topic index file is `{store.index_path}` (writable in this turn). When a new "
-        "topic, preference, or decision comes up, append a concise 1-line pointer "
-        "(`- YYYY-MM-DD | [session: <id>] | <topic/keywords>`) instead of storing long prose.\n\n"
-        f"Current `INDEX.md`:\n```markdown\n{index_text}\n```"
+        "### History Search\n\n"
+        "Use these `ipython` helpers to browse and search past Quartz conversations across all workspaces:\n"
+        "- `list_sessions(limit=20, offset=0, cwd=None)`: list recent sessions sorted newest-first (`sessionId`, `title`, `updatedAt`, `cwd`, `origin`).\n"
+        "- `search_history(query, limit=10)`: full-text FTS5 search across all transcripts (`sessionId`, `title`, `updatedAt`, `cwd`, `snippet`).\n"
+        "- `read_session(session_id, limit=40, offset=0)`: load exact conversation turns from a session."
     )
 
     if config.allowed_mcps is not None:
@@ -52,16 +46,11 @@ def build_bot_sandbox_config(
     store: BotStore,
     config: BotConfig,
 ) -> SandboxConfig:
-    """Return a SandboxConfig that exposes Bot AGENTS.md (ro) and INDEX.md (rw)."""
+    """Return a SandboxConfig that exposes Bot AGENTS.md (ro)."""
     ro_paths = list(base.allow_ro_paths or DEFAULT_ALLOW_RO_PATHS)
     agents_str = str(store.agents_path)
     if agents_str not in ro_paths:
         ro_paths.append(agents_str)
-
-    rw_paths = list(base.allow_rw_paths)
-    index_str = str(store.index_path)
-    if index_str not in rw_paths:
-        rw_paths.append(index_str)
 
     allowed_skills = (
         tuple(config.allowed_skills) if config.allowed_skills is not None else base.allowed_skills
@@ -73,7 +62,7 @@ def build_bot_sandbox_config(
         deny_write=base.deny_write,
         mask_dirs=base.mask_dirs,
         allow_ro_paths=tuple(ro_paths),
-        allow_rw_paths=tuple(rw_paths),
+        allow_rw_paths=tuple(base.allow_rw_paths),
         mask_files=base.mask_files,
         env_passthrough=base.env_passthrough,
         scratch_tmp_dir=base.scratch_tmp_dir,

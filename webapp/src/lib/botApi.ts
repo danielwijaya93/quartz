@@ -17,7 +17,6 @@ export interface BotConfigData {
 export interface BotStateResponse {
   config: BotConfigData;
   agentsMd: string;
-  indexMd: string;
   availableMcps: string[];
   availableSkills: string[];
   botDir: string;

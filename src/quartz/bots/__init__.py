@@ -4,7 +4,6 @@ from quartz.bots.prompt import build_bot_sandbox_config, format_bot_prompt_secti
 from quartz.bots.store import (
     DEFAULT_AGENTS_MD,
     DEFAULT_BOT_NAME,
-    DEFAULT_INDEX_MD,
     BotConfig,
     BotStore,
     default_bot_dir,
@@ -14,7 +13,6 @@ from quartz.bots.store import (
 __all__ = [
     "DEFAULT_AGENTS_MD",
     "DEFAULT_BOT_NAME",
-    "DEFAULT_INDEX_MD",
     "BotConfig",
     "BotStore",
     "build_bot_sandbox_config",
