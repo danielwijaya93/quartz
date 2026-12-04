@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from quartz.bots.store import DEFAULT_MEMORY_MD, BotConfig, BotStore
+from quartz.bots.store import BotConfig, BotStore
 from quartz.kernel.sandbox import DEFAULT_ALLOW_RO_PATHS, SandboxConfig
 
 
@@ -10,7 +10,6 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
     """Build the Bot Identity, History Search, and Index prompt section for a bot turn."""
     agents_text = store.read_agents().strip()
     index_text = store.read_index().strip()
-    memory_text = store.read_memory().strip()
 
     parts: list[str] = [
         f"## Bot Mode ({config.name})",
@@ -36,12 +35,6 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
         f"Current `INDEX.md`:\n```markdown\n{index_text}\n```"
     )
 
-    if memory_text and memory_text != DEFAULT_MEMORY_MD.strip():
-        parts.append(
-            f"### Pinned Rules (`{store.memory_path}`)\n\n"
-            f"```markdown\n{memory_text}\n```"
-        )
-
     if config.allowed_mcps is not None:
         allowed_str = (
             ", ".join(f"`{m}`" for m in config.allowed_mcps) if config.allowed_mcps else "none"
@@ -59,12 +52,11 @@ def build_bot_sandbox_config(
     store: BotStore,
     config: BotConfig,
 ) -> SandboxConfig:
-    """Return a SandboxConfig that exposes Bot AGENTS.md/MEMORY.md (ro) and INDEX.md (rw)."""
+    """Return a SandboxConfig that exposes Bot AGENTS.md (ro) and INDEX.md (rw)."""
     ro_paths = list(base.allow_ro_paths or DEFAULT_ALLOW_RO_PATHS)
-    for ro_path in (store.agents_path, store.memory_path):
-        ro_str = str(ro_path)
-        if ro_str not in ro_paths:
-            ro_paths.append(ro_str)
+    agents_str = str(store.agents_path)
+    if agents_str not in ro_paths:
+        ro_paths.append(agents_str)
 
     rw_paths = list(base.allow_rw_paths)
     index_str = str(store.index_path)

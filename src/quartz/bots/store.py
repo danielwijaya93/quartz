@@ -1,4 +1,4 @@
-"""Persistent bot config, AGENTS.md, and MEMORY.md under ~/.quartz/bot/."""
+"""Persistent bot config, AGENTS.md, and INDEX.md under ~/.quartz/bot/."""
 
 from __future__ import annotations
 
@@ -24,10 +24,7 @@ DEFAULT_INDEX_MD = """# History Index
 _Lightweight topic pointers (`YYYY-MM-DD | [session: <id>] | <topic>`). Use `search_history()` for details._
 """
 
-DEFAULT_MEMORY_MD = """# Memory
 
-_Notes and preferences remembered across chats._
-"""
 
 
 def default_bot_dir() -> Path:
@@ -112,7 +109,7 @@ def is_bot_mention(text: str, bot_name: str) -> bool:
 
 
 class BotStore:
-    """Manages config.json, AGENTS.md, and MEMORY.md inside a bot directory."""
+    """Manages config.json, AGENTS.md, and INDEX.md inside a bot directory."""
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = (root or default_bot_dir()).resolve()
@@ -129,19 +126,13 @@ class BotStore:
     def index_path(self) -> Path:
         return self.root / "INDEX.md"
 
-    @property
-    def memory_path(self) -> Path:
-        return self.root / "MEMORY.md"
-
     def ensure_initialized(self) -> None:
-        """Ensure bot directory and starter AGENTS.md / INDEX.md / MEMORY.md / config.json exist."""
+        """Ensure bot directory and starter AGENTS.md / INDEX.md / config.json exist."""
         self.root.mkdir(parents=True, exist_ok=True)
         if not self.agents_path.exists():
             self.agents_path.write_text(DEFAULT_AGENTS_MD, encoding="utf-8")
         if not self.index_path.exists():
             self.index_path.write_text(DEFAULT_INDEX_MD, encoding="utf-8")
-        if not self.memory_path.exists():
-            self.memory_path.write_text(DEFAULT_MEMORY_MD, encoding="utf-8")
         if not self.config_path.exists():
             self.save_config(BotConfig())
 
@@ -177,10 +168,4 @@ class BotStore:
         self.ensure_initialized()
         self.index_path.write_text(content, encoding="utf-8")
 
-    def read_memory(self) -> str:
-        self.ensure_initialized()
-        return self.memory_path.read_text(encoding="utf-8")
 
-    def write_memory(self, content: str) -> None:
-        self.ensure_initialized()
-        self.memory_path.write_text(content, encoding="utf-8")

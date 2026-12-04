@@ -9,7 +9,7 @@ import {
 } from "@/lib/botApi";
 import { fetchModels, type ModelsPayload } from "@/lib/modelsApi";
 
-type TabId = "general" | "agents" | "memory" | "tools";
+type TabId = "general" | "agents" | "index" | "tools";
 
 export interface BotConfigModalProps {
   open: boolean;
@@ -34,7 +34,7 @@ export function BotConfigModal({
   const [richUi, setRichUi] = React.useState(true);
   const [pushNotifications, setPushNotifications] = React.useState(true);
   const [agentsMd, setAgentsMd] = React.useState("");
-  const [memoryMd, setMemoryMd] = React.useState("");
+  const [indexMd, setIndexMd] = React.useState("");
   const [allMcps, setAllMcps] = React.useState(true);
   const [selectedMcps, setSelectedMcps] = React.useState<string[]>([]);
   const [allSkills, setAllSkills] = React.useState(true);
@@ -53,7 +53,7 @@ export function BotConfigModal({
     setRichUi(botState.config.richUi);
     setPushNotifications(botState.config.pushNotifications);
     setAgentsMd(botState.agentsMd);
-    setMemoryMd(botState.memoryMd);
+    setIndexMd(botState.indexMd);
     if (botState.config.allowedMcps === null) {
       setAllMcps(true);
       setSelectedMcps(botState.availableMcps);
@@ -109,7 +109,7 @@ export function BotConfigModal({
         allowedMcps: allMcps ? null : selectedMcps,
         allowedSkills: allSkills ? null : selectedSkills,
         agentsMd,
-        memoryMd,
+        indexMd,
       });
       onUpdated(next);
       onClose();
@@ -138,7 +138,7 @@ export function BotConfigModal({
   const tabs: { id: TabId; label: string }[] = [
     { id: "general", label: "General" },
     { id: "agents", label: "AGENTS.md" },
-    { id: "memory", label: "MEMORY.md" },
+    { id: "index", label: "INDEX.md" },
     { id: "tools", label: "Tools" },
   ];
 
@@ -308,7 +308,7 @@ export function BotConfigModal({
               <div className="flex items-center justify-between rounded-xl border border-border/70 bg-surface-secondary/40 px-3 py-2.5">
                 <div>
                   <div className="font-medium text-foreground">Long-Term Bot Chat</div>
-                  <div className="text-[11px] text-muted">Start a fresh thread (keeps MEMORY.md)</div>
+                  <div className="text-[11px] text-muted">Start a fresh thread (keeps INDEX.md)</div>
                 </div>
                 <Button
                   size="sm"
@@ -339,16 +339,16 @@ export function BotConfigModal({
             </div>
           ) : null}
 
-          {tab === "memory" ? (
+          {tab === "index" ? (
             <div className="space-y-2">
               <p className="text-xs text-muted">
-                Persistent memory shared across all chats (`~/.quartz/bot/MEMORY.md`).
+                Lightweight topic pointers for fast history search (`~/.quartz/bot/INDEX.md`).
               </p>
               <textarea
-                value={memoryMd}
-                onChange={(e) => setMemoryMd(e.target.value)}
+                value={indexMd}
+                onChange={(e) => setIndexMd(e.target.value)}
                 rows={12}
-                aria-label="MEMORY.md"
+                aria-label="INDEX.md"
                 className="w-full rounded-xl border border-border bg-background p-3 font-mono text-xs text-foreground focus:border-focus focus:outline-none"
               />
             </div>
