@@ -63,6 +63,35 @@ class TestAsyncKernelClientNativeTransport:
         finally:
             await c1.aclose()
 
+    async def test_bash_jobs_and_kill_job_across_stateless_cells(self, tmp_path: Path) -> None:
+        c1 = KernelClient(cwd=tmp_path)
+        try:
+            await c1.astart()
+            started = await c1.exec_cell('h = bash("sleep 30"); h.pid')
+            assert started.ok is True
+            pid = int(started.result)
+
+            listed = await c1.exec_cell('[(j["pid"], j["command"]) for j in bash_jobs()]')
+            assert listed.ok is True
+            assert f"({pid}, 'sleep 30')" in listed.result
+
+            killed = await c1.exec_cell(f"kill_job({pid}, grace=0.2)")
+            assert killed.ok is True
+            assert killed.result == "True"
+
+            missing = await c1.exec_cell("kill_job(999999)")
+            assert missing.ok is True
+            assert missing.result == "False"
+
+            for _ in range(30):
+                after = await c1.exec_cell("bash_jobs()")
+                if after.ok and after.result == "[]":
+                    break
+                await asyncio.sleep(0.05)
+            assert after.result == "[]"
+        finally:
+            await c1.aclose()
+
     async def test_akill_bash_waits_for_exit_even_when_sigterm_ignored(self, tmp_path: Path) -> None:
         from quartz.kernel.host_bash import HostBashManager
 
@@ -112,3 +141,27 @@ class TestHostRpcHandler:
         res = handler.exec_bridge_sync({"tool": "rm", "argv": ["-rf", "/"]})
         assert res["exit_code"] == 126
         assert "Unsupported bridge tool" in res["stderr"]
+
+    async def test_bash_jobs_and_kill_rpc(self, tmp_path: Path) -> None:
+        from quartz.kernel.host_bash import HostBashManager
+
+        bm = HostBashManager(
+            cwd=tmp_path,
+            spawn_spec=lambda _cmd: (None, None, None),
+            on_bg_update=lambda *_args: None,
+            on_event=lambda _ev: None,
+            bridge_enabled=lambda: False,
+        )
+        handler = HostRpcHandler(cwd=tmp_path, bash_manager=bm)
+        try:
+            started = await handler._handle_bash_rpc("bash.start", {"command": "sleep 30"})
+            pid = int(started["pid"])
+
+            listed = await handler._handle_bash_rpc("bash.jobs", {})
+            assert [int(j["pid"]) for j in listed["jobs"]] == [pid]
+
+            killed = await handler._handle_bash_rpc("bash.kill", {"pid": pid, "grace": 0.2})
+            assert killed == {"killed": True}
+            assert await handler._handle_bash_rpc("bash.kill", {"pid": 999999}) == {"killed": False}
+        finally:
+            bm.close_all()
