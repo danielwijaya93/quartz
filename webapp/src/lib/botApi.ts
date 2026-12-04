@@ -43,6 +43,18 @@ export async function updateBotState(payload: BotUpdateRequest): Promise<BotStat
   return (await res.json()) as BotStateResponse;
 }
 
+export async function resetBotAgents(): Promise<BotStateResponse> {
+  const res = await authFetch(apiUrl("/api/bot/reset-agents"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to reset AGENTS.md (${res.status})`);
+  }
+  return (await res.json()) as BotStateResponse;
+}
+
 export async function resetBotChat(): Promise<BotStateResponse> {
   const res = await authFetch(apiUrl("/api/bot/reset"), {
     method: "POST",

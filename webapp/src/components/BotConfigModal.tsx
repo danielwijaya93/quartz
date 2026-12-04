@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button, cn } from "@heroui/react";
 import { Bot, RotateCcw, X } from "lucide-react";
 import {
+  resetBotAgents,
   resetBotChat,
   updateBotState,
   type BotStateResponse,
@@ -40,6 +41,7 @@ export function BotConfigModal({
   const [selectedSkills, setSelectedSkills] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
+  const [resettingAgents, setResettingAgents] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [modelsData, setModelsData] = React.useState<ModelsPayload | null>(null);
 
@@ -114,6 +116,20 @@ export function BotConfigModal({
       setError(err instanceof Error ? err.message : "Failed to save bot config");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleResetAgents = async () => {
+    setResettingAgents(true);
+    setError(null);
+    try {
+      const next = await resetBotAgents();
+      setAgentsMd(next.agentsMd);
+      onUpdated(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reset AGENTS.md");
+    } finally {
+      setResettingAgents(false);
     }
   };
 
@@ -322,9 +338,21 @@ export function BotConfigModal({
 
           {tab === "agents" ? (
             <div className="space-y-2">
-              <p className="text-xs text-muted">
-                Identity, goals, and rules for {name || "your bot"} (`~/.quartz/bot/AGENTS.md`).
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-muted">
+                  Identity, goals, and rules for {name || "your bot"} (`~/.quartz/bot/AGENTS.md`).
+                </p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={resettingAgents}
+                  onPress={handleResetAgents}
+                  className="h-7 shrink-0 gap-1 text-xs"
+                >
+                  <RotateCcw className="size-3" />
+                  {resettingAgents ? "Resetting…" : "Reset to Default"}
+                </Button>
+              </div>
               <textarea
                 value={agentsMd}
                 onChange={(e) => setAgentsMd(e.target.value)}
