@@ -110,9 +110,12 @@ def create_app(
         """Start watchers on boot and close every live kernel on shutdown."""
         manager.bind_loop(asyncio.get_running_loop())
         manager.start_watcher()
+        bot_scheduler.start()
         try:
             yield
         finally:
+            with contextlib.suppress(Exception):
+                await bot_scheduler.stop()
             with contextlib.suppress(Exception):
                 await manager.aclose_all()
             with contextlib.suppress(Exception):
@@ -188,7 +191,11 @@ def create_app(
         dev=dev,
         auth_token=normalized_token,
     )
+    from quartz.web.bot_scheduler import BotScheduler
+
+    bot_scheduler = BotScheduler(ctx)
     app.state.ctx = ctx
+    app.state.bot_scheduler = bot_scheduler
 
     @app.middleware("http")
     async def _security_middleware(
