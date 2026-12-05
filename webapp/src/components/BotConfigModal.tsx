@@ -8,9 +8,10 @@ import {
   updateBotState,
   type BotStateResponse,
 } from "@/lib/botApi";
+import { BotSchedulesTab } from "@/components/BotSchedulesTab";
 import { fetchModels, type ModelsPayload } from "@/lib/modelsApi";
 
-type TabId = "general" | "agents" | "tools";
+type TabId = "general" | "schedules" | "agents" | "tools";
 
 export interface BotConfigModalProps {
   open: boolean;
@@ -150,6 +151,7 @@ export function BotConfigModal({
 
   const tabs: { id: TabId; label: string }[] = [
     { id: "general", label: "General" },
+    { id: "schedules", label: "Schedules" },
     { id: "agents", label: "AGENTS.md" },
     { id: "tools", label: "Tools" },
   ];
@@ -334,6 +336,10 @@ export function BotConfigModal({
                 </Button>
               </div>
             </div>
+          ) : null}
+
+          {tab === "schedules" ? (
+            <BotSchedulesTab initialSchedules={botState.schedules} />
           ) : null}
 
           {tab === "agents" ? (

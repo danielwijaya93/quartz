@@ -29,6 +29,14 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
         "- `read_session(session_id, limit=40, offset=0)`: load exact conversation turns from a session."
     )
 
+    parts.append(
+        "### Proactive Schedules & Heartbeats\n\n"
+        "When the user asks to check something on a recurring schedule in plain English "
+        "(e.g. 'every weekday at 9am' or 'every 30 minutes'), manage schedules via `quartz.bots.schedules` in `ipython`:\n"
+        "- `from quartz.bots.schedules import list_bot_schedules, create_bot_schedule, toggle_bot_schedule, delete_bot_schedule`\n"
+        "- `create_bot_schedule(name, schedule, prompt)` parses plain English or 5-field cron and runs automatically in `quartz web`."
+    )
+
     if config.allowed_mcps is not None:
         allowed_str = (
             ", ".join(f"`{m}`" for m in config.allowed_mcps) if config.allowed_mcps else "none"
@@ -56,13 +64,18 @@ def build_bot_sandbox_config(
         tuple(config.allowed_skills) if config.allowed_skills is not None else base.allowed_skills
     )
 
+    rw_paths = list(base.allow_rw_paths)
+    bot_root_str = str(store.root)
+    if bot_root_str not in rw_paths:
+        rw_paths.append(bot_root_str)
+
     return SandboxConfig(
         enabled=base.enabled,
         network=base.network,
         deny_write=base.deny_write,
         mask_dirs=base.mask_dirs,
         allow_ro_paths=tuple(ro_paths),
-        allow_rw_paths=tuple(base.allow_rw_paths),
+        allow_rw_paths=tuple(rw_paths),
         mask_files=base.mask_files,
         env_passthrough=base.env_passthrough,
         scratch_tmp_dir=base.scratch_tmp_dir,

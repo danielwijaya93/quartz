@@ -1,0 +1,181 @@
+"""Background proactive schedule & heartbeat runner for Quartz Bot in `quartz web`."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from typing import Any
+
+from quartz.bots.schedules import BotSchedule, BotScheduleStore
+from quartz.bots.store import BotStore
+from quartz.bots.turn import prepare_bot_turn
+from quartz.web.push import _compact_push_body
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["BotScheduler"]
+
+
+def _extract_last_assistant_summary(messages: list[dict[str, Any]], max_len: int = 180) -> str:
+    """Return a concise single-line summary from the most recent assistant message."""
+    for msg in reversed(messages):
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            return _compact_push_body(content, max_length=max_len)
+        if isinstance(content, list):
+            parts = [
+                str(block.get("text", ""))
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            joined = " ".join(p.strip() for p in parts if p.strip())
+            if joined:
+                return _compact_push_body(joined, max_length=max_len)
+    return "Completed scheduled check."
+
+
+class BotScheduler:
+    """Polls `BotScheduleStore` and runs due proactive bot turns inside `quartz web`."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        poll_interval_s: float = 15.0,
+        bot_store: BotStore | None = None,
+        schedule_store: BotScheduleStore | None = None,
+    ) -> None:
+        self._ctx = ctx
+        self._poll_interval_s = max(1.0, float(poll_interval_s))
+        self._bot_store = bot_store
+        self._schedule_store = schedule_store
+        self._task: asyncio.Task[None] | None = None
+        self._running_ids: set[str] = set()
+
+    def _stores(self) -> tuple[BotStore, BotScheduleStore]:
+        return (
+            self._bot_store or BotStore(),
+            self._schedule_store or BotScheduleStore(),
+        )
+
+    def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._task = asyncio.create_task(self._loop(), name="quartz-bot-scheduler")
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("BotScheduler tick failed", exc_info=True)
+            await asyncio.sleep(self._poll_interval_s)
+
+    async def tick(self, *, now: float | None = None) -> list[str]:
+        """Find and dispatch all due enabled schedules. Returns triggered schedule IDs."""
+        ts = now if now is not None else time.time()
+        _, sched_store = self._stores()
+        schedules = await asyncio.to_thread(sched_store.list_schedules)
+        triggered: list[str] = []
+        for sched in schedules:
+            if not sched.enabled or sched.id in self._running_ids:
+                continue
+            if sched.next_run_at is None or sched.next_run_at > ts:
+                continue
+            ok = await self._dispatch_schedule(sched, advance_next=True)
+            if ok:
+                triggered.append(sched.id)
+        return triggered
+
+    async def trigger_now(self, schedule_id: str) -> BotSchedule:
+        """Immediately trigger a schedule by ID without waiting for its next cron tick."""
+        _, sched_store = self._stores()
+        sched = await asyncio.to_thread(sched_store.get, schedule_id)
+        if sched is None:
+            raise KeyError(f"Schedule {schedule_id} not found")
+        if sched.id in self._running_ids:
+            raise ValueError(f"Schedule {sched.name!r} is already running.")
+        ok = await self._dispatch_schedule(sched, advance_next=False)
+        if not ok:
+            raise ValueError("Bot session is currently busy with another turn. Try again shortly.")
+        updated = await asyncio.to_thread(sched_store.get, schedule_id)
+        return updated or sched
+
+    async def _dispatch_schedule(self, sched: BotSchedule, *, advance_next: bool) -> bool:
+        from quartz.web.routes.bot import _ensure_bot_session_id
+
+        bot_store, sched_store = self._stores()
+        cfg = await asyncio.to_thread(bot_store.load_config)
+        session_id = await asyncio.to_thread(_ensure_bot_session_id, self._ctx, bot_store, cfg)
+        ws = await asyncio.to_thread(self._ctx.manager.get_or_load_session, session_id)
+        if ws is None:
+            logger.warning("BotScheduler could not load bot session %s", session_id)
+            return False
+        if ws.turn_running:
+            return False
+
+        self._running_ids.add(sched.id)
+        await asyncio.to_thread(
+            sched_store.record_run,
+            sched.id,
+            status="running",
+            advance_next=advance_next,
+        )
+
+        restore_bot = await asyncio.to_thread(prepare_bot_turn, ws.runtime, bot_store, cfg)
+        prompt_text = (
+            f"[Scheduled Run: {sched.name} ({sched.schedule_text})]\n"
+            f"{sched.prompt}\n\n"
+            "Keep your final reply concise so it works well as a short notification summary."
+        )
+
+        def _on_done() -> None:
+            try:
+                summary = _extract_last_assistant_summary(ws.runtime.messages)
+                sched_store.record_run(sched.id, status="ok", summary=summary)
+                if cfg.push_notifications:
+                    ps = self._ctx.push_store()
+                    if ps.subscription_count() > 0:
+                        ps.send_async(
+                            {
+                                "title": f"{cfg.name} · {sched.name}",
+                                "body": summary,
+                                "url": f"/?session={session_id}",
+                                "tag": f"quartz-bot-sched-{sched.id}",
+                            }
+                        )
+            except Exception:
+                logger.warning("BotScheduler post-run hook failed for %s", sched.id, exc_info=True)
+            finally:
+                with contextlib.suppress(Exception):
+                    restore_bot()
+                self._running_ids.discard(sched.id)
+
+        try:
+            await ws.start_turn_async(prompt_text, [], on_done=_on_done)
+            return True
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                restore_bot()
+            self._running_ids.discard(sched.id)
+            err_msg = _compact_push_body(f"Failed to start scheduled run: {exc}", max_length=160)
+            await asyncio.to_thread(
+                sched_store.record_run,
+                sched.id,
+                status="error",
+                summary=err_msg,
+            )
+            return False
