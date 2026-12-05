@@ -121,7 +121,7 @@ describe("JobsTray", () => {
       );
     });
 
-    expect(await screen.findByText("No background jobs running.")).toBeInTheDocument();
+    expect(await screen.findByText("No subagents or background jobs running.")).toBeInTheDocument();
   });
 
   it("shows an error alert when killing a job fails and reloads when bgCount changes", async () => {
@@ -164,7 +164,88 @@ describe("JobsTray", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("No active runtime");
 
     rerender(<JobsTray open onClose={vi.fn()} bgCount={0} />);
-    expect(await screen.findByText("No background jobs running.")).toBeInTheDocument();
+    expect(await screen.findByText("No subagents or background jobs running.")).toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("renders subagent badges and lets users queue a mid-run steering message", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                pid: 501,
+                command: 'quartz -p "build API" --cwd .',
+                label: "quartz worker",
+                elapsed_s: 25,
+                kind: "subagent",
+                steerable: true,
+                steerCount: 0,
+                lastSteer: null,
+              },
+              {
+                pid: 502,
+                command: "pytest -q",
+                label: "tests",
+                elapsed_s: 10,
+                kind: "bash",
+                steerable: false,
+                steerCount: 0,
+                lastSteer: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ pid: 501, queued: true, text: "Prioritize auth tests", steerCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                pid: 501,
+                command: 'quartz -p "build API" --cwd .',
+                label: "quartz worker",
+                elapsed_s: 27,
+                kind: "subagent",
+                steerable: true,
+                steerCount: 1,
+                lastSteer: "Prioritize auth tests",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(<JobsTray open onClose={vi.fn()} sessionId="sess-1" bgCount={2} />);
+    expect(await screen.findByText("1 subagent")).toBeInTheDocument();
+    expect(screen.getByText("1 job")).toBeInTheDocument();
+
+    const steerBtn = screen.getByRole("button", { name: "Steer" });
+    await user.click(steerBtn);
+    const input = screen.getByLabelText("Steer subagent pid 501");
+    await user.type(input, "Prioritize auth tests");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      "/api/jobs/501/steer?sessionId=sess-1",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ text: "Prioritize auth tests" }),
+      }),
+    );
+    expect(await screen.findByText("Steered ×1")).toBeInTheDocument();
+    expect(screen.getByText("Prioritize auth tests")).toBeInTheDocument();
   });
 });

@@ -96,8 +96,13 @@ class BashHandle:
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
         bwrap_info_fds: tuple[int, int] | None = None,
+        is_worker: bool = False,
+        steer_file: Path | None = None,
     ) -> None:
         self.command = command
+        self.is_worker = is_worker
+        self.steer_file = steer_file
+        self.steer_history: list[dict[str, Any]] = []
         self._timeout = timeout
         self._started_cell_id = started_cell_id
         self._on_done_callback = on_done_callback
@@ -286,6 +291,9 @@ class BashHandle:
                 timed_out=self._timed_out,
             )
             self._lines.clear()
+            if self.steer_file is not None:
+                with contextlib.suppress(OSError):
+                    self.steer_file.unlink(missing_ok=True)
             try:
                 self._on_done_callback(self)
             except Exception:
