@@ -311,6 +311,42 @@ def _register_jobs_routes(router: APIRouter, ctx: AppContext) -> None:
             manager.sync_session_background_jobs(target)
         return JSONResponse({"pid": pid, "killed": killed})
 
+    _register_job_steer_route(router, manager)
+
+
+def _register_job_steer_route(router: APIRouter, manager: Any) -> None:
+    @router.post("/api/jobs/{pid}/steer")
+    async def job_steer(
+        pid: int,
+        request: Request,
+        session_id: str | None = Query(default=None, alias="sessionId"),
+    ) -> JSONResponse:
+        target = manager.get_session(session_id)
+        if target is None or not target.built:
+            return JSONResponse({"error": "No active runtime"}, status_code=404)
+        body = await json_body(request)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "Steering message cannot be empty"}, status_code=400)
+        asteer_fn = cast(
+            Callable[[int, str], Awaitable[dict[str, Any]]] | None,
+            getattr(target.runtime.kernel, "asteer_bash", None),
+        )
+        try:
+            if callable(asteer_fn):
+                result = await asteer_fn(pid, text)
+            else:
+                steer_fn = getattr(target.runtime.kernel, "steer_bash", None)
+                if not callable(steer_fn):
+                    return JSONResponse({"error": "Job steering unavailable"}, status_code=400)
+                result = await asyncio.to_thread(steer_fn, pid, text)
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc).strip("'")}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        manager.sync_session_background_jobs(target)
+        return JSONResponse(result)
+
 
 def _register_model_routes(router: APIRouter, ensure_session: EnsureSessionFn) -> None:
     @router.get("/api/models")

@@ -7,6 +7,10 @@ export interface GlobalJobItem {
   command: string;
   label: string;
   elapsed_s: number;
+  kind?: "subagent" | "bash" | string;
+  steerable?: boolean;
+  steerCount?: number;
+  lastSteer?: string | null;
   sessionId?: string;
   sessionTitle?: string;
 }
@@ -28,28 +32,23 @@ export async function fetchAllJobs(): Promise<GlobalJobItem[]> {
   }
 }
 
-export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?: string) {
+export function useJobActions(onMutated?: () => void | Promise<void>, sessionId?: string) {
   const [tails, setTails] = React.useState<Record<string, string>>({});
   const [busyPid, setBusyPid] = React.useState<string | null>(null);
   const [killingPid, setKillingPid] = React.useState<string | null>(null);
+  const [steeringPid, setSteeringPid] = React.useState<string | null>(null);
+  const [steerNotice, setSteerNotice] = React.useState<Record<string, string>>({});
   const [error, setError] = React.useState<string | null>(null);
 
   const clearTails = React.useCallback(() => {
     setTails({});
+    setSteerNotice({});
     setError(null);
   }, []);
 
-  const toggleTail = React.useCallback(
-    async (pid: string): Promise<void> => {
-      if (tails[pid] !== undefined) {
-        setTails((prev) => {
-          const next = { ...prev };
-          delete next[pid];
-          return next;
-        });
-        return;
-      }
-      setBusyPid(pid);
+  const fetchTail = React.useCallback(
+    async (pid: string, silent = false): Promise<void> => {
+      if (!silent) setBusyPid(pid);
       try {
         const resp = await authFetch(
           withSessionQuery(`/api/jobs/${encodeURIComponent(pid)}/tail`, sessionId),
@@ -64,10 +63,25 @@ export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?:
       } catch {
         setTails((prev) => ({ ...prev, [pid]: "(failed to load output tail)" }));
       } finally {
-        setBusyPid(null);
+        if (!silent) setBusyPid(null);
       }
     },
-    [tails, sessionId],
+    [sessionId],
+  );
+
+  const toggleTail = React.useCallback(
+    async (pid: string): Promise<void> => {
+      if (tails[pid] !== undefined) {
+        setTails((prev) => {
+          const next = { ...prev };
+          delete next[pid];
+          return next;
+        });
+        return;
+      }
+      await fetchTail(pid, false);
+    },
+    [tails, fetchTail],
   );
 
   const killJob = React.useCallback(
@@ -94,7 +108,7 @@ export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?:
           }
           setError(message);
         }
-        await onKilled?.();
+        await onMutated?.();
       } catch {
         setError(`Failed to kill job pid ${pid}`);
       } finally {
@@ -102,8 +116,61 @@ export function useJobActions(onKilled?: () => void | Promise<void>, sessionId?:
         setBusyPid(null);
       }
     },
-    [onKilled, sessionId],
+    [onMutated, sessionId],
   );
 
-  return { tails, busyPid, killingPid, error, clearTails, toggleTail, killJob };
+  const steerJob = React.useCallback(
+    async (pid: string, text: string): Promise<boolean> => {
+      const cleaned = text.trim();
+      if (!cleaned) return false;
+      setBusyPid(pid);
+      setSteeringPid(pid);
+      setError(null);
+      try {
+        const resp = await authFetch(
+          withSessionQuery(`/api/jobs/${encodeURIComponent(pid)}/steer`, sessionId),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: cleaned }),
+          },
+        );
+        if (!resp.ok) {
+          let message = `Failed to steer job pid ${pid} (HTTP ${resp.status})`;
+          try {
+            const payload = (await resp.json()) as { error?: string };
+            if (payload.error) message = payload.error;
+          } catch {
+            // Keep HTTP status fallback.
+          }
+          setError(message);
+          return false;
+        }
+        setSteerNotice((prev) => ({ ...prev, [pid]: "Queued for next turn" }));
+        await onMutated?.();
+        return true;
+      } catch {
+        setError(`Failed to steer job pid ${pid}`);
+        return false;
+      } finally {
+        setSteeringPid(null);
+        setBusyPid(null);
+      }
+    },
+    [onMutated, sessionId],
+  );
+
+  return {
+    tails,
+    busyPid,
+    killingPid,
+    steeringPid,
+    steerNotice,
+    error,
+    clearTails,
+    fetchTail,
+    toggleTail,
+    killJob,
+    steerJob,
+  };
 }

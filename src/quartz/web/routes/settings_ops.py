@@ -211,11 +211,16 @@ def _collect_session_jobs(manager: Any, ws: Any, include_session: bool) -> list[
     out: list[SessionJobEntry] = []
     for job in raw_jobs:
         cmd = str(job.get("command", ""))
+        kind = str(job.get("kind") or "bash")
         entry: SessionJobEntry = {
             "pid": job.get("pid", "?"),
             "command": cmd,
             "label": describe_job_label(cmd),
             "elapsed_s": float(job.get("elapsed_s", 0.0) or 0.0),
+            "kind": kind,
+            "steerable": bool(job.get("steerable", False)),
+            "steerCount": int(job.get("steerCount", 0) or 0),
+            "lastSteer": job.get("lastSteer") if isinstance(job.get("lastSteer"), str) else None,
         }
         if include_session:
             entry["sessionId"] = sid

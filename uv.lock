@@ -1200,7 +1200,7 @@ wheels = [
 
 [[package]]
 name = "quartz-agent"
-version = "0.51.1"
+version = "0.53.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
