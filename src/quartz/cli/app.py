@@ -114,7 +114,8 @@ class _HeadlessTurnView:
         sys.stdout.flush()
 
     def on_steering(self, text: str) -> None:
-        return None
+        sys.stdout.write(f"\n[steering] {text.strip()}\n")
+        sys.stdout.flush()
 
     def reset(self) -> None:
         return None
@@ -129,11 +130,15 @@ class _HeadlessTurnView:
         sys.stdout.flush()
 
 
-async def _run_turn(rt: AgentRuntime) -> tuple[str, list[dict[str, Any]], int]:
+async def _run_turn(
+    rt: AgentRuntime,
+    *,
+    steering_queue: asyncio.Queue[str] | None = None,
+) -> tuple[str, list[dict[str, Any]], int]:
     """Run one turn, rendered by the terminal view (`core.turn.run_turn` + `TuiTurnView`)."""
     from quartz.core.turn import run_turn
 
-    return await run_turn(rt, _get_attr("make_turn_view")(rt))
+    return await run_turn(rt, _get_attr("make_turn_view")(rt), steering_queue=steering_queue)
 
 
 def _emit_bash_notice(rt: AgentRuntime, notice: str) -> None:
@@ -142,7 +147,51 @@ def _emit_bash_notice(rt: AgentRuntime, notice: str) -> None:
     rt.messages.append({"role": "user", "content": notice})
 
 
-async def _run_headless_async(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
+async def _poll_steer_file(
+    steer_path: Path,
+    queue: asyncio.Queue[str],
+    *,
+    poll_interval: float = 0.25,
+) -> None:
+    """Tail a JSONL steering inbox file and enqueue messages for the active headless turn."""
+    import json
+
+    offset = 0
+    while True:
+        try:
+            if steer_path.exists():
+                with steer_path.open("rb") as fh:
+                    fh.seek(offset)
+                    chunk = fh.read()
+                if chunk:
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl != -1:
+                        complete = chunk[: last_nl + 1]
+                        offset += len(complete)
+                        for raw_line in complete.decode("utf-8", errors="replace").splitlines():
+                            line = raw_line.strip()
+                            if not line:
+                                continue
+                            text = line
+                            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                                parsed = json.loads(line)
+                                if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+                                    text = parsed["text"]
+                            text = text.strip()
+                            if text:
+                                queue.put_nowait(text)
+        except OSError:
+            logger.debug("Steering inbox read failed for %s", steer_path, exc_info=True)
+        await asyncio.sleep(poll_interval)
+
+
+async def _run_headless_async(
+    rt: AgentRuntime,
+    prompt: str,
+    image_args: list[str],
+    *,
+    steer_file: Path | None = None,
+) -> None:
     from quartz.core.images import (
         ImageAttachment,
         build_user_content,
@@ -167,15 +216,34 @@ async def _run_headless_async(rt: AgentRuntime, prompt: str, image_args: list[st
         _print_error(str(exc))
         return
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
-    if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False) and not getattr(rt, "show_details", False):
-        _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # type: ignore[arg-type]
-    else:
-        _, rt.messages, _ = await _run_turn(rt)
+    steering_queue: asyncio.Queue[str] | None = None
+    poller: asyncio.Task[None] | None = None
+    if steer_file is not None:
+        steering_queue = asyncio.Queue()
+        poller = asyncio.create_task(_poll_steer_file(steer_file, steering_queue))
+    try:
+        if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False) and not getattr(rt, "show_details", False):
+            _, rt.messages, _ = await run_turn(
+                rt, _HeadlessTurnView(rt), steering_queue=steering_queue  # type: ignore[arg-type]
+            )
+        else:
+            _, rt.messages, _ = await _run_turn(rt, steering_queue=steering_queue)
+    finally:
+        if poller is not None:
+            poller.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await poller
     rt.persist()
 
 
-def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
-    asyncio.run(_run_headless_async(rt, prompt, image_args))
+def _run_headless(
+    rt: AgentRuntime,
+    prompt: str,
+    image_args: list[str],
+    *,
+    steer_file: Path | None = None,
+) -> None:
+    asyncio.run(_run_headless_async(rt, prompt, image_args, steer_file=steer_file))
     # Nothing to wait for afterwards: a `-p` kernel runs `bash()` inline, so by the
     # time the turn returns, every command it started has already finished and its
     # output is in the transcript. The old `--background-wait` loop existed only to
@@ -432,6 +500,12 @@ def main() -> None:
     )
     parser.add_argument("--fork", action="store_true", help="Fork the resumed session into a new session ID.")
     parser.add_argument(
+        "--steer-file",
+        type=Path,
+        default=None,
+        help="Optional JSONL inbox file polled for mid-run steering messages in -p mode.",
+    )
+    parser.add_argument(
         "--background-check-every",
         type=int,
         metavar="SECONDS",
@@ -505,7 +579,10 @@ def main() -> None:
     rt, resumed = _build_runtime(args)
     try:
         if args.prompt:
-            _run_headless(rt, args.prompt, args.image)
+            raw_steer = args.steer_file or (
+                Path(os.environ["QUARTZ_STEER_FILE"]) if os.environ.get("QUARTZ_STEER_FILE") else None
+            )
+            _run_headless(rt, args.prompt, args.image, steer_file=raw_steer)
         else:
             _run_interactive(rt, resumed)
     finally:
