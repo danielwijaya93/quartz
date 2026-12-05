@@ -91,6 +91,9 @@ class KernelClient(KernelClientTransport):
             on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
             bridge_enabled=self._host_bridge_enabled,
+            scratch_tmp_dir=lambda: (
+                self._sandbox_config.scratch_tmp_dir if self._sandbox_config.enabled else None
+            ),
         )
         self._host_rpc = HostRpcHandler(
             cwd=self.cwd,
@@ -261,6 +264,12 @@ class KernelClient(KernelClientTransport):
     def kill_bash(self, pid: int, timeout: float = 5.0) -> bool:
         del timeout
         return self._bash_manager.kill_job(pid)
+
+    async def asteer_bash(self, pid: int, text: str) -> dict[str, Any]:
+        return self._bash_manager.steer_job(pid, text)
+
+    def steer_bash(self, pid: int, text: str) -> dict[str, Any]:
+        return self._bash_manager.steer_job(pid, text)
 
     def wait_for_events(self, timeout: float = 1.0) -> list[KernelRpcFrame]:
         deadline = time.monotonic() + timeout

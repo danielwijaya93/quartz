@@ -93,6 +93,10 @@ class SessionJobEntry(TypedDict):
     command: str
     label: str
     elapsed_s: float
+    kind: NotRequired[str]
+    steerable: NotRequired[bool]
+    steerCount: NotRequired[int]
+    lastSteer: NotRequired[str | None]
     sessionId: NotRequired[str]
     sessionTitle: NotRequired[str]
 
