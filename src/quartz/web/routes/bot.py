@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
-from quartz.bots import DEFAULT_AGENTS_MD, BotConfig, BotStore
+from quartz.bots import DEFAULT_AGENTS_MD, BotConfig, BotScheduleStore, BotStore
 from quartz.web.context import AppContext, bad_request, json_body
 from quartz.web.schemas import BotUpdateRequest
 
@@ -63,6 +64,7 @@ def _bot_state_payload(ctx: AppContext, store: BotStore, cfg: BotConfig) -> dict
         "availableMcps": tools["mcps"],
         "availableSkills": tools["skills"],
         "botDir": str(store.root),
+        "schedules": [s.to_dict() for s in BotScheduleStore(store.root).list_schedules()],
     }
 
 
@@ -149,4 +151,75 @@ def create_router(ctx: AppContext) -> APIRouter:
 
         return await asyncio.to_thread(_reset_agents)
 
+    _register_schedule_routes(router)
     return router
+
+
+def _register_schedule_routes(router: APIRouter) -> None:
+    @router.get("/api/bot/schedules")
+    async def list_schedules() -> dict[str, Any]:
+        items = await asyncio.to_thread(lambda: [s.to_dict() for s in BotScheduleStore().list_schedules()])
+        return {"schedules": items}
+
+    @router.post("/api/bot/schedules")
+    async def create_schedule(request: Request) -> Any:
+        body = await json_body(request)
+        name = str(body.get("name") or "").strip()
+        schedule_text = str(body.get("scheduleText") or body.get("schedule") or "").strip()
+        prompt = str(body.get("prompt") or "").strip()
+        enabled = bool(body.get("enabled", True))
+        try:
+            created = await asyncio.to_thread(
+                lambda: BotScheduleStore().create(
+                    name=name,
+                    schedule_text=schedule_text,
+                    prompt=prompt,
+                    enabled=enabled,
+                )
+            )
+        except ValueError as exc:
+            return bad_request(str(exc))
+        return {"schedule": created.to_dict()}
+
+    @router.patch("/api/bot/schedules/{schedule_id}")
+    async def update_schedule(schedule_id: str, request: Request) -> Any:
+        body = await json_body(request)
+        try:
+            updated = await asyncio.to_thread(
+                lambda: BotScheduleStore().update(
+                    schedule_id,
+                    name=str(body["name"]) if "name" in body else None,
+                    schedule_text=(
+                        str(body["scheduleText"])
+                        if "scheduleText" in body
+                        else (str(body["schedule"]) if "schedule" in body else None)
+                    ),
+                    prompt=str(body["prompt"]) if "prompt" in body else None,
+                    enabled=bool(body["enabled"]) if "enabled" in body else None,
+                )
+            )
+        except KeyError:
+            return JSONResponse({"error": f"Schedule {schedule_id} not found"}, status_code=404)
+        except ValueError as exc:
+            return bad_request(str(exc))
+        return {"schedule": updated.to_dict()}
+
+    @router.delete("/api/bot/schedules/{schedule_id}")
+    async def delete_schedule(schedule_id: str) -> Any:
+        deleted = await asyncio.to_thread(BotScheduleStore().delete, schedule_id)
+        if not deleted:
+            return JSONResponse({"error": f"Schedule {schedule_id} not found"}, status_code=404)
+        return {"deleted": True, "id": schedule_id}
+
+    @router.post("/api/bot/schedules/{schedule_id}/run")
+    async def run_schedule_now(schedule_id: str, request: Request) -> Any:
+        scheduler = getattr(request.app.state, "bot_scheduler", None)
+        if scheduler is None:
+            return JSONResponse({"error": "Bot scheduler is unavailable."}, status_code=503)
+        try:
+            sched = await scheduler.trigger_now(schedule_id)
+        except KeyError:
+            return JSONResponse({"error": f"Schedule {schedule_id} not found"}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return {"triggered": True, "schedule": sched.to_dict()}
