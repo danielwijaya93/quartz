@@ -34,7 +34,8 @@ def format_bot_prompt_section(store: BotStore, config: BotConfig) -> str:
         "When the user asks to check something on a recurring schedule in plain English "
         "(e.g. 'every weekday at 9am' or 'every 30 minutes'), manage schedules via `quartz.bots.schedules` in `ipython`:\n"
         "- `from quartz.bots.schedules import list_bot_schedules, create_bot_schedule, toggle_bot_schedule, delete_bot_schedule`\n"
-        "- `create_bot_schedule(name, schedule, prompt)` parses plain English or 5-field cron and runs automatically in `quartz web`."
+        "- `create_bot_schedule(name, schedule, prompt='', script='')` parses plain English or 5-field cron and runs automatically in `quartz web`.\n"
+        "- For polling checks (CI, alerts, inbox, APIs), prefer a zero-token `script`: Python code executed in the kernel (with `run()`, `mcp`, etc.) that calls `trigger('...')` only when LLM attention is needed. If `trigger()` is not called, zero tokens are spent."
     )
 
     if config.allowed_mcps is not None:
