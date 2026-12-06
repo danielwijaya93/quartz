@@ -1,8 +1,10 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Button, cn } from "@heroui/react";
-import { Bot, RotateCcw, X } from "lucide-react";
+import { Bot, RotateCcw, Trash2, X } from "lucide-react";
 import {
+  createBot,
+  deleteBot,
   resetBotAgents,
   resetBotChat,
   updateBotState,
@@ -13,21 +15,36 @@ import { fetchModels, type ModelsPayload } from "@/lib/modelsApi";
 
 type TabId = "general" | "schedules" | "agents" | "tools";
 
+const DEFAULT_NEW_AGENTS_MD = `# Bot Identity & Rules
+
+- You are a personal AI assistant running inside Quartz.
+- Be concise, practical, and proactive in helping the user.
+`;
+
 export interface BotConfigModalProps {
   open: boolean;
+  createMode?: boolean;
   botState: BotStateResponse | null;
+  availableMcps?: string[];
+  availableSkills?: string[];
   onClose: () => void;
   onUpdated: (next: BotStateResponse) => void;
+  onDeleted?: (botId: string) => void;
   onSelectSession: (sessionId: string) => void;
 }
 
 export function BotConfigModal({
   open,
+  createMode = false,
   botState,
+  availableMcps = [],
+  availableSkills = [],
   onClose,
   onUpdated,
+  onDeleted,
   onSelectSession,
 }: BotConfigModalProps): React.ReactElement | null {
+  const isCreating = createMode || botState === null;
   const [tab, setTab] = React.useState<TabId>("general");
   const [name, setName] = React.useState("");
   const [provider, setProvider] = React.useState("");
@@ -43,35 +60,56 @@ export function BotConfigModal({
   const [saving, setSaving] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
   const [resettingAgents, setResettingAgents] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [modelsData, setModelsData] = React.useState<ModelsPayload | null>(null);
 
+  const effectiveMcps = botState?.availableMcps ?? availableMcps;
+  const effectiveSkills = botState?.availableSkills ?? availableSkills;
+
   React.useEffect(() => {
-    if (!open || !botState) return;
-    setName(botState.config.name);
-    setProvider(botState.config.provider ?? "");
-    setModel(botState.config.model ?? "");
-    setEffort(botState.config.effort ?? "");
-    setRichUi(botState.config.richUi);
-    setPushNotifications(botState.config.pushNotifications);
-    setAgentsMd(botState.agentsMd);
-    if (botState.config.allowedMcps === null) {
-      setAllMcps(true);
-      setSelectedMcps(botState.availableMcps);
-    } else {
-      setAllMcps(false);
-      setSelectedMcps(botState.config.allowedMcps);
-    }
-    if (botState.config.allowedSkills === null) {
-      setAllSkills(true);
-      setSelectedSkills(botState.availableSkills);
-    } else {
-      setAllSkills(false);
-      setSelectedSkills(botState.config.allowedSkills);
-    }
+    if (!open) return;
+    setTab("general");
+    setConfirmDelete(false);
     setError(null);
+    if (isCreating || !botState) {
+      setName("");
+      setProvider("");
+      setModel("");
+      setEffort("");
+      setRichUi(true);
+      setPushNotifications(true);
+      setAgentsMd(DEFAULT_NEW_AGENTS_MD);
+      setAllMcps(true);
+      setSelectedMcps(availableMcps);
+      setAllSkills(true);
+      setSelectedSkills(availableSkills);
+    } else {
+      setName(botState.config.name);
+      setProvider(botState.config.provider ?? "");
+      setModel(botState.config.model ?? "");
+      setEffort(botState.config.effort ?? "");
+      setRichUi(botState.config.richUi);
+      setPushNotifications(botState.config.pushNotifications);
+      setAgentsMd(botState.agentsMd);
+      if (botState.config.allowedMcps === null) {
+        setAllMcps(true);
+        setSelectedMcps(botState.availableMcps);
+      } else {
+        setAllMcps(false);
+        setSelectedMcps(botState.config.allowedMcps);
+      }
+      if (botState.config.allowedSkills === null) {
+        setAllSkills(true);
+        setSelectedSkills(botState.availableSkills);
+      } else {
+        setAllSkills(false);
+        setSelectedSkills(botState.config.allowedSkills);
+      }
+    }
     let cancelled = false;
-    void fetchModels(botState.config.sessionId)
+    void fetchModels(botState?.config.sessionId)
       .then((payload) => {
         if (!cancelled) setModelsData(payload);
       })
@@ -79,7 +117,7 @@ export function BotConfigModal({
     return () => {
       cancelled = true;
     };
-  }, [open, botState]);
+  }, [open, isCreating, botState, availableMcps, availableSkills]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -90,29 +128,55 @@ export function BotConfigModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open || !botState) return null;
+  if (!open) return null;
 
   const toggleItem = (list: string[], setList: (v: string[]) => void, item: string) => {
     setList(list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
   };
 
   const handleSave = async () => {
+    const cleanedName = name.trim().replace(/^@+/, "");
+    if (!cleanedName) {
+      setError("Bot name cannot be empty.");
+      setTab("general");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const next = await updateBotState({
-        name: name.trim() || "Imu",
-        provider: provider.trim() || null,
-        model: model.trim() || null,
-        effort: effort.trim() || null,
-        richUi,
-        pushNotifications,
-        allowedMcps: allMcps ? null : selectedMcps,
-        allowedSkills: allSkills ? null : selectedSkills,
-        agentsMd,
-      });
-      onUpdated(next);
-      onClose();
+      if (isCreating || !botState) {
+        const created = await createBot({
+          name: cleanedName,
+          provider: provider.trim() || null,
+          model: model.trim() || null,
+          effort: effort.trim() || null,
+          richUi,
+          pushNotifications,
+          allowedMcps: allMcps ? null : selectedMcps,
+          allowedSkills: allSkills ? null : selectedSkills,
+          agentsMd,
+        });
+        onUpdated(created);
+        onSelectSession(created.config.sessionId);
+        onClose();
+      } else {
+        const next = await updateBotState(
+          {
+            name: cleanedName,
+            provider: provider.trim() || null,
+            model: model.trim() || null,
+            effort: effort.trim() || null,
+            richUi,
+            pushNotifications,
+            allowedMcps: allMcps ? null : selectedMcps,
+            allowedSkills: allSkills ? null : selectedSkills,
+            agentsMd,
+          },
+          botState.config.id,
+        );
+        onUpdated(next);
+        onClose();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save bot config");
     } finally {
@@ -121,10 +185,14 @@ export function BotConfigModal({
   };
 
   const handleResetAgents = async () => {
+    if (isCreating || !botState) {
+      setAgentsMd(DEFAULT_NEW_AGENTS_MD);
+      return;
+    }
     setResettingAgents(true);
     setError(null);
     try {
-      const next = await resetBotAgents();
+      const next = await resetBotAgents(botState.config.id);
       setAgentsMd(next.agentsMd);
       onUpdated(next);
     } catch (err) {
@@ -135,10 +203,11 @@ export function BotConfigModal({
   };
 
   const handleResetChat = async () => {
+    if (!botState) return;
     setResetting(true);
     setError(null);
     try {
-      const next = await resetBotChat();
+      const next = await resetBotChat(botState.config.id);
       onUpdated(next);
       onSelectSession(next.config.sessionId);
       onClose();
@@ -149,12 +218,33 @@ export function BotConfigModal({
     }
   };
 
-  const tabs: { id: TabId; label: string }[] = [
-    { id: "general", label: "General" },
-    { id: "schedules", label: "Schedules" },
-    { id: "agents", label: "AGENTS.md" },
-    { id: "tools", label: "Tools" },
-  ];
+  const handleDelete = async () => {
+    if (!botState) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteBot(botState.config.id);
+      onDeleted?.(botState.config.id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete bot");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const tabs: { id: TabId; label: string }[] = isCreating
+    ? [
+        { id: "general", label: "General" },
+        { id: "agents", label: "AGENTS.md" },
+        { id: "tools", label: "Tools" },
+      ]
+    : [
+        { id: "general", label: "General" },
+        { id: "schedules", label: "Schedules" },
+        { id: "agents", label: "AGENTS.md" },
+        { id: "tools", label: "Tools" },
+      ];
 
   return createPortal(
     <div
@@ -171,7 +261,7 @@ export function BotConfigModal({
           <div className="flex items-center gap-2">
             <Bot aria-hidden="true" className="size-4 text-accent" />
             <h2 className="text-sm font-semibold text-foreground">
-              {botState.config.name} Config
+              {isCreating ? "New Bot" : `${botState.config.name} Config`}
             </h2>
           </div>
           <Button
@@ -216,14 +306,14 @@ export function BotConfigModal({
             <div className="space-y-3.5 text-xs">
               <div>
                 <label className="mb-1 block font-medium text-foreground" htmlFor="bot-name-input">
-                  Bot Name (used for @{name || "Imu"})
+                  Bot Name (used for @{name.trim() || "BotName"})
                 </label>
                 <input
                   id="bot-name-input"
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Imu"
+                  placeholder="e.g. Research, Reviewer, Imu"
                   className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-sm text-foreground focus:border-focus focus:outline-none"
                 />
               </div>
@@ -294,7 +384,7 @@ export function BotConfigModal({
               <div className="flex items-center justify-between rounded-xl border border-border/70 bg-surface-secondary/40 px-3 py-2.5">
                 <div>
                   <div className="font-medium text-foreground">Generative UI (Rich UI)</div>
-                  <div className="text-[11px] text-muted">Render interactive cards, charts & forms</div>
+                  <div className="text-[11px] text-muted">Render interactive cards, charts &amp; forms</div>
                 </div>
                 <input
                   type="checkbox"
@@ -319,34 +409,82 @@ export function BotConfigModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-border/70 bg-surface-secondary/40 px-3 py-2.5">
-                <div>
-                  <div className="font-medium text-foreground">Long-Term Bot Chat</div>
-                  <div className="text-[11px] text-muted">Start a fresh thread (keeps AGENTS.md & history)</div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  isDisabled={resetting}
-                  onPress={handleResetChat}
-                  className="h-7 gap-1 text-xs"
-                >
-                  <RotateCcw className="size-3" />
-                  {resetting ? "Resetting…" : "Reset Chat"}
-                </Button>
-              </div>
+              {!isCreating && botState ? (
+                <>
+                  <div className="flex items-center justify-between rounded-xl border border-border/70 bg-surface-secondary/40 px-3 py-2.5">
+                    <div>
+                      <div className="font-medium text-foreground">Long-Term Bot Chat</div>
+                      <div className="text-[11px] text-muted">Start a fresh thread (keeps AGENTS.md &amp; history)</div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={resetting}
+                      onPress={handleResetChat}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <RotateCcw className="size-3" />
+                      {resetting ? "Resetting…" : "Reset Chat"}
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger-soft/30 px-3 py-2.5">
+                    <div>
+                      <div className="font-medium text-danger">Delete Bot</div>
+                      <div className="text-[11px] text-muted">
+                        Removes bot config &amp; schedules; past chat stays in your archive.
+                      </div>
+                    </div>
+                    {confirmDelete ? (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={deleting}
+                          onPress={() => setConfirmDelete(false)}
+                          className="h-7 text-xs"
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          isDisabled={deleting}
+                          onPress={handleDelete}
+                          className="h-7 text-xs"
+                        >
+                          {deleting ? "Deleting…" : "Confirm Delete"}
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onPress={() => setConfirmDelete(true)}
+                        className="h-7 shrink-0 gap-1 text-xs text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 className="size-3" />
+                        Delete
+                      </Button>
+                    )}
+                  </div>
+                </>
+              ) : null}
             </div>
           ) : null}
 
-          {tab === "schedules" ? (
-            <BotSchedulesTab initialSchedules={botState.schedules} />
+          {tab === "schedules" && !isCreating && botState ? (
+            <BotSchedulesTab
+              botId={botState.config.id}
+              initialSchedules={botState.schedules}
+            />
           ) : null}
 
           {tab === "agents" ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-muted">
-                  Identity, goals, and rules for {name || "your bot"} (`~/.quartz/bot/AGENTS.md`).
+                  Identity, goals, and rules for {name.trim() || "your bot"}.
                 </p>
                 <Button
                   size="sm"
@@ -385,10 +523,10 @@ export function BotConfigModal({
                 </div>
                 {!allMcps ? (
                   <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border/70 p-2.5">
-                    {botState.availableMcps.length === 0 ? (
+                    {effectiveMcps.length === 0 ? (
                       <span className="col-span-2 text-muted">No MCP servers configured.</span>
                     ) : (
-                      botState.availableMcps.map((mcp) => (
+                      effectiveMcps.map((mcp) => (
                         <label key={mcp} className="flex cursor-pointer items-center gap-1.5">
                           <input
                             type="checkbox"
@@ -417,10 +555,10 @@ export function BotConfigModal({
                 </div>
                 {!allSkills ? (
                   <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border/70 p-2.5">
-                    {botState.availableSkills.length === 0 ? (
+                    {effectiveSkills.length === 0 ? (
                       <span className="col-span-2 text-muted">No skills found.</span>
                     ) : (
-                      botState.availableSkills.map((skill) => (
+                      effectiveSkills.map((skill) => (
                         <label key={skill} className="flex cursor-pointer items-center gap-1.5">
                           <input
                             type="checkbox"
@@ -443,7 +581,7 @@ export function BotConfigModal({
             Cancel
           </Button>
           <Button size="sm" variant="primary" isDisabled={saving} onPress={handleSave}>
-            {saving ? "Saving…" : "Save"}
+            {saving ? "Saving…" : isCreating ? "Create Bot" : "Save"}
           </Button>
         </div>
       </div>
