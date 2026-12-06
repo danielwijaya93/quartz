@@ -431,6 +431,11 @@ def _serve_web_app(
         help="API-only: serve no built client, for use with `npm run dev` in webapp/.",
     )
     parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload on Python changes in src/quartz (defers while a turn is running).",
+    )
+    parser.add_argument(
         "--trust-project",
         action="store_true",
         help="Trust project-local .quartz/helpers.py and .quartz/mcp.json in --cwd.",
@@ -543,20 +548,54 @@ def _serve_web_app(
         auth_token=auth_token,
     )
 
-    if args.open:
+    from quartz.web.reloader import RELOADED_ENV_VAR
+
+    if args.open and os.environ.get(RELOADED_ENV_VAR) != "1":
         _open_browser_when_ready(args.host, args.port)
 
     import uvicorn
 
+    should_reexec = False
     try:
-        uvicorn.run(
-            app,
-            host=args.host,
-            port=args.port,
-            log_level="info",
-            ws_ping_interval=30.0,
-            ws_ping_timeout=60.0,
-        )
+        if args.reload:
+            import asyncio
+
+            from quartz.web.reloader import (
+                SmartReloader,
+                build_reexec_argv,
+                default_reload_dir,
+                has_active_turns,
+                serve_with_smart_reload,
+            )
+
+            reload_dir = default_reload_dir()
+            console.print(f"[dim]Smart reload enabled: watching {escape(str(reload_dir))}[/dim]")
+            config = uvicorn.Config(
+                app,
+                host=args.host,
+                port=args.port,
+                log_level="info",
+                ws_ping_interval=30.0,
+                ws_ping_timeout=60.0,
+            )
+            server = uvicorn.Server(config)
+            manager = getattr(getattr(app, "state", None), "manager", None)
+            reloader = SmartReloader(
+                watch_dirs=[reload_dir],
+                is_busy=lambda: has_active_turns(manager),
+                on_reload=lambda: setattr(server, "should_exit", True),
+            )
+            asyncio.run(serve_with_smart_reload(server, reloader))
+            should_reexec = reloader.should_reexec
+        else:
+            uvicorn.run(
+                app,
+                host=args.host,
+                port=args.port,
+                log_level="info",
+                ws_ping_interval=30.0,
+                ws_ping_timeout=60.0,
+            )
     except KeyboardInterrupt:
         pass
     except (OSError, SystemExit) as exc:
@@ -567,6 +606,13 @@ def _serve_web_app(
             raise
         _report_port_in_use(args.host, args.port)
         sys.exit(1)
+
+    if should_reexec:
+        from quartz.web.reloader import build_reexec_argv
+
+        os.environ[RELOADED_ENV_VAR] = "1"
+        reexec_argv = build_reexec_argv()
+        os.execv(reexec_argv[0], reexec_argv)
 
 
 def _handle_web_cli(argv: list[str]) -> None:
