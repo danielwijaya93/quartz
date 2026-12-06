@@ -653,3 +653,26 @@ dialog::backdrop {
     grid-column: auto;
   }
 }
+
+/* QuartzCodeBlock replaces the stock IconButton with a high-contrast copy pill. */
+.openui-surface .quartz-openui-code-block .openui-code-block-copy-button {
+  display: none !important;
+}
+
+/* Reserve top-right clearance so one-line terminal commands never sit under the copy pill. */
+.openui-surface .openui-code-block-syntax-highlighter {
+  padding-right: 5.75rem !important;
+}
+
+/* Fallback for MarkDownRenderer fenced code blocks inside OpenUI surfaces. */
+.openui-surface .openui-code-block-wrapper .openui-code-block-copy-button {
+  opacity: 1;
+  color: #f4f4f5;
+  background-color: rgba(39, 39, 42, 0.9);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.openui-surface .openui-code-block-wrapper .openui-code-block-copy-button:hover {
+  background-color: rgba(63, 63, 70, 0.95);
+  color: #ffffff;
+}

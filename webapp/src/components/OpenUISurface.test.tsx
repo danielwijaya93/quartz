@@ -7,7 +7,7 @@
  * component tree.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { OPENUI_TURN_LANG } from "../../mock/script.mjs";
 import {
   buildActionUserMessage,
@@ -176,6 +176,61 @@ describe("OpenUISurface", () => {
     const block = container.querySelector(".openui-small-card-block[data-count='3']");
     expect(block).not.toBeNull();
     expect(block?.querySelectorAll(".openui-small-card-block__item")).toHaveLength(3);
+  });
+
+  it("shows Copied feedback when CodeBlock copy succeeds and resets", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const program = 'root = Stack([cmd])\ncmd = CodeBlock("bash", "systemctl --user restart quartz-web")';
+    renderLang(program);
+
+    const btn = await screen.findByTestId("openui-copy-code");
+    expect(btn).toHaveTextContent("Copy");
+    expect(btn).toHaveAttribute("data-copy-status", "idle");
+
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+
+    expect(writeText).toHaveBeenCalledWith("systemctl --user restart quartz-web");
+    expect(btn).toHaveTextContent("Copied");
+    expect(btn).toHaveAttribute("data-copy-status", "copied");
+    expect(screen.getByRole("status")).toHaveTextContent("Copied to clipboard.");
+  });
+
+  it("shows Copy failed feedback when clipboard write rejects or is unavailable", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("Permission denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const program = 'root = Stack([cmd])\ncmd = CodeBlock("bash", "uv run pytest")';
+    renderLang(program);
+
+    const btn = await screen.findByTestId("openui-copy-code");
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+
+    expect(btn).toHaveTextContent("Copy failed");
+    expect(btn).toHaveAttribute("data-copy-status", "error");
+    expect(screen.getByRole("status")).toHaveTextContent("Copy to clipboard failed.");
+
+    // Also verify missing navigator.clipboard reports failure instead of throwing.
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(btn).toHaveTextContent("Copy failed");
+    expect(btn).toHaveAttribute("data-copy-status", "error");
   });
 });
 

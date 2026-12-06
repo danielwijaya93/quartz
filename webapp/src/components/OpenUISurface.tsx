@@ -8,10 +8,13 @@ import {
   BuiltinActionType,
   Renderer,
   buildMessage,
+  createLibrary,
+  defineComponent,
   type ActionEvent,
 } from "@openuidev/react-lang";
-import { ThemeProvider, type Theme } from "@openuidev/react-ui";
+import { CodeBlock as OpenUICodeBlock, ThemeProvider, type Theme } from "@openuidev/react-ui";
 import { openuiLibrary } from "@openuidev/react-ui/genui-lib";
+import { AlertCircle, Check, Copy } from "lucide-react";
 
 /**
  * Curated categorical palettes for OpenUI charts, replacing the library's
@@ -142,6 +145,123 @@ export function buildActionUserMessage(event: ActionEvent): string {
   return event.humanFriendlyMessage ? built : built.slice(built.indexOf("\n") + 1);
 }
 
+const COPY_SUCCESS_MS = 1600;
+const COPY_ERROR_MS = 2200;
+
+type CopyStatus = "idle" | "copied" | "error";
+
+/**
+ * OpenUI's stock CodeBlock renders an opacity-0 secondary IconButton whose dark
+ * text blends into vscDarkPlus and ignores clipboard errors. Wrap it with an
+ * always-visible, high-contrast copy pill that reports Copied / Copy failed.
+ */
+function QuartzCodeBlock({
+  language,
+  codeString,
+}: {
+  language: string;
+  codeString: string;
+}): React.ReactElement {
+  const [status, setStatus] = React.useState<CopyStatus>("idle");
+  const timerRef = React.useRef<number | null>(null);
+
+  React.useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const scheduleReset = React.useCallback((delayMs: number) => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setStatus("idle");
+    }, delayMs);
+  }, []);
+
+  const handleCopy = React.useCallback(async () => {
+    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+    if (clipboard === undefined || typeof clipboard.writeText !== "function") {
+      setStatus("error");
+      scheduleReset(COPY_ERROR_MS);
+      return;
+    }
+    try {
+      await clipboard.writeText(codeString);
+      setStatus("copied");
+      scheduleReset(COPY_SUCCESS_MS);
+    } catch {
+      setStatus("error");
+      scheduleReset(COPY_ERROR_MS);
+    }
+  }, [codeString, scheduleReset]);
+
+  const buttonToneClass =
+    status === "copied"
+      ? "border-emerald-400/50 bg-emerald-950/95 text-emerald-200"
+      : status === "error"
+        ? "border-rose-400/50 bg-rose-950/95 text-rose-200"
+        : "border-white/20 bg-zinc-800/90 text-zinc-100 hover:border-white/35 hover:bg-zinc-700 hover:text-white";
+
+  const label = status === "copied" ? "Copied" : status === "error" ? "Copy failed" : "Copy";
+
+  return (
+    <div className="quartz-openui-code-block relative">
+      <OpenUICodeBlock language={language} codeString={codeString} />
+      <button
+        type="button"
+        onClick={handleCopy}
+        data-testid="openui-copy-code"
+        data-copy-status={status}
+        className={`absolute right-2 top-2 z-10 flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[0.6875rem] font-medium shadow-sm backdrop-blur-xs transition-colors duration-[var(--duration-feedback)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 ${buttonToneClass}`}
+      >
+        {status === "copied" ? (
+          <Check aria-hidden="true" className="size-3 shrink-0" />
+        ) : status === "error" ? (
+          <AlertCircle aria-hidden="true" className="size-3 shrink-0" />
+        ) : (
+          <Copy aria-hidden="true" className="size-3 shrink-0" />
+        )}
+        <span>{label}</span>
+        <span className="sr-only"> code</span>
+      </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {status === "copied"
+          ? "Copied to clipboard."
+          : status === "error"
+            ? "Copy to clipboard failed."
+            : ""}
+      </span>
+    </div>
+  );
+}
+
+const origCodeBlock = openuiLibrary.components.CodeBlock;
+const QuartzCodeBlockComponent = origCodeBlock
+  ? (defineComponent({
+      name: origCodeBlock.name,
+      props: origCodeBlock.props,
+      description: origCodeBlock.description,
+      component: ({ props }) => (
+        <QuartzCodeBlock
+          language={String((props as Record<string, unknown>).language ?? "")}
+          codeString={String((props as Record<string, unknown>).codeString ?? "")}
+        />
+      ),
+    }) as unknown as typeof origCodeBlock)
+  : undefined;
+
+const quartzOpenuiLibrary = createLibrary({
+  root: openuiLibrary.root,
+  componentGroups: openuiLibrary.componentGroups,
+  functions: Object.values(openuiLibrary.functions),
+  actions: Object.values(openuiLibrary.actions) as Parameters<typeof createLibrary>[0]["actions"],
+  components: Object.values(openuiLibrary.components).map((comp) =>
+    comp.name === "CodeBlock" && QuartzCodeBlockComponent ? QuartzCodeBlockComponent : comp,
+  ),
+});
+
 /** Minimum interval between OpenUI full-program re-parses while tokens stream. */
 const STREAM_THROTTLE_MS = 80;
 
@@ -224,7 +344,7 @@ export const OpenUISurface = React.memo(function OpenUISurface({
       >
         <Renderer
           response={effectiveResponse}
-          library={openuiLibrary}
+          library={quartzOpenuiLibrary}
           isStreaming={isStreaming}
           onAction={handleAction}
           onStateUpdate={onStateUpdate}
