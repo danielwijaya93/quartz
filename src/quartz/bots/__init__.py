@@ -13,17 +13,22 @@ from quartz.bots.schedules import (
 )
 from quartz.bots.store import (
     DEFAULT_AGENTS_MD,
+    DEFAULT_BOT_ID,
     DEFAULT_BOT_NAME,
     BotConfig,
+    BotRegistry,
     BotStore,
     default_bot_dir,
+    default_bots_dir,
     is_bot_mention,
 )
 
 __all__ = [
     "DEFAULT_AGENTS_MD",
+    "DEFAULT_BOT_ID",
     "DEFAULT_BOT_NAME",
     "BotConfig",
+    "BotRegistry",
     "BotSchedule",
     "BotScheduleStore",
     "BotStore",
@@ -31,6 +36,7 @@ __all__ = [
     "compute_next_run",
     "create_bot_schedule",
     "default_bot_dir",
+    "default_bots_dir",
     "delete_bot_schedule",
     "format_bot_prompt_section",
     "is_bot_mention",

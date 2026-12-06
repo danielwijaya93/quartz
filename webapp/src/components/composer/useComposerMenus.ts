@@ -1,6 +1,6 @@
 import * as React from "react";
 import { authFetch } from "@/lib/authToken";
-import { fetchBotState } from "@/lib/botApi";
+import { fetchBots } from "@/lib/botApi";
 import { apiUrl } from "@/lib/serverUrl";
 import { isProseQuery } from "@/lib/commandText";
 import { detectAtMention, filterMentionFiles, insertAtMention } from "@/lib/fileMentions";
@@ -32,7 +32,7 @@ export function useComposerMenus({
   const [activeFile, setActiveFile] = React.useState(0);
   const [filesByCwd, setFilesByCwd] = React.useState<Readonly<Record<string, string[]>>>({});
   const [filesLoading, setFilesLoading] = React.useState(false);
-  const [botName, setBotName] = React.useState<string | null>(null);
+  const [botNames, setBotNames] = React.useState<string[]>([]);
   const cmdListRef = React.useRef<HTMLUListElement | null>(null);
   const fileListRef = React.useRef<HTMLUListElement | null>(null);
   const keyboardNavRef = React.useRef(false);
@@ -63,10 +63,10 @@ export function useComposerMenus({
   const atOpen = !disabled && !slashOpen && !atDismissed && atMention !== null;
   React.useEffect(() => {
     let cancelled = false;
-    void fetchBotState()
-      .then((state) => {
-        if (!cancelled && state.config.name) {
-          setBotName(state.config.name);
+    void fetchBots()
+      .then((bots) => {
+        if (!cancelled) {
+          setBotNames(bots.map((b) => b.config.name).filter(Boolean));
         }
       })
       .catch(() => {});
@@ -78,12 +78,12 @@ export function useComposerMenus({
   const workspaceFiles = filesByCwd[cwd] ?? [];
   const mentionFiles = React.useMemo(() => {
     if (!atMention) return [];
-    const files = filterMentionFiles(workspaceFiles, atMention.query);
-    if (botName && botName.toLowerCase().includes(atMention.query.toLowerCase())) {
-      return [botName, ...files.filter((f) => f !== botName)];
-    }
-    return files;
-  }, [atMention, botName, workspaceFiles]);
+    const query = atMention.query.toLowerCase();
+    const matchedBots = botNames.filter((n) => n.toLowerCase().includes(query));
+    const matchedSet = new Set(matchedBots);
+    const files = filterMentionFiles(workspaceFiles, atMention.query).filter((f) => !matchedSet.has(f));
+    return [...matchedBots, ...files];
+  }, [atMention, botNames, workspaceFiles]);
   const mentionValues = mentionFiles;
 
   React.useEffect(() => {
