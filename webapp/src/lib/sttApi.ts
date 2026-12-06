@@ -43,20 +43,20 @@ export async function fetchSttModels(refresh = false): Promise<SttModelsResponse
   return (await resp.json()) as SttModelsResponse;
 }
 
-export async function transcribeAudioBlob(
-  blob: Blob,
+export async function transcribeAudioBase64(
+  audioBase64: string,
+  mimeType: string,
   options?: { model?: string; language?: string },
 ): Promise<{ text: string; model: string }> {
-  if (blob.size === 0) {
+  if (!audioBase64) {
     throw new Error("Audio recording is empty.");
   }
-  const audioBase64 = await blobToBase64(blob);
   const resp = await authFetch(apiUrl("/api/stt/transcribe"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       audioBase64,
-      mimeType: blob.type || "audio/webm",
+      mimeType: mimeType || "audio/webm",
       ...(options?.model ? { model: options.model } : {}),
       ...(options?.language ? { language: options.language } : {}),
     }),
@@ -74,4 +74,15 @@ export async function transcribeAudioBlob(
     text: (body.text ?? "").trim(),
     model: body.model ?? "",
   };
+}
+
+export async function transcribeAudioBlob(
+  blob: Blob,
+  options?: { model?: string; language?: string },
+): Promise<{ text: string; model: string }> {
+  if (blob.size === 0) {
+    throw new Error("Audio recording is empty.");
+  }
+  const audioBase64 = await blobToBase64(blob);
+  return transcribeAudioBase64(audioBase64, blob.type || "audio/webm", options);
 }
