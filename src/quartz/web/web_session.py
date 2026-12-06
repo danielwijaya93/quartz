@@ -338,6 +338,17 @@ class WebSession:
         self._system_prompt_append = append.strip()
         self._apply_system_prompt_append()
 
+    def refresh_system_prompt(self) -> None:
+        """Rebuild the base system prompt from disk while preserving any append."""
+        if self._runtime is None:
+            return
+        from quartz.core.prompt import build_system_prompt
+        from quartz.settings import is_project_trusted
+
+        rt = self._runtime
+        self._system_prompt_base = build_system_prompt(rt.cwd, trusted=is_project_trusted(rt.cwd))
+        self._apply_system_prompt_append()
+
     def _apply_system_prompt_append(self) -> None:
         if self._runtime is None or self._system_prompt_base is None:
             return
