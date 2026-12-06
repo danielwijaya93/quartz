@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Button, cn } from "@heroui/react";
-import { ArrowUp, ChevronDown, Clock, CornerDownRight, Plus, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, Clock, CornerDownRight, Loader2, Mic, Plus, Square, X } from "lucide-react";
+import { formatElapsedTime, type VoiceRecorderStatus } from "@/lib/useVoiceRecorder";
 import { prefetchModels } from "@/lib/modelsApi";
 import { ContextRing } from "./ContextRing";
 import { formatEffortLabel } from "./composerHelpers";
@@ -23,6 +24,11 @@ export function ComposerToolbar({
   onAddFiles,
   onOpenJobs,
   onOpenModelPicker,
+  voiceStatus = "idle",
+  voiceElapsedSec = 0,
+  onStartVoice,
+  onStopVoice,
+  onCancelVoice,
   onCancel,
   onSubmit,
 }: {
@@ -43,6 +49,11 @@ export function ComposerToolbar({
   onAddFiles: (files: FileList | null) => void;
   onOpenJobs?: () => void;
   onOpenModelPicker?: () => void;
+  voiceStatus?: VoiceRecorderStatus;
+  voiceElapsedSec?: number;
+  onStartVoice?: () => void;
+  onStopVoice?: () => void;
+  onCancelVoice?: () => void;
   onCancel: () => void;
   onSubmit: () => void;
 }): React.ReactElement {
@@ -175,6 +186,54 @@ export function ComposerToolbar({
               <span className="hidden sm:inline">Queue</span>
             </button>
           </div>
+        ) : null}
+        {voiceStatus === "recording" ? (
+          <div
+            role="group"
+            aria-label="Voice recording controls"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-danger/40 bg-danger-soft/70 pl-2.5 pr-1 text-xs text-danger-soft-foreground"
+          >
+            <span className="size-2 shrink-0 animate-pulse rounded-full bg-danger" aria-hidden="true" />
+            <span className="font-mono text-xs font-medium tabular-nums">
+              {formatElapsedTime(voiceElapsedSec)}
+            </span>
+            <Button
+              size="sm"
+              isIconOnly
+              variant="ghost"
+              onPress={onCancelVoice}
+              aria-label="Cancel voice recording"
+              className="size-6 shrink-0 rounded-full text-danger-soft-foreground hover:bg-danger/15"
+            >
+              <X aria-hidden="true" className="size-3.5" />
+            </Button>
+            <Button
+              size="sm"
+              isIconOnly
+              variant="secondary"
+              onPress={onStopVoice}
+              aria-label="Stop recording and transcribe"
+              className="size-6 shrink-0 rounded-full bg-danger text-white hover:bg-danger/90"
+            >
+              <Square aria-hidden="true" className="size-2.5 fill-current" />
+            </Button>
+          </div>
+        ) : onStartVoice ? (
+          <Button
+            size="sm"
+            isIconOnly
+            variant="ghost"
+            isDisabled={disabled || voiceStatus === "transcribing"}
+            onPress={onStartVoice}
+            aria-label={voiceStatus === "transcribing" ? "Transcribing audio" : "Start voice input"}
+            className="size-8 shrink-0 rounded-full text-muted hover:bg-surface-secondary hover:text-foreground"
+          >
+            {voiceStatus === "transcribing" ? (
+              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+            ) : (
+              <Mic aria-hidden="true" className="size-4" />
+            )}
+          </Button>
         ) : null}
         {turnRunning ? (
           <Button
