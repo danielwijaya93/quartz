@@ -660,20 +660,36 @@ def _parse_skill_frontmatter(skill_md: Path) -> tuple[str, str] | None:
     return (name, description)
 
 
-def discover_skills(skills_dir: Path | None = None) -> list[tuple[str, str, Path]]:
-    """Discover SKILL.md files exclusively from ~/.agents/skills."""
-    root = (skills_dir or (Path.home() / ".agents" / "skills")).expanduser()
-    if not root.is_dir():
-        return []
+def discover_skills(
+    skills_dir: Path | None = None,
+    *,
+    cwd: str | Path | None = None,
+) -> list[tuple[str, str, Path]]:
+    """Discover SKILL.md files from global ``~/.agents/skills`` and project ``<cwd>/.agents/skills``."""
+    roots: list[Path] = []
+    if skills_dir is not None:
+        roots.append(skills_dir.expanduser())
+    else:
+        roots.append((Path.home() / ".agents" / "skills").expanduser())
+        base = Path(cwd) if cwd is not None else Path.cwd()
+        roots.append(base / ".agents" / "skills")
+    if skills_dir is not None and cwd is not None:
+        roots.append(Path(cwd) / ".agents" / "skills")
 
+    seen_roots: set[Path] = set()
     skills_by_name: dict[str, tuple[str, str, Path]] = {}
-    for entry in sorted(root.iterdir()):
-        skill_md = entry / "SKILL.md"
-        if entry.is_dir() and skill_md.is_file():
-            parsed = _parse_skill_frontmatter(skill_md)
-            if parsed:
-                name, desc = parsed
-                skills_by_name[name] = (name, desc, skill_md)
+    for root in roots:
+        resolved = root.resolve()
+        if resolved in seen_roots or not resolved.is_dir():
+            continue
+        seen_roots.add(resolved)
+        for entry in sorted(resolved.iterdir()):
+            skill_md = entry / "SKILL.md"
+            if entry.is_dir() and skill_md.is_file():
+                parsed = _parse_skill_frontmatter(skill_md)
+                if parsed:
+                    name, desc = parsed
+                    skills_by_name[name] = (name, desc, skill_md)
     return list(skills_by_name.values())
 
 
@@ -681,11 +697,13 @@ def find_skills(
     query: str = "",
     skills_dir: Path | None = None,
     limit: int = 20,
+    *,
+    cwd: str | Path | None = None,
 ) -> list[dict[str, str]]:
     """Search installed skills by keyword and return matching {name, description, path} entries."""
     terms = [t.lower() for t in query.split() if t.strip()]
     matches: list[dict[str, str]] = []
-    for name, desc, path in discover_skills(skills_dir=skills_dir):
+    for name, desc, path in discover_skills(skills_dir=skills_dir, cwd=cwd):
         if terms:
             haystack = f"{name} {desc}".lower()
             if not all(t in haystack for t in terms):
