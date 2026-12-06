@@ -13,6 +13,7 @@ from quartz.settings import (
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
+    DEFAULT_STT_MODEL,
     DEFAULT_WATCHER_DEFAULT_PROMPT,
     DEFAULT_WEB_IDLE_HOURS,
     Settings,
@@ -55,6 +56,7 @@ _SETTING_ALIASES: dict[str, str] = {
     "watcher_max_nudges": "watcher_antistall_max_nudges", "watcher_antistall_max_nudges": "watcher_antistall_max_nudges", "watcherAntistallMaxNudges": "watcher_antistall_max_nudges", "watcher-max-nudges": "watcher_antistall_max_nudges",
     "watcher_prompt": "watcher_default_prompt", "watcher_default_prompt": "watcher_default_prompt", "watcherDefaultPrompt": "watcher_default_prompt", "watcher-prompt": "watcher_default_prompt",
     "auto_rename": "auto_rename_enabled", "auto_rename_enabled": "auto_rename_enabled", "autoRenameEnabled": "auto_rename_enabled", "auto-rename": "auto_rename_enabled",
+    "stt_model": "stt_model", "sttModel": "stt_model", "stt-model": "stt_model",
 }
 
 _SETTINGS_USAGE = (
@@ -246,6 +248,12 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(dataclasses.replace(current, sandbox_env_passthrough=parsed))
         summary = ", ".join(parsed) if parsed else "(none)"
         return CommandResult.text(f"Saved. sandbox_env_passthrough = {summary}. Applies on next kernel start.")
+
+    if parts[0] == "stt_model":
+        raw_val = parts[1].strip() if len(parts) == 2 else ""
+        val = DEFAULT_STT_MODEL if raw_val.lower() in ("", "default", "reset") else raw_val
+        save_settings(dataclasses.replace(current, stt_model=val))
+        return CommandResult.text(f"Saved. stt_model = {val}.")
 
     if parts[0] in ("watcher_provider", "watcher_model", "watcher_default_prompt"):
         raw_val = parts[1].strip() if len(parts) == 2 else ""

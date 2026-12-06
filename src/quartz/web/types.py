@@ -59,6 +59,7 @@ class SettingsValuesPayload(TypedDict):
     watcherAntistallMaxNudges: int
     watcherDefaultPrompt: str
     autoRenameEnabled: bool
+    sttModel: str
 
 
 class McpServerEntry(TypedDict):

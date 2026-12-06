@@ -40,6 +40,7 @@ def _settings_values(loaded: Any, rt: Any | None = None) -> SettingsValuesPayloa
         "watcherAntistallMaxNudges": loaded.watcher_antistall_max_nudges,
         "watcherDefaultPrompt": loaded.watcher_default_prompt,
         "autoRenameEnabled": loaded.auto_rename_enabled,
+        "sttModel": loaded.stt_model,
     }
 
 
@@ -56,6 +57,7 @@ def _settings_defaults() -> SettingsValuesPayload:
         DEFAULT_NOTIFY_TURN,
         DEFAULT_PROGRESS_EVERY,
         DEFAULT_RICH_UI,
+        DEFAULT_STT_MODEL,
         DEFAULT_WATCHER_ANTISTALL_DEFAULT,
         DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES,
         DEFAULT_WATCHER_DEFAULT_MAX_TURNS,
@@ -87,6 +89,7 @@ def _settings_defaults() -> SettingsValuesPayload:
         "watcherAntistallMaxNudges": DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES,
         "watcherDefaultPrompt": DEFAULT_WATCHER_DEFAULT_PROMPT,
         "autoRenameEnabled": DEFAULT_AUTO_RENAME_ENABLED,
+        "sttModel": DEFAULT_STT_MODEL,
     }
 
 

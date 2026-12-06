@@ -20,6 +20,7 @@ import { SlashMenu } from "./composer/SlashMenu";
 import { useComposerKeyboard } from "./composer/useComposerKeyboard";
 import { QueuedTray } from "./composer/QueuedTray";
 import { useComposerMenus } from "./composer/useComposerMenus";
+import { useVoiceRecorder } from "@/lib/useVoiceRecorder";
 import type { ConnectionStatus } from "@/lib/connection";
 import type { QueuedMessage } from "@/lib/transcript";
 import type { Command, ImageAttachment } from "@/protocol";
@@ -321,6 +322,22 @@ export const Composer = React.memo(function Composer({
     turnRunning,
   ]);
 
+  const voice = useVoiceRecorder({
+    onTranscript: (transcript: string) => {
+      setPayloadError(null);
+      setText((prev) => {
+        if (!prev.trim()) return transcript;
+        const sep = /\s$/.test(prev) ? "" : " ";
+        return `${prev}${sep}${transcript}`;
+      });
+      setCaretAtEnd(true);
+      textareaRef.current?.focus();
+    },
+    onError: (message: string) => {
+      setPayloadError(message);
+    },
+  });
+
   const onKeyDown = useComposerKeyboard({
     slashOpen,
     atOpen,
@@ -502,6 +519,14 @@ export const Composer = React.memo(function Composer({
               onAddFiles={addFiles}
               onOpenJobs={onOpenJobs}
               onOpenModelPicker={onOpenModelPicker}
+              voiceStatus={voice.status}
+              voiceElapsedSec={voice.elapsedSec}
+              onStartVoice={() => {
+                setPayloadError(null);
+                void voice.startRecording();
+              }}
+              onStopVoice={voice.stopRecording}
+              onCancelVoice={voice.cancelRecording}
               onCancel={onCancel}
               onSubmit={submit}
             />
