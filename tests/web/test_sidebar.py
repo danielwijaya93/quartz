@@ -248,3 +248,14 @@ def test_sidebar_payload_includes_general_chats_dir(tmp_path: Path, monkeypatch:
     store = SidebarStore(tmp_path / "sidebar.json")
     payload = sidebar_payload([], store.state)
     assert payload["generalChatsDir"] == str(chats_dir.resolve())
+
+
+def test_sidebar_payload_includes_bot_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bots_dir = tmp_path / "bots"
+    legacy_dir = tmp_path / "bot"
+    monkeypatch.setenv("QUARTZ_BOTS_DIR", str(bots_dir))
+    monkeypatch.setenv("QUARTZ_BOT_DIR", str(legacy_dir))
+    store = SidebarStore(tmp_path / "sidebar.json")
+    payload = sidebar_payload([], store.state)
+    assert payload["botsDir"] == str(bots_dir.resolve())
+    assert payload["legacyBotDir"] == str(legacy_dir.resolve())
