@@ -14,7 +14,7 @@
 ## On-Demand Workflow Skills (`.agents/skills/`)
 Load via `find_skills("quartz")` + `read(path)` when needed:
 - **`quartz-pr-workflow`**: Branching, `verify()`, version bump, PR, squash-merge, APK build, and hot-reload rules.
-- **`quartz-visual-verify`**: Mandatory browser visual verification (`obscura` / `invisible_playwright_mcp`) for `webapp/` and user-facing web/API changes (orchestrator only).
+- **`quartz-visual-verify`**: Mandatory browser visual verification (`invisible_playwright_mcp`) for `webapp/` and user-facing web/API changes (orchestrator only).
 - **`quartz-workers`**: Parallel `quartz -p` workers and git worktree lifecycle.
 
 ## Security & Environment
