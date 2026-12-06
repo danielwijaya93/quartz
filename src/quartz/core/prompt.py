@@ -12,17 +12,13 @@ from quartz.mcp.client import load_mcp_servers
 
 PROMPT_HEADER = """# Quartz
 
-You have one tool, `ipython`: a stateless CPython execution environment with top-level `await`. Each cell starts fresh at the session working directory (variables, `os.chdir()`, and `os.environ` do not persist across cells — batch related steps in one cell, or write intermediate data to files if needed across turns). Messages starting with `[<kind>]` come from the harness."""
+Tool: `ipython` (stateless Python 3.14 REPL with top-level `await`, fresh at cwd each cell; variables, `os.chdir()`, and `os.environ` do not persist across cells — write intermediate data to files if needed). Harness messages start with `[<kind>]`."""
 
 PROMPT_RULES = """## Rules
-- Batch and chain operations generously into one cell: pass multiple paths to `read('a.py', 'b.py')`, use `gather()` for parallel async/MCP calls, and inspect/edit/verify together rather than executing piecemeal single-call turns.
-- Check repo index or architecture docs (e.g. README, docs/, or paths in Project Instructions) when present before broad `rg()`/`find()`, and use `read(path, start, end, raw=True)` before `edit()` to avoid line-number or whitespace mismatches.
-- Prioritize available REPL helpers and primitives over verbose standard-library boilerplate or multi-turn external commands.
-- Use `await bash(...)` (or `bash()` + `wait()`) for slow commands (tests, builds, CI watches like `gh pr checks --watch`) so the async kernel loop stays responsive; reserve `run()` for quick (<10s) commands. Do not block a cell with `sleep`.
-- Use raw strings (`r"..."`) for regexes or any string with backslashes (or `fixed=True` in `rg()` for literal searches) to avoid Python `SyntaxWarning`.
-- Keep tool outputs lean: use `outline(path)` + targeted `read(path, start, end, raw=True)` or `rg(..., context=3)` instead of paginating whole files, and use `git diff --stat` before full diffs.
-- For tests and builds, prefer quiet flags (e.g. `pytest -q --tb=short`) and inspect failures rather than printing full logs.
-- Follow `## Project Instructions` strictly."""
+- Batch multi-step reads, edits, and `await gather(...)` calls in one cell.
+- Check `docs/` or repo index before broad searches; pass `raw=True` to `read()` before `edit()`.
+- Use `await bash(...)` / `wait()` for slow commands (>10s); reserve `run()` for quick calls. Never `sleep`.
+- Keep outputs lean (`outline()`, `rg(..., context=3)`, `git diff --stat`)."""
 
 
 def _ancestor_dirs(cwd: Path) -> list[Path]:
@@ -95,7 +91,7 @@ def build_system_prompt(
         project_helpers_path=project_helpers_path,
         trusted=trusted,
     )
-    helpers_block = format_helpers_for_prompt(loaded_helpers)
+    helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless)
     prompt_base = f"{PROMPT_HEADER}\n\n{helpers_block}\n\n{PROMPT_RULES}"
     sections = [prompt_base]
 
@@ -112,18 +108,16 @@ def build_system_prompt(
         server_names = ", ".join(f"`{name}`" for name in sorted(mcp_servers))
         sections.append(
             "## MCP Servers\n\n"
-            f"{len(mcp_servers)} MCP server(s) configured ({server_names}). Use `mcp.list_servers()` or "
-            "`await mcp.search_tools(query)` (takes only `query`, no extra kwargs) in Python to discover tools, and "
-            "`await mcp.<server>.<tool>(...)` or `await mcp.call_tool(server, tool, arguments={...})` to call them. "
-            "Chain multiple MCP calls in a single Python cell, or run independent calls concurrently with `await gather(...)`."
+            f"{len(mcp_servers)} MCP server(s) configured ({server_names}). Discover via `mcp.list_servers()` / "
+            "`await mcp.search_tools(query)` (no extra kwargs); call via `await mcp.<server>.<tool>(...)`, "
+            "`await mcp.call_tool(server, tool, arguments={...})`, or `await gather(...)`."
         )
 
     skills = discover_skills(skills_dir=skills_dir)
     if skills:
         sections.append(
             "## Skills\n\n"
-            f"{len(skills)} skill(s) available. Use `find_skills(query)` in Python to search by keyword, "
-            "then `read(path)` on the matching `SKILL.md` when a task matches."
+            f"{len(skills)} skill(s) available. Use `find_skills(query)` then `read(path)` on the matching `SKILL.md`."
         )
 
     context_files = discover_context_files(work_dir, global_agents_path=global_agents_path)
