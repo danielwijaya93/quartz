@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button } from "@heroui/react";
-import { Clock, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { Clock, Code2, Pause, Play, Plus, Trash2 } from "lucide-react";
 import {
   createBotSchedule,
   deleteBotSchedule,
@@ -43,6 +43,7 @@ export function BotSchedulesTab({
   const [name, setName] = React.useState("");
   const [scheduleText, setScheduleText] = React.useState("every weekday at 9am");
   const [prompt, setPrompt] = React.useState("");
+  const [script, setScript] = React.useState("");
   const [creating, setCreating] = React.useState(false);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -65,7 +66,7 @@ export function BotSchedulesTab({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !scheduleText.trim() || !prompt.trim()) return;
+    if (!name.trim() || !scheduleText.trim() || (!prompt.trim() && !script.trim())) return;
     setCreating(true);
     setError(null);
     setNotice(null);
@@ -75,12 +76,14 @@ export function BotSchedulesTab({
           name: name.trim(),
           scheduleText: scheduleText.trim(),
           prompt: prompt.trim(),
+          script: script.trim(),
         },
         botId,
       );
       setSchedules((prev) => [...prev, created]);
       setName("");
       setPrompt("");
+      setScript("");
       setNotice(`Scheduled "${created.name}" (${created.cron}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create schedule");
@@ -109,7 +112,11 @@ export function BotSchedulesTab({
     try {
       const updated = await runBotScheduleNow(item.id, botId);
       setSchedules((prev) => prev.map((s) => (s.id === item.id ? updated : s)));
-      setNotice(`Started "${item.name}". A summary notification will be sent when done.`);
+      setNotice(
+        updated.lastStatus === "skipped"
+          ? `Check passed for "${item.name}" (0 tokens spent).`
+          : `Started "${item.name}". A summary notification will be sent when done.`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to run schedule");
     } finally {
@@ -189,7 +196,9 @@ export function BotSchedulesTab({
         </div>
 
         <label className="block space-y-1">
-          <span className="text-[11px] font-medium text-muted">What should the bot do?</span>
+          <span className="text-[11px] font-medium text-muted">
+            Prompt <span className="font-normal">(optional if using a check script)</span>
+          </span>
           <textarea
             rows={2}
             value={prompt}
@@ -199,12 +208,36 @@ export function BotSchedulesTab({
           />
         </label>
 
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-muted">
+            Python Check Script{" "}
+            <span className="font-normal">
+              (optional — 0 tokens unless <code className="font-mono">trigger(...)</code> is called)
+            </span>
+          </span>
+          <textarea
+            rows={3}
+            value={script}
+            onChange={(e) => setScript(e.target.value)}
+            placeholder={
+              'res = run("gh run list --limit 1 --json conclusion")\nif "failure" in res.stdout:\n    trigger("CI failed — inspect logs and summarize.")'
+            }
+            spellCheck={false}
+            className="w-full resize-y rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+        </label>
+
         <div className="flex justify-end">
           <Button
             type="submit"
             size="sm"
             variant="primary"
-            isDisabled={creating || !name.trim() || !scheduleText.trim() || !prompt.trim()}
+            isDisabled={
+              creating ||
+              !name.trim() ||
+              !scheduleText.trim() ||
+              (!prompt.trim() && !script.trim())
+            }
             className="h-7 text-xs"
           >
             <Plus aria-hidden="true" className="size-3.5" />
@@ -241,13 +274,29 @@ export function BotSchedulesTab({
                           {item.scheduleText}
                         </span>
                         <span className="font-mono text-[10px] text-muted">{item.cron}</span>
+                        {item.script?.trim() ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[10px] font-medium text-success">
+                            <Code2 aria-hidden="true" className="size-2.5" />
+                            0-token script
+                          </span>
+                        ) : null}
+                        {item.lastStatus === "skipped" ? (
+                          <span className="rounded-full bg-default px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                            Skipped · 0 tokens
+                          </span>
+                        ) : null}
                         {!item.enabled ? (
                           <span className="rounded-full bg-default px-1.5 py-0.5 text-[10px] text-muted">
                             Paused
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-xs text-muted">{item.prompt}</p>
+                      {item.prompt ? <p className="mt-1 text-xs text-muted">{item.prompt}</p> : null}
+                      {item.script?.trim() ? (
+                        <pre className="mt-1 max-h-20 overflow-auto rounded-md border border-border/70 bg-background px-2 py-1 font-mono text-[10px] text-muted">
+                          {item.script}
+                        </pre>
+                      ) : null}
                       <p className="mt-1 text-[11px] text-muted">
                         Next: <span className="text-foreground">{formatTimestamp(item.nextRunAt)}</span>
                         {item.lastRunAt ? (

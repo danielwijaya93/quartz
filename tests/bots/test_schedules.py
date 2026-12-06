@@ -80,3 +80,27 @@ def test_bot_schedule_store_crud(tmp_path: Path) -> None:
     assert store.delete(created.id) is True
     assert store.delete(created.id) is False
     assert store.list_schedules() == []
+
+
+def test_bot_schedule_script_only_and_validation(tmp_path: Path) -> None:
+    store = BotScheduleStore(tmp_path)
+
+    # Reject empty prompt + empty script
+    with pytest.raises(ValueError, match="prompt or a Python check script"):
+        store.create(name="Empty", schedule_text="every 5 minutes", prompt="", script="")
+
+    # Script-only schedule is valid
+    created = store.create(
+        name="CI Watch",
+        schedule_text="every 5 minutes",
+        script='trigger("CI failed")',
+    )
+    assert created.prompt == ""
+    assert created.script == 'trigger("CI failed")'
+    assert created.to_dict()["script"] == 'trigger("CI failed")'
+
+    # Updating script while clearing prompt stays valid; clearing both fails
+    updated = store.update(created.id, script='if False: trigger("nope")')
+    assert updated.script == 'if False: trigger("nope")'
+    with pytest.raises(ValueError, match="prompt or a Python check script"):
+        store.update(created.id, script="")

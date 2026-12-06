@@ -345,6 +345,7 @@ def _register_schedule_routes(router: APIRouter) -> None:
         name = str(body.get("name") or "").strip()
         schedule_text = str(body.get("scheduleText") or body.get("schedule") or "").strip()
         prompt = str(body.get("prompt") or "").strip()
+        script = str(body.get("script") or "").strip()
         enabled = bool(body.get("enabled", True))
 
         def _create() -> dict[str, Any] | None:
@@ -355,6 +356,7 @@ def _register_schedule_routes(router: APIRouter) -> None:
                 name=name,
                 schedule_text=schedule_text,
                 prompt=prompt,
+                script=script,
                 enabled=enabled,
             ).to_dict()
 
@@ -382,6 +384,7 @@ def _register_schedule_routes(router: APIRouter) -> None:
                     else (str(body["schedule"]) if "schedule" in body else None)
                 ),
                 prompt=str(body["prompt"]) if "prompt" in body else None,
+                script=str(body["script"]) if "script" in body else None,
                 enabled=bool(body["enabled"]) if "enabled" in body else None,
             ).to_dict()
 

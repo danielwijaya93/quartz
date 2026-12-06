@@ -216,7 +216,8 @@ class BotSchedule:
     name: str
     schedule_text: str
     cron: str
-    prompt: str
+    prompt: str = ""
+    script: str = ""
     enabled: bool = True
     created_at: float = dataclasses.field(default_factory=time.time)
     last_run_at: float | None = None
@@ -231,6 +232,7 @@ class BotSchedule:
             "scheduleText": self.schedule_text,
             "cron": self.cron,
             "prompt": self.prompt,
+            "script": self.script,
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "lastRunAt": self.last_run_at,
@@ -247,6 +249,7 @@ class BotSchedule:
             schedule_text=str(raw.get("scheduleText") or raw.get("schedule_text") or "").strip(),
             cron=str(raw.get("cron") or "0 9 * * *").strip(),
             prompt=str(raw.get("prompt") or "").strip(),
+            script=str(raw.get("script") or "").strip(),
             enabled=bool(raw.get("enabled", True)),
             created_at=float(raw.get("createdAt") or raw.get("created_at") or time.time()),
             last_run_at=float(raw["lastRunAt"]) if raw.get("lastRunAt") is not None else None,
@@ -297,15 +300,17 @@ class BotScheduleStore:
         *,
         name: str,
         schedule_text: str,
-        prompt: str,
+        prompt: str = "",
+        script: str = "",
         enabled: bool = True,
     ) -> BotSchedule:
         clean_name = name.strip()
         clean_prompt = prompt.strip()
+        clean_script = script.strip()
         if not clean_name:
             raise ValueError("Schedule name cannot be empty.")
-        if not clean_prompt:
-            raise ValueError("Schedule prompt cannot be empty.")
+        if not clean_prompt and not clean_script:
+            raise ValueError("Schedule must have a prompt or a Python check script.")
         cron = parse_schedule(schedule_text)
         next_dt = compute_next_run(cron) if enabled else None
         item = BotSchedule(
@@ -314,6 +319,7 @@ class BotScheduleStore:
             schedule_text=schedule_text.strip(),
             cron=cron,
             prompt=clean_prompt,
+            script=clean_script,
             enabled=enabled,
             next_run_at=next_dt.timestamp() if next_dt else None,
         )
@@ -329,6 +335,7 @@ class BotScheduleStore:
         name: str | None = None,
         schedule_text: str | None = None,
         prompt: str | None = None,
+        script: str | None = None,
         enabled: bool | None = None,
     ) -> BotSchedule:
         items = self.list_schedules()
@@ -341,10 +348,11 @@ class BotScheduleStore:
                     raise ValueError("Schedule name cannot be empty.")
                 item.name = clean_name
             if prompt is not None:
-                clean_prompt = prompt.strip()
-                if not clean_prompt:
-                    raise ValueError("Schedule prompt cannot be empty.")
-                item.prompt = clean_prompt
+                item.prompt = prompt.strip()
+            if script is not None:
+                item.script = script.strip()
+            if not item.prompt and not item.script:
+                raise ValueError("Schedule must have a prompt or a Python check script.")
             if schedule_text is not None:
                 item.cron = parse_schedule(schedule_text)
                 item.schedule_text = schedule_text.strip()
@@ -399,10 +407,21 @@ def list_bot_schedules() -> list[dict[str, Any]]:
     return [s.to_dict() for s in BotScheduleStore().list_schedules()]
 
 
-def create_bot_schedule(name: str, schedule: str, prompt: str, enabled: bool = True) -> dict[str, Any]:
-    """Create a recurring Quartz Bot schedule using plain English (e.g. 'every weekday at 9am')."""
+def create_bot_schedule(
+    name: str,
+    schedule: str,
+    prompt: str = "",
+    *,
+    script: str = "",
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Create a recurring Quartz Bot schedule using plain English (e.g. 'every weekday at 9am').
+
+    Pass ``script`` for a zero-token Python check script that calls ``trigger(prompt)`` only when
+    LLM attention is needed.
+    """
     return BotScheduleStore().create(
-        name=name, schedule_text=schedule, prompt=prompt, enabled=enabled
+        name=name, schedule_text=schedule, prompt=prompt, script=script, enabled=enabled
     ).to_dict()
 
 
