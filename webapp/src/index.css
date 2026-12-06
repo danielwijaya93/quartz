@@ -661,7 +661,7 @@ dialog::backdrop {
 
 /* Reserve top-right clearance so one-line terminal commands never sit under the copy pill. */
 .openui-surface .openui-code-block-syntax-highlighter {
-  padding-right: 5.75rem !important;
+  padding-right: 6.75rem !important;
 }
 
 /* Fallback for MarkDownRenderer fenced code blocks inside OpenUI surfaces. */

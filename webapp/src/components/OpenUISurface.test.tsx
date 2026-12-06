@@ -202,10 +202,39 @@ describe("OpenUISurface", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Copied to clipboard.");
   });
 
-  it("shows Copy failed feedback when clipboard write rejects or is unavailable", async () => {
+  it("falls back to execCommand copy when navigator.clipboard is unavailable or rejects", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+    });
+
+    const program = 'root = Stack([cmd])\ncmd = CodeBlock("bash", "systemctl --user restart quartz-web")';
+    renderLang(program);
+
+    const btn = await screen.findByTestId("openui-copy-code");
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(btn).toHaveTextContent("Copied");
+    expect(btn).toHaveAttribute("data-copy-status", "copied");
+  });
+
+  it("shows Copy failed feedback when both clipboard and execCommand fail", async () => {
     const writeText = vi.fn().mockRejectedValue(new Error("Permission denied"));
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
       configurable: true,
     });
 
@@ -220,17 +249,6 @@ describe("OpenUISurface", () => {
     expect(btn).toHaveTextContent("Copy failed");
     expect(btn).toHaveAttribute("data-copy-status", "error");
     expect(screen.getByRole("status")).toHaveTextContent("Copy to clipboard failed.");
-
-    // Also verify missing navigator.clipboard reports failure instead of throwing.
-    Object.defineProperty(navigator, "clipboard", {
-      value: undefined,
-      configurable: true,
-    });
-    await act(async () => {
-      fireEvent.click(btn);
-    });
-    expect(btn).toHaveTextContent("Copy failed");
-    expect(btn).toHaveAttribute("data-copy-status", "error");
   });
 });
 
