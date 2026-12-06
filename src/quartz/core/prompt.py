@@ -35,6 +35,15 @@ def _ancestor_dirs(cwd: Path) -> list[Path]:
     return trimmed
 
 
+def resolve_global_agents_path(global_agents_path: Path | None = None) -> Path:
+    """Return the resolved path to global ~/.quartz/AGENTS.md (or QUARTZ_AGENTS_FILE)."""
+    env_global = os.getenv("QUARTZ_AGENTS_FILE")
+    return (
+        global_agents_path
+        or (Path(env_global).expanduser() if env_global else Path.home() / ".quartz" / "AGENTS.md")
+    ).resolve()
+
+
 def discover_context_files(
     cwd: Path, global_agents_path: Path | None = None
 ) -> list[tuple[Path, str]]:
@@ -42,11 +51,7 @@ def discover_context_files(
     found: list[tuple[Path, str]] = []
     seen: set[Path] = set()
 
-    env_global = os.getenv("QUARTZ_AGENTS_FILE")
-    g_path = (
-        global_agents_path
-        or (Path(env_global).expanduser() if env_global else Path.home() / ".quartz" / "AGENTS.md")
-    ).resolve()
+    g_path = resolve_global_agents_path(global_agents_path)
     if g_path.is_file():
         seen.add(g_path)
         try:
