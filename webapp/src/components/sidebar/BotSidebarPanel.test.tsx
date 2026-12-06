@@ -79,7 +79,7 @@ describe("BotSidebarPanel", () => {
 
     // Create a second bot
     await user.click(screen.getByRole("button", { name: "New bot" }));
-    await user.type(screen.getByLabelText(/Bot Name/i), "Research");
+    await user.type(await screen.findByLabelText(/Bot Name/i), "Research");
     await user.click(screen.getByRole("button", { name: "Create Bot" }));
 
     expect(await screen.findByText("Research")).toBeInTheDocument();
