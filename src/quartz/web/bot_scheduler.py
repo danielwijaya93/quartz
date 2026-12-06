@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from quartz.bots.schedules import BotSchedule, BotScheduleStore
@@ -16,6 +18,36 @@ from quartz.web.push import _compact_push_body
 logger = logging.getLogger(__name__)
 
 __all__ = ["BotScheduler"]
+
+_SCRIPT_TIMEOUT_S = 120.0
+
+
+def _wrap_check_script(script: str, marker: str) -> str:
+    """Wrap a check script with a ``trigger(prompt)`` helper and JSON sentinel."""
+    return (
+        "__quartz_triggers = []\n"
+        "def trigger(prompt):\n"
+        "    _t = str(prompt).strip()\n"
+        "    if _t:\n"
+        "        __quartz_triggers.append(_t)\n"
+        f"{script}\n"
+        f"print({marker!r} + __import__('json').dumps(__quartz_triggers))\n"
+    )
+
+
+def _parse_triggered_prompts(stdout: str, marker: str) -> list[str]:
+    """Extract prompts emitted via ``trigger(...)`` from cell stdout."""
+    idx = stdout.rfind(marker)
+    if idx == -1:
+        return []
+    line = stdout[idx + len(marker) :].splitlines()[0].strip()
+    try:
+        parsed = json.loads(line)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item).strip() for item in parsed if str(item).strip()]
 
 
 def _extract_last_assistant_summary(messages: list[dict[str, Any]], max_len: int = 180) -> str:
@@ -174,11 +206,31 @@ class BotScheduler:
         )
 
         restore_bot = await asyncio.to_thread(prepare_bot_turn, ws.runtime, bot_store, cfg)
-        prompt_text = (
-            f"[Scheduled Run: {sched.name} ({sched.schedule_text})]\n"
-            f"{sched.prompt}\n\n"
-            "Keep your final reply concise so it works well as a short notification summary."
-        )
+
+        if sched.script.strip():
+            outcome, prompt_body = await self._run_check_script(ws, sched)
+            if outcome == "skip":
+                with contextlib.suppress(Exception):
+                    restore_bot()
+                self._running_ids.discard(run_key)
+                await asyncio.to_thread(
+                    sched_store.record_run,
+                    sched.id,
+                    status="skipped",
+                    summary="Check passed (0 tokens)",
+                )
+                return True
+            prompt_text = (
+                f"[Scheduled Run: {sched.name} ({sched.schedule_text})]\n"
+                f"{prompt_body}\n\n"
+                "Keep your final reply concise so it works well as a short notification summary."
+            )
+        else:
+            prompt_text = (
+                f"[Scheduled Run: {sched.name} ({sched.schedule_text})]\n"
+                f"{sched.prompt}\n\n"
+                "Keep your final reply concise so it works well as a short notification summary."
+            )
 
         def _on_done() -> None:
             try:
@@ -217,3 +269,37 @@ class BotScheduler:
                 summary=err_msg,
             )
             return False
+
+    async def _run_check_script(self, ws: Any, sched: BotSchedule) -> tuple[str, str | None]:
+        """Execute a schedule's Python check script in the bot's kernel."""
+        marker = f"__QUARTZ_TRIGGER_{uuid.uuid4().hex}__"
+        wrapped = _wrap_check_script(sched.script, marker)
+        try:
+            res = await ws.runtime.kernel.exec_cell(wrapped, timeout=_SCRIPT_TIMEOUT_S)
+        except Exception as exc:
+            return (
+                "error",
+                f"The scheduled check script for '{sched.name}' crashed before completing:\n"
+                f"{exc}\n\n"
+                f"Script:\n```python\n{sched.script}\n```\n\n"
+                "Diagnose the failure and suggest or apply a fix.",
+            )
+
+        if not res.ok:
+            details = res.format_for_model()
+            return (
+                "error",
+                f"The scheduled check script for '{sched.name}' failed with an error:\n"
+                f"{details}\n\n"
+                f"Script:\n```python\n{sched.script}\n```\n\n"
+                "Diagnose the failure and suggest or apply a fix.",
+            )
+
+        triggers = _parse_triggered_prompts(res.stdout, marker)
+        if not triggers:
+            return ("skip", None)
+
+        joined = "\n\n".join(triggers)
+        if sched.prompt.strip():
+            return ("trigger", f"{sched.prompt.strip()}\n\n{joined}")
+        return ("trigger", joined)

@@ -21,6 +21,7 @@ export interface BotScheduleItem {
   scheduleText: string;
   cron: string;
   prompt: string;
+  script?: string;
   enabled: boolean;
   createdAt: number;
   lastRunAt: number | null;
@@ -138,7 +139,8 @@ export async function createBotSchedule(
   payload: {
     name: string;
     scheduleText: string;
-    prompt: string;
+    prompt?: string;
+    script?: string;
     enabled?: boolean;
   },
   botId?: string,
@@ -158,7 +160,13 @@ export async function createBotSchedule(
 
 export async function updateBotSchedule(
   id: string,
-  payload: { name?: string; scheduleText?: string; prompt?: string; enabled?: boolean },
+  payload: {
+    name?: string;
+    scheduleText?: string;
+    prompt?: string;
+    script?: string;
+    enabled?: boolean;
+  },
   botId?: string,
 ): Promise<BotScheduleItem> {
   const res = await authFetch(apiUrl(`${schedulesBasePath(botId)}/${encodeURIComponent(id)}`), {
