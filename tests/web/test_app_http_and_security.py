@@ -487,3 +487,28 @@ def test_set_sandbox_persists_across_eviction_and_reload(
         socket.send_json({"type": "load_session", "sessionId": session_a_id})
         reloaded_on = wire.drain(socket, until="session_state")[-1]
         assert reloaded_on["sandboxed"] is True
+
+
+def test_ws_frame_size_limit(app_client: AppClient, wire: Any) -> None:
+    import json
+
+    from quartz.web.context import MAX_FRAME_BYTES
+
+    assert MAX_FRAME_BYTES == 16 * 1024 * 1024
+
+    with app_client.client.websocket_connect("/ws") as socket:
+        wire.hello(socket)
+
+        # A >1 MiB frame (previously rejected) is accepted by the 16 MiB cap.
+        large_payload = json.dumps({"type": "unknown_large", "pad": "a" * (2 * 1024 * 1024)})
+        socket.send_text(large_payload)
+        frames = wire.drain(socket, until="error")
+        assert frames[-1]["fatal"] is False
+        assert "Unknown frame type" in frames[-1]["message"]
+
+        # A frame exceeding MAX_FRAME_BYTES is rejected with a non-fatal error.
+        oversized = "x" * (MAX_FRAME_BYTES + 1)
+        socket.send_text(oversized)
+        err_frames = wire.drain(socket, until="error")
+        assert err_frames[-1]["fatal"] is False
+        assert err_frames[-1]["message"] == "Frame too large."

@@ -423,7 +423,7 @@ describe("Composer", () => {
   it("blocks oversized payloads exceeding MAX_FRAME_BYTES without clearing draft or attachments", async () => {
     const user = userEvent.setup();
     const { onSubmit } = setup();
-    const bigBytes = new Uint8Array(800 * 1024);
+    const bigBytes = new Uint8Array(13 * 1024 * 1024);
     const file = new File([bigBytes], "huge.png", { type: "image/png" });
     const input = screen.getByLabelText("File upload");
     await user.upload(input, file);
@@ -434,7 +434,7 @@ describe("Composer", () => {
     await user.keyboard("keep me{Enter}");
 
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("1 MiB");
+    expect(screen.getByRole("alert")).toHaveTextContent("16 MiB");
     expect(textarea).toHaveValue("keep me");
     expect(screen.getByAltText("Pending attachment 1")).toBeInTheDocument();
 

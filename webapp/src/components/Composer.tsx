@@ -271,7 +271,7 @@ export const Composer = React.memo(function Composer({
         ).length;
         if (frameBytes > MAX_FRAME_BYTES) {
           setPayloadError(
-            "Message and attachments exceed the 1 MiB limit — remove an attachment or shorten the text.",
+            "Message and attachments exceed the 16 MiB limit — remove an attachment or shorten the text.",
           );
           return;
         }
@@ -292,7 +292,7 @@ export const Composer = React.memo(function Composer({
       ).length;
       if (frameBytes > MAX_FRAME_BYTES) {
         setPayloadError(
-          "Message and attachments exceed the 1 MiB limit — remove an attachment or shorten the text.",
+          "Message and attachments exceed the 16 MiB limit — remove an attachment or shorten the text.",
         );
         return;
       }
