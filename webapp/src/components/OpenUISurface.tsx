@@ -151,6 +151,46 @@ const COPY_ERROR_MS = 2200;
 type CopyStatus = "idle" | "copied" | "error";
 
 /**
+ * Copy text using navigator.clipboard when available (HTTPS / localhost), and
+ * fall back to a hidden textarea + document.execCommand("copy") for non-secure
+ * HTTP origins such as Tailscale IPs or Android WebView.
+ */
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback.
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    return false;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  textarea.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return ok;
+}
+
+/**
  * OpenUI's stock CodeBlock renders an opacity-0 secondary IconButton whose dark
  * text blends into vscDarkPlus and ignores clipboard errors. Wrap it with an
  * always-visible, high-contrast copy pill that reports Copied / Copy failed.
@@ -181,17 +221,11 @@ function QuartzCodeBlock({
   }, []);
 
   const handleCopy = React.useCallback(async () => {
-    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-    if (clipboard === undefined || typeof clipboard.writeText !== "function") {
-      setStatus("error");
-      scheduleReset(COPY_ERROR_MS);
-      return;
-    }
-    try {
-      await clipboard.writeText(codeString);
+    const copied = await copyTextWithFallback(codeString);
+    if (copied) {
       setStatus("copied");
       scheduleReset(COPY_SUCCESS_MS);
-    } catch {
+    } else {
       setStatus("error");
       scheduleReset(COPY_ERROR_MS);
     }
