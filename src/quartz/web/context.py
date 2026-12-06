@@ -18,8 +18,8 @@ from quartz.web.push import PushStore
 from quartz.web.session import SessionManager, WebSession
 from quartz.web.sidebar import SidebarStore, default_chats_dir
 
-MAX_FRAME_BYTES = 1024 * 1024
-"""Largest client frame accepted. The protocol says 1 MiB; see its Security section."""
+MAX_FRAME_BYTES = 16 * 1024 * 1024
+"""Largest client frame accepted (16 MiB, matching uvicorn's default ws_max_size)."""
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 

@@ -305,7 +305,7 @@ Local single-user tool. Explicit non-goals: multi-user, auth, remote exposure.
 - `cwd` is resolved from `--cwd`, defaulting to the process cwd. Session file
   access goes through the existing `Session` API; the web layer never accepts a
   raw filesystem path from the client.
-- WebSocket rejects frames over 1 MiB and non-JSON payloads.
+- WebSocket rejects frames over 16 MiB and non-JSON payloads.
 
 ## Out of scope for v1
 
