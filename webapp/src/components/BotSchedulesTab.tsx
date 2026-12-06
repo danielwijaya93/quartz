@@ -32,8 +32,10 @@ function formatTimestamp(ts: number | null): string {
 }
 
 export function BotSchedulesTab({
+  botId,
   initialSchedules,
 }: {
+  botId?: string;
   initialSchedules?: BotScheduleItem[];
 }): React.ReactElement {
   const [schedules, setSchedules] = React.useState<BotScheduleItem[]>(initialSchedules ?? []);
@@ -48,14 +50,14 @@ export function BotSchedulesTab({
 
   const reload = React.useCallback(async () => {
     try {
-      const items = await fetchBotSchedules();
+      const items = await fetchBotSchedules(botId);
       setSchedules(items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load schedules");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [botId]);
 
   React.useEffect(() => {
     void reload();
@@ -68,11 +70,14 @@ export function BotSchedulesTab({
     setError(null);
     setNotice(null);
     try {
-      const created = await createBotSchedule({
-        name: name.trim(),
-        scheduleText: scheduleText.trim(),
-        prompt: prompt.trim(),
-      });
+      const created = await createBotSchedule(
+        {
+          name: name.trim(),
+          scheduleText: scheduleText.trim(),
+          prompt: prompt.trim(),
+        },
+        botId,
+      );
       setSchedules((prev) => [...prev, created]);
       setName("");
       setPrompt("");
@@ -88,7 +93,7 @@ export function BotSchedulesTab({
     setBusyId(item.id);
     setError(null);
     try {
-      const updated = await updateBotSchedule(item.id, { enabled: !item.enabled });
+      const updated = await updateBotSchedule(item.id, { enabled: !item.enabled }, botId);
       setSchedules((prev) => prev.map((s) => (s.id === item.id ? updated : s)));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update schedule");
@@ -102,7 +107,7 @@ export function BotSchedulesTab({
     setError(null);
     setNotice(null);
     try {
-      const updated = await runBotScheduleNow(item.id);
+      const updated = await runBotScheduleNow(item.id, botId);
       setSchedules((prev) => prev.map((s) => (s.id === item.id ? updated : s)));
       setNotice(`Started "${item.name}". A summary notification will be sent when done.`);
     } catch (err) {
@@ -116,7 +121,7 @@ export function BotSchedulesTab({
     setBusyId(item.id);
     setError(null);
     try {
-      await deleteBotSchedule(item.id);
+      await deleteBotSchedule(item.id, botId);
       setSchedules((prev) => prev.filter((s) => s.id !== item.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete schedule");

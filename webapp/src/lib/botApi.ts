@@ -1,8 +1,9 @@
 import { authFetch } from "@/lib/authToken";
 import { apiUrl } from "@/lib/serverUrl";
-import type { BotUpdateRequest } from "@/protocol.generated";
+import type { BotCreateRequest, BotUpdateRequest } from "@/protocol.generated";
 
 export interface BotConfigData {
+  id: string;
   name: string;
   provider: string | null;
   model: string | null;
@@ -37,6 +38,15 @@ export interface BotStateResponse {
   schedules?: BotScheduleItem[];
 }
 
+export async function fetchBots(): Promise<BotStateResponse[]> {
+  const res = await authFetch(apiUrl("/api/bots"));
+  if (!res.ok) {
+    throw new Error(`Failed to load bots (${res.status})`);
+  }
+  const data = (await res.json()) as { bots?: BotStateResponse[] };
+  return Array.isArray(data.bots) ? data.bots : [];
+}
+
 export async function fetchBotState(): Promise<BotStateResponse> {
   const res = await authFetch(apiUrl("/api/bot"));
   if (!res.ok) {
@@ -45,8 +55,25 @@ export async function fetchBotState(): Promise<BotStateResponse> {
   return (await res.json()) as BotStateResponse;
 }
 
-export async function updateBotState(payload: BotUpdateRequest): Promise<BotStateResponse> {
-  const res = await authFetch(apiUrl("/api/bot"), {
+export async function createBot(payload: BotCreateRequest): Promise<BotStateResponse> {
+  const res = await authFetch(apiUrl("/api/bots"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error || `Failed to create bot (${res.status})`);
+  }
+  return (await res.json()) as BotStateResponse;
+}
+
+export async function updateBotState(
+  payload: BotUpdateRequest,
+  botId?: string,
+): Promise<BotStateResponse> {
+  const path = botId ? `/api/bots/${encodeURIComponent(botId)}` : "/api/bot";
+  const res = await authFetch(apiUrl(path), {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -58,8 +85,19 @@ export async function updateBotState(payload: BotUpdateRequest): Promise<BotStat
   return (await res.json()) as BotStateResponse;
 }
 
-export async function resetBotAgents(): Promise<BotStateResponse> {
-  const res = await authFetch(apiUrl("/api/bot/reset-agents"), {
+export async function deleteBot(botId: string): Promise<void> {
+  const res = await authFetch(apiUrl(`/api/bots/${encodeURIComponent(botId)}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error || `Failed to delete bot (${res.status})`);
+  }
+}
+
+export async function resetBotAgents(botId?: string): Promise<BotStateResponse> {
+  const path = botId ? `/api/bots/${encodeURIComponent(botId)}/reset-agents` : "/api/bot/reset-agents";
+  const res = await authFetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
@@ -70,8 +108,9 @@ export async function resetBotAgents(): Promise<BotStateResponse> {
   return (await res.json()) as BotStateResponse;
 }
 
-export async function resetBotChat(): Promise<BotStateResponse> {
-  const res = await authFetch(apiUrl("/api/bot/reset"), {
+export async function resetBotChat(botId?: string): Promise<BotStateResponse> {
+  const path = botId ? `/api/bots/${encodeURIComponent(botId)}/reset` : "/api/bot/reset";
+  const res = await authFetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
@@ -82,8 +121,12 @@ export async function resetBotChat(): Promise<BotStateResponse> {
   return (await res.json()) as BotStateResponse;
 }
 
-export async function fetchBotSchedules(): Promise<BotScheduleItem[]> {
-  const res = await authFetch(apiUrl("/api/bot/schedules"));
+function schedulesBasePath(botId?: string): string {
+  return botId ? `/api/bots/${encodeURIComponent(botId)}/schedules` : "/api/bot/schedules";
+}
+
+export async function fetchBotSchedules(botId?: string): Promise<BotScheduleItem[]> {
+  const res = await authFetch(apiUrl(schedulesBasePath(botId)));
   if (!res.ok) {
     throw new Error(`Failed to load schedules (${res.status})`);
   }
@@ -91,13 +134,16 @@ export async function fetchBotSchedules(): Promise<BotScheduleItem[]> {
   return Array.isArray(data.schedules) ? data.schedules : [];
 }
 
-export async function createBotSchedule(payload: {
-  name: string;
-  scheduleText: string;
-  prompt: string;
-  enabled?: boolean;
-}): Promise<BotScheduleItem> {
-  const res = await authFetch(apiUrl("/api/bot/schedules"), {
+export async function createBotSchedule(
+  payload: {
+    name: string;
+    scheduleText: string;
+    prompt: string;
+    enabled?: boolean;
+  },
+  botId?: string,
+): Promise<BotScheduleItem> {
+  const res = await authFetch(apiUrl(schedulesBasePath(botId)), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -113,8 +159,9 @@ export async function createBotSchedule(payload: {
 export async function updateBotSchedule(
   id: string,
   payload: { name?: string; scheduleText?: string; prompt?: string; enabled?: boolean },
+  botId?: string,
 ): Promise<BotScheduleItem> {
-  const res = await authFetch(apiUrl(`/api/bot/schedules/${encodeURIComponent(id)}`), {
+  const res = await authFetch(apiUrl(`${schedulesBasePath(botId)}/${encodeURIComponent(id)}`), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -127,8 +174,8 @@ export async function updateBotSchedule(
   return data.schedule;
 }
 
-export async function deleteBotSchedule(id: string): Promise<void> {
-  const res = await authFetch(apiUrl(`/api/bot/schedules/${encodeURIComponent(id)}`), {
+export async function deleteBotSchedule(id: string, botId?: string): Promise<void> {
+  const res = await authFetch(apiUrl(`${schedulesBasePath(botId)}/${encodeURIComponent(id)}`), {
     method: "DELETE",
   });
   if (!res.ok) {
@@ -137,8 +184,8 @@ export async function deleteBotSchedule(id: string): Promise<void> {
   }
 }
 
-export async function runBotScheduleNow(id: string): Promise<BotScheduleItem> {
-  const res = await authFetch(apiUrl(`/api/bot/schedules/${encodeURIComponent(id)}/run`), {
+export async function runBotScheduleNow(id: string, botId?: string): Promise<BotScheduleItem> {
+  const res = await authFetch(apiUrl(`${schedulesBasePath(botId)}/${encodeURIComponent(id)}/run`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",

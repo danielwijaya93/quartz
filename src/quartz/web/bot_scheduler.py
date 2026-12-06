@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from quartz.bots.schedules import BotSchedule, BotScheduleStore
-from quartz.bots.store import BotStore
+from quartz.bots.store import BotConfig, BotRegistry, BotStore
 from quartz.bots.turn import prepare_bot_turn
 from quartz.web.push import _compact_push_body
 
@@ -56,11 +56,19 @@ class BotScheduler:
         self._task: asyncio.Task[None] | None = None
         self._running_ids: set[str] = set()
 
-    def _stores(self) -> tuple[BotStore, BotScheduleStore]:
-        return (
-            self._bot_store or BotStore(),
-            self._schedule_store or BotScheduleStore(),
-        )
+    def _bot_entries(self) -> list[tuple[BotStore, BotConfig, BotScheduleStore]]:
+        if self._bot_store is not None or self._schedule_store is not None:
+            bot_store = self._bot_store or BotStore()
+            sched_store = self._schedule_store or BotScheduleStore(bot_store.root)
+            return [(bot_store, bot_store.load_config(), sched_store)]
+        return [
+            (store, cfg, BotScheduleStore(store.root))
+            for store, cfg in BotRegistry().list_bots()
+        ]
+
+    @staticmethod
+    def _run_key(bot_id: str, schedule_id: str) -> str:
+        return f"{bot_id}:{schedule_id}"
 
     def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -85,40 +93,69 @@ class BotScheduler:
             await asyncio.sleep(self._poll_interval_s)
 
     async def tick(self, *, now: float | None = None) -> list[str]:
-        """Find and dispatch all due enabled schedules. Returns triggered schedule IDs."""
+        """Find and dispatch all due enabled schedules across all bots."""
         ts = now if now is not None else time.time()
-        _, sched_store = self._stores()
-        schedules = await asyncio.to_thread(sched_store.list_schedules)
+        entries = await asyncio.to_thread(self._bot_entries)
         triggered: list[str] = []
-        for sched in schedules:
-            if not sched.enabled or sched.id in self._running_ids:
-                continue
-            if sched.next_run_at is None or sched.next_run_at > ts:
-                continue
-            ok = await self._dispatch_schedule(sched, advance_next=True)
-            if ok:
-                triggered.append(sched.id)
+        for bot_store, cfg, sched_store in entries:
+            schedules = await asyncio.to_thread(sched_store.list_schedules)
+            for sched in schedules:
+                run_key = self._run_key(bot_store.bot_id, sched.id)
+                if not sched.enabled or run_key in self._running_ids:
+                    continue
+                if sched.next_run_at is None or sched.next_run_at > ts:
+                    continue
+                ok = await self._dispatch_schedule(
+                    sched,
+                    bot_store=bot_store,
+                    cfg=cfg,
+                    sched_store=sched_store,
+                    advance_next=True,
+                )
+                if ok:
+                    triggered.append(sched.id)
         return triggered
 
-    async def trigger_now(self, schedule_id: str) -> BotSchedule:
+    async def trigger_now(self, schedule_id: str, *, bot_id: str | None = None) -> BotSchedule:
         """Immediately trigger a schedule by ID without waiting for its next cron tick."""
-        _, sched_store = self._stores()
-        sched = await asyncio.to_thread(sched_store.get, schedule_id)
-        if sched is None:
+        entries = await asyncio.to_thread(self._bot_entries)
+        target: tuple[BotStore, BotConfig, BotScheduleStore, BotSchedule] | None = None
+        for bot_store, cfg, sched_store in entries:
+            if bot_id is not None and bot_store.bot_id != bot_id:
+                continue
+            sched = await asyncio.to_thread(sched_store.get, schedule_id)
+            if sched is not None:
+                target = (bot_store, cfg, sched_store, sched)
+                break
+        if target is None:
             raise KeyError(f"Schedule {schedule_id} not found")
-        if sched.id in self._running_ids:
+        bot_store, cfg, sched_store, sched = target
+        run_key = self._run_key(bot_store.bot_id, sched.id)
+        if run_key in self._running_ids:
             raise ValueError(f"Schedule {sched.name!r} is already running.")
-        ok = await self._dispatch_schedule(sched, advance_next=False)
+        ok = await self._dispatch_schedule(
+            sched,
+            bot_store=bot_store,
+            cfg=cfg,
+            sched_store=sched_store,
+            advance_next=False,
+        )
         if not ok:
             raise ValueError("Bot session is currently busy with another turn. Try again shortly.")
         updated = await asyncio.to_thread(sched_store.get, schedule_id)
         return updated or sched
 
-    async def _dispatch_schedule(self, sched: BotSchedule, *, advance_next: bool) -> bool:
+    async def _dispatch_schedule(
+        self,
+        sched: BotSchedule,
+        *,
+        bot_store: BotStore,
+        cfg: BotConfig,
+        sched_store: BotScheduleStore,
+        advance_next: bool,
+    ) -> bool:
         from quartz.web.routes.bot import _ensure_bot_session_id
 
-        bot_store, sched_store = self._stores()
-        cfg = await asyncio.to_thread(bot_store.load_config)
         session_id = await asyncio.to_thread(_ensure_bot_session_id, self._ctx, bot_store, cfg)
         ws = await asyncio.to_thread(self._ctx.manager.get_or_load_session, session_id)
         if ws is None:
@@ -127,7 +164,8 @@ class BotScheduler:
         if ws.turn_running:
             return False
 
-        self._running_ids.add(sched.id)
+        run_key = self._run_key(bot_store.bot_id, sched.id)
+        self._running_ids.add(run_key)
         await asyncio.to_thread(
             sched_store.record_run,
             sched.id,
@@ -154,7 +192,7 @@ class BotScheduler:
                                 "title": f"{cfg.name} · {sched.name}",
                                 "body": summary,
                                 "url": f"/?session={session_id}",
-                                "tag": f"quartz-bot-sched-{sched.id}",
+                                "tag": f"quartz-bot-sched-{bot_store.bot_id}-{sched.id}",
                             }
                         )
             except Exception:
@@ -162,7 +200,7 @@ class BotScheduler:
             finally:
                 with contextlib.suppress(Exception):
                     restore_bot()
-                self._running_ids.discard(sched.id)
+                self._running_ids.discard(run_key)
 
         try:
             await ws.start_turn_async(prompt_text, [], on_done=_on_done)
@@ -170,7 +208,7 @@ class BotScheduler:
         except Exception as exc:
             with contextlib.suppress(Exception):
                 restore_bot()
-            self._running_ids.discard(sched.id)
+            self._running_ids.discard(run_key)
             err_msg = _compact_push_body(f"Failed to start scheduled run: {exc}", max_length=160)
             await asyncio.to_thread(
                 sched_store.record_run,

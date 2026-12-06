@@ -288,6 +288,18 @@ class ModelSelectRequest(_WireModel):
     session_id: str | None = Field(default=None, alias="sessionId")
 
 
+class BotCreateRequest(_WireModel):
+    name: str
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    rich_ui: bool = Field(default=True, alias="richUi")
+    push_notifications: bool = Field(default=True, alias="pushNotifications")
+    allowed_mcps: list[str] | None = Field(default=None, alias="allowedMcps")
+    allowed_skills: list[str] | None = Field(default=None, alias="allowedSkills")
+    agents_md: str | None = Field(default=None, alias="agentsMd")
+
+
 class BotUpdateRequest(_WireModel):
     name: str | None = None
     provider: str | None = None
@@ -301,6 +313,7 @@ class BotUpdateRequest(_WireModel):
 
 
 REST_REQUEST_MODELS: tuple[type[BaseModel], ...] = (
+    BotCreateRequest,
     AuthLoginRequest,
     SettingsUpdateRequest,
     McpToggleRequest,

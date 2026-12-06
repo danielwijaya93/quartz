@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from quartz.bots import BotStore, is_bot_mention
+from quartz.bots import BotRegistry
 from quartz.core.event_bus import SessionEvent
 from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
@@ -236,9 +236,9 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
     def _maybe_prepare_bot() -> Any:
         from quartz.bots.turn import prepare_bot_turn
 
-        store = BotStore()
-        cfg = store.load_config()
-        if active_sid == cfg.session_id or is_bot_mention(text, cfg.name):
+        match = BotRegistry().find_bot_for_turn(active_sid, text)
+        if match is not None:
+            store, cfg = match
             return prepare_bot_turn(session.runtime, store, cfg)
         return None
 

@@ -129,6 +129,18 @@ export type GeneratedClientFrame =
   | WatcherActionFrame
   | PingFrame;
 
+export interface BotCreateRequest {
+  name: string;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  richUi?: boolean;
+  pushNotifications?: boolean;
+  allowedMcps?: string[] | null;
+  allowedSkills?: string[] | null;
+  agentsMd?: string | null;
+}
+
 export interface AuthLoginRequest {
   token: string;
 }
