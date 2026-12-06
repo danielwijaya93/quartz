@@ -148,3 +148,16 @@ async def test_cmd_mcp_login_and_logout(tmp_path: Path, monkeypatch: pytest.Monk
     res_out = await cmd_mcp(rt, "logout remote")  # type: ignore[arg-type]
     assert res_out is not None and res_out.kind == "text" and "Logged out" in res_out.body
     assert not has_mcp_tokens("remote", path=auth_path)
+
+
+def test_importing_oauth_and_controller_does_not_eagerly_import_mcp_sdk() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, quartz.mcp.oauth, quartz.core.controller; "
+        "assert 'mcp.client.auth' not in sys.modules, 'mcp.client.auth imported eagerly'; "
+        "assert 'mcp.shared.auth' not in sys.modules, 'mcp.shared.auth imported eagerly'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

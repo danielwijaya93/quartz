@@ -13,15 +13,15 @@ import urllib.parse
 import webbrowser
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from mcp.client.auth import OAuthClientProvider, TokenStorage
-from mcp.shared.auth import (
-    AuthorizationCodeResult,
-    OAuthClientInformationFull,
-    OAuthClientMetadata,
-    OAuthToken,
-)
+if TYPE_CHECKING:
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.shared.auth import (
+        AuthorizationCodeResult,
+        OAuthClientInformationFull,
+        OAuthToken,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ def delete_mcp_auth(server: str, path: Path | None = None) -> bool:
         return True
 
 
-class FileTokenStorage(TokenStorage):
+class FileTokenStorage:
     """Per-server TokenStorage backed by ~/.quartz/mcp-auth.json."""
 
     def __init__(self, server: str, url: str = "", path: Path | None = None) -> None:
@@ -137,6 +137,8 @@ class FileTokenStorage(TokenStorage):
         raw = self._read_entry().get("tokens")
         if not isinstance(raw, dict):
             return None
+        from mcp.shared.auth import OAuthToken
+
         try:
             return OAuthToken.model_validate(raw)
         except Exception:
@@ -149,6 +151,8 @@ class FileTokenStorage(TokenStorage):
         raw = self._read_entry().get("client_info")
         if not isinstance(raw, dict):
             return None
+        from mcp.shared.auth import OAuthClientInformationFull
+
         try:
             return OAuthClientInformationFull.model_validate(raw)
         except Exception:
@@ -206,6 +210,8 @@ class _LocalOAuthCallbackServer:
                 body = "<h1>Quartz MCP Authorized</h1><p>You can close this tab and return to Quartz.</p>"
                 self._send_html(writer, 200, body)
                 if self._future and not self._future.done():
+                    from mcp.shared.auth import AuthorizationCodeResult
+
                     self._future.set_result(AuthorizationCodeResult(code=code, state=state, iss=iss))
             else:
                 self._send_html(writer, 404, "<p>Waiting for OAuth callback...</p>")
@@ -250,6 +256,9 @@ def build_oauth_provider(
     and refreshed automatically, and missing/unauthenticated sessions raise a clear
     actionable error instructing the user to run `quartz mcp login <server>`.
     """
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.shared.auth import OAuthClientMetadata
+
     storage = FileTokenStorage(server, url=url, path=auth_path)
     metadata = OAuthClientMetadata(
         client_name=f"Quartz MCP ({server})",
