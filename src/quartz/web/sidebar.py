@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from quartz.bots.store import default_bot_dir, default_bots_dir
 from quartz.core.session import ORIGIN_WEB
 from quartz.storage import QuartzDB, get_shared_db, resolve_store_db_path
 
@@ -366,6 +367,8 @@ def sidebar_payload(rows: list[dict[str, Any]], state: SidebarState) -> dict[str
     return {
         "sessions": rows,
         "generalChatsDir": str(default_chats_dir()),
+        "botsDir": str(default_bots_dir()),
+        "legacyBotDir": str(default_bot_dir()),
         "sidebar": {
             "version": SIDEBAR_VERSION,
             "hiddenSessions": sorted(state.hidden_sessions),

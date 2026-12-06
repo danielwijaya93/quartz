@@ -50,6 +50,8 @@ export interface SidebarPayload {
   sessions: SidebarSession[];
   sidebar: SidebarState;
   generalChatsDir?: string;
+  botsDir?: string;
+  legacyBotDir?: string;
 }
 
 export const EMPTY_SIDEBAR: SidebarState = {
@@ -121,9 +123,13 @@ export function parseSidebarPayload(raw: unknown): SidebarPayload {
     throw new Error("Malformed sessions response: no sessions array");
   }
   const generalChatsDir = typeof body.generalChatsDir === "string" ? body.generalChatsDir : undefined;
+  const botsDir = typeof body.botsDir === "string" ? body.botsDir : undefined;
+  const legacyBotDir = typeof body.legacyBotDir === "string" ? body.legacyBotDir : undefined;
   return {
     sessions: body.sessions.map(parseSession).filter((session) => session.sessionId !== ""),
     ...(generalChatsDir ? { generalChatsDir } : {}),
+    ...(botsDir ? { botsDir } : {}),
+    ...(legacyBotDir ? { legacyBotDir } : {}),
     sidebar: {
       version: typeof state.version === "number" ? state.version : 1,
       hiddenSessions: asStringArray(state.hiddenSessions),
@@ -297,16 +303,37 @@ export function generalChats(payload: SidebarPayload): SidebarSession[] {
     .sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
 }
 
+/** Whether a directory belongs to bot storage (`~/.quartz/bots/*` or legacy `~/.quartz/bot`). */
+export function isBotDirectory(
+  cwd: string,
+  payload: Pick<SidebarPayload, "botsDir" | "legacyBotDir">,
+): boolean {
+  if (!cwd) return false;
+  if (payload.legacyBotDir && sameFolder(cwd, payload.legacyBotDir)) return true;
+  if (payload.botsDir) {
+    const normalizedCwd = withoutTrailingSlash(cwd);
+    const normalizedBots = withoutTrailingSlash(payload.botsDir);
+    if (normalizedCwd === normalizedBots || normalizedCwd.startsWith(`${normalizedBots}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function groupSessions(payload: SidebarPayload): WorkspaceGroup[] {
   const chatsDir = payload.generalChatsDir;
   const visible = payload.sessions.filter(
-    (session) => isVisible(session, payload.sidebar) && (!chatsDir || session.cwd !== chatsDir),
+    (session) =>
+      isVisible(session, payload.sidebar) &&
+      (!chatsDir || session.cwd !== chatsDir) &&
+      !isBotDirectory(session.cwd, payload),
   );
   const groups = new Map<string, WorkspaceGroup>();
   const gone = new Set<string>();
 
   for (const workspace of payload.sidebar.workspaces) {
     if (chatsDir && workspace.cwd === chatsDir) continue;
+    if (isBotDirectory(workspace.cwd, payload)) continue;
     groups.set(workspace.cwd, {
       cwd: workspace.cwd,
       label: workspace.label || directoryLabel(workspace.cwd),
