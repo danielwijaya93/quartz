@@ -5,8 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Base64;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -17,6 +19,7 @@ import androidx.core.content.ContextCompat;
 import androidx.fragment.app.FragmentActivity;
 
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -24,6 +27,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.util.concurrent.Executor;
 
 /**
@@ -35,13 +42,18 @@ import java.util.concurrent.Executor;
 @CapacitorPlugin(
     name = "QuartzNative",
     permissions = {
-        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO })
     }
 )
 public class QuartzNativePlugin extends Plugin {
 
     /** Text handed over by an ACTION_SEND share, consumed once by the web layer. */
     private static volatile String pendingSharedText = null;
+
+    private final Object recorderLock = new Object();
+    private MediaRecorder mediaRecorder = null;
+    private File recordingFile = null;
 
     static void setSharedText(String text) {
         pendingSharedText = text;
@@ -208,5 +220,168 @@ public class QuartzNativePlugin extends Plugin {
         result.put("text", text == null ? "" : text);
         result.put("kind", text == null ? "" : "text");
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void startAudioRecording(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "microphonePermsCallback");
+            return;
+        }
+        beginAudioRecording(call);
+    }
+
+    @PermissionCallback
+    private void microphonePermsCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            beginAudioRecording(call);
+        } else {
+            call.reject("Microphone permission denied. Allow microphone access in Android app settings.");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void beginAudioRecording(PluginCall call) {
+        synchronized (recorderLock) {
+            cleanupRecorderLocked(true);
+            Context context = getContext();
+            File outFile = new File(context.getCacheDir(), "quartz-voice-" + System.currentTimeMillis() + ".m4a");
+            MediaRecorder recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? new MediaRecorder(context)
+                : new MediaRecorder();
+            try {
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                recorder.setAudioSamplingRate(16000);
+                recorder.setAudioEncodingBitRate(64000);
+                recorder.setAudioChannels(1);
+                recorder.setOutputFile(outFile.getAbsolutePath());
+                recorder.prepare();
+                recorder.start();
+                mediaRecorder = recorder;
+                recordingFile = outFile;
+            } catch (Exception e) {
+                try {
+                    recorder.reset();
+                    recorder.release();
+                } catch (Exception ignored) {
+                    // Best-effort cleanup on failed start.
+                }
+                if (outFile.exists()) {
+                    outFile.delete();
+                }
+                call.reject("Could not start audio recording: " + e.getMessage());
+                return;
+            }
+        }
+        JSObject result = new JSObject();
+        result.put("recording", true);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void stopAudioRecording(PluginCall call) {
+        File file;
+        synchronized (recorderLock) {
+            MediaRecorder recorder = mediaRecorder;
+            file = recordingFile;
+            mediaRecorder = null;
+            recordingFile = null;
+            if (recorder == null || file == null) {
+                call.reject("No active audio recording.");
+                return;
+            }
+            try {
+                recorder.stop();
+            } catch (RuntimeException e) {
+                // MediaRecorder.stop throws when stopped immediately after start.
+                try {
+                    recorder.reset();
+                } catch (Exception ignored) {
+                    // Ignore reset errors.
+                }
+                recorder.release();
+                if (file.exists()) {
+                    file.delete();
+                }
+                call.reject("No audio was captured. Try speaking a bit longer.");
+                return;
+            }
+            try {
+                recorder.release();
+            } catch (Exception ignored) {
+                // Ignore release errors.
+            }
+        }
+
+        try {
+            byte[] bytes = readFileBytes(file);
+            if (bytes.length == 0) {
+                call.reject("No audio was captured. Try speaking a bit longer.");
+                return;
+            }
+            JSObject result = new JSObject();
+            result.put("audioBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            result.put("mimeType", "audio/mp4");
+            call.resolve(result);
+        } catch (IOException e) {
+            call.reject("Could not read recorded audio: " + e.getMessage());
+        } finally {
+            if (file.exists()) {
+                file.delete();
+            }
+        }
+    }
+
+    @PluginMethod
+    public void cancelAudioRecording(PluginCall call) {
+        synchronized (recorderLock) {
+            cleanupRecorderLocked(true);
+        }
+        JSObject result = new JSObject();
+        result.put("cancelled", true);
+        call.resolve(result);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        synchronized (recorderLock) {
+            cleanupRecorderLocked(true);
+        }
+        super.handleOnDestroy();
+    }
+
+    private void cleanupRecorderLocked(boolean deleteFile) {
+        if (mediaRecorder != null) {
+            try {
+                mediaRecorder.stop();
+            } catch (Exception ignored) {
+                // Ignore stop failures during teardown.
+            }
+            try {
+                mediaRecorder.reset();
+                mediaRecorder.release();
+            } catch (Exception ignored) {
+                // Ignore release failures during teardown.
+            }
+            mediaRecorder = null;
+        }
+        if (deleteFile && recordingFile != null && recordingFile.exists()) {
+            recordingFile.delete();
+        }
+        recordingFile = null;
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 }
