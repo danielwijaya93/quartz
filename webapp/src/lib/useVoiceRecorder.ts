@@ -1,5 +1,7 @@
 import * as React from "react";
-import { transcribeAudioBlob } from "./sttApi";
+import { NativePlugin } from "./nativeBridge";
+import { isNativeCapacitor } from "./serverUrl";
+import { transcribeAudioBase64, transcribeAudioBlob } from "./sttApi";
 
 export type VoiceRecorderStatus = "idle" | "recording" | "transcribing";
 
@@ -31,7 +33,7 @@ function pickMimeType(): string {
   return "";
 }
 
-function isVoiceSupported(): boolean {
+function isWebVoiceSupported(): boolean {
   return (
     typeof window !== "undefined" &&
     typeof MediaRecorder !== "undefined" &&
@@ -55,6 +57,10 @@ function describeMicError(err: unknown): string {
   if (err instanceof Error && err.message) {
     return err.message;
   }
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg;
+  }
   return "Could not access the microphone.";
 }
 
@@ -74,11 +80,13 @@ export function useVoiceRecorder({
   const [status, setStatus] = React.useState<VoiceRecorderStatus>("idle");
   const [elapsedSec, setElapsedSec] = React.useState(0);
 
-  const supported = React.useMemo(() => isVoiceSupported(), []);
+  const native = React.useMemo(() => isNativeCapacitor(), []);
+  const supported = React.useMemo(() => native || isWebVoiceSupported(), [native]);
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
   const chunksRef = React.useRef<Blob[]>([]);
   const cancelledRef = React.useRef(false);
+  const nativeRecordingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const onTranscriptRef = React.useRef(onTranscript);
   const onErrorRef = React.useRef(onError);
@@ -104,6 +112,10 @@ export function useVoiceRecorder({
     return () => {
       mountedRef.current = false;
       cancelledRef.current = true;
+      if (nativeRecordingRef.current) {
+        nativeRecordingRef.current = false;
+        void NativePlugin.cancelAudioRecording().catch(() => undefined);
+      }
       const rec = recorderRef.current;
       if (rec && rec.state !== "inactive") {
         try {
@@ -135,6 +147,25 @@ export function useVoiceRecorder({
       onErrorRef.current(
         "Voice recording is unavailable here (requires HTTPS or localhost with microphone support).",
       );
+      return;
+    }
+
+    if (native) {
+      try {
+        await NativePlugin.startAudioRecording();
+        if (!mountedRef.current) {
+          void NativePlugin.cancelAudioRecording().catch(() => undefined);
+          return;
+        }
+        nativeRecordingRef.current = true;
+        setStatus("recording");
+      } catch (err) {
+        nativeRecordingRef.current = false;
+        if (mountedRef.current) {
+          setStatus("idle");
+          onErrorRef.current(describeMicError(err));
+        }
+      }
       return;
     }
 
@@ -219,17 +250,47 @@ export function useVoiceRecorder({
         onErrorRef.current(describeMicError(err));
       }
     }
-  }, [status, supported, stopTracks]);
+  }, [native, status, supported, stopTracks]);
 
   const stopRecording = React.useCallback(() => {
+    if (native) {
+      if (!nativeRecordingRef.current) return;
+      nativeRecordingRef.current = false;
+      setStatus("transcribing");
+      void NativePlugin.stopAudioRecording()
+        .then(({ audioBase64, mimeType }) => transcribeAudioBase64(audioBase64, mimeType))
+        .then(({ text }) => {
+          if (!mountedRef.current) return;
+          setStatus("idle");
+          if (!text) {
+            onErrorRef.current("No speech was detected in the recording.");
+            return;
+          }
+          onTranscriptRef.current(text);
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          setStatus("idle");
+          onErrorRef.current(describeMicError(err));
+        });
+      return;
+    }
+
     const rec = recorderRef.current;
     if (rec && rec.state !== "inactive") {
       cancelledRef.current = false;
       rec.stop();
     }
-  }, []);
+  }, [native]);
 
   const cancelRecording = React.useCallback(() => {
+    if (native) {
+      nativeRecordingRef.current = false;
+      setStatus("idle");
+      void NativePlugin.cancelAudioRecording().catch(() => undefined);
+      return;
+    }
+
     cancelledRef.current = true;
     const rec = recorderRef.current;
     if (rec && rec.state !== "inactive") {
@@ -238,7 +299,7 @@ export function useVoiceRecorder({
       stopTracks();
       setStatus("idle");
     }
-  }, [stopTracks]);
+  }, [native, stopTracks]);
 
   return {
     status,

@@ -27,6 +27,12 @@ export interface QuartzNativePlugin {
   authenticate(options: { reason: string }): Promise<{ ok: boolean }>;
   /** Text or a URI handed to the app by a share from another app, then cleared. */
   consumeSharedText(): Promise<{ text: string; kind: string }>;
+  /** Start native microphone capture (used on Android where WebView http:// lacks MediaDevices). */
+  startAudioRecording(): Promise<{ recording: boolean }>;
+  /** Stop native microphone capture and return base64-encoded audio. */
+  stopAudioRecording(): Promise<{ audioBase64: string; mimeType: string }>;
+  /** Cancel native microphone capture and discard recorded audio. */
+  cancelAudioRecording(): Promise<{ cancelled: boolean }>;
 }
 
 export const NativePlugin = registerPlugin<QuartzNativePlugin>("QuartzNative");

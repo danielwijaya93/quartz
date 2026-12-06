@@ -112,6 +112,7 @@ export const Composer = React.memo(function Composer({
   const [caretAtEnd, setCaretAtEnd] = React.useState(false);
   const [caretPos, setCaretPos] = React.useState(0);
   const [payloadError, setPayloadError] = React.useState<string | null>(null);
+  const [voiceError, setVoiceError] = React.useState<string | null>(null);
   const [sendMode, setSendMode] = React.useState<"steer" | "queue">("steer");
   const localRef = React.useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = forwardedRef ?? localRef;
@@ -324,7 +325,7 @@ export const Composer = React.memo(function Composer({
 
   const voice = useVoiceRecorder({
     onTranscript: (transcript: string) => {
-      setPayloadError(null);
+      setVoiceError(null);
       setText((prev) => {
         if (!prev.trim()) return transcript;
         const sep = /\s$/.test(prev) ? "" : " ";
@@ -334,7 +335,7 @@ export const Composer = React.memo(function Composer({
       textareaRef.current?.focus();
     },
     onError: (message: string) => {
-      setPayloadError(message);
+      setVoiceError(message);
     },
   });
 
@@ -429,7 +430,7 @@ export const Composer = React.memo(function Composer({
           />
         ) : null}
 
-        <ComposerAlerts fatalError={fatalError} payloadError={payloadError} />
+        <ComposerAlerts fatalError={fatalError} payloadError={payloadError} voiceError={voiceError} />
 
         <QueuedTray
           items={queuedMessages}
@@ -473,6 +474,7 @@ export const Composer = React.memo(function Composer({
               setText(nextValue);
               setCaretPos(event.target.selectionStart ?? nextValue.length);
               setPayloadError(null);
+              setVoiceError(null);
               setSlashDismissed(false);
               setAtDismissed(false);
             }}
@@ -522,7 +524,7 @@ export const Composer = React.memo(function Composer({
               voiceStatus={voice.status}
               voiceElapsedSec={voice.elapsedSec}
               onStartVoice={() => {
-                setPayloadError(null);
+                setVoiceError(null);
                 void voice.startRecording();
               }}
               onStopVoice={voice.stopRecording}
