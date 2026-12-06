@@ -3,6 +3,7 @@ import { ServerUrlCard } from "./ServerUrlCard";
 import { apiUrl, isNativeCapacitor } from "../lib/serverUrl";
 import { NativePlugin } from "../lib/nativeBridge";
 import { BiometricLockCard } from "./BiometricLockCard";
+import { SttSettingsCard } from "./SttSettingsCard";
 import { TurnWatcherSettingsCard } from "./TurnWatcherSettingsCard";
 import { GlobalAgentsCard } from "./GlobalAgentsCard";
 import { authFetch } from "../lib/authToken";
@@ -46,6 +47,7 @@ interface SettingsValues {
   watcherAntistallMaxNudges?: number;
   watcherDefaultPrompt?: string;
   autoRenameEnabled?: boolean;
+  sttModel?: string;
 }
 
 interface SettingsPayload {
@@ -521,6 +523,12 @@ export function SettingsView({
               </div>
             ) : null}
           </section>
+          <SttSettingsCard
+            selectedModel={data?.values.sttModel ?? data?.defaults.sttModel ?? "microsoft/mai-transcribe-2.5"}
+            defaultModel={data?.defaults.sttModel ?? "microsoft/mai-transcribe-2.5"}
+            saving={saving}
+            onSelectModel={(modelId) => void saveSingleKey("stt_model", modelId)}
+          />
         </div>
       ) : null}
 

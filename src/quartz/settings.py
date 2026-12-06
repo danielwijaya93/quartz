@@ -41,6 +41,7 @@ DEFAULT_WATCHER_DEFAULT_MAX_TURNS = 10
 DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES = 3
 DEFAULT_WATCHER_DEFAULT_PROMPT = "Continue with the next step you mentioned."
 DEFAULT_AUTO_RENAME_ENABLED = True
+DEFAULT_STT_MODEL = "microsoft/mai-transcribe-2.5"
 
 FORBIDDEN_PASSTHROUGH_ENV: frozenset[str] = frozenset(
     {
@@ -86,6 +87,7 @@ _PERSISTED_FIELDS = (
     "watcher_antistall_max_nudges",
     "watcher_default_prompt",
     "auto_rename_enabled",
+    "stt_model",
 )
 _OPTIONAL_FIELDS = ("bridge_timeout_s", "bridge_worker_timeout_s")
 
@@ -118,6 +120,7 @@ class Settings:
     watcher_antistall_max_nudges: int = DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES
     watcher_default_prompt: str = DEFAULT_WATCHER_DEFAULT_PROMPT
     auto_rename_enabled: bool = DEFAULT_AUTO_RENAME_ENABLED
+    stt_model: str = DEFAULT_STT_MODEL
 
 
 def _config_path(path: Path | None = None) -> Path:
@@ -283,6 +286,11 @@ def load_settings(path: Path | None = None) -> Settings:
             else DEFAULT_WATCHER_DEFAULT_PROMPT
         ),
         auto_rename_enabled=_coerce_bool(raw.get("auto_rename_enabled"), DEFAULT_AUTO_RENAME_ENABLED),
+        stt_model=(
+            str(raw.get("stt_model")).strip()
+            if isinstance(raw.get("stt_model"), str) and str(raw.get("stt_model")).strip()
+            else DEFAULT_STT_MODEL
+        ),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.
