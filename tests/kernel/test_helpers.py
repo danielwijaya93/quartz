@@ -425,8 +425,7 @@ def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.prompt import PROMPT_RULES
 
-    assert "Batch and chain operations generously into one cell" in PROMPT_RULES
-    assert "Prioritize available REPL helpers and primitives" in PROMPT_RULES
+    assert "Batch multi-step reads, edits, and `await gather(...)` calls in one cell" in PROMPT_RULES
 
 
 def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
@@ -492,8 +491,8 @@ def test_write_py_check_syntax_error_and_non_py_skip(tmp_path: Path) -> None:
 
 def test_system_prompt_mentions_stdlib_auto_import_and_explicit_py_imports(tmp_path: Path) -> None:
     prompt = build_system_prompt(tmp_path, global_helpers_path=Path("/nonexistent"), trusted=True)
-    assert "auto-imported" in prompt
-    assert "explicit imports are still required" in prompt
+    assert "auto-import" in prompt
+    assert "explicit imports in `.py` files" in prompt
 
 
 def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
@@ -780,8 +779,8 @@ def test_worker_output_limits_and_prompt_rules() -> None:
 
     assert MAX_OUTPUT_CHARS == 24_000
     assert MAX_REPR_CHARS == 24_000
-    assert "Keep tool outputs lean" in PROMPT_RULES
-    assert "pytest -q --tb=short" in PROMPT_RULES
+    assert "Keep outputs lean" in PROMPT_RULES
+    assert "outline()" in PROMPT_RULES
 
 
 def test_edit_trailing_whitespace_fallback_and_diagnostics(tmp_path: Path) -> None:
@@ -915,7 +914,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "read(*paths, start=1, end=200, raw=False)" in formatted
 
     assert "raw=True" in PROMPT_RULES
-    assert "repo index or architecture docs" in PROMPT_RULES
+    assert "repo index" in PROMPT_RULES
     assert "await bash(" in PROMPT_RULES
 
     (tmp_path / ".quartz").mkdir()

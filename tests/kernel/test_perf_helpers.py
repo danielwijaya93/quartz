@@ -79,6 +79,8 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     headless = build_system_prompt(tmp_path, headless=True)
     assert "## Headless Mode" not in interactive
     assert "## Headless Mode" in headless
+    assert "launch_worker(" in interactive
+    assert "launch_worker(" not in headless
 
 
 async def test_parallel_cells_isolate_trailing_expr(tmp_path: Path) -> None:
