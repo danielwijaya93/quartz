@@ -4,6 +4,7 @@ import { apiUrl, isNativeCapacitor } from "../lib/serverUrl";
 import { NativePlugin } from "../lib/nativeBridge";
 import { BiometricLockCard } from "./BiometricLockCard";
 import { TurnWatcherSettingsCard } from "./TurnWatcherSettingsCard";
+import { GlobalAgentsCard } from "./GlobalAgentsCard";
 import { authFetch } from "../lib/authToken";
 import { Button, Input, cn } from "@heroui/react";
 import { Bell, MessageSquare, RotateCcw, Save, Shield } from "lucide-react";
@@ -560,6 +561,7 @@ export function SettingsView({
             </div>
             {renderFieldRows(SESSION_FIELDS)}
           </section>
+          <GlobalAgentsCard />
         </div>
       ) : null}
 

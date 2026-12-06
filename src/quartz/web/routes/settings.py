@@ -168,6 +168,73 @@ def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
             "values": _settings_values(loaded, current.runtime if current.built else None),
         })
 
+    _max_agents_bytes = 128 * 1024
+
+    @router.get("/api/settings/agents-md")
+    async def get_global_agents_md() -> JSONResponse:
+        from quartz.core.prompt import resolve_global_agents_path
+
+        def _read() -> tuple[str, str, bool]:
+            path = resolve_global_agents_path()
+            if not path.is_file():
+                return "", str(path), False
+            return path.read_text(encoding="utf-8"), str(path), True
+
+        try:
+            content, path_str, exists = await asyncio.to_thread(_read)
+        except OSError as exc:
+            return JSONResponse({"error": f"Failed to read AGENTS.md: {exc}"}, status_code=500)
+        return JSONResponse({"content": content, "path": path_str, "exists": exists})
+
+    @router.put("/api/settings/agents-md")
+    async def update_global_agents_md(request: Request) -> JSONResponse:
+        from quartz.core.prompt import resolve_global_agents_path
+
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+            return JSONResponse({"error": "Body must include a string 'content' field"}, status_code=400)
+
+        content: str = payload["content"]
+        if len(content.encode("utf-8")) > _max_agents_bytes:
+            return JSONResponse(
+                {"error": f"AGENTS.md exceeds maximum size ({_max_agents_bytes // 1024} KB)"},
+                status_code=413,
+            )
+
+        def _write_and_refresh() -> tuple[str, int]:
+            path = resolve_global_agents_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_text(content, encoding="utf-8")
+            tmp.replace(path)
+
+            refreshed = 0
+            seen_ids: set[int] = set()
+            for ws in [*manager.all_sessions(), manager.current_session]:
+                if id(ws) in seen_ids:
+                    continue
+                seen_ids.add(id(ws))
+                if ws.built:
+                    ws.refresh_system_prompt()
+                    refreshed += 1
+            return str(path), refreshed
+
+        try:
+            path_str, refreshed = await asyncio.to_thread(_write_and_refresh)
+        except OSError as exc:
+            return JSONResponse({"error": f"Failed to save AGENTS.md: {exc}"}, status_code=500)
+
+        return JSONResponse({
+            "ok": True,
+            "content": content,
+            "path": path_str,
+            "exists": True,
+            "refreshedSessions": refreshed,
+        })
+
 
 def _register_mcp_routes(router: APIRouter, ctx: AppContext) -> None:
     manager = ctx.manager
