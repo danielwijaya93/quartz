@@ -675,4 +675,37 @@ describe("generalChats", () => {
     const groups = groupSessions(data);
     expect(groups.map((g) => g.cwd)).toEqual(["/work/alpha"]);
   });
+
+  it("excludes multi-bot and legacy bot folders from workspace groups without matching sibling paths", () => {
+    const botsDir = "/home/u/.quartz/bots";
+    const legacyBotDir = "/home/u/.quartz/bot";
+    const parsed = parseSidebarPayload({
+      sessions: [
+        session({ sessionId: "b1", cwd: `${botsDir}/default`, title: "Imu" }),
+        session({ sessionId: "b2", cwd: `${botsDir}/research`, title: "Research" }),
+        session({ sessionId: "b3", cwd: legacyBotDir, title: "Imu" }),
+        session({ sessionId: "s1", cwd: `${botsDir}-other`, title: "Sibling 1" }),
+        session({ sessionId: "s2", cwd: `${legacyBotDir}-notes`, title: "Sibling 2" }),
+        ws,
+      ],
+      sidebar: {
+        ...EMPTY_SIDEBAR,
+        workspaces: [
+          { cwd: `${botsDir}/default`, label: "default", cwdExists: true },
+          { cwd: legacyBotDir, label: "bot", cwdExists: true },
+        ],
+      },
+      generalChatsDir: chatsDir,
+      botsDir,
+      legacyBotDir,
+    });
+    expect(parsed.botsDir).toBe(botsDir);
+    expect(parsed.legacyBotDir).toBe(legacyBotDir);
+    const groups = groupSessions(parsed);
+    expect(groups.map((g) => g.cwd).sort()).toEqual([
+      `${legacyBotDir}-notes`,
+      `${botsDir}-other`,
+      "/work/alpha",
+    ]);
+  });
 });
