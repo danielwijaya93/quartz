@@ -1,7 +1,9 @@
 import * as React from "react";
 import { cn } from "@heroui/react";
 import { HeaderBar } from "./components/HeaderBar";
-import { CommandPalette } from "./components/CommandPalette";
+const CommandPalette = React.lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
 import { FolderSidebar } from "./components/FolderSidebar";
 import { SidebarDrawer } from "./components/SidebarDrawer";
 import { AuthGate } from "./components/AuthGate";
@@ -541,14 +543,15 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
         </div>
       </div>
 
-      <CommandPalette
-        open={palette.open}
-        commands={activeSession.commands}
-        onOpenChange={palette.onOpenChange}
-        onRun={handleRunCommand}
-      />
-
       <React.Suspense fallback={null}>
+        {palette.open ? (
+          <CommandPalette
+            open={palette.open}
+            commands={activeSession.commands}
+            onOpenChange={palette.onOpenChange}
+            onRun={handleRunCommand}
+          />
+        ) : null}
         {picker !== null ? (
           <FolderPicker
             open={true}

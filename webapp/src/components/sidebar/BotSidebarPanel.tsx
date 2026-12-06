@@ -2,7 +2,9 @@ import * as React from "react";
 import { Button, cn } from "@heroui/react";
 import { Plus, Settings } from "lucide-react";
 import { fetchBots, type BotStateResponse } from "@/lib/botApi";
-import { BotConfigModal } from "../BotConfigModal";
+const BotConfigModal = React.lazy(() =>
+  import("../BotConfigModal").then((m) => ({ default: m.BotConfigModal })),
+);
 
 export interface BotSidebarPanelProps {
   currentSessionId: string;
@@ -157,23 +159,27 @@ export function BotSidebarPanel({
         </div>
       )}
 
-      <BotConfigModal
-        open={createOpen || editingBot !== null}
-        createMode={createOpen}
-        botState={editingBot}
-        availableMcps={sampleTools?.availableMcps ?? []}
-        availableSkills={sampleTools?.availableSkills ?? []}
-        onClose={() => {
-          setCreateOpen(false);
-          setEditingBot(null);
-        }}
-        onUpdated={handleUpdated}
-        onDeleted={handleDeleted}
-        onSelectSession={(sid) => {
-          onSelectSession(sid);
-          if (drawer) onClose();
-        }}
-      />
+      {createOpen || editingBot !== null ? (
+        <React.Suspense fallback={null}>
+          <BotConfigModal
+            open={true}
+            createMode={createOpen}
+            botState={editingBot}
+            availableMcps={sampleTools?.availableMcps ?? []}
+            availableSkills={sampleTools?.availableSkills ?? []}
+            onClose={() => {
+              setCreateOpen(false);
+              setEditingBot(null);
+            }}
+            onUpdated={handleUpdated}
+            onDeleted={handleDeleted}
+            onSelectSession={(sid) => {
+              onSelectSession(sid);
+              if (drawer) onClose();
+            }}
+          />
+        </React.Suspense>
+      ) : null}
     </section>
   );
 }

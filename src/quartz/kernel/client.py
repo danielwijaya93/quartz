@@ -31,6 +31,7 @@ from quartz.kernel.host_rpc import (
 from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
 from quartz.kernel.sandbox import SandboxConfig
 from quartz.kernel.types import BashJobInfo, HelperListResult, HostRpcResult, KernelRpcFrame
+from quartz.kernel.warm_pool import WarmWorkerPool
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ class KernelClient(KernelClientTransport):
         permission_handler: PermissionHandler | None = None,
         preapproved_scopes: set[str] | None = None,
         shared_host_mcp: bool = False,
+        prewarm: bool = True,
+        warm_idle_ttl: float = 30.0,
     ) -> None:
         super().__init__(cwd)
         self._active_proc = None
@@ -75,6 +78,15 @@ class KernelClient(KernelClientTransport):
         self._closed = False
         self._interrupted_cells = set()
         self._bridge_server = None
+        self._warm_pool = WarmWorkerPool(
+            enabled=prewarm,
+            idle_ttl=warm_idle_ttl,
+            validate_sandbox=self._validate_sandbox,
+            fingerprint=self._warm_spawn_fingerprint,
+            spawn=self._spawn_oneshot_proc,
+            kill_proc_group=self._kill_proc_group,
+            is_closed=lambda: self._closed,
+        )
         self._owned_scratch_dir: Path | None = None
         if isinstance(sandbox, SandboxConfig):
             self._sandbox_config = sandbox
@@ -147,6 +159,7 @@ class KernelClient(KernelClientTransport):
             self._owned_scratch_dir = None
 
     def enable_sandbox(self, config: SandboxConfig | None = None) -> None:
+        self._warm_pool.discard()
         self._sandbox_config = config or SandboxConfig(enabled=True)
         self._configure_sandbox_dirs()
 
@@ -162,12 +175,13 @@ class KernelClient(KernelClientTransport):
         return cast(HostRpcResult, self._host_rpc.exec_bridge_sync(dict(params), cancel_event=cancel_event))
 
     async def astart(self, timeout: float = 10.0) -> None:
-        """Validate sandbox readiness on the current event loop (spawns zero workers)."""
+        """Validate sandbox readiness on the current event loop and pre-warm one spare worker."""
         del timeout
         self._closed = False
         self._validate_sandbox()
         self._io_loop = asyncio.get_running_loop()
         self._register_atexit()
+        self._warm_pool.schedule()
 
     def start(self, timeout: float = 10.0) -> None:
         """Validate sandbox readiness synchronously (spawns zero workers)."""
@@ -300,6 +314,7 @@ class KernelClient(KernelClientTransport):
     async def aclose(self) -> None:
         self._closed = True
         self._unregister_atexit()
+        self._warm_pool.discard()
         self.interrupt()
         for proc, child_pid in list(self._active_procs.values()):
             if proc.returncode is None:
@@ -313,6 +328,7 @@ class KernelClient(KernelClientTransport):
     def close(self) -> None:
         self._closed = True
         self._unregister_atexit()
+        self._warm_pool.discard()
         self.interrupt()
         for proc, child_pid in list(self._active_procs.values()):
             if proc.returncode is None:
