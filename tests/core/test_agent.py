@@ -373,6 +373,43 @@ def test_find_skills_helper(tmp_path: Path) -> None:
     assert len(limited) == 2
 
 
+def test_discover_skills_includes_project_local_and_overrides_global(tmp_path: Path) -> None:
+    from quartz.kernel.helpers import discover_skills, find_skills
+
+    global_dir = tmp_path / "global_skills"
+    (global_dir / "shared-skill").mkdir(parents=True)
+    (global_dir / "shared-skill" / "SKILL.md").write_text(
+        "---\nname: shared-skill\ndescription: Global version\n---\n",
+        encoding="utf-8",
+    )
+    (global_dir / "global-only").mkdir(parents=True)
+    (global_dir / "global-only" / "SKILL.md").write_text(
+        "---\nname: global-only\ndescription: Only global\n---\n",
+        encoding="utf-8",
+    )
+
+    project_dir = tmp_path / "repo"
+    local_skills = project_dir / ".agents" / "skills"
+    (local_skills / "shared-skill").mkdir(parents=True)
+    (local_skills / "shared-skill" / "SKILL.md").write_text(
+        "---\nname: shared-skill\ndescription: Local override\n---\n",
+        encoding="utf-8",
+    )
+    (local_skills / "repo-only").mkdir(parents=True)
+    (local_skills / "repo-only" / "SKILL.md").write_text(
+        "---\nname: repo-only\ndescription: Only in this repo\n---\n",
+        encoding="utf-8",
+    )
+
+    found = {name: (desc, path) for name, desc, path in discover_skills(skills_dir=global_dir, cwd=project_dir)}
+    assert set(found) == {"shared-skill", "global-only", "repo-only"}
+    assert found["shared-skill"][0] == "Local override"
+    assert found["repo-only"][1] == local_skills / "repo-only" / "SKILL.md"
+
+    hits = find_skills("repo", skills_dir=global_dir, cwd=project_dir)
+    assert [h["name"] for h in hits] == ["repo-only"]
+
+
 async def test_compact_messages_summarizes_and_keeps_kernel(tmp_path: Path) -> None:
     from quartz.core.compact import CompactionReason, compact_messages
     from quartz.providers.base import CompletionResult, Usage
