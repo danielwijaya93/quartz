@@ -30,6 +30,7 @@ from quartz.kernel.sandbox import (
     wrap_command,
 )
 from quartz.kernel.types import KernelRpcFrame
+from quartz.kernel.warm_pool import WarmWorkerPool
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ class KernelClientTransport(BaseKernel):
     _host_rpc: HostRpcHandler
     _bridge_server: HostBridgeServer | None
     _interrupted_cells: set[str]
+    _warm_pool: WarmWorkerPool
 
     def _is_wait_closed(self) -> bool:
         return self._closed
@@ -400,13 +402,23 @@ class KernelClientTransport(BaseKernel):
         )
         return proc, child_pid
 
+    def _warm_spawn_fingerprint(self) -> tuple[Any, ...]:
+        env = self._build_env(for_worker=True)
+        return (
+            str(self.cwd),
+            self._sandbox_config,
+            self._host_mcp_enabled(),
+            self._host_bridge_enabled(),
+            tuple(sorted(env.items())),
+        )
+
     async def _run_oneshot_cell_on_loop(
         self, cell_id: str, code: str, timeout: float | None
     ) -> KernelRpcFrame:
         self._closed = False
         self._interrupted_cells.discard(cell_id)
         self._validate_sandbox()
-        proc, sandbox_child_pid = await self._spawn_oneshot_proc()
+        proc, sandbox_child_pid = await self._warm_pool.acquire()
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         io_loop = asyncio.get_running_loop()
         self._active_procs[cell_id] = (proc, sandbox_child_pid)

@@ -76,3 +76,36 @@ def test_kernel_client_shared_host_mcp_keeps_pool_alive_after_close(tmp_path: Pa
         kc2.close()
     finally:
         close_shared_host_mcp_pool()
+
+
+async def test_prewarm_reuses_fresh_worker_preserves_isolation_and_reaps_on_close(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    kernel = KernelClient(cwd=tmp_path, prewarm=True, warm_idle_ttl=0.15)
+    await kernel.astart()
+    try:
+        # Wait briefly for background pre-warm to spawn one untouched spare worker.
+        for _ in range(40):
+            if kernel._warm_pool.has_warm_worker:
+                break
+            await asyncio.sleep(0.01)
+        assert kernel._warm_pool.has_warm_worker
+        warm_pid = kernel._warm_pool.warm_pid
+
+        # First cell consumes the pre-warmed worker and isolates its state.
+        r1 = await kernel.exec_cell("import os; x = 99; print(os.getpid())")
+        assert r1.ok, r1.stderr
+        assert int(r1.stdout.strip()) == warm_pid
+
+        # Changing host env invalidates any stale spare worker so new env is seen.
+        monkeypatch.setenv("QUARTZ_PREWARM_ENV_CHECK", "fresh-val")
+        r2 = await kernel.exec_cell("import os; print('x' in globals(), os.getenv('QUARTZ_PREWARM_ENV_CHECK'))")
+        assert r2.ok, r2.stderr
+        assert r2.stdout.strip() == "False fresh-val"
+
+        # Idle TTL automatically reaps the spare worker.
+        await asyncio.sleep(0.25)
+        assert not kernel._warm_pool.has_warm_worker
+    finally:
+        await kernel.aclose()
+        assert not kernel._warm_pool.has_warm_worker
