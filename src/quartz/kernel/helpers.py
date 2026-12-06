@@ -938,23 +938,29 @@ def load_helpers(
     return loaded
 
 
-def format_helpers_for_prompt(loaded: LoadedHelpers) -> str:
+def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
+    bash_line = (
+        "- `bash(command, timeout=600) -> BashHandle`: shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
+        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `kill_job(pid, sig=15, grace=5.0)` "
+        "across cells (never `run('kill ...')` or `pgrep`)."
+    )
+    if headless:
+        bash_line += " Runs synchronously in `-p` mode."
+    else:
+        bash_line += (
+            " Emits `[bash-status]` / `[bash-done]`; use `launch_worker(prompt_file, cwd, session_id)` or `bash()` "
+            "(never `Popen`/`run()`) for `quartz -p` workers."
+        )
     lines = [
         "## REPL Functions",
-        "- `bash(command, timeout=600) -> BashHandle`: background shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
-        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Emits `[bash-done]` on completion and `[bash-status]` while running "
-        "(update user, don't kill). Use `bash_jobs()` and `kill_job(pid, sig=15, grace=5.0)` to list or stop `bash()` jobs across stateless cells "
-        "(never `run('kill ...')` or `pgrep`, which cannot see host-managed `bash()` PIDs from inside a sandboxed cell). "
-        "Use `launch_worker(prompt_file, cwd, session_id)` or `bash()` (never `Popen`/`run()`) for `quartz -p` workers. "
-        "In `-p` runs, `bash()` runs synchronously and `launch_worker` is refused.",
+        bash_line,
         "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
-        "(use raw strings r'...' for regex patterns with backslashes, fixed=True for literal string search, context=3 for surrounding lines)",
-        "- `outline(path)` (compact class/function line-range map for navigating files before reading), "
-        "`read(*paths, start=1, end=200, raw=False)` (pass multiple paths to batch; pass `raw=True` for unnumbered lines before `edit()`), `edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, `find_skills(query='', limit=20)`, `env_info(*tools, cwd='.')` (inspect available runtimes, PATH tools, local venvs, and project manifests in one call), `gather(*coros)`",
-        "- Python stdlib modules (e.g. `Path`, `os`, `json`, `re`, `datetime`, `subprocess`, `collections`, etc.) "
-        "are auto-imported on attribute access in `<ipython>` cells, while explicit imports are still required "
-        "when writing or editing project `.py` files.",
+        "(r'...' for regex, fixed=True for literal string search, context=3 for surrounding lines)",
+        "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (batch paths; `raw=True` for `edit()`), "
+        "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
+        "`find_skills(query='', limit=20)`, `env_info(*tools, cwd='.')`, `gather(*coros)`",
+        "- Stdlib modules (`Path`, `os`, `json`, `re`, etc.) auto-import in `<ipython>` cells; use explicit imports in `.py` files.",
     ]
 
     custom_helpers = [
