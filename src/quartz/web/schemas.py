@@ -237,6 +237,10 @@ class SettingsUpdateRequest(_WireModel):
     value: str = ""
 
 
+class GlobalAgentsUpdateRequest(_WireModel):
+    content: str
+
+
 class McpToggleRequest(_WireModel):
     enabled: StrictBool
     name: str | None = None
