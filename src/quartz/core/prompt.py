@@ -118,7 +118,7 @@ def build_system_prompt(
             "`await mcp.call_tool(server, tool, arguments={...})`, or `await gather(...)`."
         )
 
-    skills = discover_skills(skills_dir=skills_dir)
+    skills = discover_skills(skills_dir=skills_dir, cwd=cwd if skills_dir is None else None)
     if skills:
         sections.append(
             "## Skills\n\n"
