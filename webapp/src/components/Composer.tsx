@@ -430,7 +430,13 @@ export const Composer = React.memo(function Composer({
           />
         ) : null}
 
-        <ComposerAlerts fatalError={fatalError} payloadError={payloadError} voiceError={voiceError} />
+        <ComposerAlerts
+          fatalError={fatalError}
+          payloadError={payloadError}
+          voiceError={voiceError}
+          onDismissPayloadError={() => setPayloadError(null)}
+          onDismissVoiceError={() => setVoiceError(null)}
+        />
 
         <QueuedTray
           items={queuedMessages}
