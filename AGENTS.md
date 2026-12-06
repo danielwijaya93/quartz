@@ -24,7 +24,7 @@
 5. **PR**: `git push -u origin <branch>` -> `gh pr create --title "..." --body "..."` (GitHub CI runs on `main` after merge).
 6. **Merge & Post-merge**: Merge once local verification and visual verification are clean: `gh pr merge --squash --delete-branch && git checkout main && git pull`.
    - If `webapp/` changed: `cd webapp && npm run build && npm run android:apk`; attach `webapp/android/app/build/outputs/apk/debug/quartz-v*.apk` using `attach_file(...)`.
-   - If `src/quartz/` changed: remind user to run `systemctl --user restart quartz-web`.
+   - `quartz-web` runs with `--reload` (smart hot reload on `src/quartz/` changes once idle) — no manual `systemctl --user restart quartz-web` needed unless `pyproject.toml`/dependencies change.
 - **Docs-only fast track**: Direct commits + push to `main` are allowed for `AGENTS.md` / `README.md` / prompt templates.
 
 ## Parallel Worker & Worktree Workflow
