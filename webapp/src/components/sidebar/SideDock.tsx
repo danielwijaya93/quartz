@@ -1,7 +1,6 @@
 import * as React from "react";
 import { Button, Tooltip, cn } from "@heroui/react";
 import {
-  ArchiveRestore,
   Bot,
   Folder,
   MessageSquare,
@@ -28,7 +27,6 @@ export interface SideDockProps {
   chatCount: number;
   drawer: boolean;
   onClose: () => void;
-  onOpenArchive: () => void;
   onOpenMcp?: () => void;
   onOpenSettings?: () => void;
 }
@@ -62,7 +60,6 @@ export function SideDock({
   chatCount,
   drawer,
   onClose,
-  onOpenArchive,
   onOpenMcp,
   onOpenSettings,
 }: SideDockProps): React.ReactElement {
@@ -219,22 +216,6 @@ export function SideDock({
 
       <div className="flex w-full flex-col items-center gap-1">
         <ThemeToggle />
-        <Tooltip delay={250}>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            aria-label="Open the session archive"
-            onPress={() => {
-              onOpenArchive();
-              if (drawer) onClose();
-            }}
-            className="size-8 min-w-8 text-muted hover:text-foreground"
-          >
-            <ArchiveRestore aria-hidden="true" className="size-4" />
-          </Button>
-          <Tooltip.Content>Import / restore session</Tooltip.Content>
-        </Tooltip>
         {onOpenMcp ? (
           <Tooltip delay={250}>
             <Button

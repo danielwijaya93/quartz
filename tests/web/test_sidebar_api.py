@@ -127,16 +127,6 @@ def test_archive_never_touches_the_session_log(app_client: AppClient, tmp_path: 
     ]
 
 
-def test_import_lists_a_terminal_session(app_client: AppClient, tmp_path: Path) -> None:
-    sessions_dir = tmp_path / "sessions"
-    session_id = _make_session(tmp_path, sessions_dir, origin="cli")
-
-    body = _payload(app_client.client.post("/api/sessions/import", json={"sessionId": session_id}))
-
-    assert body["sidebar"]["importedSessions"] == [session_id]
-    assert _visible_ids(body) == [session_id]
-
-
 def test_rename_is_stored_and_cleared(app_client: AppClient, tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     session_id = _make_session(tmp_path, sessions_dir)

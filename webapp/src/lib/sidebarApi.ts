@@ -88,11 +88,6 @@ export function restoreSession(sessionId: string): Promise<SidebarPayload> {
   return post("/api/sessions/restore", { sessionId });
 }
 
-/** List a session that was started elsewhere (usually the terminal). */
-export function importSession(sessionId: string): Promise<SidebarPayload> {
-  return post("/api/sessions/import", { sessionId });
-}
-
 /** Pin a session to the top of the sidebar. */
 export function pinSession(sessionId: string): Promise<SidebarPayload> {
   return post("/api/sessions/pin", { sessionId });

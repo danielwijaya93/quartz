@@ -62,9 +62,8 @@ export interface FolderSidebarProps {
   /** Both resolve to whether the server did it, which is what the notice reports. */
   onRename: (sessionId: string, title: string) => Promise<boolean>;
   onHide: (sessionId: string) => Promise<boolean>;
-  /** The undo for a hide; the same request the archive's Restore makes. */
+  /** The undo for a hide. */
   onRestore: (sessionId: string) => Promise<boolean>;
-  onOpenArchive: () => void;
   /** Opens the in-canvas settings view. */
   onOpenSettings?: () => void;
   /** Opens the in-canvas MCP servers view. */
@@ -112,7 +111,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
   onRename,
   onHide,
   onRestore,
-  onOpenArchive,
   onOpenSettings,
   onOpenMcp,
   sessionActivity = {},
@@ -297,7 +295,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
         chatCount={chatSessions.length}
         drawer={drawer}
         onClose={onClose}
-        onOpenArchive={onOpenArchive}
         onOpenMcp={onOpenMcp}
         onOpenSettings={onOpenSettings}
       />
@@ -386,7 +383,7 @@ export const FolderSidebar = React.memo(function FolderSidebar({
             />
             {groups.length === 0 && chatSessions.length === 0
             ? (
-              <EmptySidebar onOpenFolder={onOpenFolder} onOpenArchive={onOpenArchive} />
+              <EmptySidebar onOpenFolder={onOpenFolder} />
             )
             : visibleGroups.length === 0
               ? (

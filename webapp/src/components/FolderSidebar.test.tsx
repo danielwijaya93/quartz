@@ -47,7 +47,6 @@ function renderSidebar(overrides: Partial<FolderSidebarProps> = {}): {
     onRename: vi.fn(async () => true),
     onHide: vi.fn(async () => true),
     onRestore: vi.fn(async () => true),
-    onOpenArchive: vi.fn(),
     ...overrides,
   };
   render(<FolderSidebar {...props} />);
@@ -220,7 +219,7 @@ describe("FolderSidebar", () => {
     expect(props.onReload).toHaveBeenCalled();
   });
 
-  it("says there is nothing yet, and offers both ways to begin", async () => {
+  it("says there is nothing yet, and offers to open a folder", async () => {
     const user = userEvent.setup();
     const { props } = renderSidebar({ data: payload({ sessions: [] }) });
 
@@ -228,16 +227,6 @@ describe("FolderSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: /Open a folder/ }));
     expect(props.onOpenFolder).toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: /Import from terminal/ }));
-    expect(props.onOpenArchive).toHaveBeenCalled();
-  });
-
-  it("opens the archive", async () => {
-    const user = userEvent.setup();
-    const { props } = renderSidebar();
-    await user.click(screen.getByRole("button", { name: "Open the session archive" }));
-    expect(props.onOpenArchive).toHaveBeenCalled();
   });
 });
 
@@ -733,7 +722,6 @@ describe("FolderSidebar collapse persistence", () => {
         onRename={vi.fn(async () => true)}
         onHide={vi.fn(async () => true)}
         onRestore={vi.fn(async () => true)}
-        onOpenArchive={vi.fn()}
         activeSessions={testActiveSessions}
       />,
     );
@@ -769,7 +757,6 @@ describe("FolderSidebar collapse persistence", () => {
         onRename={vi.fn(async () => true)}
         onHide={vi.fn(async () => true)}
         onRestore={vi.fn(async () => true)}
-        onOpenArchive={vi.fn()}
         activeSessions={testActiveSessions}
       />,
     );
@@ -812,7 +799,6 @@ describe("FolderSidebar section ordering", () => {
         onRename={vi.fn(async () => true)}
         onHide={vi.fn(async () => true)}
         onRestore={vi.fn(async () => true)}
-        onOpenArchive={vi.fn()}
       />,
     );
 
@@ -861,7 +847,6 @@ describe("FolderSidebar section ordering", () => {
         onRename={vi.fn(async () => true)}
         onHide={vi.fn(async () => true)}
         onRestore={vi.fn(async () => true)}
-        onOpenArchive={vi.fn()}
       />,
     );
 
