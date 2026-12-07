@@ -8,17 +8,16 @@ import sys
 from pathlib import Path
 
 from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, load_helpers
-from quartz.mcp.client import load_mcp_servers
+from quartz.mcp.client import load_mcp_servers, load_mcp_tool_cache
 
 PROMPT_HEADER = """# Quartz
 
 Tool: `ipython` (stateless Python 3.14 REPL with top-level `await`, fresh at cwd each cell; variables, `os.chdir()`, and `os.environ` do not persist across cells — write intermediate data to files if needed). Harness messages start with `[<kind>]`."""
 
 PROMPT_RULES = """## Rules
-- Batch multi-step reads, edits, and `await gather(...)` calls in one cell.
-- Check `docs/` or repo index before broad searches; pass `raw=True` to `read()` before `edit()`.
-- Use `await bash(...)` / `wait()` for slow commands (>10s); reserve `run()` for quick calls. Never `sleep`.
-- Keep outputs lean (`outline()`, `rg(..., context=3)`, `git diff --stat`)."""
+- User names a skill or MCP server: go straight there — `find_skills("<name>")` then `read(path)`, or `mcp.list_tools(server)` then call it. No discovery sweep.
+- Task smells like existing tooling (docs, slides, pdf, browser, telegram): one `find_skills("<verb>")`; never hand-roll a scraper or driver a skill already owns.
+- Batch multi-step reads, edits, and `await gather(...)` calls in one cell."""
 
 
 def _ancestor_dirs(cwd: Path) -> list[Path]:
@@ -78,6 +77,16 @@ def discover_context_files(
 # discover_skills is re-exported from quartz.kernel.helpers for backwards compatibility.
 
 
+def _mcp_tool_counts() -> dict[str, int]:
+    """Per-server tool counts from the on-disk schema cache, so the prompt can skip a discovery call."""
+    cache = load_mcp_tool_cache()
+    return {
+        server: len([t for t in tools if isinstance(t, dict) and t.get("name")])
+        for server, tools in cache.items()
+        if isinstance(tools, list)
+    }
+
+
 def build_system_prompt(
     cwd: Path | None = None,
     *,
@@ -110,19 +119,27 @@ def build_system_prompt(
 
     mcp_servers = load_mcp_servers(work_dir, trusted=trusted)
     if mcp_servers:
-        server_names = ", ".join(f"`{name}`" for name in sorted(mcp_servers))
+        counts = _mcp_tool_counts()
+        catalog = ", ".join(
+            f"`{name}`" + (f" ({counts[name]} tools)" if counts.get(name) else "")
+            for name in sorted(mcp_servers)
+        )
+        total = sum(counts[name] for name in mcp_servers if counts.get(name))
+        search_hint = f", `search_tools(query)` searches all {total}" if total else ""
         sections.append(
             "## MCP Servers\n\n"
-            f"{len(mcp_servers)} MCP server(s) configured ({server_names}). Discover via `mcp.list_servers()` / "
-            "`await mcp.search_tools(query)` (no extra kwargs); call via `await mcp.<server>.<tool>(...)`, "
-            "`await mcp.call_tool(server, tool, arguments={...})`, or `await gather(...)`."
+            f"{len(mcp_servers)} MCP server(s) configured: {catalog}. Call "
+            "`await mcp.<server>.<tool>(...)` or `await mcp.call_tool(server, tool, arguments={...})`; "
+            f"`await mcp.list_tools(server)` shows names{search_hint}. `await gather(...)` runs several at once."
         )
 
     skills = discover_skills(skills_dir=skills_dir, cwd=cwd if skills_dir is None else None)
     if skills:
+        names = ", ".join(f"`{name}`" for name, _, _ in sorted(skills))
         sections.append(
             "## Skills\n\n"
-            f"{len(skills)} skill(s) available. Use `find_skills(query)` then `read(path)` on the matching `SKILL.md`."
+            f"{len(skills)} installed; `find_skills(query)` matches name/description, `read(path)` loads the "
+            f"`SKILL.md`, so go straight to a named skill instead of searching.\n{names}"
         )
 
     context_files = discover_context_files(work_dir, global_agents_path=global_agents_path)

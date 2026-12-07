@@ -420,7 +420,7 @@ def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
     prompt = format_helpers_for_prompt(loaded)
     assert "rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)" in prompt
-    assert "fixed=True for literal string search" in prompt
+    assert "fixed=True for literal search" in prompt
 
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.prompt import PROMPT_RULES
@@ -774,13 +774,14 @@ def test_read_and_edit_output_caps(tmp_path: Path) -> None:
 
 
 def test_worker_output_limits_and_prompt_rules() -> None:
-    from quartz.core.prompt import PROMPT_RULES
+    from quartz.kernel.helpers import LoadedHelpers, format_helpers_for_prompt
     from quartz.kernel.worker import MAX_OUTPUT_CHARS, MAX_REPR_CHARS
 
     assert MAX_OUTPUT_CHARS == 24_000
     assert MAX_REPR_CHARS == 24_000
-    assert "Keep outputs lean" in PROMPT_RULES
-    assert "outline()" in PROMPT_RULES
+    formatted = format_helpers_for_prompt(LoadedHelpers(functions={}, infos={}))
+    assert "keep outputs lean" in formatted
+    assert "outline(path)" in formatted
 
 
 def test_edit_trailing_whitespace_fallback_and_diagnostics(tmp_path: Path) -> None:
@@ -907,18 +908,29 @@ def test_unified_read_multiple_paths_and_errors(tmp_path: Path) -> None:
 
 
 def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
+    from quartz.core.compact import estimate_text_tokens
     from quartz.core.prompt import PROMPT_RULES, build_system_prompt
     from quartz.kernel.helpers import LoadedHelpers, format_helpers_for_prompt
 
     formatted = format_helpers_for_prompt(LoadedHelpers(functions={}, infos={}))
     assert "read(*paths, start=1, end=200, raw=False)" in formatted
 
-    assert "raw=True" in PROMPT_RULES
-    assert "repo index" in PROMPT_RULES
-    assert "await bash(" in PROMPT_RULES
+    # function-specific guidance lives on the function lines; rules stay behavioural
+    assert "raw=True" in formatted
+    assert "repo index" in formatted
+    assert "await bash(" in formatted
+    assert "never `sleep`" in formatted
+    assert "find_skills(" in PROMPT_RULES
 
     (tmp_path / ".quartz").mkdir()
     (tmp_path / ".quartz" / "mcp.json").write_text('{"mcpServers": {"demo": {"command": "echo"}}}', encoding="utf-8")
-    prompt = build_system_prompt(cwd=tmp_path, trusted=True)
-    assert "mcp.search_tools(query)" in prompt
-    assert "no extra kwargs" in prompt
+    prompt = build_system_prompt(
+        cwd=tmp_path,
+        trusted=True,
+        skills_dir=tmp_path / "skills",
+        global_agents_path=tmp_path / "missing-global.md",
+    )
+    assert "mcp." in prompt
+    assert "list_tools(server)" in prompt
+    # budget: grows only when AGENTS.md/skills demand it
+    assert estimate_text_tokens(prompt) < 1000

@@ -138,9 +138,9 @@ def test_prompt_discovery(tmp_path: Path) -> None:
     assert "Global rule: be concise." in prompt
     assert "Always use pytest." in prompt
     assert prompt.index("Global rule: be concise.") < prompt.index("Always use pytest.")
-    assert "1 skill(s) available" in prompt
+    assert "1 installed" in prompt
     assert "find_skills(query)" in prompt
-    assert "`demo-skill`" not in prompt
+    assert "`demo-skill`" in prompt
     assert "A demo skill for testing" not in prompt
     assert "ignored-skill" not in prompt
     assert "Details here." not in prompt
@@ -369,6 +369,7 @@ def test_find_skills_helper(tmp_path: Path) -> None:
     assert hits[0]["name"] == "xlsx-editor"
     assert hits[0]["path"].endswith("xlsx-editor/SKILL.md")
 
+    assert len(find_skills("", skills_dir=skills_dir)) == 3  # default limit must not truncate
     limited = find_skills("", skills_dir=skills_dir, limit=2)
     assert len(limited) == 2
 
