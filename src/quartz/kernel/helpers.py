@@ -964,9 +964,11 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
         "- `bash(command, timeout=600) -> BashHandle`: shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
-        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `kill_job(pid, sig=15, grace=5.0)` "
-        "across cells (never `run('kill ...')` or `pgrep`). `run()` only for sub-10s calls; "
-        "`await bash()` / `wait()` for anything slower; never `sleep`."
+        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `job_output(pid)` / `wait_job(pid)` / "
+        "`kill_job(pid, sig=15, grace=5.0)` across cells (never `run('kill ...')` or `pgrep`). `run()` only for sub-10s calls; "
+        "`await bash()` / `wait()` for anything slower; never `sleep`. A process that does not exit on its own "
+        "(server, watcher, tail -f) must never be awaited: start it with `h = bash(cmd)`, keep `h.pid`, and poll "
+        "with `h.poll()` / `job_output(pid)` in a later cell."
     )
     if headless:
         bash_line += " Runs synchronously in `-p` mode."

@@ -57,6 +57,8 @@ _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
 _MAX_PROGRESS_EVERY = 1_000
 _MAX_BACKGROUND_CHECK_EVERY = 86_400
+_MAX_INLINE_WAIT_S = 3_600
+DEFAULT_HEADLESS_INLINE_WAIT_S = 120
 _MAX_RETENTION_DAYS = 3_650
 _MAX_WEB_IDLE_HOURS = 8_760
 _MAX_WEB_MAX_LIVE_SESSIONS = 100
@@ -70,6 +72,7 @@ _PERSISTED_FIELDS = (
     "keep_recent_tokens",
     "progress_every",
     "background_check_every",
+    "headless_inline_wait_s",
     "web_idle_hours",
     "web_max_live_sessions",
     "notifications",
@@ -100,6 +103,7 @@ class Settings:
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS
     progress_every: int = DEFAULT_PROGRESS_EVERY
     background_check_every: int = DEFAULT_BACKGROUND_CHECK_EVERY
+    headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     sandbox: bool = DEFAULT_SANDBOX_ENABLED
     web_idle_hours: int = DEFAULT_WEB_IDLE_HOURS
     web_max_live_sessions: int = DEFAULT_WEB_MAX_LIVE_SESSIONS
@@ -167,6 +171,19 @@ def _read_raw_checked(cfg: Path) -> tuple[dict[str, Any], bool]:
 def _read_raw(path: Path | None) -> dict[str, Any]:
     data, _ = _read_raw_checked(_config_path(path))
     return data
+
+
+def _coerce_optional_int_range(value: Any, default: int | None, lo: int, hi: int) -> int | None:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, str) and value.strip():
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return default
+    return value if isinstance(value, int) and lo <= value <= hi else default
 
 
 def _coerce_int_range(value: Any, default: int, lo: int, hi: int) -> int:
@@ -262,6 +279,7 @@ def load_settings(path: Path | None = None) -> Settings:
         keep_recent_tokens=_coerce_int_range(raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         background_check_every=_coerce_int_range(raw.get("background_check_every"), DEFAULT_BACKGROUND_CHECK_EVERY, 0, _MAX_BACKGROUND_CHECK_EVERY),
+        headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         sandbox=_coerce_bool(raw.get("sandbox"), DEFAULT_SANDBOX_ENABLED),
         web_idle_hours=_coerce_int_range(raw.get("web_idle_hours"), DEFAULT_WEB_IDLE_HOURS, 0, _MAX_WEB_IDLE_HOURS),
         web_max_live_sessions=_coerce_int_range(raw.get("web_max_live_sessions"), DEFAULT_WEB_MAX_LIVE_SESSIONS, 0, _MAX_WEB_MAX_LIVE_SESSIONS),
@@ -315,6 +333,13 @@ def validate_progress_every(value: int) -> bool:
 
 def validate_background_check_every(value: int) -> bool:
     return _valid_int_range(value, 0, _MAX_BACKGROUND_CHECK_EVERY)
+
+
+def validate_headless_inline_wait_s(value: int | None) -> bool:
+    """None keeps the wait unbounded; 0 disables it; otherwise seconds."""
+    if value is None:
+        return True
+    return _valid_int_range(value, 0, _MAX_INLINE_WAIT_S)
 
 
 def validate_web_idle_hours(value: int) -> bool:
