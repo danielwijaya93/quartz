@@ -35,6 +35,8 @@ class ModelDetails:
     """
 
     id: str
+    # OpenCode-style ``type`` (chat/decision/embedding); None when unadvertised.
+    type: str | None = None
     supported_efforts: list[str] | None = None
     default_effort: str | None = None
     reasoning_param_supported: bool | None = None
@@ -75,6 +77,9 @@ def parse_model_detail(raw: Any) -> ModelDetails | None:
     if not isinstance(model_id, str) or not model_id.strip():
         return None
     details = ModelDetails(id=model_id.strip())
+    kind = raw.get("type")
+    if isinstance(kind, str) and kind.strip():
+        details.type = kind.strip().lower()
 
     reasoning = raw.get("reasoning")
     if isinstance(reasoning, dict):
