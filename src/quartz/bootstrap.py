@@ -352,6 +352,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         kernel.configure(
             headless=options.headless,
             background_check_every=background_check_every,
+            inline_wait_s=settings.headless_inline_wait_s,
         )
 
         compact_reserve_tokens = (

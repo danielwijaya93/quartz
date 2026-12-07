@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.base import BaseKernel, CellResult
+from quartz.kernel.host_bash import INLINE_WAIT_UNSET
 
 __all__ = ["InProcessKernel"]
 
@@ -139,13 +140,19 @@ class InProcessKernel(BaseKernel):
         return fut.result(timeout=timeout)
 
     def configure(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
+        self,
+        *,
+        headless: bool | None = None,
+        background_check_every: float | None = None,
+        inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         self._apply_config_values(headless=headless, background_check_every=background_check_every)
         if self._worker is not None and self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(
                 lambda: self._worker.configure(
-                    headless=headless, background_check_every=background_check_every
+                    headless=headless,
+                    background_check_every=background_check_every,
+                    inline_wait_s=inline_wait_s,
                 )
             )
 
