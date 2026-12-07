@@ -268,10 +268,10 @@ def test_snapshots_module_and_dill_removed(tmp_path: Path) -> None:
 
 def test_tool_description_and_prompt_describe_stateless_execution() -> None:
     from quartz.core.loop import TOOLS
-    from quartz.core.prompt import PROMPT_HEADER
+    from quartz.core.prompt import PROMPT_CORE
 
     tool_desc = TOOLS[0]["function"]["description"].lower()
-    header = PROMPT_HEADER.lower()
+    header = PROMPT_CORE.lower()
     assert "stateless" in tool_desc
     assert "persist across calls" not in tool_desc or "do not persist" in tool_desc
     assert "stateless" in header

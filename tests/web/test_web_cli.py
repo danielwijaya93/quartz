@@ -201,7 +201,7 @@ def test_a_resumed_session_runs_in_the_folder_its_log_records(
     assert runtime.cwd == project.resolve()
     assert runtime.kernel.cwd == project.resolve()
     assert "PROJECT RULES" in runtime.system_prompt
-    assert f"Working directory: `{project.resolve()}`" in runtime.system_prompt
+    assert f"Cwd: `{project.resolve()}`" in runtime.system_prompt
     assert web_session.snapshot()["cwd"] == str(project.resolve())
 
 

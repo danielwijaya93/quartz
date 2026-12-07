@@ -472,7 +472,7 @@ def _closest_match_hint(text: str, old: str) -> str:
 
 
 def edit(path: str, old: str, new: str) -> str:
-    """Replace an exact unique occurrence of `old` with `new` in `path` and return a unified diff."""
+    """Replace an exact unique occurrence of `old` with `new` in `path` and return a unified diff. Read the target section first (read with raw=True for exact text) — blind edits fail on mismatch."""
     p = Path(path).expanduser()
     raw_bytes = p.read_bytes()
     has_crlf = b"\r\n" in raw_bytes
