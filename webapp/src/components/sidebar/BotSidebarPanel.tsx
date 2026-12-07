@@ -6,6 +6,9 @@ const BotConfigModal = React.lazy(() =>
   import("../BotConfigModal").then((m) => ({ default: m.BotConfigModal })),
 );
 
+/** Stable identity so the modal's init effect does not re-run on every panel render. */
+const EMPTY_LIST: string[] = [];
+
 export interface BotSidebarPanelProps {
   currentSessionId: string;
   onSelectSession: (sessionId: string) => void;
@@ -165,8 +168,8 @@ export function BotSidebarPanel({
             open={true}
             createMode={createOpen}
             botState={editingBot}
-            availableMcps={sampleTools?.availableMcps ?? []}
-            availableSkills={sampleTools?.availableSkills ?? []}
+            availableMcps={sampleTools?.availableMcps ?? EMPTY_LIST}
+            availableSkills={sampleTools?.availableSkills ?? EMPTY_LIST}
             onClose={() => {
               setCreateOpen(false);
               setEditingBot(null);
