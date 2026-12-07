@@ -245,12 +245,6 @@ class SidebarStore:
             self.state.hidden_sessions.discard(session_id)
             self.save()
 
-    def import_session(self, session_id: str) -> None:
-        """List a session the user explicitly asked for (usually a terminal one)."""
-        with self._lock:
-            self.state.imported_sessions.add(session_id)
-            self.save()
-
     def pin(self, session_id: str) -> None:
         """Pin a session to the top of the sidebar."""
         with self._lock:

@@ -214,7 +214,7 @@ never reads it). Missing or corrupt files fall back to empty state:
 {
   "version": 1,
   "hiddenSessions": ["20261121-..."],
-  "importedSessions": ["20261118-..."],
+  "importedSessions": [],
   "renames": {"20261121-...": "Sidebar work"},
   "workspaces": [{"cwd": "/home/x/project", "label": "project"}]
 }
@@ -224,18 +224,18 @@ never reads it). Missing or corrupt files fall back to empty state:
 client:
 
 > A session appears in the sidebar when its `origin` is `"web"` **or** it is in
-> `importedSessions`, **and** it is not in `hiddenSessions`.
+> the legacy `importedSessions`, **and** it is not in `hiddenSessions`.
 
 Consequences worth stating, because they are the reason this lives in the
 transport rather than in `core/`:
 
-- The sidebar shows sessions started in the browser, plus sessions the user
-  *explicitly* imported. Importing a terminal session is never automatic.
-- **Archiving is not deleting.** `hiddenSessions` only stops the sidebar from
+- The sidebar shows sessions started in the browser. `importedSessions` is read
+  only for backward compatibility: sessions imported before the import feature was
+  removed stay visible, but nothing writes that set any more.
+- **Hiding is not deleting.** `hiddenSessions` only stops the sidebar from
   listing a session: no file is removed, rewritten or moved, and
   `~/.quartz/sessions/*.jsonl` is untouched. `POST /api/sessions/restore` undoes
-  it, which is what makes the archive dialog ("Not in sidebar") the other half of
-  the same feature.
+  it.
 - `workspaces` holds folders added by hand, so an empty folder can be opened and
   used before it has a session. A folder that has sessions appears without an
   entry here; the folder comes from the sessions themselves.
@@ -252,7 +252,6 @@ as the WebSocket. Blocking filesystem work runs off the event loop.
 | `GET /api/sessions` | — | `{sessions, sidebar}`: every known session across all `cwd`s with `sessionId`, `cwd`, `title`, `updatedAt`, `origin`, `cwdExists`; plus the whole sidebar state. One call draws the whole sidebar. |
 | `POST /api/sessions/hide` | `{sessionId}` | The same `{sessions, sidebar}` shape, after hiding it. |
 | `POST /api/sessions/restore` | `{sessionId}` | Same, after un-hiding it. |
-| `POST /api/sessions/import` | `{sessionId}` | Same, after importing it. |
 | `POST /api/sessions/rename` | `{sessionId, title}` | Same, after storing the rename. An empty `title` clears it. |
 | `POST /api/workspaces` | `{cwd}` | Same, after adding `cwd` to `workspaces`. |
 | `GET /api/fs/list?path=` | — | `{path, parents, entries, error}` (see below). |

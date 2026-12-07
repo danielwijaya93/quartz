@@ -63,14 +63,6 @@ def create_router(ctx: AppContext) -> APIRouter:
             return bad_request("sessionId is required")
         return await mutate(lambda sidebar: sidebar.restore(session_id))
 
-    @router.post("/api/sessions/import")
-    async def import_session(request: Request) -> JSONResponse:
-        """List a session the user picked out of the archive."""
-        session_id = session_id_from_body(await json_body(request))
-        if session_id is None:
-            return bad_request("sessionId is required")
-        return await mutate(lambda sidebar: sidebar.import_session(session_id))
-
     @router.post("/api/sessions/pin")
     async def pin_session(request: Request) -> JSONResponse:
         """Pin a session to the top of the sidebar."""
