@@ -21,6 +21,9 @@ const DEFAULT_NEW_AGENTS_MD = `# Bot Identity & Rules
 - Be concise, practical, and proactive in helping the user.
 `;
 
+/** Stable identity for the optional list props so the init effect runs only on open. */
+const EMPTY_LIST: string[] = [];
+
 export interface BotConfigModalProps {
   open: boolean;
   createMode?: boolean;
@@ -37,8 +40,8 @@ export function BotConfigModal({
   open,
   createMode = false,
   botState,
-  availableMcps = [],
-  availableSkills = [],
+  availableMcps = EMPTY_LIST,
+  availableSkills = EMPTY_LIST,
   onClose,
   onUpdated,
   onDeleted,
@@ -127,6 +130,20 @@ export function BotConfigModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  // Effort levels come from the live model catalog, never a fixed list: providers
+  // expose different levels per model (e.g. xhigh/max only on some models).
+  const effortOptions = React.useMemo(() => {
+    if (!modelsData) return [];
+    const activeProvider = modelsData.providers.find(
+      (p) => p.id === (provider || modelsData.current?.provider),
+    );
+    if (!activeProvider) return [];
+    const perModel = model ? activeProvider.modelEfforts?.[model] : undefined;
+    const levels = [...(perModel && perModel.length > 0 ? perModel : activeProvider.efforts)];
+    // Keep an already-saved level selectable even if the catalog no longer lists it.
+    return effort && !levels.includes(effort) ? [...levels, effort] : levels;
+  }, [modelsData, provider, model, effort]);
 
   if (!open) return null;
 
@@ -374,9 +391,11 @@ export function BotConfigModal({
                     className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs text-foreground focus:border-focus focus:outline-none"
                   >
                     <option value="">Default</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
+                    {effortOptions.map((level) => (
+                      <option key={level} value={level}>
+                        {level}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
