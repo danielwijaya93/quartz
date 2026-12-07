@@ -109,6 +109,64 @@ class TestSandboxFilesystemHardening:
         )
 
 
+class TestForwardedProjectTrust:
+    """A sandboxed worker cannot read ~/.quartz/config.json, so the host forwards trust."""
+
+    def test_build_sandbox_env_never_passes_ambient_trust_markers(self) -> None:
+        host_env = {
+            "PATH": "/usr/bin",
+            "QUARTZ_TRUST_PROJECT": "1",
+            "QUARTZ_TRUSTED_PROJECT": "/some/other/repo",
+        }
+        scrubbed = build_sandbox_env(host_env)
+        assert "QUARTZ_TRUST_PROJECT" not in scrubbed
+        assert "QUARTZ_TRUSTED_PROJECT" not in scrubbed
+
+    def test_forwarded_trust_markers_survive_sandbox_env_overrides(self) -> None:
+        # The host transport injects trust *after* the scrub; overrides must not drop it.
+        from quartz.kernel.sandbox import sandbox_env_overrides
+
+        env = build_sandbox_env({"PATH": "/usr/bin"})
+        env["QUARTZ_TRUSTED_PROJECT"] = "/repo"
+        assert sandbox_env_overrides(env, cwd=Path("/repo"))["QUARTZ_SANDBOXED"] == "1"
+
+    def test_is_project_trusted_honors_forwarded_paths(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from quartz.settings import is_project_trusted
+
+        for key in ("QUARTZ_TRUST_PROJECT", "QUARTZ_TRUSTED_PROJECT"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "absent-config.json"))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        assert is_project_trusted(repo) is False
+        monkeypatch.setenv("QUARTZ_TRUSTED_PROJECT", str(repo))
+        assert is_project_trusted(repo) is True
+        assert is_project_trusted(tmp_path / "other") is False
+
+    def test_kernel_client_forwards_trust_when_sandboxed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("QUARTZ_TRUSTED_PROJECT", raising=False)
+        monkeypatch.setattr("quartz.kernel.sandbox.detect_sandbox_backend", lambda **_kw: "bwrap")
+        monkeypatch.setattr(
+            "quartz.kernel.sandbox.shutil.which",
+            lambda name: "/usr/bin/bwrap" if name == "bwrap" else None,
+        )
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        monkeypatch.setattr("quartz.settings.is_project_trusted", lambda cwd=None, path=None: False)
+        _cmd, untrusted_env = KernelClient(cwd=repo, sandbox=True)._build_spawn_cmd_and_env()
+        assert "QUARTZ_TRUSTED_PROJECT" not in untrusted_env
+
+        monkeypatch.setattr("quartz.settings.is_project_trusted", lambda cwd=None, path=None: True)
+        _cmd2, trusted_env = KernelClient(cwd=repo, sandbox=True)._build_spawn_cmd_and_env()
+        assert trusted_env["QUARTZ_TRUSTED_PROJECT"] == str(repo.resolve())
+
+
 class TestSandboxEnvScrubbing:
     def test_build_sandbox_env_strips_secrets_and_keeps_safe_vars(self) -> None:
         host_env = {

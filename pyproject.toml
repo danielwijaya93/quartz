@@ -1,6 +1,6 @@
 [project]
 name = "quartz-agent"
-version = "0.59.2"
+version = "0.59.3"
 description = "Minimal coding agent with a stateless Python execution tool"
 requires-python = ">=3.14"
 dependencies = [

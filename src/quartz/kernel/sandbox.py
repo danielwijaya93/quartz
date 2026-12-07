@@ -105,7 +105,6 @@ DEFAULT_SANDBOX_ENV_ALLOWLIST: frozenset[str] = frozenset(
         "QUARTZ_WORKER_HEADLESS",
         "QUARTZ_GLOBAL_HELPERS",
         "QUARTZ_SKILLS_DIR",
-        "QUARTZ_TRUSTED_PROJECT",
         "QUARTZ_KERNEL_MAX_MEM_MB",
         "QUARTZ_KERNEL_MAX_NOFILE",
         "QUARTZ_KERNEL_MAX_NPROC",
@@ -113,9 +112,13 @@ DEFAULT_SANDBOX_ENV_ALLOWLIST: frozenset[str] = frozenset(
 )
 
 # Host-only Quartz secrets that must NEVER be forwarded into a sandboxed worker,
-# even if listed in QUARTZ_SANDBOX_ENV_PASSTHROUGH.
+# even if listed in QUARTZ_SANDBOX_ENV_PASSTHROUGH. The trust markers are not
+# secrets, but only the host transport may mint them (it sets them after this
+# scrub), so ambient values must not leak in and pre-trust arbitrary directories.
 NEVER_PASSTHROUGH_ENV: frozenset[str] = frozenset(
     {
+        "QUARTZ_TRUST_PROJECT",
+        "QUARTZ_TRUSTED_PROJECT",
         "QUARTZ_WEB_TOKEN",
         "QUARTZ_WEB_TOKEN_FILE",
         "QUARTZ_SNAPSHOT_KEY",

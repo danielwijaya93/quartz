@@ -136,6 +136,13 @@ class KernelClientTransport(BaseKernel):
         if self._sandbox_config.enabled:
             env = build_sandbox_env(os.environ, passthrough=self._sandbox_config.env_passthrough)
             env.update(sandbox_env_overrides(env, cwd=self.cwd))
+            # ~/.quartz/config.json is masked inside the sandbox, so a worker cannot
+            # read trusted_projects itself. Decide trust here and forward the exact
+            # path, otherwise the project's helpers and MCP config vanish silently.
+            from quartz.settings import is_project_trusted
+
+            if is_project_trusted(self.cwd):
+                env["QUARTZ_TRUSTED_PROJECT"] = str(Path(self.cwd).resolve())
         else:
             env = os.environ.copy()
         if for_worker:
