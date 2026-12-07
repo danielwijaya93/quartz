@@ -423,9 +423,11 @@ def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None
     assert "fixed=True for literal search" in prompt
 
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
-    from quartz.core.prompt import PROMPT_RULES
+    from quartz.core.prompt import PROMPT_CORE
 
-    assert "Batch multi-step reads, edits, and `await gather(...)` calls in one cell" in PROMPT_RULES
+    assert "Chain aggressively in ONE cell" in PROMPT_CORE
+    assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
+    assert "curated helpers refined from real usage" in PROMPT_CORE
 
 
 def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
@@ -909,7 +911,7 @@ def test_unified_read_multiple_paths_and_errors(tmp_path: Path) -> None:
 
 def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     from quartz.core.compact import estimate_text_tokens
-    from quartz.core.prompt import PROMPT_RULES, build_system_prompt
+    from quartz.core.prompt import PROMPT_CORE, build_system_prompt
     from quartz.kernel.helpers import LoadedHelpers, format_helpers_for_prompt
 
     formatted = format_helpers_for_prompt(LoadedHelpers(functions={}, infos={}))
@@ -920,7 +922,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "repo index" in formatted
     assert "await bash(" in formatted
     assert "never `sleep`" in formatted
-    assert "find_skills(" in PROMPT_RULES
+    assert "find_skills" in PROMPT_CORE
 
     (tmp_path / ".quartz").mkdir()
     (tmp_path / ".quartz" / "mcp.json").write_text('{"mcpServers": {"demo": {"command": "echo"}}}', encoding="utf-8")
