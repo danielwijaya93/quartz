@@ -3,7 +3,6 @@ import {
   addWorkspace,
   fetchSidebar,
   hideSession,
-  importSession,
   pinSession,
   removeWorkspace,
   renameSession,
@@ -23,7 +22,6 @@ export interface SidebarApi {
   reload: () => void;
   hide: (sessionId: string) => Promise<boolean>;
   restore: (sessionId: string) => Promise<boolean>;
-  importSession: (sessionId: string) => Promise<boolean>;
   pin: (sessionId: string) => Promise<boolean>;
   unpin: (sessionId: string) => Promise<boolean>;
   rename: (sessionId: string, title: string) => Promise<boolean>;
@@ -125,7 +123,6 @@ export function useSidebar(): SidebarApi {
 
   const hide = React.useCallback((id: string) => run(() => hideSession(id)), [run]);
   const restore = React.useCallback((id: string) => run(() => restoreSession(id)), [run]);
-  const importSessionCb = React.useCallback((id: string) => run(() => importSession(id)), [run]);
   const pin = React.useCallback((id: string) => run(() => pinSession(id)), [run]);
   const unpin = React.useCallback((id: string) => run(() => unpinSession(id)), [run]);
   const rename = React.useCallback(
@@ -147,7 +144,6 @@ export function useSidebar(): SidebarApi {
       reload,
       hide,
       restore,
-      importSession: importSessionCb,
       pin,
       unpin,
       rename,
@@ -162,7 +158,6 @@ export function useSidebar(): SidebarApi {
       reload,
       hide,
       restore,
-      importSessionCb,
       pin,
       unpin,
       rename,
