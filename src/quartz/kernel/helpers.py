@@ -696,11 +696,15 @@ def discover_skills(
 def find_skills(
     query: str = "",
     skills_dir: Path | None = None,
-    limit: int = 20,
+    limit: int = 0,
     *,
     cwd: str | Path | None = None,
 ) -> list[dict[str, str]]:
-    """Search installed skills by keyword and return matching {name, description, path} entries."""
+    """Search installed skills and return every matching {name, description, path} entry.
+
+    ``limit=0`` (default) returns all matches so a caller never silently misses a skill; a
+    positive limit caps the result explicitly.
+    """
     terms = [t.lower() for t in query.split() if t.strip()]
     matches: list[dict[str, str]] = []
     for name, desc, path in discover_skills(skills_dir=skills_dir, cwd=cwd):
@@ -961,7 +965,8 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
     bash_line = (
         "- `bash(command, timeout=600) -> BashHandle`: shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
         "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `kill_job(pid, sig=15, grace=5.0)` "
-        "across cells (never `run('kill ...')` or `pgrep`)."
+        "across cells (never `run('kill ...')` or `pgrep`). `run()` only for sub-10s calls; "
+        "`await bash()` / `wait()` for anything slower; never `sleep`."
     )
     if headless:
         bash_line += " Runs synchronously in `-p` mode."
@@ -974,10 +979,11 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "## REPL Functions",
         bash_line,
         "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
-        "(r'...' for regex, fixed=True for literal string search, context=3 for surrounding lines)",
+        "(r'...' for regex, fixed=True for literal search, context=3 for surrounding lines; keep outputs lean and "
+        "check `docs/` or the repo index before broad searches)",
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (batch paths; `raw=True` for `edit()`), "
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
-        "`find_skills(query='', limit=20)`, `env_info(*tools, cwd='.')`, `gather(*coros)`",
+        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `gather(*coros)`",
         "- Stdlib modules (`Path`, `os`, `json`, `re`, etc.) auto-import in `<ipython>` cells; use explicit imports in `.py` files.",
     ]
 
