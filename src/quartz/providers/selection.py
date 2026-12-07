@@ -20,6 +20,7 @@ from quartz.providers.registry import (
     PROVIDERS,
     list_logged_in_providers,
     load_model_config,
+    provider_request_headers,
     resolve_effort,
     resolve_provider_credentials,
 )
@@ -150,5 +151,6 @@ def build_provider(
         api_key=api_key,
         base_url=base_url,
         shared_http=shared_http,
+        extra_headers=provider_request_headers(chosen_provider),
     )
     return client, chosen_provider, model, effort
