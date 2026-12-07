@@ -11,7 +11,7 @@ import uuid
 from typing import Any
 
 from quartz.bots.schedules import BotSchedule, BotScheduleStore
-from quartz.bots.store import BotConfig, BotRegistry, BotStore
+from quartz.bots.store import BotConfig, BotRegistry, BotStore, default_bots_dir
 from quartz.bots.turn import prepare_bot_turn
 from quartz.web.push import _compact_push_body
 
@@ -93,6 +93,10 @@ class BotScheduler:
             bot_store = self._bot_store or BotStore()
             sched_store = self._schedule_store or BotScheduleStore(bot_store.root)
             return [(bot_store, bot_store.load_config(), sched_store)]
+        # A poll must not create ~/.quartz/bots: BotRegistry() seeds the default bot on
+        # first listing, so an idle server would write into the user's home.
+        if not default_bots_dir().is_dir():
+            return []
         return [
             (store, cfg, BotScheduleStore(store.root))
             for store, cfg in BotRegistry().list_bots()
