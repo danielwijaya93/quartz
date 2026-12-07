@@ -38,7 +38,7 @@ from quartz.kernel.helpers import (
     _truncate,
     load_helpers,
 )
-from quartz.kernel.host_bash import build_launch_worker_command
+from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET, build_launch_worker_command
 from quartz.kernel.pycheck import (
     AUTO_IMPORT_BLOCKLIST as _AUTO_IMPORT_BLOCKLIST,
 )
@@ -136,6 +136,7 @@ class KernelWorker:
         self._handles: list[BashHandle] = []
         self.headless = False
         self.background_check_every = 0.0
+        self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
         self._send_lock = threading.Lock()
         self._host_pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._sync_host_lock = threading.Lock()
@@ -179,6 +180,8 @@ class KernelWorker:
             "shutil": shutil,
             "bash": lambda command, timeout=600: self._start_bash(command, timeout),
             "bash_jobs": self._bash_jobs,
+            "job_output": self._job_output,
+            "wait_job": self._wait_job,
             "kill_job": self._kill_job,
             "launch_worker": self._launch_worker,
             "list_sessions": self._list_sessions,
@@ -256,11 +259,14 @@ class KernelWorker:
         headless: bool | None = None,
         background_check_every: float | None = None,
         mcp_servers: list[str] | None = None,
+        inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
         if background_check_every is not None:
             self.background_check_every = max(0.0, float(background_check_every))
+        if inline_wait_s is not INLINE_WAIT_UNSET:
+            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
         if mcp_servers is not None:
             self._mcp_servers_cache = list(mcp_servers)
             if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):
@@ -409,6 +415,41 @@ class KernelWorker:
             return list(jobs) if isinstance(jobs, list) else []
         return self._local_running_jobs()
 
+    def _job_output(self, pid: int) -> str:
+        """Output of a job by pid, running or finished. Pairs with a bounded inline wait."""
+        target = int(pid)
+        if self._host_bash:
+            resp = self._host_rpc_sync("bash.output", {"pid": target}, 15.0)
+            found = bool(resp.get("found")) if isinstance(resp, dict) else False
+            return str(resp.get("output", "")) if found else ""
+        for h in self._handles:
+            if h.pid == target:
+                return h.output()
+        return ""
+
+    async def _wait_job(self, pid: int, timeout: float | None = None) -> BashResult:
+        """Await a job by pid from any later cell; survives stateless cell boundaries."""
+        target = int(pid)
+        if self._host_bash:
+            info = self._host_rpc_sync("bash.poll", {"pid": target}, 15.0)
+            if not (isinstance(info, dict) and info.get("found")):
+                raise KeyError(f"Unknown bash job pid: {target}")
+            res = await asyncio.wait_for(
+                self._host_rpc("bash.wait", {"pid": target}, None if timeout is None else timeout + 30),
+                timeout=None if timeout is None else timeout + 30,
+            )
+            return BashResult(
+                exit_code=int(res.get("exit_code", -1)),
+                output=str(res.get("output", "")),
+                duration=float(res.get("duration", 0.0)),
+                timed_out=bool(res.get("timed_out", False)),
+                pid=target,
+            )
+        for h in self._handles:
+            if h.pid == target:
+                return await asyncio.wait_for(asyncio.shield(h), timeout=timeout)
+        raise KeyError(f"Unknown bash job pid: {target}")
+
     def _kill_job(self, pid: int, sig: int = signal.SIGTERM, grace: float = 5.0) -> bool:
         target_pid = int(pid)
         if self._host_bash:
@@ -468,10 +509,32 @@ class KernelWorker:
         )
 
     async def _run_cell_jobs_inline(self, cell_id: str, stdout_buf: io.StringIO) -> None:
+        """Await un-awaited jobs from this cell, bounded by ``inline_wait_s``.
+
+        Bounded for the same reason as the host twin: a command that never exits must not
+        hold the cell open forever. A job that outlives the budget stays running for a later cell.
+        """
         mine = [h for h in self._handles if h._started_cell_id == cell_id and h.running]
+        budget = self.inline_wait_s
         for handle in mine:
             handle._awaited = True
-            result = await handle
+            if budget is None:
+                result = await handle
+            else:
+                try:
+                    result = await asyncio.wait_for(asyncio.shield(handle), timeout=max(0.0, budget))
+                except TimeoutError:
+                    handle._awaited = False
+                    elapsed = round(time.monotonic() - handle._start_time, 1)
+                    stdout_buf.write(
+                        f"[bash] {handle.command}\n"
+                        f"status: still running after {budget:g}s of inline waiting "
+                        f"(pid {handle.pid}, elapsed {elapsed}s) - it was NOT killed.\n"
+                        f"pick it up in a later cell: wait_job({handle.pid}) to await it, "
+                        f"job_output({handle.pid}) to read what it has printed so far, "
+                        f"bash_jobs() to list running jobs.\n"
+                    )
+                    continue
             suffix = " · timed out" if result.timed_out else ""
             stdout_buf.write(
                 f"[bash] {handle.command}\nexit: {result.exit_code} · {result.duration}s{suffix}\n"

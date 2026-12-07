@@ -25,6 +25,8 @@ from quartz.kernel.helpers import _truncate
 __all__ = ["HostBashManager", "build_launch_worker_command", "is_worker_command"]
 
 _MAX_FINISHED_CACHE = 128
+DEFAULT_INLINE_WAIT_S = 120.0
+INLINE_WAIT_UNSET: Any = object()
 _WORKER_CMD_RE = re.compile(r"(?:^|[;&|\s])(?:quartz|\S*python\S*\s+-m\s+quartz)\s+(?:.*\s)?(?:-p|--prompt)(?:\s|=)")
 
 
@@ -119,14 +121,21 @@ class HostBashManager:
         self._pending_done_for_cell: dict[str, list[BashHandle]] = {}
         self.headless = False
         self.background_check_every = 0.0
+        self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
 
     def configure(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
+        self,
+        *,
+        headless: bool | None = None,
+        background_check_every: float | None = None,
+        inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
         if background_check_every is not None:
             self.background_check_every = max(0.0, float(background_check_every))
+        if inline_wait_s is not INLINE_WAIT_UNSET:
+            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
 
     def begin_cell(self, cell_id: str) -> None:
         self._active_cell_ids.add(cell_id)
@@ -407,7 +416,13 @@ class HostBashManager:
         return True
 
     async def run_cell_jobs_inline(self, cell_id: str) -> str:
-        """Await any un-awaited jobs started in ``cell_id`` and return formatted output."""
+        """Await un-awaited jobs started in ``cell_id``, bounded by ``inline_wait_s``.
+
+        The wait exists so a headless run does not lose output when its kernel is torn down.
+        It must stay bounded: a command that never exits (a server, a watcher) would otherwise
+        hold the cell open forever. On timeout the handle stays running and is handed back to
+        the model, which can poll it in a later cell.
+        """
         running_mine = [
             h
             for h in list(self._running.values())
@@ -419,7 +434,9 @@ class HostBashManager:
         chunks: list[str] = []
         for handle in [*deferred_mine, *running_mine]:
             handle._awaited = True
-            res = await handle
+            res = await self._await_inline(handle, chunks, cell_id=cell_id)
+            if res is None:
+                continue
             suffix = " · timed out" if res.timed_out else ""
             chunks.append(
                 f"[bash] {handle.command}\nexit: {res.exit_code} · {res.duration}s{suffix}\n"
@@ -427,6 +444,38 @@ class HostBashManager:
             if res.output:
                 chunks.append(res.output if res.output.endswith("\n") else res.output + "\n")
         return "".join(chunks)
+
+    async def _await_inline(
+        self, handle: BashHandle, chunks: list[str], *, cell_id: str
+    ) -> BashResult | None:
+        """Await one inline job within the configured budget; None means it is still running."""
+        budget = self.inline_wait_s
+        if budget is None:
+            return await handle
+        if budget <= 0:
+            budget = 0.0
+        try:
+            return await asyncio.wait_for(asyncio.shield(handle), timeout=budget)
+        except TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            handle._awaited = False
+            chunks.append(f"[bash] {handle.command}\nerror while waiting: {exc}\n")
+            return None
+        # Timed out: leave the job running and tell the model exactly how to pick it up.
+        handle._awaited = False
+        elapsed = round(time.monotonic() - handle._start_time, 1)
+        chunks.append(
+            f"[bash] {handle.command}\n"
+            f"status: still running after {budget:g}s of inline waiting "
+            f"(pid {handle.pid}, elapsed {elapsed}s) - it was NOT killed.\n"
+            f"pick it up in a later cell: wait_job({handle.pid}) to await it, "
+            f"job_output({handle.pid}) to read what it has printed so far, "
+            f"bash_jobs() to list running jobs.\n"
+        )
+        return None
 
     def close_all(self) -> None:
         """Terminate every running background job and clear manager state."""

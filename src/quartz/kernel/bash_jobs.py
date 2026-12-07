@@ -66,11 +66,17 @@ class BashResult:
     output: str
     duration: float
     timed_out: bool = False
+    pid: int | None = None
 
     @property
     def returncode(self) -> int:
         """Alias for `exit_code` matching `subprocess.CompletedProcess`."""
         return self.exit_code
+
+    @property
+    def running(self) -> bool:
+        """A finished result never runs; mirrors BashHandle so `await bash(...)` misuse stays harmless."""
+        return False
 
 
 class BashHandle:
@@ -289,6 +295,7 @@ class BashHandle:
                 output="".join(self._lines),
                 duration=round(time.monotonic() - self._start_time, 3),
                 timed_out=self._timed_out,
+                pid=self.pid,
             )
             self._lines.clear()
             if self.steer_file is not None:
@@ -335,6 +342,7 @@ class RemoteBashHandle:
             exit_code=int(data.get("exit_code", -1)),
             output=str(data.get("output", "")),
             duration=float(data.get("duration", 0.0)),
+            pid=int(data["pid"]) if data.get("pid") else None,
             timed_out=bool(data.get("timed_out", False)),
         )
 

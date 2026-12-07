@@ -21,7 +21,7 @@ from quartz.kernel.base import CellResult
 from quartz.kernel.bridge import PermissionHandler, PermissionPolicy
 from quartz.kernel.client_transport import KernelClientTransport, _AsyncProcHandle
 from quartz.kernel.helpers import load_helpers
-from quartz.kernel.host_bash import HostBashManager
+from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
 from quartz.kernel.host_rpc import (
     _HOST_IMAGE_SINK,
     HostRpcHandler,
@@ -200,11 +200,17 @@ class KernelClient(KernelClientTransport):
         )
 
     def configure(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
+        self,
+        *,
+        headless: bool | None = None,
+        background_check_every: float | None = None,
+        inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         self._apply_config_values(headless=headless, background_check_every=background_check_every)
         self._bash_manager.configure(
-            headless=headless, background_check_every=background_check_every
+            headless=headless,
+            background_check_every=background_check_every,
+            inline_wait_s=inline_wait_s,
         )
 
     async def _exec_cell_on_io_loop(

@@ -109,6 +109,7 @@ def test_settings_progress_edit_preserves_compaction_values(
         "keep_recent_tokens": 32_000,
         "progress_every": 7,
         "background_check_every": 0,
+        "headless_inline_wait_s": 120,
         "web_idle_hours": 2,
         "web_max_live_sessions": 4,
         "notifications": True,
