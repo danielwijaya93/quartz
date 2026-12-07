@@ -1,4 +1,4 @@
-"""Minimal agent combining learn-claude-code's harness loop with Unharnessed's REPL."""
+"""Minimal coding agent with a stateless Python execution tool (Quartz)."""
 
 from __future__ import annotations
 

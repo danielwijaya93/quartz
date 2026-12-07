@@ -1,4 +1,4 @@
-"""Core agent loop (learn-claude-code style) with a single `ipython` tool."""
+"""Core agent loop with a single `ipython` tool."""
 
 from __future__ import annotations
 

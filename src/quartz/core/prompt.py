@@ -1,4 +1,4 @@
-"""Minimal Unharnessed-style system prompt with AGENTS.md/CLAUDE.md and SKILL.md discovery."""
+"""System prompt assembly: AGENTS.md/CLAUDE.md discovery, skills, helpers, and MCP servers."""
 
 from __future__ import annotations
 
