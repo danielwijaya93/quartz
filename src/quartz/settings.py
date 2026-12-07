@@ -413,12 +413,28 @@ def load_trusted_projects(path: Path | None = None) -> list[str]:
     return _normalize_project_paths(_read_raw(path).get("trusted_projects"))
 
 
+def _forwarded_trusted_projects() -> list[str]:
+    """Trusted project paths the host forwarded via ``QUARTZ_TRUSTED_PROJECT``.
+
+    ``~/.quartz/config.json`` is masked inside the kernel sandbox, so a sandboxed
+    worker cannot read ``trusted_projects`` itself. The host resolves trust once
+    and passes the exact paths down; without this the project's helpers and MCP
+    config are silently dropped.
+    """
+    raw = os.getenv("QUARTZ_TRUSTED_PROJECT", "")
+    if not raw.strip():
+        return []
+    return _normalize_project_paths([item for item in raw.split(os.pathsep) if item.strip()])
+
+
 def is_project_trusted(cwd: Path | str | None = None, path: Path | None = None) -> bool:
-    """Return True if `cwd` is in `trusted_projects` or `QUARTZ_TRUST_PROJECT` is enabled."""
+    """Return True if `cwd` is trusted by config, env switch, or host-forwarded paths."""
     if os.getenv("QUARTZ_TRUST_PROJECT", "").strip().lower() in ("1", "true", "yes", "on"):
         return True
     target = str((Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve())
-    return target in load_trusted_projects(path)
+    if target in load_trusted_projects(path):
+        return True
+    return target in _forwarded_trusted_projects()
 
 
 def trust_project(cwd: Path | str, path: Path | None = None) -> Path:
