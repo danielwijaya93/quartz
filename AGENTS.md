@@ -17,6 +17,11 @@ Load via `find_skills("quartz")` + `read(path)` when needed:
 - **`quartz-visual-verify`**: Mandatory browser visual verification (`invisible_playwright_mcp`) for `webapp/` and user-facing web/API changes (orchestrator only).
 - **`quartz-workers`**: Parallel `quartz -p` workers and git worktree lifecycle.
 
+## Verification Servers & Sandbox Rules
+- `quartz web` is **blocked by the host bridge**; `bash("quartz web …")` fails with `Host bridge rejected forbidden quartz subcommand: 'web'`. For a throwaway instance use `python -m quartz web --host 127.0.0.1 --port <free> --no-auth --cwd <repo>` (loopback only). Full recipe in `quartz-visual-verify`.
+- Do **not** try to reuse the user's server on port 8765: it is token-gated and `~/.quartz/web-token` is masked inside the sandbox. Start your own on a free port and kill it when done.
+- Project helpers (`.quartz/helpers.py`, e.g. `verify()`) and `.quartz/mcp.json` load **only for a trusted project**. Trust lives in `~/.quartz/config.json`, which is masked inside the kernel sandbox, so the host forwards the resolved trust decision via `QUARTZ_TRUSTED_PROJECT`. If a helper is missing, run `/helpers` or check the kernel warning instead of assuming it does not exist.
+
 ## Security & Environment
 - Never commit secrets; load via env vars or secret loaders.
 - If `pyproject.toml` / entry points change: `uv tool install --editable . --force`.
