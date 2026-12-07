@@ -79,6 +79,29 @@ def test_discovery_parses_go_limits_and_effort_levels() -> None:
     assert details.context_length == 1_000_000
 
 
+def test_discovery_hides_models_that_cannot_serve_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.providers import registry
+    from quartz.providers.openai import OpenAIProvider
+
+    payload = [
+        {"id": "glm-5.3", "type": "chat", "limit": {"context": 1_000_000}},
+        {"id": "jev-1.14", "type": "decision"},
+        {"id": "text-embedding-3-small", "type": "embedding"},
+    ]
+    original = OpenAIProvider.list_model_details
+    monkeypatch.setattr(
+        OpenAIProvider, "list_model_details", lambda self: original(self, raw=payload)
+    )
+    monkeypatch.setattr(registry, "resolve_provider_credentials", lambda *a, **k: ("k", SPEC.base_url, "auth.json"))
+    registry.clear_models_cache()
+
+    models, err = registry.discover_models("opencode-go", use_cache=False)
+    assert err is None
+    assert models == ["glm-5.3"]
+    # Untyped catalogues (OpenRouter/OpenAI) keep every discovered model.
+    assert registry._serves_chat(type("D", (), {"type": None})()) is True
+
+
 def test_build_provider_wires_the_go_headers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from quartz.providers import selection
 

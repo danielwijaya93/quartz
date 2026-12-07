@@ -52,6 +52,9 @@ class ProviderSpec:
     # per-conversation session id (OpenCode Go). Empty means plain requests.
     identify_client: bool = False
     session_header: str = ""
+    # Some catalogues mix chat with decision/embedding models that cannot serve
+    # a chat completion; only offer the ones a conversation can actually use.
+    chat_models_only: bool = False
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -84,6 +87,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         default_context_tokens=1_000_000,
         identify_client=True,
         session_header="x-opencode-session",
+        chat_models_only=True,
     ),
     "openai": ProviderSpec(
         label="OpenAI (API Key)",
@@ -346,6 +350,12 @@ def clear_models_cache() -> None:
         pass
 
 
+def _serves_chat(details: Any) -> bool:
+    """True when a discovered model can answer a chat completion."""
+    kind = getattr(details, "type", None)
+    return not isinstance(kind, str) or kind == "chat"
+
+
 def discover_models(
     provider: str,
     client: LLMProvider | None = None,
@@ -392,7 +402,11 @@ def discover_models(
             fetched = list_details()
             if isinstance(fetched, (list, tuple)):
                 details_list = list(fetched)
-                raw_items = [getattr(d, "id", None) for d in details_list]
+                raw_items = [
+                    getattr(d, "id", None)
+                    for d in details_list
+                    if not spec.chat_models_only or _serves_chat(d)
+                ]
         if not raw_items:
             raw_items = list(client.list_models() or [])
     except Exception as exc:
