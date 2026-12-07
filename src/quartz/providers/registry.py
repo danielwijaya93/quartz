@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +48,10 @@ class ProviderSpec:
     # Credentials are login-only (auth.json); there is deliberately no
     # env_key field. See resolve_provider_credentials().
     default_context_tokens: int = 128_000
+    # Some providers police traffic by client identity and route/cache by a
+    # per-conversation session id (OpenCode Go). Empty means plain requests.
+    identify_client: bool = False
+    session_header: str = ""
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -63,6 +68,22 @@ PROVIDERS: dict[str, ProviderSpec] = {
         efforts=("low", "medium", "high"),
         default_model="anthropic/claude-sonnet-4",
         default_effort="medium",
+    ),
+    # OpenCode Go is subscription-gated with no static catalogue: models come
+    # from GET /v1/models (like OpenRouter), and the plan's live catalogue is
+    # the only source of truth for what a key can reach.
+    "opencode-go": ProviderSpec(
+        label="OpenCode Go (API Key)",
+        backend="openai",
+        auth_type="api_key",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        models=(),
+        efforts=("low", "medium", "high", "max"),
+        default_model="glm-5.3",
+        default_effort="medium",
+        default_context_tokens=1_000_000,
+        identify_client=True,
+        session_header="x-opencode-session",
     ),
     "openai": ProviderSpec(
         label="OpenAI (API Key)",
@@ -122,6 +143,30 @@ PROVIDERS: dict[str, ProviderSpec] = {
 }
 
 
+def _quartz_user_agent() -> str:
+    from quartz import get_version
+
+    return f"quartz/{get_version()}"
+
+
+def provider_request_headers(provider: str) -> dict[str, str]:
+    """Extra request headers a provider asks clients to send.
+
+    OpenCode Go monitors traffic for abuse that degrades shared capacity, so it
+    wants a real client User-Agent ("not a generic SDK") and a stable
+    ``x-opencode-session`` per conversation for routing and prompt caching. One
+    id per client keeps it stable for a whole conversation, since a client is
+    rebuilt only when the model changes.
+    """
+    spec = PROVIDERS.get(provider)
+    if spec is None or not spec.identify_client:
+        return {}
+    headers = {"User-Agent": _quartz_user_agent()}
+    if spec.session_header:
+        headers[spec.session_header] = f"quartz-{uuid.uuid4().hex}"
+    return headers
+
+
 # Static per-model context windows (total tokens, input + output).
 # Verify against provider docs. Discovery via /models (``context_length``)
 # takes precedence when available; these entries are the offline fallback.
@@ -170,6 +215,9 @@ MODEL_CONTEXT_TOKENS: dict[str, int] = {
     # OpenRouter namespaced ids (bare ids above are the direct DeepSeek API).
     # OpenRouter /models (verified 2026-11-20): deepseek-chat
     # context_length=163840; muse-ember context_length=1048576.
+    # OpenCode Go default model; live discovery reports limit.context=1_000_000
+    # for it, this entry only covers the offline (no key / no network) path.
+    "glm-5.3": 1_000_000,
     "deepseek/deepseek-chat": 163_840,
     "deepseek/deepseek-flash": 163_840,
     "meta/muse-ember": 1_048_576,

@@ -37,6 +37,18 @@ DEEPSEEK_ITEM = {
     "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"},
 }
 
+# Trimmed from https://opencode.ai/inference/go/v1/models (fetched 2026-12-06).
+OPENCODE_GO_ITEM = {
+    "id": "glm-5.3",
+    "type": "chat",
+    "capabilities": {
+        "tools": {"supported": True},
+        "reasoning": {"supported": True, "effort": ["low", "high", "max"]},
+        "structured_output": True,
+    },
+    "limit": {"context": 1_000_000, "output": 131_072},
+}
+
 
 def test_parse_openrouter_shape() -> None:
     details = parse_model_detail(OPENROUTER_ITEM)
@@ -68,6 +80,17 @@ def test_parse_unknown_and_malformed_shapes() -> None:
     assert parse_model_detail({}) is None
     assert parse_model_detail("nope") is None
     assert parse_model_detail({"id": "x", "reasoning": {"supported_efforts": []}}) is not None
+
+
+def test_parse_opencode_go_shape() -> None:
+    details = parse_model_detail(OPENCODE_GO_ITEM)
+    assert details is not None
+    assert details.supported_efforts == ["low", "high", "max"]
+    # Go advertises no default level: callers fall back to the first level.
+    assert details.default_effort is None
+    assert details.context_length == 1_000_000
+    # No supported_parameters list -> unknown, not False.
+    assert details.reasoning_effort_param_supported is None
 
 
 def test_parse_model_details_dedupes_and_skips_bad_entries() -> None:

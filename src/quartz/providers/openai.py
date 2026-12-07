@@ -65,6 +65,8 @@ def parse_model_detail(raw: Any) -> ModelDetails | None:
       * OpenRouter: ``reasoning: {supported_efforts, default_effort}`` plus
         ``supported_parameters`` (which reasoning keys the model accepts).
       * DeepSeek: ``effort: {supported_levels, default_level}``.
+      * OpenCode: ``capabilities.reasoning.effort`` (the levels themselves) and
+        ``limit.context`` (window) — no default level is advertised.
     Unknown shapes keep the ``None`` fields.
     """
     if not isinstance(raw, dict):
@@ -89,6 +91,12 @@ def parse_model_detail(raw: Any) -> ModelDetails | None:
             if isinstance(default_level, str) and default_level.strip():
                 details.default_effort = default_level.strip()
 
+    capabilities = raw.get("capabilities")
+    if details.supported_efforts is None and isinstance(capabilities, dict):
+        reasoning_caps = capabilities.get("reasoning")
+        if isinstance(reasoning_caps, dict):
+            details.supported_efforts = _string_list(reasoning_caps.get("effort"))
+
     ctx_raw = raw.get("context_length")
     if ctx_raw is None:
         ctx_raw = raw.get("max_context_tokens")
@@ -96,6 +104,12 @@ def parse_model_detail(raw: Any) -> ModelDetails | None:
         # DeepSeek's direct API spells it ``context_window`` (verified
         # 2026-11-20: deepseek-flash = 1048576) instead of ``context_length``.
         ctx_raw = raw.get("context_window")
+    if ctx_raw is None:
+        # OpenCode nests the window under ``limit.context`` (verified 2026-12-06
+        # against https://opencode.ai/inference/go/v1/models).
+        limit_meta = raw.get("limit")
+        if isinstance(limit_meta, dict):
+            ctx_raw = limit_meta.get("context")
     if isinstance(ctx_raw, bool):
         ctx_raw = None
     elif isinstance(ctx_raw, int) and ctx_raw > 0:
@@ -237,9 +251,11 @@ class OpenAIProvider:
         capabilities: ProviderCapabilities | None = None,
         async_http_client: httpx2.AsyncClient | None = None,
         shared_http: bool = False,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> None:
         self.api_key = api_key
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
+        self._extra_headers: dict[str, str] = dict(extra_headers or {})
         self._timeout = timeout or resolve_http_timeout()
         self._shared_http = shared_http
         self._async_client: httpx2.AsyncClient | None = async_http_client
@@ -260,6 +276,7 @@ class OpenAIProvider:
         return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
+            **self._extra_headers,
         }
 
     def _build_body(
