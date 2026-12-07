@@ -107,7 +107,7 @@ async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pyt
             "servers = mcp.list_servers()\n"
             "tools = await mcp.list_tools('echo')\n"
             "out = await mcp.echo.say(msg='hello')\n"
-            "print(type(mcp).__name__, servers, len(tools), out['msg'])"
+            "print(type(mcp.impl).__name__, servers, len(tools), out['msg'])"
         )
         assert res.ok, res.stderr
         assert "HostMCPProxy ['echo'] 1 hello" in res.stdout
@@ -137,7 +137,7 @@ async def test_sandboxed_kernel_uses_host_mcp_proxy(tmp_path: Path, monkeypatch:
         bwrap_unavailable(f"bwrap cannot start in this environment: {exc}")
 
     try:
-        res = await kc.exec_cell("print(type(mcp).__name__, mcp.list_servers())")
+        res = await kc.exec_cell("print(type(mcp.impl).__name__, mcp.list_servers())")
         assert res.ok, res.stderr
         assert "HostMCPProxy ['web']" in res.stdout
     finally:

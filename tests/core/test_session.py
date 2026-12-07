@@ -108,6 +108,11 @@ def test_session_list_for_cwd(tmp_path: Path) -> None:
     s2 = Session.create(dir_a, sessions_dir=sessions_dir)
     s2.save_messages([{"role": "user", "content": "second in a"}])
 
+    # Two sessions written in the same filesystem tick share an mtime, which makes the
+    # newest-first order incidental. Backdate s1 so the assertion tests the contract.
+    stale = s1.jsonl_path.stat().st_mtime_ns
+    os.utime(s1.jsonl_path, ns=(stale - 1_000_000_000, stale - 1_000_000_000))
+
     listed = Session.list_for_cwd(dir_a, sessions_dir=sessions_dir)
     assert [item["id"] for item in listed] == [s2.id, s1.id]
     assert listed[0]["preview"] == "second in a"

@@ -33,7 +33,8 @@ def test_session_list_all_caches_unchanged_files_and_invalidates_on_write(tmp_pa
         assert len(rows2) == 1
         assert spy.call_count == 1
 
-        # Updating the session file changes size/mtime and invalidates immediately.
+        # Appending invalidates immediately: the sidebar sees a new timestamp and the
+        # appended text is searchable, handled by the tail delta rather than a full parse.
         s1.save_messages(
             [
                 {"role": "user", "content": "first message"},
@@ -42,7 +43,10 @@ def test_session_list_all_caches_unchanged_files_and_invalidates_on_write(tmp_pa
         )
         rows3, _ = Session.list_all(limit=None, sessions_dir=sessions_dir)
         assert len(rows3) == 1
-        assert spy.call_count == 2
+        assert rows3[0]["updatedAt"] != rows1[0]["updatedAt"]
+        assert spy.call_count == 1
+        hits = Session.search("reply", sessions_dir=sessions_dir)
+        assert [hit["sessionId"] for hit in hits] == [s1.id]
 
 
 def test_git_branch_caches_and_invalidates_when_head_changes(tmp_path: Path) -> None:

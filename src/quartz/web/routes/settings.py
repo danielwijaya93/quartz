@@ -89,7 +89,7 @@ async def _apply_single_setting(
     return ok, getattr(res, "message", None) or ("Saved." if ok else "Invalid setting")
 
 
-def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
+def _register_health_routes(router: APIRouter, ctx: AppContext) -> None:
     manager = ctx.manager
 
     @router.get("/api/health")
@@ -105,6 +105,10 @@ def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
             "activeSessions": len(sessions),
             "cwd": str(ctx.cwd),
         })
+
+
+def _register_settings_value_routes(router: APIRouter, ctx: AppContext) -> None:
+    manager = ctx.manager
 
     @router.get("/api/settings")
     async def get_settings() -> JSONResponse:
@@ -167,6 +171,10 @@ def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
             "message": message or "Saved.",
             "values": _settings_values(loaded, current.runtime if current.built else None),
         })
+
+
+def _register_agents_md_routes(router: APIRouter, ctx: AppContext) -> None:
+    manager = ctx.manager
 
     _max_agents_bytes = 128 * 1024
 
@@ -234,7 +242,6 @@ def _register_settings_routes(router: APIRouter, ctx: AppContext) -> None:
             "exists": True,
             "refreshedSessions": refreshed,
         })
-
 
 def _register_mcp_routes(router: APIRouter, ctx: AppContext) -> None:
     manager = ctx.manager
@@ -477,7 +484,9 @@ def create_router(ctx: AppContext) -> APIRouter:
             request.app.state.session = target
         return target
 
-    _register_settings_routes(router, ctx)
+    _register_health_routes(router, ctx)
+    _register_settings_value_routes(router, ctx)
+    _register_agents_md_routes(router, ctx)
     _register_mcp_routes(router, ctx)
     _register_jobs_routes(router, ctx)
     _register_model_routes(router, _ensure_session)

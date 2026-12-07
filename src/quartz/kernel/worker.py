@@ -80,6 +80,11 @@ class _LazyMCPProxy:
     def __getitem__(self, key: str) -> Any:
         return self._worker.mcp[key]
 
+    @property
+    def impl(self) -> Any:
+        """Materialize and return the wrapped MCP implementation."""
+        return self._worker.mcp
+
     def __repr__(self) -> str:
         return repr(self._worker.mcp)
 
