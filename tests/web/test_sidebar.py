@@ -51,13 +51,12 @@ def test_mutations_round_trip_through_the_file(tmp_path: Path) -> None:
     path = tmp_path / "sidebar.json"
     store = SidebarStore(path)
     store.hide("s1")
-    store.import_session("s2")
     store.rename("s3", "  Sidebar work  ")
     store.add_workspace("/tmp/project")
 
     reloaded = SidebarStore(path)
     assert reloaded.state.hidden_sessions == {"s1"}
-    assert reloaded.state.imported_sessions == {"s2"}
+    assert reloaded.state.imported_sessions == set()
     assert reloaded.state.renames == {"s3": "Sidebar work"}
     assert reloaded.state.workspaces == [Workspace(cwd="/tmp/project", label="project")]
 

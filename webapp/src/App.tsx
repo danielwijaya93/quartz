@@ -13,9 +13,6 @@ import { SessionView } from "./components/SessionView";
 const FolderPicker = React.lazy(() =>
   import("./components/FolderPicker").then((m) => ({ default: m.FolderPicker })),
 );
-const SessionArchiveDialog = React.lazy(() =>
-  import("./components/SessionArchiveDialog").then((m) => ({ default: m.SessionArchiveDialog })),
-);
 const SettingsView = React.lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
@@ -248,7 +245,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
   }, [turnRunning, sidebar.reload]);
 
   const [picker, setPicker] = React.useState<PickerMode | null>(null);
-  const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [mcpOpen, setMcpOpen] = React.useState(false);
   const [jobsOpen, setJobsOpen] = React.useState(false);
@@ -327,10 +323,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
       setPicker(null);
       return true;
     }
-    if (archiveOpen) {
-      setArchiveOpen(false);
-      return true;
-    }
     if (settingsOpen) {
       setSettingsOpen(false);
       return true;
@@ -344,7 +336,7 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
       return true;
     }
     return false;
-  }, [palette, picker, archiveOpen, settingsOpen, mcpOpen, narrow, sidebarOpen]);
+  }, [palette, picker, settingsOpen, mcpOpen, narrow, sidebarOpen]);
 
   useNativeShell({
     turnRunning,
@@ -352,13 +344,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     onBack: handleAndroidBack,
     onSharedText: setSharedText,
   });
-
-  const archiveOpener = React.useRef<HTMLElement | null>(null);
-  const openArchive = React.useCallback(() => {
-    const active = document.activeElement;
-    archiveOpener.current = active instanceof HTMLElement ? active : null;
-    setArchiveOpen(true);
-  }, []);
 
   const selectSession = React.useCallback(
     (id: string) => {
@@ -462,7 +447,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     onRename: sidebar.rename,
     onHide: sidebar.hide,
     onRestore: sidebar.restore,
-    onOpenArchive: openArchive,
     onOpenSettings: openSettings,
     onOpenMcp: openMcp,
     sessionActivity: mergedSessionActivity,
@@ -567,20 +551,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           />
         ) : null}
 
-        {archiveOpen ? (
-          <SessionArchiveDialog
-            open={true}
-            onOpenChange={setArchiveOpen}
-            data={sidebar.data}
-            loading={sidebar.loading}
-            error={sidebar.error}
-            actionError={sidebar.actionError}
-            onReload={sidebar.reload}
-            onImport={sidebar.importSession}
-            onRestore={sidebar.restore}
-            returnFocusTo={archiveOpener}
-          />
-        ) : null}
       </React.Suspense>
     </div>
   );
