@@ -9,10 +9,11 @@ import os
 import re
 import sqlite3
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from cachetools import TTLCache
 
 from quartz.core.images import content_to_text
 from quartz.storage import QuartzDB, default_db_path, get_shared_db
@@ -73,23 +74,20 @@ class _CachedFileMeta:
 _DIR_CACHE_TTL_S = 5.0
 _DIR_CACHE_MAX = 512
 _DIR_CACHE_LOCK = threading.Lock()
-_DIR_CACHE: dict[str, tuple[float, bool]] = {}
+_DIR_CACHE: TTLCache[str, bool] = TTLCache(maxsize=_DIR_CACHE_MAX, ttl=_DIR_CACHE_TTL_S)
 
 
 def _is_dir(path: str) -> bool:
-    now = time.monotonic()
     with _DIR_CACHE_LOCK:
         cached = _DIR_CACHE.get(path)
-        if cached is not None and cached[0] > now:
-            return cached[1]
+    if cached is not None:
+        return cached
     try:
         exists = Path(path).is_dir()
     except OSError:
         exists = False
     with _DIR_CACHE_LOCK:
-        if len(_DIR_CACHE) >= _DIR_CACHE_MAX:
-            _DIR_CACHE.clear()
-        _DIR_CACHE[path] = (now + _DIR_CACHE_TTL_S, exists)
+        _DIR_CACHE[path] = exists
     return exists
 
 
@@ -622,7 +620,6 @@ class SessionIndex:
         page_rows = rows[:limit] if limit is not None else rows
 
         results: list[dict[str, Any]] = []
-        cwd_exists_cache: dict[str, bool] = {}
         for row in page_rows:
             row_cwd = str(row["cwd"])
             entry: dict[str, Any] = {
@@ -630,7 +627,7 @@ class SessionIndex:
                 "cwd": row_cwd,
                 "updatedAt": datetime.fromtimestamp(float(row["updated_at"]), tz=UTC).isoformat(),
                 "origin": str(row["origin"]),
-                "cwdExists": cwd_exists_cache.setdefault(row_cwd, _is_dir(row_cwd)),
+                "cwdExists": _is_dir(row_cwd),
             }
             name = str(row["name"] or "")
             if name:
@@ -745,7 +742,6 @@ class SessionIndex:
             params,
         ).fetchall()
 
-        cwd_exists_cache: dict[str, bool] = {}
         out: list[dict[str, Any]] = []
         for row in rows:
             row_cwd = str(row["cwd"])
@@ -757,7 +753,7 @@ class SessionIndex:
                 "cwd": row_cwd,
                 "updatedAt": datetime.fromtimestamp(float(row["updated_at"]), tz=UTC).isoformat(),
                 "origin": str(row["origin"]),
-                "cwdExists": cwd_exists_cache.setdefault(row_cwd, _is_dir(row_cwd)),
+                "cwdExists": _is_dir(row_cwd),
                 "snippet": snippet,
             }
             if title:

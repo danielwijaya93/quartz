@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import operator
 import os
 import threading
 import uuid
@@ -78,7 +79,7 @@ def _sorted_jsonl_files(root: Path) -> list[tuple[Path, float]]:
         mtime = _safe_mtime(path)
         if mtime is not None:
             items.append((path, mtime))
-    items.sort(key=lambda item: item[1], reverse=True)
+    items.sort(key=operator.itemgetter(1), reverse=True)
     return items
 
 
