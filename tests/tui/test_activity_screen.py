@@ -103,3 +103,16 @@ async def test_escape_closes_the_screen() -> None:
         await pilot.pause()
         assert not isinstance(app.screen, ActivityScreen)
 
+
+
+async def test_the_title_counts_in_english() -> None:
+    from textual.widgets import Static
+
+    screen, _kernel = _screen(_jobs())
+    app = _Host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert "1 job" in str(screen.query_one("#activity-title", Static).render())
+        screen.query_one(Tabs).active = "workers"
+        await pilot.pause()
+        assert "1 worker" in str(screen.query_one("#activity-title", Static).render())
