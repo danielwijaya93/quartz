@@ -23,18 +23,19 @@ from quartz.settings import (
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-__all__ = ["cmd_settings"]
+__all__ = ["cmd_settings", "cmd_theme"]
 
 _SETTING_ALIASES: dict[str, str] = {
     "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
     "keep": "keep", "keep_recent": "keep", "keep_recent_tokens": "keep",
     "progress": "progress", "progress_every": "progress",
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
+    "theme": "theme",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | idle <hours> | "
-    "notifications <on|off> | reset | list"
+    "notifications <on|off> | theme <name> | reset | list"
 )
 
 
@@ -145,6 +146,15 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
             setattr(rt, spec.rt_attr, value)
         return CommandResult.text(spec.format_saved(value))
 
+    if len(parts) == 2 and parts[0] == "theme":
+        # The terminal validates names for live preview; here any label is stored
+        # and an unknown one simply falls back to the default at next startup.
+        name = parts[1].strip()
+        if not name:
+            return CommandResult.error("Theme name cannot be empty.", body="Usage: /theme [name]")
+        save_settings(dataclasses.replace(current, theme=name))
+        return CommandResult.text(f"Saved. theme = {name} (applies to the next Quartz start).")
+
     if len(parts) == 2 and parts[0] in _BOOL_SETTINGS:
         field_name, rt_attr = _BOOL_SETTINGS[parts[0]]
         raw_val = parts[1].strip().lower()
@@ -163,3 +173,22 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         return CommandResult.text(f"Saved. {parts[0]} = {'on' if enabled else 'off'}.")
 
     return CommandResult.error(f"Unknown settings argument {arg!r}.", body=_SETTINGS_USAGE)
+
+
+@COMMAND_REGISTRY.register(
+    "/theme",
+    "Switch the colour theme (persisted; live preview in the terminal)",
+    usage="[name]",
+    immediate=True,
+    needs_terminal=True,
+)
+def cmd_theme(rt: AgentRuntime, arg: str) -> CommandResult:
+    """Headless half of ``/theme``: an explicit name persists, no argument needs the picker."""
+    name = arg.strip()
+    if name:
+        result = cmd_settings(rt, f"theme {name}")
+        return result if isinstance(result, CommandResult) else CommandResult.error("Theme was not saved.")
+    return CommandResult.needs_terminal(
+        "Run /theme in the terminal to pick a theme with live preview. "
+        "Headless runs read `theme` from ~/.quartz/config.json."
+    )

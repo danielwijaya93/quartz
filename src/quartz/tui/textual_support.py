@@ -7,20 +7,20 @@ import shutil
 import sys
 from typing import TYPE_CHECKING, Any, cast
 
+from quartz.settings import DEFAULT_THEME as DEFAULT_THEME  # re-exported for callers
+
 if TYPE_CHECKING:
     from textual.app import App
     from textual.driver import Driver
 
-DEFAULT_THEME = "ansi-dark"
 _MOUSE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 def theme_name() -> str:
     """Theme for the dock; ANSI themes keep the terminal's own background and palette."""
-    from textual.theme import BUILTIN_THEMES
+    from quartz.tui.palette import resolve_theme_name
 
-    name = os.environ.get("QUARTZ_THEME", DEFAULT_THEME).strip()
-    return name if name in BUILTIN_THEMES else DEFAULT_THEME
+    return resolve_theme_name()
 
 
 def terminal_size(fallback: tuple[int, int] = (80, 24)) -> tuple[int, int]:
