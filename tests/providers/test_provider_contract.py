@@ -1,4 +1,7 @@
-"""Shared Provider Contract Tests for OpenAIProvider and GoogleAntigravityProvider."""
+"""The provider contract every backend must satisfy, plus async streaming parity.
+
+Merged from `test_provider_contract.py`, `test_async_providers.py`.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +11,11 @@ import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+import httpx2
 import pytest
 
 from quartz.auth.google import _token_request
@@ -28,17 +34,26 @@ from quartz.errors import (
     RateLimitError,
 )
 from quartz.providers.base import (
+    CompletionResult,
     SSEStreamHandle,
+    StreamEvent,
     TextDelta,
     ThinkingDelta,
+    ToolCall,
     ToolCallDelta,
+    Usage,
     UsageEvent,
     collect_completion,
 )
-from quartz.providers.google import GoogleAntigravityProvider
-from quartz.providers.openai import OpenAIProvider
+from quartz.providers.google import GoogleAntigravityProvider, parse_sse_payload
+from quartz.providers.http_pool import (
+    close_shared_async_http_clients,
+    get_shared_async_http_client,
+)
+from quartz.providers.openai import OpenAIProvider, _openai_events
 
 
+# --- from test_provider_contract.py ---
 class _FakeStreamResp:
     def __init__(
         self,
@@ -66,8 +81,6 @@ class _FakeStreamResp:
     async def aiter_lines(self) -> AsyncIterator[str]:
         for line in self._lines:
             yield line
-
-
 class _FakePostResp:
     def __init__(
         self,
@@ -83,8 +96,6 @@ class _FakePostResp:
 
     def json(self) -> Any:
         return self._payload
-
-
 def _make_provider(
     kind: str,
     tmp_path: Path,
@@ -119,8 +130,6 @@ def _make_provider(
         lambda creds: GoogleCredentials("tok2", creds.refresh, creds.expires_ms, creds.project_id),
     )
     return GoogleAntigravityProvider(async_http_client=_FakeAsyncHTTP())
-
-
 def _sse_lines_for(kind: str) -> list[str]:
     if kind == "openai":
         return [
@@ -147,8 +156,6 @@ def _sse_lines_for(kind: str) -> list[str]:
         "data: [DONE]",
         "",
     ]
-
-
 @pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_streaming_events_and_complete_parity(
     kind: str, tmp_path: Path, monkeypatch: Any
@@ -183,8 +190,6 @@ async def test_contract_streaming_events_and_complete_parity(
     assert comp.usage.input_tokens == 100
     assert comp.usage.output_tokens == 25
     assert comp.usage.cached_tokens == 40
-
-
 @pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_multiline_sse_and_midstream_errors(
     kind: str, tmp_path: Path, monkeypatch: Any
@@ -239,8 +244,6 @@ async def test_contract_multiline_sse_and_midstream_errors(
     with pytest.raises(ProviderError, match="malformed SSE payload"):
         async with await p_bad.stream("m", [{"role": "user", "content": "hi"}]) as s:
             _ = [e async for e in s]
-
-
 @pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatch: Any) -> None:
     # 400 context overflow (new markers)
@@ -297,8 +300,6 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
         await p_502.stream("m", [{"role": "user", "content": "hi"}])
     assert exc_502.value.status_code == 502
     assert not isinstance(exc_502.value, (ContextOverflowError, AuthenticationError, RateLimitError))
-
-
 @pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_cross_thread_close_preempts_stream(
     kind: str, tmp_path: Path, monkeypatch: Any
@@ -337,8 +338,6 @@ async def test_contract_cross_thread_close_preempts_stream(
     await closer_task
 
     assert [e.text for e in events if isinstance(e, TextDelta)] == ["one"]
-
-
 def test_openai_build_body_keeps_reasoning_effort_for_openrouter() -> None:
     """Live-wire probe: ``reasoning: {effort}`` does NOT surface summaries for
     muse-ember tool turns; the conventional ``reasoning_effort`` does, so
@@ -347,8 +346,6 @@ def test_openai_build_body_keeps_reasoning_effort_for_openrouter() -> None:
     body = client._build_body(model="m", messages=[], tools=None, stream=True, effort="high")
     assert body["reasoning_effort"] == "high"
     assert "reasoning" not in body
-
-
 async def test_openai_stream_parses_reasoning_details_summaries(monkeypatch: Any) -> None:
     # Simulate SSE payloads via the stream handle by monkeypatching aiter_sse_events.
     import quartz.providers.openai as oc
@@ -391,8 +388,6 @@ async def test_openai_stream_parses_reasoning_details_summaries(monkeypatch: Any
     events = [e async for e in handle]
     thinking = [e.text for e in events if isinstance(e, ThinkingDelta)]
     assert thinking == ["short plan", "summary text"]
-
-
 async def test_openai_non_streaming_preserves_thought_signature_and_capability_fallback(
     monkeypatch: Any,
 ) -> None:
@@ -437,8 +432,6 @@ async def test_openai_non_streaming_preserves_thought_signature_and_capability_f
     assert "reasoning_effort" not in seen_bodies[1]
     assert client.capabilities.reasoning_effort is False
     assert res.tool_calls[0].meta["thought_signature"] == "sig_nonstream"
-
-
 def test_google_invalid_grant_maps_to_credential_error(monkeypatch: Any) -> None:
     class _ErrResp:
         status_code = 400
@@ -447,8 +440,6 @@ def test_google_invalid_grant_maps_to_credential_error(monkeypatch: Any) -> None
     monkeypatch.setattr("quartz.auth.google.httpx2.post", lambda *a, **kw: _ErrResp())
     with pytest.raises(CredentialError, match="revoked or expired"):
         _token_request({"grant_type": "refresh_token"}, "Google token refresh")
-
-
 def test_auth_store_thread_safety(tmp_path: Path, monkeypatch: Any) -> None:
     auth_path = tmp_path / "auth.json"
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(auth_path))
@@ -466,3 +457,396 @@ def test_auth_store_thread_safety(tmp_path: Path, monkeypatch: Any) -> None:
         creds = load_provider_auth(f"prov_{i}")
         assert creds is not None
         assert creds.api_key == f"sk-{i}"
+
+# --- from test_async_providers.py ---
+class _FakeAsyncCtx:
+    def __init__(self, resp: Any) -> None:
+        self._resp = resp
+        self.entered = False
+        self.exited = False
+
+    async def __aenter__(self) -> Any:
+        self.entered = True
+        return self._resp
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.exited = True
+class _FakeAsyncSSEResponse:
+    def __init__(
+        self,
+        lines: list[str],
+        *,
+        status_code: int = 200,
+        body_text: str = "",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self._lines = lines
+        self.status_code = status_code
+        self._body_text = body_text
+        self.headers = headers or {}
+
+    async def aiter_lines(self) -> AsyncIterator[str]:
+        for line in self._lines:
+            yield line
+
+    async def aread(self) -> bytes:
+        return self._body_text.encode("utf-8")
+class _FakeAsyncJSONResponse:
+    def __init__(
+        self,
+        payload: dict[str, Any],
+        *,
+        status_code: int = 200,
+        text: str = "",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.text = text or json.dumps(payload)
+        self.headers = headers or {}
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+class _FakeAsyncClient:
+    def __init__(
+        self,
+        *,
+        stream_responses: list[_FakeAsyncSSEResponse] | None = None,
+        post_responses: list[_FakeAsyncJSONResponse] | None = None,
+    ) -> None:
+        self._stream_responses = list(stream_responses or [])
+        self._post_responses = list(post_responses or [])
+        self.stream_calls: list[tuple[str, str, dict[str, Any], dict[str, str]]] = []
+        self.post_calls: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+        self.contexts: list[_FakeAsyncCtx] = []
+        self.closed = False
+
+    @property
+    def is_closed(self) -> bool:
+        return self.closed
+
+    def stream(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> _FakeAsyncCtx:
+        self.stream_calls.append((method, url, json or {}, headers or {}))
+        resp = self._stream_responses.pop(0)
+        ctx = _FakeAsyncCtx(resp)
+        self.contexts.append(ctx)
+        return ctx
+
+    async def post(
+        self,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> _FakeAsyncJSONResponse:
+        self.post_calls.append((url, json or {}, headers or {}))
+        return self._post_responses.pop(0)
+
+    async def aclose(self) -> None:
+        self.closed = True
+def test_async_sse_stream_handle_parses_events_and_closes() -> None:
+    lines = [
+        ": keepalive",
+        "",
+        "data: " + json.dumps({"choices": [{"delta": {"reasoning_content": "plan"}}]}),
+        "",
+        "data: " + json.dumps({"choices": [{"delta": {"content": "hello "}}]}),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "function": {"name": "read", "arguments": '{"path":'},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {"arguments": '"a.py"}'},
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+        ),
+        "",
+        "data: [DONE]",
+        "",
+    ]
+    resp = _FakeAsyncSSEResponse(lines)
+    ctx = _FakeAsyncCtx(resp)
+
+    async def _run() -> tuple[list[StreamEvent], CompletionResult]:
+        handle = SSEStreamHandle(ctx, resp, provider="openai", parse=_openai_events)
+        events: list[StreamEvent] = []
+        async with handle as stream:
+            async for ev in stream:
+                events.append(ev)
+
+        # Also verify collect_completion on a direct AsyncIterator[str]
+        async def _line_iter() -> AsyncIterator[str]:
+            for ln in lines:
+                yield ln
+
+        handle2 = SSEStreamHandle(None, _line_iter(), provider="openai", parse=_openai_events)
+        result = await collect_completion(handle2)
+        return events, result
+
+    events, result = asyncio.run(_run())
+    assert ctx.exited is True
+    assert any(isinstance(e, ThinkingDelta) and e.text == "plan" for e in events)
+    assert any(isinstance(e, TextDelta) and e.text == "hello " for e in events)
+    assert any(isinstance(e, ToolCallDelta) and e.name == "read" for e in events)
+    assert any(isinstance(e, UsageEvent) and e.usage.input_tokens == 10 for e in events)
+    assert result.text == "hello "
+    assert result.tool_calls == [ToolCall(id="call_1", name="read", arguments='{"path":"a.py"}')]
+    assert result.usage == Usage(input_tokens=10, output_tokens=5, cached_tokens=0)
+def test_async_sse_stream_handle_raises_on_sse_error_and_early_close() -> None:
+    err_lines = [
+        "data: " + json.dumps({"error": {"code": 429, "message": "rate limit"}}),
+        "",
+    ]
+    resp = _FakeAsyncSSEResponse(err_lines)
+    ctx = _FakeAsyncCtx(resp)
+
+    async def _run_error() -> None:
+        handle = SSEStreamHandle(ctx, resp, provider="openai", parse=_openai_events)
+        async with handle as stream:
+            async for _ in stream:
+                pass
+
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(_run_error())
+    assert exc_info.value.status_code == 429
+    assert ctx.exited is True
+
+    # Early break should still exit ctx cleanly
+    multi_lines = [
+        "data: " + json.dumps({"choices": [{"delta": {"content": "one"}}]}),
+        "",
+        "data: " + json.dumps({"choices": [{"delta": {"content": "two"}}]}),
+        "",
+    ]
+    resp2 = _FakeAsyncSSEResponse(multi_lines)
+    ctx2 = _FakeAsyncCtx(resp2)
+
+    async def _run_early_break() -> str:
+        handle = SSEStreamHandle(ctx2, resp2, provider="openai", parse=_openai_events)
+        async with handle as stream:
+            async for ev in stream:
+                if isinstance(ev, TextDelta):
+                    return ev.text
+        return ""
+
+    assert asyncio.run(_run_early_break()) == "one"
+    assert ctx2.exited is True
+def test_openai_provider_astream_and_acomplete() -> None:
+    sse_lines = [
+        "data: " + json.dumps({"choices": [{"delta": {"content": "hi "}}]}),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [{"delta": {"content": "there"}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            }
+        ),
+        "",
+        "data: [DONE]",
+        "",
+    ]
+    client = _FakeAsyncClient(
+        stream_responses=[_FakeAsyncSSEResponse(sse_lines)],
+        post_responses=[
+            _FakeAsyncJSONResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "done",
+                                "tool_calls": [
+                                    {
+                                        "id": "tc_1",
+                                        "function": {"name": "ls", "arguments": "{}"},
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+                }
+            )
+        ],
+    )
+    provider = OpenAIProvider(api_key="sk-test", base_url="https://api.example.com/v1", async_http_client=client)  # type: ignore[arg-type]
+
+    async def _run() -> tuple[CompletionResult, CompletionResult]:
+        stream_res = await collect_completion(
+            await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}], effort="medium")
+        )
+        comp_res = await provider.complete("gpt-4o", [{"role": "user", "content": "hi"}])
+        await provider.aclose()
+        return stream_res, comp_res
+
+    stream_res, comp_res = asyncio.run(_run())
+    assert stream_res.text == "hi there"
+    assert stream_res.usage == Usage(input_tokens=12, output_tokens=3)
+    assert comp_res.text == "done"
+    assert comp_res.tool_calls == [ToolCall(id="tc_1", name="ls", arguments="{}")]
+    assert comp_res.usage == Usage(input_tokens=8, output_tokens=4)
+    # Injected client is not owned, so aclose() must not close it
+    assert client.closed is False
+def test_openai_provider_astream_error_downgrade_and_owned_aclose() -> None:
+    err_400 = _FakeAsyncSSEResponse(
+        [],
+        status_code=400,
+        body_text="Unsupported parameter: stream_options",
+    )
+    ok_200 = _FakeAsyncSSEResponse(
+        ["data: " + json.dumps({"choices": [{"delta": {"content": "ok"}}]}), "", "data: [DONE]", ""]
+    )
+    err_500 = _FakeAsyncSSEResponse([], status_code=500, body_text="internal error")
+    client = _FakeAsyncClient(stream_responses=[err_400, ok_200, err_500])
+    provider = OpenAIProvider(api_key="sk-test", async_http_client=client)  # type: ignore[arg-type]
+
+    async def _run() -> CompletionResult:
+        res = await collect_completion(
+            await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}])
+        )
+        with pytest.raises(ProviderError) as exc_info:
+            await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}])
+        assert exc_info.value.status_code == 500
+        return res
+
+    res = asyncio.run(_run())
+    assert res.text == "ok"
+    assert provider.capabilities.stream_options is False
+    assert all(ctx.exited for ctx in client.contexts)
+
+    # Owned client closes on aclose()
+    owned_client = _FakeAsyncClient()
+    owned_provider = OpenAIProvider(api_key="sk-test")
+    owned_provider._async_client = owned_client  # type: ignore[assignment]
+    owned_provider._owns_async_http = True
+    asyncio.run(owned_provider.aclose())
+    assert owned_client.closed is True
+def test_google_provider_astream_401_refresh_and_acomplete() -> None:
+    creds1 = SimpleNamespace(access="tok-1", project_id="proj-1")
+    creds2 = SimpleNamespace(access="tok-2", project_id="proj-1")
+
+    resp_401 = _FakeAsyncSSEResponse([], status_code=401, body_text="unauthorized")
+    resp_ok_1 = _FakeAsyncSSEResponse(
+        [
+            "data: "
+            + json.dumps(
+                {
+                    "response": {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"thought": True, "text": "thinking..."},
+                                        {"text": "answer"},
+                                        {"functionCall": {"name": "bash", "args": {"command": "ls"}}},
+                                    ]
+                                }
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 20,
+                            "candidatesTokenCount": 7,
+                            "cachedContentTokenCount": 5,
+                        },
+                    }
+                }
+            ),
+            "",
+        ]
+    )
+    resp_ok_2 = _FakeAsyncSSEResponse(
+        [
+            "data: "
+            + json.dumps(
+                {"response": {"candidates": [{"content": {"parts": [{"text": "second"}]}}]}}
+            ),
+            "",
+        ]
+    )
+
+    client = _FakeAsyncClient(stream_responses=[resp_401, resp_ok_1, resp_ok_2])
+    provider = GoogleAntigravityProvider(async_http_client=client)
+
+    with (
+        patch("quartz.providers.google.get_valid_google_credentials", return_value=creds1),
+        patch("quartz.providers.google.refresh_google_credentials", return_value=creds2) as mock_refresh,
+    ):
+        async def _run() -> tuple[list[StreamEvent], CompletionResult]:
+            events: list[StreamEvent] = []
+            async with await provider.stream(
+                "gemini-3.8-flash", [{"role": "user", "content": "hi"}]
+            ) as stream:
+                async for ev in stream:
+                    events.append(ev)
+            comp = await provider.complete(
+                "gemini-3.8-flash", [{"role": "user", "content": "hi"}]
+            )
+            await provider.aclose()
+            return events, comp
+
+        events, comp = asyncio.run(_run())
+
+    mock_refresh.assert_called_once_with(creds1)
+    assert any(isinstance(e, ThinkingDelta) and e.text == "thinking..." for e in events)
+    assert any(isinstance(e, TextDelta) and e.text == "answer" for e in events)
+    assert any(isinstance(e, ToolCallDelta) and e.name == "bash" for e in events)
+    assert any(isinstance(e, UsageEvent) and e.usage == Usage(20, 7, 5) for e in events)
+    assert comp.text == "second"
+    assert client.closed is False
+    assert all(ctx.exited for ctx in client.contexts)
+    assert parse_sse_payload({}, [0]) == []
+def test_shared_async_http_client_per_loop_and_close() -> None:
+    async def _get_pair() -> tuple[httpx2.AsyncClient, httpx2.AsyncClient, httpx2.AsyncClient]:
+        c1 = get_shared_async_http_client(10.0)
+        c2 = get_shared_async_http_client(10.0)
+        c3 = get_shared_async_http_client(20.0)
+        return c1, c2, c3
+
+    c1, c2, c3 = asyncio.run(_get_pair())
+    assert c1 is c2
+    assert c1 is not c3
+
+    async def _get_in_new_loop() -> httpx2.AsyncClient:
+        c_new = get_shared_async_http_client(10.0)
+        assert c_new is not c1
+        await close_shared_async_http_clients()
+        return c_new
+
+    c_new = asyncio.run(_get_in_new_loop())
+    assert c_new.is_closed is True

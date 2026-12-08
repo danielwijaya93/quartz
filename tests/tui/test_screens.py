@@ -1,0 +1,499 @@
+"""Modal screens and the command palette.
+
+Merged from `test_activity_screen.py`, `test_mcp_screen.py`, `test_settings_screen.py`, `test_command_palette.py`, `test_palette.py`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from conftest import screen_host
+from rich.color import Color
+from rich.style import Style
+from textual.app import App
+from textual.theme import BUILTIN_THEMES
+from textual.widgets import Button, DataTable, Input, OptionList, RichLog, Select, Switch, Tabs
+
+from quartz.core.commands import COMMAND_REGISTRY
+from quartz.mcp.client import load_raw_mcp_config
+from quartz.settings import DEFAULT_THEME, Settings, save_settings
+from quartz.tui.activity_screen import ActivityScreen, tail_body
+from quartz.tui.command_palette import SlashCommandProvider
+from quartz.tui.mcp_screen import McpAddScreen, McpScreen
+from quartz.tui.palette import (
+    ANSI_PALETTE,
+    _rich_color,
+    apply_theme,
+    palette_for,
+    register_themes,
+    resolve_theme_name,
+    rich_theme,
+    set_active_palette,
+    theme_names,
+    uses_terminal_palette,
+)
+from quartz.tui.settings_screen import SettingsScreen
+from quartz.tui.textual_modals import ThemePicker
+
+
+# --- from test_activity_screen.py ---
+class _Kernel:
+    def __init__(self, jobs: list[dict[str, Any]], tails: dict[int, str] | None = None) -> None:
+        self.jobs = [dict(job) for job in jobs]
+        self.tails = tails or {}
+        self.killed: list[int] = []
+
+    def running_bash_jobs(self) -> list[dict[str, Any]]:
+        return [dict(job) for job in self.jobs]
+
+    def bash_tail(self, pid: int, lines: int = 200) -> tuple[bool, str]:
+        del lines
+        return True, self.tails.get(pid, "")
+
+    def kill_bash(self, pid: int) -> bool:
+        self.killed.append(pid)
+        self.jobs = [job for job in self.jobs if job["pid"] != pid]
+        return True
+def _jobs() -> list[dict[str, Any]]:
+    return [
+        {"pid": 11, "command": "pytest -q", "elapsed_s": 12.0, "kind": "bash"},
+        {"pid": 22, "command": "quartz -p 'summarise docs'", "elapsed_s": 3.0, "kind": "subagent"},
+    ]
+def _screen(jobs: list[dict[str, Any]], tails: dict[int, str] | None = None) -> tuple[ActivityScreen, _Kernel]:
+    kernel = _Kernel(jobs, tails)
+    return ActivityScreen(SimpleNamespace(kernel=kernel)), kernel  # type: ignore[arg-type]
+def test_tail_body_accepts_the_kernel_tuple_and_plain_text() -> None:
+    assert tail_body((True, "line")) == "line"
+    assert tail_body((False, "line")) == ""
+    assert tail_body("line") == "line"
+    assert tail_body(None) == ""
+async def test_bash_tab_lists_only_shell_jobs_and_tails_the_first() -> None:
+    screen, _kernel = _screen(_jobs(), {11: "test output"})
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        table = screen.query_one(DataTable)
+        assert table.row_count == 1
+        assert str(table.get_cell_at((0, 0))) == "11"
+        tail = screen.query_one(RichLog)
+        assert "test output" in "\n".join(str(line) for line in tail.lines)
+async def test_the_workers_tab_shows_subagents_only() -> None:
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        screen.query_one(Tabs).active = "workers"
+        await pilot.pause()
+        table = screen.query_one(DataTable)
+        assert table.row_count == 1
+        assert str(table.get_cell_at((0, 0))) == "22"
+async def test_k_kills_the_highlighted_job() -> None:
+    screen, kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("k")
+        await pilot.pause()
+        assert kernel.killed == [11]
+        assert screen.query_one(DataTable).row_count == 0
+async def test_escape_closes_the_screen_test_settings_screen() -> None:
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ActivityScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ActivityScreen)
+async def test_the_title_counts_in_english() -> None:
+    from textual.widgets import Static
+
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert "1 job" in str(screen.query_one("#activity-title", Static).render())
+        screen.query_one(Tabs).active = "workers"
+        await pilot.pause()
+        assert "1 worker" in str(screen.query_one("#activity-title", Static).render())
+async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path: Path) -> None:
+    """Inline mode asks the screen how tall it is; zero means it draws nothing.
+
+    Textual's `Screen:inline { height: auto }` wins over a screen's own height, so
+    the screen must size itself from content the way the pickers do.
+    """
+    from textual.geometry import Size
+
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert screen._get_inline_height(Size(100, 30)) > 0
+
+# --- from test_mcp_screen.py ---
+def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, servers: dict) -> Path:
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    monkeypatch.setenv("MCP_CONFIG", str(cfg))
+    return cfg
+def _rt_test_settings_screen() -> SimpleNamespace:
+    return SimpleNamespace(
+        cwd=Path("/tmp"),
+        system_prompt="",
+        kernel=SimpleNamespace(close_mcp_sessions=lambda: None),
+    )
+async def test_servers_are_listed_with_their_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(
+        tmp_path,
+        monkeypatch,
+        {
+            "alpha": {"command": "npx", "args": ["-y", "alpha"]},
+            "beta": {"url": "https://example.test/mcp", "enabled": False},
+        },
+    )
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        table = screen.query_one(DataTable)
+        assert table.row_count == 2
+        assert str(table.get_cell_at((0, 0))) == "alpha"
+        assert str(table.get_cell_at((0, 1))) == "yes"
+        assert str(table.get_cell_at((1, 1))) == "no"
+async def test_toggle_disables_the_highlighted_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch, {"alpha": {"command": "npx"}})
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("t")
+        await pilot.pause()
+        assert load_raw_mcp_config(cfg)["alpha"]["enabled"] is False
+        assert str(screen.query_one(DataTable).get_cell_at((0, 1))) == "no"
+async def test_remove_deletes_the_highlighted_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch, {"alpha": {"command": "npx"}})
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        await pilot.pause()
+        assert "alpha" not in load_raw_mcp_config(cfg)
+        assert screen.query_one(DataTable).row_count == 0
+async def test_add_pushes_a_form_and_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config(tmp_path, monkeypatch, {})
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, McpAddScreen)
+        form = app.screen
+        form.query_one("#name", Input).value = "srv2"
+        form.query_one("#target", Input).value = "npx -y thing"
+        form.query_one("#save", Button).press()
+        await pilot.pause()
+        saved = load_raw_mcp_config(cfg)
+        assert saved["srv2"]["command"] == "npx"
+        assert saved["srv2"]["args"] == ["-y", "thing"]
+        assert screen.query_one(DataTable).row_count == 1
+async def test_the_form_requires_a_name_and_a_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, {})
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        form = app.screen
+        form.query_one("#save", Button).press()
+        await pilot.pause()
+        assert isinstance(app.screen, McpAddScreen)
+        assert "Name cannot be empty" in str(form.query_one("#form-status").render())
+
+# --- from test_settings_screen.py ---
+def _rt() -> SimpleNamespace:
+    return SimpleNamespace(
+        compact_reserve_tokens=16_384,
+        keep_recent_tokens=32_000,
+        progress_every=5,
+        notifications=True,
+        headless=False,
+    )
+def _store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    return cfg
+async def test_fields_show_the_current_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(tmp_path, monkeypatch)
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert screen.query_one("#reserve", Input).value == "16384"
+        assert screen.query_one("#keep", Input).value == "32000"
+        assert screen.query_one("#progress", Input).value == "5"
+        assert screen.query_one("#notifications", Switch).value is True
+async def test_submitting_a_field_persists_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _store(tmp_path, monkeypatch)
+    rt = _rt()
+    screen = SettingsScreen(rt)  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        field = screen.query_one("#reserve", Input)
+        field.value = "4096"
+        field.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert rt.compact_reserve_tokens == 4096
+        assert json.loads(cfg.read_text())["compact_reserve_tokens"] == 4096
+        assert "Saved" in str(screen.query_one("#settings-status").render())
+async def test_invalid_value_is_rejected_and_the_field_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path, monkeypatch)
+    rt = _rt()
+    screen = SettingsScreen(rt)  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        field = screen.query_one("#reserve", Input)
+        field.value = "10"
+        field.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert rt.compact_reserve_tokens == 16_384
+        assert field.value == "16384"
+        assert "Invalid" in str(screen.query_one("#settings-status").render())
+async def test_the_notifications_switch_saves_immediately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _store(tmp_path, monkeypatch)
+    rt = _rt()
+    screen = SettingsScreen(rt)  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        screen.query_one("#notifications", Switch).value = False
+        await pilot.pause()
+        assert rt.notifications is False
+        assert json.loads(cfg.read_text())["notifications"] is False
+async def test_choosing_a_theme_applies_and_persists_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _store(tmp_path, monkeypatch)
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        screen.query_one("#theme", Select).value = "nord"
+        await pilot.pause()
+        assert app.theme == "nord"
+        assert json.loads(cfg.read_text())["theme"] == "nord"
+async def test_escape_closes_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(tmp_path, monkeypatch)
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, SettingsScreen)
+async def test_opening_the_screen_does_not_persist_the_theme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building the Select fires Changed with the app's theme; that is not a choice."""
+    cfg = _store(tmp_path, monkeypatch)
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+    assert not cfg.exists()
+async def test_the_screen_fills_the_inline_region(tmp_path: Path) -> None:
+    """Inline mode asks the screen how tall it is; zero means it draws nothing.
+
+    Textual's `Screen:inline { height: auto }` wins over a screen's own height, so
+    the screen must size itself from content the way the pickers do.
+    """
+    from textual.geometry import Size
+
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert screen._get_inline_height(Size(100, 30)) > 0
+
+# --- from test_command_palette.py ---
+class _Host_test_palette(App[None]):
+    pass
+async def test_discovery_lists_every_command() -> None:
+    app = _Host_test_palette()
+    async with app.run_test():
+        provider = SlashCommandProvider(app.screen)
+        discovered = [hit async for hit in provider.discover()]
+    names = {hit.text for hit in discovered}
+    assert {cmd.name for cmd in COMMAND_REGISTRY.list_commands()} == names
+async def test_search_matches_a_command_by_name() -> None:
+    app = _Host_test_palette()
+    async with app.run_test():
+        provider = SlashCommandProvider(app.screen)
+        hits = [hit async for hit in provider.search("them")]
+    # The matcher also returns weaker matches; the exact one has to score highest.
+    best = max(hits, key=lambda hit: hit.score)
+    assert best.text == "/theme"
+    assert best.help == COMMAND_REGISTRY.get("/theme").description  # type: ignore[union-attr]
+async def test_search_matches_a_command_by_description() -> None:
+    app = _Host_test_palette()
+    async with app.run_test():
+        provider = SlashCommandProvider(app.screen)
+        hits = [hit async for hit in provider.search("background")]
+    assert any(hit.text == "/jobs" for hit in hits)
+async def test_an_unknown_query_matches_nothing() -> None:
+    app = _Host_test_palette()
+    async with app.run_test():
+        provider = SlashCommandProvider(app.screen)
+        hits = [hit async for hit in provider.search("zzzznope")]
+    assert hits == []
+
+# --- from test_palette.py ---
+def test_the_default_palette_keeps_terminal_colours() -> None:
+    assert palette_for(None) == ANSI_PALETTE
+    assert ANSI_PALETTE.accent == Style(color="cyan", bold=True)
+    assert ANSI_PALETTE.muted == Style(dim=True)
+def test_palette_reads_the_active_theme_variables() -> None:
+    theme = BUILTIN_THEMES["nord"]
+    variables = theme.to_color_system().generate()
+    palette = palette_for(theme)
+    assert palette.accent.color == Color.parse(variables["accent"])
+    assert palette.success.color == Color.parse(variables["success"])
+    assert palette.accent.bold
+@pytest.mark.parametrize(
+    ("variable", "expected"),
+    [
+        ("ansi_blue", "blue"),
+        ("ansi_default 50%", None),
+        ("default", None),
+        ("#123456", "#123456"),
+        (None, None),
+    ],
+)
+def test_ansi_tokens_unwrap_for_rich(variable: str | None, expected: str | None) -> None:
+    assert _rich_color(variable) == expected
+def test_theme_names_put_quartz_first_and_include_every_builtin() -> None:
+    names = theme_names()
+    assert names[:2] == [DEFAULT_THEME, f"{DEFAULT_THEME}-light"]
+    assert set(BUILTIN_THEMES).issubset(names)
+def test_env_var_wins_over_the_saved_preference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
+    save_settings(Settings(theme="nord"))
+    monkeypatch.delenv("QUARTZ_THEME", raising=False)
+    assert resolve_theme_name() == "nord"
+
+    monkeypatch.setenv("QUARTZ_THEME", "dracula")
+    assert resolve_theme_name() == "dracula"
+
+    # A typo in a script falls back to the default, not to the saved value.
+    monkeypatch.setenv("QUARTZ_THEME", "not-a-theme")
+    assert resolve_theme_name() == DEFAULT_THEME
+class _Host(App[None]):
+    def on_mount(self) -> None:
+        register_themes(self)
+async def test_apply_theme_ignores_unknown_names() -> None:
+    app = _Host()
+    async with app.run_test():
+        assert apply_theme(app, "nord") == "nord"
+        assert apply_theme(app, "nope") == DEFAULT_THEME
+async def test_theme_picker_previews_live_and_esc_reverts() -> None:
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            register_themes(self)
+            self.theme = DEFAULT_THEME
+            self.push_screen(ThemePicker(DEFAULT_THEME))
+
+    app = Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        options = app.screen.query_one(OptionList)
+        options.action_cursor_down()
+        await pilot.pause()
+        assert app.theme == theme_names()[1]
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.theme == DEFAULT_THEME
+async def test_theme_picker_enter_keeps_the_preview() -> None:
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            register_themes(self)
+            self.theme = DEFAULT_THEME
+            self.push_screen(ThemePicker(DEFAULT_THEME))
+
+    app = Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.screen.query_one(OptionList).action_cursor_down()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.theme == theme_names()[1]
+def test_only_ansi_themes_follow_the_terminal() -> None:
+    assert uses_terminal_palette("quartz-ansi")
+    assert uses_terminal_palette("quartz-ansi-light")
+    assert uses_terminal_palette("ansi-dark")
+    assert not uses_terminal_palette("nord")
+    assert not uses_terminal_palette("textual-dark")
+    assert not uses_terminal_palette("nope")
+async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            register_themes(self)
+            self.theme = DEFAULT_THEME
+            self.push_screen(ThemePicker(DEFAULT_THEME))
+
+    app = Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        options = app.screen.query_one(OptionList)
+        labels = {
+            str(options.get_option_at_index(i).id): str(options.get_option_at_index(i).prompt)
+            for i in range(len(theme_names()))
+        }
+    assert "terminal palette" in labels["quartz-ansi"]
+    assert "terminal palette" in labels["ansi-dark"]
+    assert "terminal palette" not in labels["nord"]
+def test_rich_theme_maps_the_names_the_renderers_use() -> None:
+    from textual.theme import BUILTIN_THEMES
+
+    palette = palette_for(BUILTIN_THEMES["nord"])
+    theme = rich_theme(palette)
+    assert theme.styles["cyan"].color == palette.accent.color
+    assert theme.styles["green"].color == palette.success.color
+    assert theme.styles["red"].color == palette.error.color
+def test_transcript_markup_follows_the_active_palette() -> None:
+    from textual.theme import BUILTIN_THEMES
+
+    from quartz.tui.textual_output import render_to_ansi
+
+    palette = palette_for(BUILTIN_THEMES["nord"])
+    set_active_palette(palette)
+    out = render_to_ansi("[cyan]x[/cyan]", width=10)
+    rgb = palette.accent.color.get_truecolor()
+    assert f"38;2;{rgb.red};{rgb.green};{rgb.blue}" in out
+def test_ansi_palette_keeps_terminal_colour_names() -> None:
+    from quartz.tui.textual_output import render_to_ansi
+
+    assert "\x1b[36m" in render_to_ansi("[cyan]x[/cyan]", width=10)

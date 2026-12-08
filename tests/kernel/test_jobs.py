@@ -1,9 +1,14 @@
-"""Tests for background-job visibility (bg_jobs protocol, labels, banner, /jobs)."""
+"""Background bash jobs: registry, inline wait budget, action classification.
+
+Merged from `test_jobs.py`, `test_inline_wait.py`, `test_actions.py`.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import io
+import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,13 +19,16 @@ from rich.console import Console
 import quartz.tui.render as ui
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
-from quartz.kernel.actions import describe_job_label
+from quartz.kernel.actions import classify_cell_actions, describe_cell_intent, describe_job_label
+from quartz.kernel.bash_jobs import BashResult
 from quartz.kernel.client import KernelClient
+from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, HostBashManager
 from quartz.tui.banner import BannerState, format_banner_plain
 from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
 
+# --- from test_jobs.py ---
 def test_describe_job_label_known_shapes() -> None:
     assert describe_job_label("uv run pytest -q") == "Run pytest"
     assert describe_job_label("git log --oneline") == "git log"
@@ -28,8 +36,6 @@ def test_describe_job_label_known_shapes() -> None:
     assert describe_job_label('cat ~/.quartz/log') == "Read ~/.quartz/log"
     assert describe_job_label("rg foo agent/") == 'Search "foo" in agent/'
     assert describe_job_label("ls .worktrees/") == "List .worktrees/"
-
-
 def test_describe_job_label_quartz_worker() -> None:
     assert (
         describe_job_label(
@@ -43,8 +49,6 @@ def test_describe_job_label_quartz_worker() -> None:
     out = describe_job_label(long)
     assert out.startswith("Quartz: ")
     assert len(out) <= 60
-
-
 def test_describe_job_label_quartz_worker_launcher_plumbing() -> None:
     """``-p "$(cat <prompt_file>)"`` must not leak into the label (repro)."""
     # cwd is .worktrees/feat/... so the basename is the leaf worktree name.
@@ -106,8 +110,6 @@ def test_describe_job_label_quartz_worker_launcher_plumbing() -> None:
         )
         == "Quartz worker · docs-readme"
     )
-
-
 def test_describe_job_label_quartz_worker_empty_prompt() -> None:
     """A prompt that was passed but is empty still means a forked worker."""
     assert describe_job_label("quartz --cwd .worktrees/foo -p ''") == "Quartz worker · foo"
@@ -116,8 +118,6 @@ def test_describe_job_label_quartz_worker_empty_prompt() -> None:
     assert describe_job_label("quartz --help") == "Run quartz"
     assert describe_job_label("quartz") == "Run quartz"
     assert describe_job_label("uv run quartz") == "Run quartz"
-
-
 def test_describe_job_label_fallback_never_raises() -> None:
     assert describe_job_label("") == "Background job"
     assert describe_job_label("   ") == "Background job"
@@ -126,8 +126,6 @@ def test_describe_job_label_fallback_never_raises() -> None:
     # Defensive on weird input
     assert isinstance(describe_job_label("\x00\xff"), str)
     assert len(describe_job_label("\x00\xff")) <= 60
-
-
 def test_banner_shows_count_only_even_with_job_labels() -> None:
     usage = TurnUsage(prompt_tokens=0, cached_tokens=0)
     state = BannerState(
@@ -143,8 +141,6 @@ def test_banner_shows_count_only_even_with_job_labels() -> None:
     assert line.endswith("· bg x2")
     assert "Run pytest" not in line
     assert "git log" not in line
-
-
 def test_banner_count_without_jobs() -> None:
     usage = TurnUsage(prompt_tokens=0, cached_tokens=0)
     state = BannerState(
@@ -158,8 +154,6 @@ def test_banner_count_without_jobs() -> None:
     )
     line = format_banner_plain(state, width=140)[0]
     assert line.endswith("· bg x3")
-
-
 async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -197,8 +191,6 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
-
-
 def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -226,8 +218,6 @@ def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
         assert 4.5 <= float(jobs[0]["elapsed_s"]) <= 6.0
     finally:
         kernel.close()
-
-
 async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -274,8 +264,6 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         assert "sleep 0.4" in out
     finally:
         rt.kernel.close()
-
-
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     from quartz.tui.textual_dock import TextualDock
 
@@ -293,8 +281,6 @@ def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     text = buf.getvalue()
     assert "Run pytest... 12s" in text
     assert "pid 4242" in text
-
-
 def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
     """submit_input must route /... to slash handling even mid-turn.
 
@@ -313,8 +299,6 @@ def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
     # Non-slash input while running DOES steer.
     dock.submit_input("keep going")
     assert not dock._steering_queue.empty()
-
-
 def _bare_dock(turn_running: bool) -> Any:
     """A dock with just the state `submit_input` touches, no Textual app."""
     import queue
@@ -336,8 +320,6 @@ def _bare_dock(turn_running: bool) -> Any:
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock.exit = lambda: None  # type: ignore[assignment]
     return dock
-
-
 def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> None:
     """`/settings` answers mid-turn instead of waiting behind the worker lock.
 
@@ -369,8 +351,6 @@ def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypa
 
     assert calls == ["progress 20"]
     assert queued == [], "it must not go through the worker lock"
-
-
 def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> None:
     """`/jobs` reports background jobs mid-turn instead of queueing behind the turn.
 
@@ -406,8 +386,6 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     shown = "\n".join(printed)
     assert "4242" in shown, "the pid must be shown while the turn is still running"
     assert "Run pytest" in shown, "the job is labelled, not dumped as a raw command"
-
-
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
     """A kernel-reading command waits for the turn, and no longer waits silently."""
     import quartz.tui.command_modals as commands
@@ -436,8 +414,6 @@ def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -
     assert commands.COMMAND_REGISTRY.get("/settings").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/help").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/jobs").immediate is True  # type: ignore[union-attr]
-
-
 async def test_launch_worker_uses_bash_tracking(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -447,8 +423,6 @@ async def test_launch_worker_uses_bash_tracking(tmp_path: Path) -> None:
         assert "session_id" in (missing.stderr or missing.stdout)
     finally:
         kernel.close()
-
-
 async def test_bash_result_returncode_and_handle_exit_code() -> None:
     from quartz.kernel.bash_jobs import BashHandle, BashResult
 
@@ -461,3 +435,155 @@ async def test_bash_result_returncode_and_handle_exit_code() -> None:
     res = await handle
     assert res.exit_code == 0
     assert handle.exit_code == 0
+
+# --- from test_inline_wait.py ---
+def _manager(tmp_path: Path) -> HostBashManager:
+    return HostBashManager(
+        cwd=tmp_path,
+        spawn_spec=lambda _cmd: (None, {}),
+        on_bg_update=lambda *_args: None,
+        on_event=lambda _ev: None,
+    )
+class TestBoundedInlineWait:
+    async def test_never_exiting_command_returns_control(self, tmp_path: Path) -> None:
+        """A server must not block the cell; it stays running for a later cell."""
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=1)
+        try:
+            cell_id = "cell-server"
+            bm.begin_cell(cell_id)
+            started = bm.start_bash("python3 -m http.server 0", timeout=None, cell_id=cell_id)
+            pid = int(started["pid"])
+
+            began = time.monotonic()
+            out = await bm.run_cell_jobs_inline(cell_id)
+            elapsed = time.monotonic() - began
+
+            assert elapsed < 5, f"inline wait was not bounded: {elapsed:.1f}s"
+            assert "still running" in out
+            assert str(pid) in out
+            assert "NOT killed" in out
+            # It is genuinely still alive and pollable afterwards.
+            assert bm.running_count() == 1
+            assert any(j["pid"] == pid for j in bm.running_jobs())
+        finally:
+            bm.close_all()
+
+    async def test_short_command_is_inlined_as_before(self, tmp_path: Path) -> None:
+        """Under the budget, behaviour is unchanged: full output is inlined."""
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=30)
+        try:
+            cell_id = "cell-short"
+            bm.begin_cell(cell_id)
+            bm.start_bash("echo hello-inline", timeout=30, cell_id=cell_id)
+            out = await bm.run_cell_jobs_inline(cell_id)
+            assert "hello-inline" in out
+            assert "still running" not in out
+        finally:
+            bm.close_all()
+
+    async def test_budget_zero_never_blocks(self, tmp_path: Path) -> None:
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=0)
+        try:
+            cell_id = "cell-zero"
+            bm.begin_cell(cell_id)
+            bm.start_bash("sleep 30", timeout=30, cell_id=cell_id)
+            began = time.monotonic()
+            out = await bm.run_cell_jobs_inline(cell_id)
+            assert time.monotonic() - began < 3
+            assert "still running" in out
+        finally:
+            bm.close_all()
+
+    async def test_none_restores_unbounded_wait(self, tmp_path: Path) -> None:
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=None)
+        try:
+            cell_id = "cell-unbounded"
+            bm.begin_cell(cell_id)
+            bm.start_bash("sleep 1; echo done-unbounded", timeout=30, cell_id=cell_id)
+            out = await bm.run_cell_jobs_inline(cell_id)
+            assert "done-unbounded" in out
+        finally:
+            bm.close_all()
+
+    async def test_timed_out_job_stays_awaitable(self, tmp_path: Path) -> None:
+        """After a bounded cutover the model can still await the same handle to completion."""
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=0.2)
+        try:
+            cell_id = "cell-later"
+            bm.begin_cell(cell_id)
+            bm.start_bash("sleep 1; echo later-output", timeout=30, cell_id=cell_id)
+            out = await bm.run_cell_jobs_inline(cell_id)
+            assert "still running" in out
+            handle = next(iter(bm._running.values()))
+            res = await asyncio.wait_for(handle, timeout=10)
+            assert "later-output" in res.output
+        finally:
+            bm.close_all()
+class TestRecoveringACutoverJob:
+    async def test_output_readable_after_cutover(self, tmp_path: Path) -> None:
+        """A job cut off by the budget must still yield its output by pid."""
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=0)
+        try:
+            cell_id = "cell-recover"
+            bm.begin_cell(cell_id)
+            started = bm.start_bash("echo partial-line; sleep 5; echo tail-line", cell_id=cell_id)
+            pid = int(started["pid"])
+            out = await bm.run_cell_jobs_inline(cell_id)
+            assert "still running" in out
+            found, text = bm.output_job(pid)
+            for _ in range(50):  # the reader task drains the pipe a tick later
+                if "partial-line" in text:
+                    break
+                await asyncio.sleep(0.1)
+                found, text = bm.output_job(pid)
+            assert found and "partial-line" in text
+            assert "wait_job" in out and "job_output" in out
+        finally:
+            bm.close_all()
+
+    async def test_wait_job_collects_the_rest(self, tmp_path: Path) -> None:
+        bm = _manager(tmp_path)
+        bm.configure(headless=True, inline_wait_s=0)
+        try:
+            cell_id = "cell-waitjob"
+            bm.begin_cell(cell_id)
+            started = bm.start_bash("sleep 1; echo finished-later", cell_id=cell_id)
+            pid = int(started["pid"])
+            await bm.run_cell_jobs_inline(cell_id)
+            res = await bm.wait_job(pid)
+            assert "finished-later" in res["output"]
+            assert res["exit_code"] == 0
+        finally:
+            bm.close_all()
+class TestBashResultErgonomics:
+    def test_result_reports_pid_and_stopped(self) -> None:
+        """`await bash(...)` yields a finished result; .pid/.running must not raise."""
+        res = BashResult(exit_code=0, output="hi", duration=0.1, pid=4321)
+        assert res.pid == 4321
+        assert res.running is False
+        assert res.returncode == 0
+
+    def test_result_pid_defaults_to_none(self) -> None:
+        assert BashResult(exit_code=0, output="", duration=0.0).pid is None
+def test_default_budget_is_two_minutes() -> None:
+    assert DEFAULT_INLINE_WAIT_S == 120.0
+
+# --- from test_actions.py ---
+def test_invalid_escape_sequence_emits_no_syntax_warning() -> None:
+    code = r'rg("\(foo\)")'.replace('\\\\', '\\')
+    # Verify our test string actually has single backslashes like rg("\(foo\)")
+    code = 'rg("' + chr(92) + '(foo' + chr(92) + ')")'
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        actions = classify_cell_actions(code)
+        intent = describe_cell_intent(code)
+
+    assert [w for w in caught if issubclass(w.category, SyntaxWarning)] == []
+    assert actions == ["find"]
+    assert "Search" in intent

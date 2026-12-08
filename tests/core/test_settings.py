@@ -1,12 +1,21 @@
-"""Tests for JSON-backed user-preference settings (agent/settings.py)."""
+"""Settings resolution, caching on hot paths, and precedence governance.
+
+Merged from `test_settings.py`, `test_settings_cache_and_hotpaths.py`, `test_settings_governance.py`.
+"""
 
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from quartz.core.commands.settings_cmds import cmd_settings
 from quartz.settings import (
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
@@ -19,27 +28,22 @@ from quartz.settings import (
 )
 
 
+# --- from test_settings.py ---
 def test_load_defaults_from_missing_file(tmp_path: Path) -> None:
     settings = load_settings(tmp_path / "config.json")
     assert settings == Settings()
     assert settings.compact_reserve_tokens == DEFAULT_COMPACT_RESERVE_TOKENS
     assert settings.keep_recent_tokens == DEFAULT_KEEP_RECENT_TOKENS
-
-
 def test_roundtrip_save_load(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     save_settings(Settings(compact_reserve_tokens=32768, keep_recent_tokens=50000), path=path)
     loaded = load_settings(path)
     assert loaded.compact_reserve_tokens == 32768
     assert loaded.keep_recent_tokens == 50000
-
-
 def test_invalid_json_is_tolerated(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text("{not valid json", encoding="utf-8")
     assert load_settings(path) == Settings()
-
-
 def test_non_int_and_out_of_range_fall_back_to_defaults(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(
@@ -54,8 +58,6 @@ def test_non_int_and_out_of_range_fall_back_to_defaults(tmp_path: Path) -> None:
     settings = load_settings(path)
     assert settings.compact_reserve_tokens == DEFAULT_COMPACT_RESERVE_TOKENS
     assert settings.keep_recent_tokens == DEFAULT_KEEP_RECENT_TOKENS
-
-
 def test_validate_tokens() -> None:
     assert validate_tokens(16384) is True
     assert validate_tokens(256) is True
@@ -63,8 +65,6 @@ def test_validate_tokens() -> None:
     assert validate_tokens(0) is False
     assert validate_tokens(-5) is False
     assert validate_tokens(10_000_001) is False
-
-
 def test_save_preserves_provider_model_effort(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(
@@ -77,8 +77,6 @@ def test_save_preserves_provider_model_effort(tmp_path: Path) -> None:
     assert data["model"] == "meta/muse-ember"
     assert data["effort"] == "max"
     assert data["compact_reserve_tokens"] == 9999
-
-
 def test_settings_as_dict() -> None:
     assert settings_as_dict(
         Settings(
@@ -94,8 +92,6 @@ def test_settings_as_dict() -> None:
         "notifications": True,
         "theme": "quartz-ansi",
     }
-
-
 def test_load_settings_ignores_compaction_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -106,8 +102,6 @@ def test_load_settings_ignores_compaction_env(
     loaded = load_settings()
     assert loaded.compact_reserve_tokens == DEFAULT_COMPACT_RESERVE_TOKENS
     assert loaded.keep_recent_tokens == DEFAULT_KEEP_RECENT_TOKENS
-
-
 def test_load_settings_reads_config_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -118,8 +112,6 @@ def test_load_settings_reads_config_json(
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     loaded = load_settings()
     assert (loaded.compact_reserve_tokens, loaded.keep_recent_tokens) == (12345, 23456)
-
-
 def test_update_config_json_is_atomic_and_creates_parents(tmp_path: Path) -> None:
     cfg = tmp_path / "nested" / "dir" / "config.json"
 
@@ -131,8 +123,6 @@ def test_update_config_json_is_atomic_and_creates_parents(tmp_path: Path) -> Non
 
     assert json.loads(cfg.read_text(encoding="utf-8")) == {"provider": "openai", "model": "gpt-5"}
     assert [p.name for p in cfg.parent.iterdir()] == ["config.json"]
-
-
 def test_load_settings_prunes_keys_for_removed_features(tmp_path: Path) -> None:
     cfg = tmp_path / "config.json"
     cfg.write_text(
@@ -164,3 +154,156 @@ def test_load_settings_prunes_keys_for_removed_features(tmp_path: Path) -> None:
     before = cfg.stat().st_mtime_ns
     assert load_settings(cfg).progress_every == 9
     assert cfg.stat().st_mtime_ns == before
+
+# --- from test_settings_cache_and_hotpaths.py ---
+def test_load_settings_hits_memory_cache_without_rereading_disk(tmp_path: Path) -> None:
+    from quartz.settings import clear_settings_cache
+
+    cfg = tmp_path / "config.json"
+    save_settings(Settings(compact_reserve_tokens=20_000), path=cfg)
+    clear_settings_cache()
+
+    read_calls = 0
+    real_read_text = Path.read_text
+
+    def _counting_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        nonlocal read_calls
+        if self.resolve() == cfg.resolve():
+            read_calls += 1
+        return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with patch.object(Path, "read_text", _counting_read_text):
+        first = load_settings(cfg)
+        second = load_settings(cfg)
+        third = load_settings(cfg)
+
+    assert first.compact_reserve_tokens == 20_000
+    assert second is first
+    assert third is first
+    assert read_calls == 1
+def test_save_settings_and_update_config_json_invalidate_cache_immediately(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    save_settings(Settings(compact_reserve_tokens=18_000), path=cfg)
+    assert load_settings(cfg).compact_reserve_tokens == 18_000
+
+    # Same-ms write via save_settings must be visible immediately
+    save_settings(Settings(compact_reserve_tokens=24_000), path=cfg)
+    assert load_settings(cfg).compact_reserve_tokens == 24_000
+
+    # Direct update_config_json mutation must also invalidate cache immediately
+    update_config_json(lambda d: d.update({"progress_every": 12}), path=cfg)
+    assert load_settings(cfg).progress_every == 12
+def test_external_edit_invalidates_stat_cache(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"progress_every": 5}), encoding="utf-8")
+    assert load_settings(cfg).progress_every == 5
+
+    # Simulate external process atomic replace (new inode + new mtime/size)
+    tmp = tmp_path / "ext.tmp"
+    tmp.write_text(json.dumps({"progress_every": 19, "keep_recent_tokens": 4000}), encoding="utf-8")
+    os.replace(tmp, cfg)
+
+    reloaded = load_settings(cfg)
+    assert reloaded.progress_every == 19
+    assert reloaded.keep_recent_tokens == 4000
+def test_missing_and_corrupt_config_do_not_poison_cache(tmp_path: Path) -> None:
+    cfg = tmp_path / "missing-config.json"
+    default_s = load_settings(cfg)
+    assert default_s == Settings()
+
+    # Corrupt file falls back cleanly to defaults
+    cfg.write_text("{not valid json", encoding="utf-8")
+    corrupt_s = load_settings(cfg)
+    assert corrupt_s == Settings()
+
+    # Repairing file (even with same size/mtime forced) recovers cleanly because corrupt reads are not cached
+    st = cfg.stat()
+    cfg.write_text('{"progress_every":3}', encoding="utf-8")
+    os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
+    recovered = load_settings(cfg)
+    assert recovered.progress_every == 3
+def test_failed_update_config_json_leaves_cache_consistent(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    save_settings(Settings(progress_every=7), path=cfg)
+    assert load_settings(cfg).progress_every == 7
+
+    def _boom(_data: dict[str, object]) -> None:
+        raise RuntimeError("disk boom")
+
+    with pytest.raises(RuntimeError, match="disk boom"):
+        update_config_json(_boom, path=cfg)
+
+    assert load_settings(cfg).progress_every == 7
+def test_concurrent_load_and_save_settings_is_thread_safe(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    save_settings(Settings(progress_every=1), path=cfg)
+    errors: list[BaseException] = []
+
+    def _reader() -> None:
+        try:
+            for _ in range(40):
+                s = load_settings(cfg)
+                assert isinstance(s.progress_every, int)
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _writer() -> None:
+        try:
+            for i in range(1, 15):
+                save_settings(Settings(progress_every=i), path=cfg)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_reader) for _ in range(4)] + [threading.Thread(target=_writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+# --- from test_settings_governance.py ---
+class _FakeRuntime:
+    def __init__(self, cwd: Path | None = None) -> None:
+        self.compact_reserve_tokens = 16_384
+        self.keep_recent_tokens = 32_000
+        self.progress_every = 5
+        self.notifications = True
+        self.kernel = SimpleNamespace(configure=lambda **_kw: None)
+        self.cwd = cwd or Path(".")
+        self.system_prompt = ""
+        self.base_system_prompt = ""
+        self.system_prompt_append = ""
+        self.active_session = SimpleNamespace(id="sess-test", cwd=self.cwd)
+
+    def close(self) -> None:
+        return None
+def _fake_runtime(cwd: Path | None = None) -> Any:
+    return _FakeRuntime(cwd=cwd)
+def test_tui_settings_command_updates_cadence_and_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    rt = _fake_runtime()
+
+    overview = cmd_settings(rt, "")
+    assert overview is not None
+    assert "progress_every" in overview.body
+
+    r_progress = cmd_settings(rt, "progress 9")
+    assert r_progress is not None and r_progress.kind != "error"
+    loaded = load_settings(path=cfg)
+    assert loaded.progress_every == 9
+
+    r_bad = cmd_settings(rt, "progress -1")
+    assert r_bad is not None and r_bad.kind == "error"
+
+    r_notify = cmd_settings(rt, "notifications off")
+    assert r_notify is not None and r_notify.kind != "error"
+    assert load_settings(path=cfg).notifications is False
+
+    r_tokens = cmd_settings(rt, "reserve 8189")
+    assert r_tokens is not None and r_tokens.kind != "error"
+    assert load_settings(path=cfg).compact_reserve_tokens == 8189
+
+    save_settings(load_settings(path=cfg), path=cfg)
