@@ -276,20 +276,22 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
 
 
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
-    from quartz.tui.dock import InteractiveDock
+    from quartz.tui.textual_dock import TextualDock
 
-    dock = InteractiveDock.__new__(InteractiveDock)
+    dock = TextualDock.__new__(TextualDock)
     dock._lock = __import__("threading").RLock()
     dock._turn_running = False
     dock._aborting = False
     dock._live_renderable = None
     dock._transient_status = None
     dock._bg_jobs = [{"pid": 4242, "command": "uv run pytest -q", "elapsed_s": 12.3}]
-    frags = dock._get_progress_fragments()
-    text = "".join(t for _, t in frags)
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=False, width=100, color_system=None).print(
+        dock._progress_renderable()
+    )
+    text = buf.getvalue()
     assert "Run pytest... 12s" in text
     assert "pid 4242" in text
-    assert dock._has_progress() is True
 
 
 def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
@@ -300,54 +302,36 @@ def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
     such as `/jobs`, answers immediately instead -- see
     `test_jobs_answers_while_a_turn_is_running`.)
     """
-    from quartz.tui.dock import InteractiveDock
-
-    dock = InteractiveDock.__new__(InteractiveDock)
-    import threading
-
-    dock._turn_running = True
-    dock._show_thinking = False
-    dock._show_details = False
-    dock._bg_count = 0
-    dock._bg_jobs = []
-    dock._steering_queue = __import__("queue").Queue()
-    dock._active_tracker = None
-    dock._lock = threading.RLock()
-    dock.input_buffer = __import__("types").SimpleNamespace(
-        text="/vars", append_to_history=lambda: None, reset=lambda: None
-    )
+    dock = _bare_dock(turn_running=True)
     launched: list = []
     dock._launch_worker = lambda fn: fn()  # type: ignore[assignment]
     dock._handle_submitted_idle = lambda text: launched.append(text)  # type: ignore[assignment]
-    dock.submit_input()
+    dock.submit_input("/vars")
     assert dock._steering_queue.empty(), "slash input must not become a steering message"
     assert launched == ["/vars"]
     # Non-slash input while running DOES steer.
-    dock.input_buffer.reset = lambda: None
-    dock.submit_input(override_text="keep going")
+    dock.submit_input("keep going")
     assert not dock._steering_queue.empty()
 
 
 def _bare_dock(turn_running: bool) -> Any:
-    """A dock with just the state `submit_input` touches, no prompt_toolkit app."""
+    """A dock with just the state `submit_input` touches, no Textual app."""
     import queue
     import threading
-    import types
 
-    from quartz.tui.dock import InteractiveDock
+    from quartz.tui.textual_dock import TextualDock
 
-    dock = InteractiveDock.__new__(InteractiveDock)
+    dock = TextualDock.__new__(TextualDock)
     dock._turn_running = turn_running
-    dock._show_thinking = False
-    dock._show_details = False
+    dock._submit_mode = "steer"
+    dock._queued_prompts = []
     dock._bg_count = 0
     dock._bg_jobs = []
     dock._steering_queue = queue.Queue()
     dock._active_tracker = None
     dock._lock = threading.RLock()
-    dock.input_buffer = types.SimpleNamespace(
-        text="", append_to_history=lambda: None, reset=lambda: None
-    )
+    dock._loop = None
+    dock._worker_tasks = set()
     dock._refresh_bg_count = lambda: None  # type: ignore[assignment]
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock.exit = lambda: None  # type: ignore[assignment]
@@ -449,7 +433,7 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
     """A kernel-reading command waits for the turn, and no longer waits silently."""
     import quartz.tui.commands as commands
-    import quartz.tui.dock as dock_mod
+    import quartz.tui.textual_dock as dock_mod
 
     dock = _bare_dock(turn_running=True)
     dock.rt = SimpleNamespace()  # type: ignore[assignment]

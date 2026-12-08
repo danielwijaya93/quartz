@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from prompt_toolkit.formatted_text import FormattedText
-
 from quartz.core.loop import TurnUsage
 from quartz.tui.banner import BannerState, _fmt_k, format_banner_lines, format_banner_plain
 
@@ -138,7 +136,7 @@ def test_extreme_narrow_widths_truncate_gracefully():
     assert "…" in lines_40[0]
 
 
-def test_formatted_lines_match_plain_and_prompt_toolkit_compatible():
+def test_formatted_lines_match_plain():
     state = _make_state(bg_count=1)
     for width in (140, 70, 30):
         formatted_lines = format_banner_lines(state, width=width)
@@ -146,8 +144,8 @@ def test_formatted_lines_match_plain_and_prompt_toolkit_compatible():
 
         assert len(formatted_lines) == len(plain_lines)
         for fragments, plain in zip(formatted_lines, plain_lines, strict=True):
-            ft = FormattedText(fragments)
-            assert "".join(text for _, text in ft) == plain
+            assert all(isinstance(style, str) and isinstance(text, str) for style, text in fragments)
+            assert "".join(text for _, text in fragments) == plain
 
 
 def test_fmt_k_m_format():

@@ -1,4 +1,4 @@
-"""Turn execution and background-job watcher helpers for `InteractiveDock`."""
+"""Turn execution and background-job watcher helpers for the text dock."""
 
 from __future__ import annotations
 

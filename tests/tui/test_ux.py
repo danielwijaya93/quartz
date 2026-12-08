@@ -8,8 +8,6 @@ from typing import Any
 
 import pytest
 from conftest import RecordingObserver
-from prompt_toolkit.completion import CompleteEvent
-from prompt_toolkit.document import Document
 from rich.console import Console
 
 import quartz.cli.app as cli
@@ -18,32 +16,7 @@ import quartz.tui.render as ui
 from quartz.core.loop import TurnUsage, agent_loop
 from quartz.core.runtime import AgentRuntime
 from quartz.kernel.client import CellResult, KernelClient
-from quartz.tui.completer import AgentCompleter
 from quartz.tui.render import BlockPrinter, MarkdownBlockStreamer, format_compact_cell_summary
-
-
-def test_slash_command_autocomplete(tmp_path: Path) -> None:
-    completer = AgentCompleter(tmp_path)
-    comps = list(completer.get_completions(Document("/co"), CompleteEvent()))
-    texts = [c.text for c in comps]
-    assert texts == ["/continue", "/compact"]
-
-    all_comps = list(completer.get_completions(Document("/"), CompleteEvent()))
-    assert "/helpers" in [c.text for c in all_comps]
-    assert "/usage" in [c.text for c in all_comps]
-
-
-def test_at_file_autocomplete(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "app.py").write_text("print(1)\n", encoding="utf-8")
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "ignored.py").write_text("", encoding="utf-8")
-
-    completer = AgentCompleter(tmp_path)
-    comps = list(completer.get_completions(Document("check @app"), CompleteEvent()))
-    texts = [c.text for c in comps]
-    assert "@src/app.py" in texts
-    assert not any("ignored.py" in t for t in texts)
 
 
 def test_compact_cell_summary() -> None:

@@ -73,7 +73,7 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
     from types import SimpleNamespace
 
     import quartz.cli.app as cli_app
-    from quartz.tui.dock import InteractiveDock
+    from quartz.tui.textual_dock import TextualDock
 
     (tmp_path / "bad.png").write_bytes(b"not-a-png")
     buf = io.StringIO()
@@ -94,8 +94,8 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
         _execute_dock_turn=lambda: (_ for _ in ()).throw(AssertionError("should not run turn")),
     )
     monkeypatch.setattr(
-        "quartz.tui.dock._active_printer",
+        "quartz.tui.textual_dock._active_printer",
         lambda: SimpleNamespace(block=printed.append),
     )
-    __import__("asyncio").run(InteractiveDock._handle_submitted_idle(fake_dock, "check @bad.png"))  # type: ignore[arg-type]
+    __import__("asyncio").run(TextualDock._handle_submitted_idle(fake_dock, "check @bad.png"))  # type: ignore[arg-type]
     assert any("Error:" in str(item) for item in printed)

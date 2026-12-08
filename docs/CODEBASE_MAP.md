@@ -8,7 +8,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | Path | Purpose |
 | :--- | :--- |
 | `src/quartz/core/` | Shared agent loop, `SessionController`, turns, compaction, slash commands |
-| `src/quartz/tui/` | Terminal UI (inline `textual` dock, rendering, modals, replay; `prompt_toolkit` on Windows) |
+| `src/quartz/tui/` | Terminal UI (inline `textual` dock, completion, rendering, modals, replay) |
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`google.py`, `openai.py`), registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
@@ -24,7 +24,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | :--- | :--- |
 | Agent loop, turns, or prompts | `src/quartz/core/loop.py`, `turn.py`, `prompt.py`, `controller.py` |
 | Slash commands | `src/quartz/core/commands/` (`registry.py`, `*_cmds.py`) |
-| TUI rendering or keybindings | `src/quartz/tui/textual_dock.py`, `textual_widgets.py`, `textual_modals.py`, `render.py`, `turn_view.py` |
+| TUI rendering or keybindings | `src/quartz/tui/textual_dock.py`, `textual_widgets.py`, `textual_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers.py` |
 
