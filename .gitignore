@@ -16,6 +16,10 @@ wheels/
 # Parallel worker worktrees and their briefs (scratch, never committed)
 .worktrees/
 
+# Screenshots pasted into the working tree for debugging
+Screenshot_*.jpg
+Screenshot_*.png
+
 # Scratch commit messages
 .commit-msg.txt
 
