@@ -107,18 +107,6 @@ export type GeneratedClientFrame =
   | NotificationsReadFrame
   | PingFrame;
 
-export interface BotCreateRequest {
-  name: string;
-  provider?: string | null;
-  model?: string | null;
-  effort?: string | null;
-  richUi?: boolean;
-  pushNotifications?: boolean;
-  allowedMcps?: string[] | null;
-  allowedSkills?: string[] | null;
-  agentsMd?: string | null;
-}
-
 export interface AuthLoginRequest {
   token: string;
 }
@@ -173,16 +161,4 @@ export interface ModelSelectRequest {
   model?: string | null;
   effort?: string | null;
   sessionId?: string | null;
-}
-
-export interface BotUpdateRequest {
-  name?: string | null;
-  provider?: string | null;
-  model?: string | null;
-  effort?: string | null;
-  richUi?: boolean | null;
-  pushNotifications?: boolean | null;
-  allowedMcps?: string[] | null;
-  allowedSkills?: string[] | null;
-  agentsMd?: string | null;
 }
