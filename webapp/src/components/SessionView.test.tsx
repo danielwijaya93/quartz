@@ -40,8 +40,6 @@ function makeQuartzApi(overrides: Partial<QuartzApi> = {}): QuartzApi {
     dismissActiveSession: vi.fn(),
     clearReadActiveSessions: vi.fn(),
     markNotificationsRead: vi.fn(),
-    configureWatcher: vi.fn(),
-    watcherAction: vi.fn(),
     ...overrides,
   };
 }

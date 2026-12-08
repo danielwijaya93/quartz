@@ -1,4 +1,4 @@
-"""Automatic session title generation for web sessions using the global watcher model."""
+"""Automatic session title generation for web sessions."""
 
 from __future__ import annotations
 
@@ -82,8 +82,8 @@ async def maybe_auto_rename_session(
     settings = load_settings()
     if not settings.auto_rename_enabled:
         return False
-    provider = settings.watcher_provider.strip()
-    model = settings.watcher_model.strip()
+    provider = str(getattr(runtime, "provider_name", "") or "").strip()
+    model = str(getattr(runtime, "model", "") or "").strip()
     if not provider or not model:
         return False
 

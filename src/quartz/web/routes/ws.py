@@ -44,8 +44,6 @@ from quartz.web.schemas import (
     SetSandboxFrame,
     SteerFrame,
     TrustProjectFrame,
-    WatcherActionFrame,
-    WatcherConfigureFrame,
     parse_client_frame,
 )
 from quartz.web.session import SessionManager, TurnBusyError, WebSession, resolve_cwd
@@ -177,7 +175,6 @@ async def _push_session_bootstrap(
     snapshot = await session.asnapshot(settings=settings or include_settings)
     if include_settings is not None:
         snapshot["settings"] = _settings_payload(include_settings)
-    snapshot["watcher"] = ctx.manager.watcher.state_payload(session.runtime.active_session.id)
     ctx.push(snapshot)
     if replay_live:
         _replay_live_turn(session, snapshot, ctx.push)
@@ -226,7 +223,6 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
         return
     loop = asyncio.get_running_loop()
     session.bind_loop(loop)
-    ctx.manager.watcher.bind_loop(loop)
     active_sid = session.runtime.active_session.id
     ctx.manager.event_bus.publish(
         SessionEvent(kind="user_message", session_id=active_sid)
@@ -393,46 +389,6 @@ async def _handle_notifications_read(
     ctx.manager.broadcast_notifications_cleared()
 
 
-async def _handle_watcher_configure(
-    ctx: _DispatchContext, frame: WatcherConfigureFrame
-) -> None:
-    session = await _ensure_conn_session(ctx)
-    sid = session.runtime.active_session.id
-    delay = float(frame.delay_seconds) if frame.delay_seconds is not None else None
-    if frame.mode == "goal" and frame.goal is not None:
-        ctx.manager.watcher.set_goal(
-            sid,
-            frame.goal,
-            max_turns=frame.max_turns,
-            delay_seconds=delay,
-            prompt_template=frame.prompt_template,
-        )
-    else:
-        ctx.manager.watcher.configure_session(
-            sid,
-            mode=frame.mode,
-            goal=frame.goal,
-            prompt_template=frame.prompt_template,
-            delay_seconds=delay,
-            max_turns=frame.max_turns,
-        )
-
-
-async def _handle_watcher_action(ctx: _DispatchContext, frame: WatcherActionFrame) -> None:
-    session = await _ensure_conn_session(ctx)
-    sid = session.runtime.active_session.id
-    if frame.action == "continue_now":
-        await ctx.manager.watcher.continue_now(sid)
-    elif frame.action == "cancel_countdown":
-        ctx.manager.watcher.cancel_countdown(sid)
-    elif frame.action == "pause":
-        ctx.manager.watcher.pause(sid, reason="paused by user")
-    elif frame.action == "resume":
-        ctx.manager.watcher.resume(sid)
-    elif frame.action == "clear":
-        ctx.manager.watcher.clear_goal(sid)
-
-
 _FrameHandler = Callable[[_DispatchContext, Any], Awaitable[None]]
 
 _FRAME_HANDLERS: dict[type[Any], _FrameHandler] = {
@@ -452,8 +408,6 @@ _FRAME_HANDLERS: dict[type[Any], _FrameHandler] = {
     ActiveSessionDismissFrame: _handle_active_session_dismiss,
     ActiveSessionsClearReadFrame: _handle_active_sessions_clear_read,
     NotificationsReadFrame: _handle_notifications_read,
-    WatcherConfigureFrame: _handle_watcher_configure,
-    WatcherActionFrame: _handle_watcher_action,
 }
 
 
