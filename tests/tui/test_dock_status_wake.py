@@ -34,7 +34,6 @@ def _dock(rt: AgentRuntime) -> TextualDock:
     dock._transient_status = None
     dock._bg_jobs = []
     dock._bg_count = 0
-    dock._modal = None
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock._refresh_bg_count = lambda: None  # type: ignore[assignment]
     dock._notify = lambda *a, **k: None  # type: ignore[assignment]

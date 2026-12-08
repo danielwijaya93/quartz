@@ -12,17 +12,14 @@ from quartz import get_version
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
 
-type StyleFragment = tuple[str, str]
-type FormattedLine = list[StyleFragment]
-
 _SEP = " · "
 
-_STYLE_BRAND = "class:banner.brand bold"
-_STYLE_DIM = "class:banner.dim dim"
-_STYLE_MODEL = "class:banner.model bold ansicyan"
-_STYLE_CWD = "class:banner.cwd"
-_STYLE_METRIC = "class:banner.metric"
-_STYLE_BG = "class:banner.bg bold ansiyellow"
+_STYLE_BRAND = "bold"
+_STYLE_DIM = "dim"
+_STYLE_MODEL = "bold cyan"
+_STYLE_CWD = ""
+_STYLE_METRIC = ""
+_STYLE_BG = "bold yellow"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,61 +74,25 @@ def _truncate_cwd(cwd: str, max_len: int) -> str:
     return "…" + cwd[-(max_len - 1) :]
 
 
-def _plain_len(fragments: FormattedLine) -> int:
-    return sum(len(text) for _, text in fragments)
+def _join_groups(groups: list[Text]) -> Text:
+    """Join styled groups with the banner separator."""
+    joined = Text()
+    for index, group in enumerate(groups):
+        if index:
+            joined.append(_SEP, style=_STYLE_DIM)
+        joined.append_text(group)
+    return joined
 
 
-def _truncate_fragments(fragments: FormattedLine, max_width: int) -> FormattedLine:
-    """Truncate a list of style fragments so its plain text length <= ``max_width``."""
-    if _plain_len(fragments) <= max_width:
-        return fragments
-    if max_width <= 0:
-        return []
-    if max_width == 1:
-        style = fragments[0][0] if fragments else ""
-        return [(style, "…")]
-
-    target = max_width - 1
-    result: FormattedLine = []
-    remaining = target
-    last_style = ""
-    for style, text in fragments:
-        if not text:
-            continue
-        if remaining <= 0:
-            break
-        last_style = style
-        if len(text) <= remaining:
-            result.append((style, text))
-            remaining -= len(text)
-        else:
-            result.append((style, text[:remaining]))
-            remaining = 0
-            break
-    result.append((last_style, "…"))
-    return result
-
-
-def _join_groups(groups: list[FormattedLine]) -> FormattedLine:
-    """Join styled fragment groups with the banner separator."""
-    out: FormattedLine = []
-    for idx, group in enumerate(groups):
-        if idx > 0:
-            out.append((_STYLE_DIM, _SEP))
-        out.extend(group)
-    return out
-
-
-def _build_identity_groups(state: BannerState, cwd_text: str) -> list[FormattedLine]:
-    brand_group: FormattedLine = [
-        (_STYLE_BRAND, "quartz"),
-        (_STYLE_DIM, f" v{state.version}"),
-    ]
+def _build_identity_groups(state: BannerState, cwd_text: str) -> list[Text]:
+    brand = Text()
+    brand.append("quartz", style=_STYLE_BRAND)
+    brand.append(f" v{state.version}", style=_STYLE_DIM)
     show_effort = bool(state.effort) and not state.model.lower().endswith(f"-{state.effort.lower()}")
     model_label = f"{state.model} ({state.effort})" if show_effort else state.model
-    model_group: FormattedLine = [(_STYLE_MODEL, model_label)]
-    cwd_group: FormattedLine = [(_STYLE_CWD, cwd_text)]
-    return [brand_group, model_group, cwd_group]
+    model = Text(model_label, style=_STYLE_MODEL)
+    cwd = Text(cwd_text, style=_STYLE_CWD)
+    return [brand, model, cwd]
 
 
 def format_usage_metrics(usage: TurnUsage, max_context_tokens: int) -> tuple[str, str]:
@@ -152,21 +113,34 @@ def format_usage_metrics(usage: TurnUsage, max_context_tokens: int) -> tuple[str
     return ctx_value, cache_value
 
 
-def _build_metrics_groups(state: BannerState) -> list[FormattedLine]:
+def _build_metrics_groups(state: BannerState) -> list[Text]:
     ctx_value, cache_value = format_usage_metrics(state.usage, state.max_context_tokens)
 
-    groups: list[FormattedLine] = [
-        [(_STYLE_DIM, "ctx "), (_STYLE_METRIC, ctx_value)],
-        [(_STYLE_DIM, "CH "), (_STYLE_METRIC, cache_value)],
-        [(_STYLE_METRIC, format_cost_usd(state.usage.total_cost_usd))],
-    ]
+    ctx = Text()
+    ctx.append("ctx ", style=_STYLE_DIM)
+    ctx.append(ctx_value, style=_STYLE_METRIC)
+    cache = Text()
+    cache.append("CH ", style=_STYLE_DIM)
+    cache.append(cache_value, style=_STYLE_METRIC)
+    cost = Text(format_cost_usd(state.usage.total_cost_usd), style=_STYLE_METRIC)
+    groups = [ctx, cache, cost]
     if state.bg_count > 0:
-        groups.append([(_STYLE_BG, f"bg x{state.bg_count}")])
+        groups.append(Text(f"bg x{state.bg_count}", style=_STYLE_BG))
     return groups
 
 
-def format_banner_lines(state: BannerState, width: int) -> list[FormattedLine]:
-    """Return 1 or 2 prompt_toolkit FormattedText lines for the pinned top banner."""
+def _truncate_line(line: Text, max_width: int) -> Text:
+    """Truncate to ``max_width`` terminal cells, adding an ellipsis when cut."""
+    if line.cell_len <= max_width:
+        return line
+    if max_width <= 0:
+        return Text()
+    truncated = line.copy()
+    truncated.truncate(max_width, overflow="ellipsis")
+    return truncated
+
+
+def _banner_lines(state: BannerState, width: int) -> list[Text]:
     clamped_width = max(1, int(width))
     cwd_text = _short_path(state.cwd)
 
@@ -174,57 +148,32 @@ def format_banner_lines(state: BannerState, width: int) -> list[FormattedLine]:
     metrics_groups = _build_metrics_groups(state)
 
     single_line = _join_groups(identity_groups + metrics_groups)
-    if _plain_len(single_line) <= clamped_width:
+    if single_line.cell_len <= clamped_width:
         return [single_line]
 
     # Narrow layout: wrap into 2 lines, truncating cwd first if line 1 overflows.
-    prefix_groups = identity_groups[:2]
-    prefix_line = _join_groups(prefix_groups)
-    avail_for_cwd = clamped_width - _plain_len(prefix_line) - len(_SEP)
+    prefix_line = _join_groups(identity_groups[:2])
+    avail_for_cwd = clamped_width - prefix_line.cell_len - len(_SEP)
     if avail_for_cwd >= 1 and len(cwd_text) > avail_for_cwd:
         cwd_text = _truncate_cwd(cwd_text, avail_for_cwd)
         identity_groups = _build_identity_groups(state, cwd_text)
 
-    line1 = _truncate_fragments(_join_groups(identity_groups), clamped_width)
-    line2 = _truncate_fragments(_join_groups(metrics_groups), clamped_width)
-    return [line1, line2]
-
-
-_RICH_STYLE_NAMES = {
-    "banner.brand": "bold",
-    "banner.dim": "dim",
-    "banner.model": "bold cyan",
-    "banner.cwd": "",
-    "banner.metric": "",
-    "banner.bg": "bold yellow",
-}
-
-
-def _rich_style(style: str) -> str:
-    parts: list[str] = []
-    for token in style.split():
-        if token.startswith("class:"):
-            mapped = _RICH_STYLE_NAMES.get(token[6:], "")
-            if mapped:
-                parts.append(mapped)
-        elif token.startswith("ansi"):
-            parts.append(token[4:])
-        else:
-            parts.append(token)
-    return " ".join(parts)
+    return [
+        _truncate_line(_join_groups(identity_groups), clamped_width),
+        _truncate_line(_join_groups(metrics_groups), clamped_width),
+    ]
 
 
 def format_banner_text(state: BannerState, width: int) -> Text:
-    """Render the banner as a Rich Text for Textual widgets."""
+    """Render the banner as Rich Text for Textual widgets."""
     text = Text()
-    for line_index, line in enumerate(format_banner_lines(state, width)):
-        if line_index:
+    for index, line in enumerate(_banner_lines(state, width)):
+        if index:
             text.append("\n")
-        for style, chunk in line:
-            text.append(chunk, style=_rich_style(style))
+        text.append_text(line)
     return text
 
 
 def format_banner_plain(state: BannerState, width: int) -> list[str]:
-    """Return plain-text version of format_banner_lines for testing and plain rendering."""
-    return ["".join(text for _, text in line) for line in format_banner_lines(state, width)]
+    """Plain-text lines for tests and non-Textual rendering."""
+    return [line.plain for line in _banner_lines(state, width)]

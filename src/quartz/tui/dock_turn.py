@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import threading
 from collections.abc import Awaitable, Callable, Iterable
@@ -15,7 +14,7 @@ from rich.text import Text
 from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.core.loop import drain_bash_events
 from quartz.core.turn import TurnStatus, run_interactive_turn
-from quartz.tui.commands import _handle_slash_command, _handle_slash_command_async
+from quartz.tui.commands import _handle_slash_command_async
 from quartz.tui.render import (
     TurnProgressTracker,
     _format_turn_timing,
@@ -48,7 +47,9 @@ class DockHost(Protocol):
     _transient_status: Any | None
     _active_tracker: Any | None
     _turn_task: asyncio.Task[None] | None
-    _modal: Any | None
+
+    @property
+    def modal_open(self) -> bool: ...
 
     @property
     def terminal_width(self) -> int: ...
@@ -179,7 +180,7 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
     while not stop_event.is_set():
         dock._refresh_bg_count()
         with dock._lock:
-            busy = dock._turn_running or dock._modal is not None
+            busy = dock._turn_running or dock.modal_open
             bg = dock._bg_count
         if not busy:
             has_events = False
@@ -206,29 +207,21 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
             await asyncio.wait_for(stop_event.wait(), timeout=0.25)
 
 
-async def run_refresh_loop(dock: DockHost) -> None:
-    """Periodically tick the active turn tracker or refresh transient dock status."""
-    if dock._stop_event is None:
-        dock._stop_event = asyncio.Event()
-    stop_event = dock._stop_event
-    while not stop_event.is_set():
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(stop_event.wait(), timeout=0.1)
-        if stop_event.is_set():
-            break
-        dock._refresh_bg_count()
-        with dock._lock:
-            turn_running = dock._turn_running
-            tracker = dock._active_tracker
-            has_status = dock._transient_status is not None
-            has_jobs = bool(dock._bg_jobs)
-        if turn_running:
-            if tracker is not None:
-                tracker.tick()
-            else:
-                dock._invalidate()
-        elif has_status or has_jobs:
+def refresh_tick(dock: DockHost) -> None:
+    """Tick the active turn tracker or refresh transient dock status once."""
+    dock._refresh_bg_count()
+    with dock._lock:
+        turn_running = dock._turn_running
+        tracker = dock._active_tracker
+        has_status = dock._transient_status is not None
+        has_jobs = bool(dock._bg_jobs)
+    if turn_running:
+        if tracker is not None:
+            tracker.tick()
+        else:
             dock._invalidate()
+    elif has_status or has_jobs:
+        dock._invalidate()
 
 
 def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
@@ -277,15 +270,6 @@ def signal_abort_turn(
         logger.debug("Kernel interrupt during abort_turn failed", exc_info=True)
 
 
-def run_slash_command_sync(dock: DockHost, text: str) -> None:
-    """Run one slash command synchronously without the worker lock."""
-    if _handle_slash_command(dock.rt, text) is True:
-        dock.exit()
-        return
-    dock._refresh_bg_count()
-    dock._invalidate()
-
-
 async def run_slash_command_async(dock: DockHost, text: str) -> None:
     """Run one slash command natively on the event loop without the worker lock."""
     if await _handle_slash_command_async(dock.rt, text) is True:
@@ -293,32 +277,3 @@ async def run_slash_command_async(dock: DockHost, text: str) -> None:
         return
     dock._refresh_bg_count()
     dock._invalidate()
-
-
-def launch_dock_worker(
-    fn: Callable[[], Awaitable[None] | None],
-    *,
-    loop: asyncio.AbstractEventLoop | None,
-    get_worker_lock: Callable[[], asyncio.Lock],
-    worker_tasks: set[asyncio.Task[None]],
-) -> None:
-    """Schedule a serialized dock worker coroutine on the event loop or a fallback thread."""
-    if loop is not None and loop.is_running() and not loop.is_closed():
-
-        async def _runner() -> None:
-            async with get_worker_lock():
-                res = fn()
-                if inspect.isawaitable(res):
-                    await res
-
-        task = loop.create_task(_runner())
-        worker_tasks.add(task)
-        task.add_done_callback(worker_tasks.discard)
-        return
-
-    def _thread_runner() -> None:
-        res = fn()
-        if inspect.isawaitable(res):
-            asyncio.run(res)  # type: ignore[arg-type]
-
-    threading.Thread(target=_thread_runner, daemon=True).start()

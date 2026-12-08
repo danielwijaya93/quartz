@@ -97,7 +97,10 @@ def notify_desktop(
         return None
 
     active_env = os.environ if env is None else env
-    active_stream = sys.stdout if stream is None else stream
+    # Textual captures sys.stdout while the dock runs; notifications must reach
+    # the terminal itself, so the default is the real stdout.
+    default_stream = sys.__stdout__ if sys.__stdout__ is not None else sys.stdout
+    active_stream = default_stream if stream is None else stream
     active_platform = sys.platform if platform is None else platform
 
     clean_title = _sanitize(title, max_len=80) or "Quartz"
