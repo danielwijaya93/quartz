@@ -18,11 +18,12 @@ from pathlib import Path
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.kernel.client import KernelClient
-from quartz.tui.dock import InteractiveDock
+from quartz.tui.textual_dock import TextualDock
 
 
-def _dock(rt: AgentRuntime) -> InteractiveDock:
-    dock = InteractiveDock.__new__(InteractiveDock)
+def _dock(rt: AgentRuntime) -> TextualDock:
+    """A dock with only the state the watcher loop touches, no Textual app."""
+    dock = TextualDock.__new__(TextualDock)
     dock.rt = rt
     dock._lock = threading.RLock()
     dock._worker_lock = asyncio.Lock()
@@ -36,6 +37,7 @@ def _dock(rt: AgentRuntime) -> InteractiveDock:
     dock._modal = None
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock._refresh_bg_count = lambda: None  # type: ignore[assignment]
+    dock._notify = lambda *a, **k: None  # type: ignore[assignment]
     return dock
 
 
@@ -60,7 +62,7 @@ def _runtime(kernel: KernelClient, tmp_path: Path) -> AgentRuntime:
     )
 
 
-async def _run_watcher(dock: InteractiveDock, turns: list[str], *, seconds: float = 1.0) -> None:
+async def _run_watcher(dock: TextualDock, turns: list[str], *, seconds: float = 1.0) -> None:
     """Run the (endless) watcher loop as an asyncio task for a bounded moment, then stop it."""
     assert dock._stop_event is not None
     stop_event = dock._stop_event

@@ -182,15 +182,15 @@ def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
 
 
 def _select_tui() -> str:
-    """Pick the interactive front end: `textual` (default), `prompt`, or `plain`.
+    """Pick the interactive front end: `textual` (default) or `plain`.
 
-    Textual has no inline driver on Windows, so Windows keeps the prompt_toolkit dock.
+    Textual has no inline driver on Windows, so Windows falls back to the line REPL.
     """
     tui = os.environ.get("QUARTZ_TUI", "textual").strip().lower()
-    if tui not in {"textual", "prompt", "plain"}:
+    if tui not in {"textual", "plain"}:
         tui = "textual"
     if tui == "textual" and sys.platform == "win32":
-        tui = "prompt"
+        tui = "plain"
     return tui
 
 
@@ -201,11 +201,6 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
             from quartz.tui.textual_dock import TextualDock
 
             TextualDock(rt, resumed=resumed).run()
-            return
-        if tui == "prompt":
-            from quartz.tui.dock import InteractiveDock
-
-            InteractiveDock(rt, resumed=resumed).run()
             return
 
     from rich.markup import escape
