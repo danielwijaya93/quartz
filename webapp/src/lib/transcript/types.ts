@@ -11,7 +11,6 @@ import type {
   PendingPermission,
   ProjectTrustState,
   TurnEndStatus,
-  WatcherState,
 } from "../../protocol";
 
 /* --------------------------------------------------------------- row models */
@@ -168,7 +167,6 @@ export interface SessionMeta {
   progressEveryOverride?: number | null;
   globalProgressEvery?: number;
   pendingPermission?: PendingPermission | null;
-  watcher?: WatcherState | null;
 }
 
 export interface TranscriptState {

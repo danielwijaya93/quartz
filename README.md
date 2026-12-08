@@ -9,7 +9,7 @@ A lightweight, token-efficient coding agent built around sandboxed Python cells.
 - **Toggleable Generative UI (OpenUI):** Switch between clean Markdown and rich interactive UI (charts, tables, forms, KPIs) per session in the web/mobile interface.
 - **Built-in non-blocking subagents:** Delegate parallel tasks to background `quartz -p` workers without blocking the main session.
 - **Built-in agent automation:** Schedule recurring or event-driven agents via cron jobs and webhooks directly in `quartz web`.
-- **Autonomous & anti-stall:** Goal mode, background job tracking, and enforced progress check-ins keep long-running coding sessions moving without silent stalls.
+- **Long-running sessions:** background job tracking and enforced progress check-ins keep you informed while a long task runs.
 - **Toggleable OS sandbox:** Runs inside `bwrap` (Linux) / Seatbelt (macOS) by default with per-session `/tmp` and shared cache, or disable with `--sandbox-off` on dedicated machines.
 - **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
 - **Modern agent standard:** Progressive `SKILL.md` and MCP loading, global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for Google Antigravity, OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom endpoints.

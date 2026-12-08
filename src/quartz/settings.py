@@ -32,13 +32,6 @@ DEFAULT_NOTIFY_ERROR = True
 DEFAULT_RICH_UI = False
 DEFAULT_BRIDGE_TIMEOUT_S = 290
 DEFAULT_BRIDGE_WORKER_TIMEOUT_S = 1800
-DEFAULT_WATCHER_PROVIDER = ""
-DEFAULT_WATCHER_MODEL = ""
-DEFAULT_WATCHER_ANTISTALL_DEFAULT = False
-DEFAULT_WATCHER_DELAY_SECONDS = 30
-DEFAULT_WATCHER_DEFAULT_MAX_TURNS = 10
-DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES = 3
-DEFAULT_WATCHER_DEFAULT_PROMPT = "Continue with the next step you mentioned."
 DEFAULT_AUTO_RENAME_ENABLED = True
 DEFAULT_STT_MODEL = "microsoft/mai-transcribe-2.5"
 
@@ -60,9 +53,6 @@ DEFAULT_HEADLESS_INLINE_WAIT_S = 120
 _MAX_RETENTION_DAYS = 3_650
 _MAX_WEB_IDLE_HOURS = 8_760
 _MAX_WEB_MAX_LIVE_SESSIONS = 100
-_MAX_WATCHER_DELAY_SECONDS = 3_600
-_MAX_WATCHER_TURNS = 100
-_MAX_WATCHER_NUDGES = 20
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _PERSISTED_FIELDS = (
@@ -79,13 +69,6 @@ _PERSISTED_FIELDS = (
     "notify_error",
     "rich_ui",
     "sandbox_env_passthrough",
-    "watcher_provider",
-    "watcher_model",
-    "watcher_antistall_default",
-    "watcher_delay_seconds",
-    "watcher_default_max_turns",
-    "watcher_antistall_max_nudges",
-    "watcher_default_prompt",
     "auto_rename_enabled",
     "stt_model",
 )
@@ -112,13 +95,6 @@ class Settings:
     bridge_timeout_s: int | None = None
     bridge_worker_timeout_s: int | None = None
     sandbox_env_passthrough: tuple[str, ...] = ()
-    watcher_provider: str = DEFAULT_WATCHER_PROVIDER
-    watcher_model: str = DEFAULT_WATCHER_MODEL
-    watcher_antistall_default: bool = DEFAULT_WATCHER_ANTISTALL_DEFAULT
-    watcher_delay_seconds: int = DEFAULT_WATCHER_DELAY_SECONDS
-    watcher_default_max_turns: int = DEFAULT_WATCHER_DEFAULT_MAX_TURNS
-    watcher_antistall_max_nudges: int = DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES
-    watcher_default_prompt: str = DEFAULT_WATCHER_DEFAULT_PROMPT
     auto_rename_enabled: bool = DEFAULT_AUTO_RENAME_ENABLED
     stt_model: str = DEFAULT_STT_MODEL
 
@@ -287,17 +263,6 @@ def load_settings(path: Path | None = None) -> Settings:
         bridge_timeout_s=_coerce_bridge_timeout(raw.get("bridge_timeout_s")),
         bridge_worker_timeout_s=_coerce_bridge_timeout(raw.get("bridge_worker_timeout_s")),
         sandbox_env_passthrough=_coerce_env_passthrough(raw.get("sandbox_env_passthrough")),
-        watcher_provider=str(raw.get("watcher_provider") or "").strip(),
-        watcher_model=str(raw.get("watcher_model") or "").strip(),
-        watcher_antistall_default=_coerce_bool(raw.get("watcher_antistall_default"), DEFAULT_WATCHER_ANTISTALL_DEFAULT),
-        watcher_delay_seconds=_coerce_int_range(raw.get("watcher_delay_seconds"), DEFAULT_WATCHER_DELAY_SECONDS, 0, _MAX_WATCHER_DELAY_SECONDS),
-        watcher_default_max_turns=_coerce_int_range(raw.get("watcher_default_max_turns"), DEFAULT_WATCHER_DEFAULT_MAX_TURNS, 1, _MAX_WATCHER_TURNS),
-        watcher_antistall_max_nudges=_coerce_int_range(raw.get("watcher_antistall_max_nudges"), DEFAULT_WATCHER_ANTISTALL_MAX_NUDGES, 1, _MAX_WATCHER_NUDGES),
-        watcher_default_prompt=(
-            str(raw.get("watcher_default_prompt")).strip()
-            if isinstance(raw.get("watcher_default_prompt"), str) and str(raw.get("watcher_default_prompt")).strip()
-            else DEFAULT_WATCHER_DEFAULT_PROMPT
-        ),
         auto_rename_enabled=_coerce_bool(raw.get("auto_rename_enabled"), DEFAULT_AUTO_RENAME_ENABLED),
         stt_model=(
             str(raw.get("stt_model")).strip()
@@ -343,18 +308,6 @@ def validate_web_max_live_sessions(value: int) -> bool:
 
 def validate_bridge_timeout(value: int | float) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
-
-
-def validate_watcher_delay_seconds(value: int) -> bool:
-    return _valid_int_range(value, 0, _MAX_WATCHER_DELAY_SECONDS)
-
-
-def validate_watcher_max_turns(value: int) -> bool:
-    return _valid_int_range(value, 1, _MAX_WATCHER_TURNS)
-
-
-def validate_watcher_max_nudges(value: int) -> bool:
-    return _valid_int_range(value, 1, _MAX_WATCHER_NUDGES)
 
 
 def resolve_bridge_timeout(tool: str) -> float:

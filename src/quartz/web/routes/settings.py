@@ -55,7 +55,7 @@ async def _sync_live_session_cadence(manager: Any, loaded: Any, touched_keys: se
         ws.emit(await ws.asnapshot())
 
 
-def _broadcast_loaded_settings(manager: Any, loaded: Any, *, watcher_changed: bool = False) -> None:
+def _broadcast_loaded_settings(manager: Any, loaded: Any) -> None:
     manager.broadcast_settings_state(
         notifications=loaded.notifications,
         rich_ui=loaded.rich_ui,
@@ -64,8 +64,6 @@ def _broadcast_loaded_settings(manager: Any, loaded: Any, *, watcher_changed: bo
         notify_background=loaded.notify_background,
         notify_error=loaded.notify_error,
     )
-    if watcher_changed:
-        manager.broadcast_watcher_states()
 
 
 async def _apply_single_setting(
@@ -158,8 +156,7 @@ def _register_settings_value_routes(router: APIRouter, ctx: AppContext) -> None:
             if isinstance(raw_updates, dict)
             else {str(payload.get("key") or "").strip()}
         )
-        watcher_changed = any(k == "reset" or k.startswith("watcher") for k in touched_keys)
-        _broadcast_loaded_settings(manager, loaded, watcher_changed=watcher_changed)
+        _broadcast_loaded_settings(manager, loaded)
         await _sync_live_session_cadence(manager, loaded, touched_keys)
         current = manager.current_session
         return JSONResponse({

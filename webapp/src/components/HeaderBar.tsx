@@ -2,11 +2,9 @@ import * as React from "react";
 import { Button, Chip, cn } from "@heroui/react";
 import { GitBranch, PanelLeft, RefreshCw } from "lucide-react";
 import { SessionConfigControl } from "./SessionConfigControl";
-import { WatcherControl, type WatcherConfigUpdate } from "./WatcherControl";
 import type { ConnectionStatus } from "@/lib/connection";
 import type { RichUiMode } from "@/lib/richUi";
 import type { SessionMeta } from "@/lib/transcript";
-import type { WatcherAction, WatcherState } from "@/protocol";
 
 const STATUS_COPY: Record<
   ConnectionStatus,
@@ -30,9 +28,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   turnRunning = false,
   sidebarOpen,
   onToggleSidebar,
-  watcher,
-  onConfigureWatcher,
-  onWatcherAction,
   onOpenSettings,
   isGlobalView = false,
   onReconnect,
@@ -49,9 +44,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   turnRunning?: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  watcher?: WatcherState | null;
-  onConfigureWatcher?: (config: WatcherConfigUpdate) => void;
-  onWatcherAction?: (action: WatcherAction) => void;
   onOpenSettings?: () => void;
   /** Hide session-specific controls when viewing global Settings or MCP Servers. */
   isGlobalView?: boolean;
@@ -137,14 +129,6 @@ export const HeaderBar = React.memo(function HeaderBar({
               </Chip>
             )}
           </span>
-          {!isGlobalView && watcher && onConfigureWatcher && onWatcherAction ? (
-            <WatcherControl
-              watcher={watcher}
-              onConfigure={onConfigureWatcher}
-              onAction={onWatcherAction}
-              onOpenSettings={onOpenSettings}
-            />
-          ) : null}
           {!isGlobalView ? (
             <SessionConfigControl
               sandboxed={Boolean(session.sandboxed)}
@@ -156,9 +140,6 @@ export const HeaderBar = React.memo(function HeaderBar({
               progressEveryOverride={session.progressEveryOverride ?? null}
               globalProgressEvery={session.globalProgressEvery ?? 5}
               onSetProgressEvery={onSetProgressEvery}
-              watcher={watcher}
-              onConfigureWatcher={onConfigureWatcher}
-              onWatcherAction={onWatcherAction}
               onOpenSettings={onOpenSettings}
             />
           ) : null}

@@ -1,4 +1,4 @@
-"""Tests for web session auto-rename using the global watcher model."""
+"""Tests for web session auto-rename using the session model."""
 
 from __future__ import annotations
 
@@ -43,6 +43,8 @@ def _make_fake_ws(
     active_session = SimpleNamespace(id=sid, origin=origin)
     runtime = SimpleNamespace(
         active_session=active_session,
+        provider_name="google",
+        model="gemini-flash",
         cwd=Path("/tmp/proj"),
         messages=messages if messages is not None else [
             {"role": "user", "content": "Help me fix the OAuth login redirect bug"},
@@ -62,7 +64,7 @@ def test_auto_rename_generates_title_and_broadcasts_sidebar_updated(tmp_path: Pa
 
     fake_client = MagicMock()
     fake_client.complete = AsyncMock(return_value=SimpleNamespace(text='"Fix OAuth Login Redirect"'))
-    settings = Settings(watcher_provider="google", watcher_model="gemini-flash")
+    settings = Settings()
 
     async def _run() -> bool:
         with (
@@ -113,7 +115,7 @@ def test_auto_rename_skips_if_user_renames_mid_flight(tmp_path: Path) -> None:
 
     fake_client = MagicMock()
     fake_client.complete = AsyncMock(side_effect=_slow_complete)
-    settings = Settings(watcher_provider="google", watcher_model="gemini-flash")
+    settings = Settings()
 
     async def _run() -> bool:
         with (
@@ -148,16 +150,17 @@ def test_auto_rename_skips_bot_unconfigured_and_multi_turn(tmp_path: Path) -> No
     )
     assert asyncio.run(maybe_auto_rename_session(multi_ws, sidebar)) is False
 
-    # Unconfigured watcher model
-    web_ws = _make_fake_ws("s-unconf")
-    with patch("quartz.web.auto_rename.load_settings", return_value=Settings(watcher_provider="", watcher_model="")):
-        assert asyncio.run(maybe_auto_rename_session(web_ws, sidebar)) is False
+    # Session with no provider/model (nothing to call)
+    unconf_ws = _make_fake_ws("s-unconf")
+    unconf_ws.runtime.provider_name = ""
+    unconf_ws.runtime.model = ""
+    assert asyncio.run(maybe_auto_rename_session(unconf_ws, sidebar)) is False
 
     # Disabled via auto_rename_enabled=False
     disabled_ws = _make_fake_ws("s-disabled")
     with patch(
         "quartz.web.auto_rename.load_settings",
-        return_value=Settings(watcher_provider="google", watcher_model="gemini-flash", auto_rename_enabled=False),
+        return_value=Settings(auto_rename_enabled=False),
     ):
         assert asyncio.run(maybe_auto_rename_session(disabled_ws, sidebar)) is False
 
@@ -169,7 +172,7 @@ def test_auto_rename_logs_warning_on_error_and_timeout(
 
     db = QuartzDB(tmp_path / "quartz.db")
     sidebar = SidebarStore(db=db)
-    settings = Settings(watcher_provider="google", watcher_model="gemini-2.5-flash-lite")
+    settings = Settings()
 
     err_client = MagicMock()
     err_client.complete = AsyncMock(side_effect=RuntimeError("404 NOT_FOUND"))
@@ -211,6 +214,7 @@ class _FakeRuntime:
         self.model = "gemini-2.5-flash"
         self.effort = "medium"
         self.provider = "google"
+        self.provider_name = "google"
         self.max_context_tokens = 128000
         self.context_tokens = 0
         self.cache_hit_pct = 0.0
@@ -235,7 +239,7 @@ def test_session_manager_auto_renames_on_turn_start(tmp_path: Path) -> None:
 
     fake_client = MagicMock()
     fake_client.complete = AsyncMock(return_value=SimpleNamespace(text="Slow Query Debug"))
-    settings = Settings(watcher_provider="google", watcher_model="gemini-2.5-flash-lite")
+    settings = Settings()
 
     async def _run() -> str:
         mgr = SessionManager(cast(Any, build_rt), cwd=tmp_path, runner=cast(Any, fake_runner))

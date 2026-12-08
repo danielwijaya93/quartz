@@ -202,8 +202,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     dismissActiveSession: qDismissActiveSession,
     clearReadActiveSessions: qClearReadActiveSessions,
     markNotificationsRead: qMarkNotificationsRead,
-    configureWatcher: qConfigureWatcher,
-    watcherAction: qWatcherAction,
   } = quartz;
 
   const activeSession = qState.session;
@@ -474,9 +472,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           turnRunning={turnRunning}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}
-          watcher={activeSession.watcher}
-          onConfigureWatcher={qConfigureWatcher}
-          onWatcherAction={qWatcherAction}
           onOpenSettings={openSettings}
           isGlobalView={settingsOpen || mcpOpen}
           onReconnect={triggerManualReconnect}

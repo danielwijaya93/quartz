@@ -50,13 +50,6 @@ class SettingsValuesPayload(TypedDict):
     notifyError: bool
     richUi: bool
     sandboxEnvPassthrough: str
-    watcherProvider: str
-    watcherModel: str
-    watcherAntistallDefault: bool
-    watcherDelaySeconds: int
-    watcherDefaultMaxTurns: int
-    watcherAntistallMaxNudges: int
-    watcherDefaultPrompt: str
     autoRenameEnabled: bool
     sttModel: str
 
