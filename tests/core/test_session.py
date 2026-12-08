@@ -29,8 +29,8 @@ from quartz.media import ImageAttachment
 from quartz.settings import Settings, clear_settings_cache, save_settings
 from quartz.storage import QuartzDB
 
-
 # --- from test_session.py ---
+
 def test_session_jsonl_save_load_and_compaction(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -54,6 +54,8 @@ def test_session_jsonl_save_load_and_compaction(tmp_path: Path) -> None:
 
     _, reloaded_msgs = Session.load(s.id, sessions_dir=sessions_dir)
     assert reloaded_msgs == compacted
+
+
 def test_session_fork_and_latest(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s1 = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -64,6 +66,8 @@ def test_session_fork_and_latest(tmp_path: Path) -> None:
     forked, f_msgs = Session.fork(s1.id, tmp_path, sessions_dir=sessions_dir)
     assert forked.id != s1.id
     assert f_msgs == [{"role": "user", "content": "one"}]
+
+
 def test_session_lazy_create_and_latest_skips_empty(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s1 = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -77,6 +81,8 @@ def test_session_lazy_create_and_latest_skips_empty(tmp_path: Path) -> None:
     empty_file = sessions_dir / "99999999-999999-empty0.jsonl"
     empty_file.write_text('{"type": "meta", "id": "empty"}\n', encoding="utf-8")
     assert Session.latest_id(sessions_dir=sessions_dir) == s1.id
+
+
 def test_session_latest_filters_by_cwd_and_persists_usage(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     dir_a = tmp_path / "dir_a"
@@ -102,6 +108,8 @@ def test_session_latest_filters_by_cwd_and_persists_usage(tmp_path: Path) -> Non
     forked_a, _ = Session.fork(s_a.id, dir_a, sessions_dir=sessions_dir)
     reloaded_fork, _ = Session.load(forked_a.id, sessions_dir=sessions_dir)
     assert reloaded_fork.last_usage == loaded_a.last_usage
+
+
 def test_session_list_for_cwd(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     dir_a = tmp_path / "dir_a"
@@ -129,6 +137,8 @@ def test_session_list_for_cwd(tmp_path: Path) -> None:
     assert listed[0]["message_count"] == 1
     assert listed[1]["preview"] == "first in a"
     assert listed[1]["message_count"] == 2
+
+
 def test_session_save_messages_detects_in_place_and_grown_compaction(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -163,6 +173,8 @@ def test_session_save_messages_detects_in_place_and_grown_compaction(tmp_path: P
     s.save_messages(summarized_and_grown)
     _, reloaded2 = Session.load(s.id, sessions_dir=sessions_dir)
     assert reloaded2 == summarized_and_grown
+
+
 def test_created_session_records_its_origin(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     legacy = Session.create(tmp_path, sessions_dir=sessions_dir, origin="web")
@@ -179,11 +191,15 @@ def test_created_session_records_its_origin(tmp_path: Path) -> None:
 
     loaded, _ = Session.load(legacy.id, sessions_dir=sessions_dir)
     assert loaded.origin == "cli"
+
+
 def test_unknown_origin_is_stamped_as_cli(tmp_path: Path) -> None:
     """A typo must not create a second origin nothing can reason about."""
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir, origin="browser")
     assert session.origin == "cli"
+
+
 def test_session_without_origin_reads_as_cli(tmp_path: Path) -> None:
     """Sessions written before `origin` existed must not crash or look like web."""
     sessions_dir = tmp_path / "sessions"
@@ -200,6 +216,8 @@ def test_session_without_origin_reads_as_cli(tmp_path: Path) -> None:
 
     loaded, _ = Session.load("20200101-000000-legacy", sessions_dir=sessions_dir)
     assert loaded.origin == "cli"
+
+
 def test_list_all_surfaces_origin_and_whether_the_cwd_still_exists(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     here = tmp_path / "here"
@@ -220,6 +238,8 @@ def test_list_all_surfaces_origin_and_whether_the_cwd_still_exists(tmp_path: Pat
     assert by_id[present.id]["cwdExists"] is True
     assert by_id[vanished.id]["origin"] == "cli"
     assert by_id[vanished.id]["cwdExists"] is False
+
+
 def test_list_all_without_a_limit_returns_every_session(tmp_path: Path) -> None:
     """A caller that draws folders rather than pages asks for all of them."""
     sessions_dir = tmp_path / "sessions"
@@ -230,6 +250,8 @@ def test_list_all_without_a_limit_returns_every_session(tmp_path: Path) -> None:
     rows, cursor = Session.list_all(sessions_dir=sessions_dir, limit=None)
     assert len(rows) == 3
     assert cursor is None
+
+
 def test_fork_keeps_the_origin_of_its_source(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir()
@@ -248,6 +270,8 @@ def test_fork_keeps_the_origin_of_its_source(tmp_path: Path) -> None:
 
     forked, _ = Session.fork(source.id, tmp_path, sessions_dir=sessions_dir)
     assert forked.origin == "cli"
+
+
 def test_session_id_rejects_path_traversal(tmp_path: Path) -> None:
 
     sessions_dir = tmp_path / "sessions"
@@ -281,6 +305,8 @@ def test_session_id_rejects_path_traversal(tmp_path: Path) -> None:
             Session.fork(bad_id, tmp_path, sessions_dir=sessions_dir)
         with pytest.raises(ValueError):
             Session.recorded_cwd(bad_id, sessions_dir=sessions_dir)
+
+
 def test_save_messages_clears_steering_indices_on_compaction(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -299,6 +325,8 @@ def test_save_messages_clears_steering_indices_on_compaction(tmp_path: Path) -> 
 
     loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
     assert loaded.steering_indices == set()
+
+
 def test_list_all_includes_preview_for_forked_session(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     source = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -313,6 +341,8 @@ def test_list_all_includes_preview_for_forked_session(tmp_path: Path) -> None:
     rows, _ = Session.list_all(sessions_dir=sessions_dir)
     by_id = {row["sessionId"]: row for row in rows}
     assert by_id[forked.id]["title"] == "Explain the compaction preview"
+
+
 def test_load_repairs_dangling_tool_calls_and_heals_on_next_save(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -338,7 +368,9 @@ def test_load_repairs_dangling_tool_calls_and_heals_on_next_save(tmp_path: Path)
     _, reloaded = Session.load(s.id, sessions_dir=sessions_dir)
     assert [m["role"] for m in reloaded] == ["user", "user", "assistant"]
 
+
 # --- from test_session_cadence.py ---
+
 def test_session_cadence_persists_loads_forks_and_clears(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     cwd = tmp_path / "proj"
@@ -358,12 +390,16 @@ def test_session_cadence_persists_loads_forks_and_clears(tmp_path: Path) -> None
     loaded.set_progress_every(None)
     reloaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
     assert reloaded.progress_every is None
+
+
 def test_session_cadence_rejects_invalid_values(tmp_path: Path) -> None:
     s = Session.create(tmp_path, sessions_dir=tmp_path / "sessions")
     with pytest.raises(ValueError):
         s.set_progress_every(-1)
     with pytest.raises(ValueError):
         s.set_progress_every(True)
+
+
 def test_bootstrap_resolves_session_cadence_with_global_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -408,7 +444,9 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
     assert rt.progress_every == 2
     clear_settings_cache()
 
+
 # --- from test_session_concurrency.py ---
+
 def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -466,6 +504,8 @@ def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path
     assert len(loaded_msgs) == total_appends + 1
     assert loaded.name == f"Session {total_appends - 1}"
     assert loaded.progress_every == total_appends - 1
+
+
 def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_mutation(
     tmp_path: Path,
 ) -> None:
@@ -501,6 +541,8 @@ def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_muta
     assert session._persisted_hashes[2] != hash2
     _, loaded_msgs = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded_msgs == messages
+
+
 def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -519,10 +561,14 @@ def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None
     assert loaded.progress_every == 3
     assert msgs == [{"role": "user", "content": "hello"}]
 
+
 # --- from test_session_controller.py ---
+
 class _StubClient:
     def close(self) -> None:
         pass
+
+
 def _make_runtime(tmp_path: Path) -> AgentRuntime:
     session = Session("test-session", sessions_dir=tmp_path / "sessions")
     kernel = FakeKernel(cwd=tmp_path)
@@ -541,6 +587,8 @@ def _make_runtime(tmp_path: Path) -> AgentRuntime:
         messages=[],
         usage_stats=TurnUsage(),
     )
+
+
 async def test_turn_lifecycle(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     ctrl = SessionController(rt)
@@ -569,6 +617,8 @@ async def test_turn_lifecycle(tmp_path: Path) -> None:
     assert len(seen_turn_ids) == 1 and seen_turn_ids[0] is not None
     assert ctrl.turn_running is False
     assert ctrl.active_turn_id is None
+
+
 async def test_overlapping_turn_raises_turn_busy(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     ctrl = SessionController(rt)
@@ -588,6 +638,8 @@ async def test_overlapping_turn_raises_turn_busy(tmp_path: Path) -> None:
     release.set()
     outcome = await task
     assert outcome.status == TurnStatus.OK
+
+
 async def test_steer_and_no_active_turn_error(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     ctrl = SessionController(rt)
@@ -617,6 +669,8 @@ async def test_steer_and_no_active_turn_error(tmp_path: Path) -> None:
     outcome = await task
     assert outcome.status == TurnStatus.OK
     assert received == ["async steer"]
+
+
 async def test_cancel_turn(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     ctrl = SessionController(rt)
@@ -649,6 +703,8 @@ async def test_cancel_turn(tmp_path: Path) -> None:
     assert outcome.status == TurnStatus.ABORTED
     assert saw_abort_set is True
     assert ctrl.turn_running is False
+
+
 def test_append_user_message(tmp_path: Path) -> None:
     rt = _make_runtime(tmp_path)
     ctrl = SessionController(rt)
@@ -664,7 +720,9 @@ def test_append_user_message(tmp_path: Path) -> None:
     assert any(p.get("type") == "text" and p.get("text") == "look at this" for p in last["content"])
     assert any(p.get("type") == "image_url" for p in last["content"])
 
+
 # --- from test_session_index.py ---
+
 def _write_session(
     sessions_dir: Path,
     session_id: str,
@@ -681,6 +739,8 @@ def _write_session(
         lines.append(json.dumps({"type": "message", "message": msg}))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
 class TestSessionIndex:
     def test_sync_and_fts5_search_and_incremental_updates(self, tmp_path: Path) -> None:
         sessions_dir = tmp_path / "sessions"
@@ -838,7 +898,9 @@ class TestSessionIndex:
         assert by_id[s1.id]["name"] == "renamed-via-patch"
         assert by_id[s1.id]["message_count"] == 2
 
+
 # --- from test_session_naming.py ---
+
 def test_session_set_name_persists_before_and_after_first_message(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     cwd = tmp_path / "proj"
@@ -862,6 +924,8 @@ def test_session_set_name_persists_before_and_after_first_message(tmp_path: Path
     assert reloaded.set_name("   ") is None
     cleared, _ = Session.load(s.id, sessions_dir=sessions_dir)
     assert cleared.name is None
+
+
 def test_resolve_resume_target_scoped_to_cwd_for_names_but_allows_exact_id(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     dir_a = tmp_path / "dir_a"
@@ -881,6 +945,8 @@ def test_resolve_resume_target_scoped_to_cwd_for_names_but_allows_exact_id(tmp_p
     assert Session.resolve_resume_target(s_a.id, dir_b, sessions_dir=sessions_dir) == s_a.id
     # Unknown target returns None.
     assert Session.resolve_resume_target("nonexistent", dir_a, sessions_dir=sessions_dir) is None
+
+
 def test_resolve_resume_target_picks_newest_on_duplicate_name_in_same_cwd(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     cwd = tmp_path / "proj"
@@ -901,6 +967,8 @@ def test_resolve_resume_target_picks_newest_on_duplicate_name_in_same_cwd(tmp_pa
     get_session_index(sessions_dir).invalidate_cache()
 
     assert Session.resolve_resume_target("dup-name", cwd, sessions_dir=sessions_dir) == newer.id
+
+
 def test_list_for_cwd_and_list_all_include_session_name(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     cwd = tmp_path / "proj"
@@ -917,6 +985,8 @@ def test_list_for_cwd_and_list_all_include_session_name(tmp_path: Path) -> None:
     all_rows, _ = Session.list_all(cwd=cwd, sessions_dir=sessions_dir)
     assert len(all_rows) == 1
     assert all_rows[0]["name"] == "api-cleanup"
+
+
 def test_rename_slash_command(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     cwd = tmp_path / "proj"

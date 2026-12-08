@@ -22,8 +22,8 @@ from quartz.tui.input_actions import (
     decide_submit,
 )
 
-
 # --- from test_input_actions.py ---
+
 @pytest.mark.parametrize(
     ("ctx", "expected"),
     [
@@ -35,6 +35,8 @@ from quartz.tui.input_actions import (
 )
 def test_escape(ctx: InputContext, expected: EscapeAction) -> None:
     assert decide_escape(ctx) is expected
+
+
 @pytest.mark.parametrize(
     ("ctx", "expected"),
     [
@@ -45,6 +47,8 @@ def test_escape(ctx: InputContext, expected: EscapeAction) -> None:
 )
 def test_ctrl_c(ctx: InputContext, expected: CtrlCAction) -> None:
     assert decide_ctrl_c(ctx) is expected
+
+
 @pytest.mark.parametrize(
     ("ctx", "expected"),
     [
@@ -55,10 +59,14 @@ def test_ctrl_c(ctx: InputContext, expected: CtrlCAction) -> None:
 )
 def test_ctrl_d(ctx: InputContext, expected: CtrlDAction) -> None:
     assert decide_ctrl_d(ctx) is expected
+
+
 def test_enter() -> None:
     assert decide_enter(InputContext(has_selected_completion=True), "x\\") is EnterAction.APPLY_COMPLETION
     assert decide_enter(InputContext(), "line\\") is EnterAction.INSERT_NEWLINE
     assert decide_enter(InputContext(), "line") is EnterAction.SUBMIT
+
+
 @pytest.mark.parametrize(
     ("text", "running", "expected"),
     [
@@ -72,10 +80,14 @@ def test_enter() -> None:
 )
 def test_submit(text: str, running: bool, expected: SubmitAction) -> None:
     assert decide_submit(text, turn_running=running) is expected
+
+
 def test_decide_submit_queue_mode():
     assert decide_submit("follow up", turn_running=True, submit_mode="queue") is SubmitAction.QUEUE
     assert decide_submit("steer me", turn_running=True, submit_mode="steer") is SubmitAction.STEER
     assert decide_submit("/jobs", turn_running=True, submit_mode="queue") is SubmitAction.RUN_LOCAL_COMMAND
+
+
 def test_divider_shows_submit_mode_and_queued_count():
     from quartz.tui.textual_widgets import format_divider_text
 
@@ -92,22 +104,28 @@ def test_divider_shows_submit_mode_and_queued_count():
     assert "Enter to queue" in queue_text
     assert "2 queued" in queue_text
 
+
 # --- from test_cli_selection.py ---
-def test_defaults_to_textual(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("QUARTZ_TUI", raising=False)
-    assert cli._select_tui() == "textual"
-def test_plain_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("QUARTZ_TUI", "plain")
-    assert cli._select_tui() == "plain"
-def test_retired_prompt_dock_falls_back_to_textual(monkeypatch: pytest.MonkeyPatch) -> None:
-    # `prompt` selected the deleted prompt_toolkit dock; it must not resurrect it.
-    monkeypatch.setenv("QUARTZ_TUI", "prompt")
-    assert cli._select_tui() == "textual"
-def test_unknown_value_falls_back_to_textual(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("QUARTZ_TUI", "something-else")
-    assert cli._select_tui() == "textual"
-def test_windows_falls_back_to_the_line_repl(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Textual has no inline driver on Windows, and the prompt_toolkit dock is gone.
-    monkeypatch.setenv("QUARTZ_TUI", "textual")
-    monkeypatch.setattr(cli.sys, "platform", "win32")
-    assert cli._select_tui() == "plain"
+
+@pytest.mark.parametrize(
+    ("env_value", "platform", "expected"),
+    [
+        pytest.param(None, None, "textual", id="default"),
+        pytest.param("plain", None, "plain", id="plain"),
+        # `prompt` selected the deleted prompt_toolkit dock; it must not resurrect it.
+        pytest.param("prompt", None, "textual", id="retired-prompt-dock"),
+        pytest.param("something-else", None, "textual", id="unknown-falls-back"),
+        # Textual has no inline driver on Windows, and the prompt_toolkit dock is gone.
+        pytest.param("textual", "win32", "plain", id="windows-falls-back-to-line-repl"),
+    ],
+)
+def test_tui_selection(
+    monkeypatch: pytest.MonkeyPatch, env_value: str | None, platform: str | None, expected: str
+) -> None:
+    if env_value is None:
+        monkeypatch.delenv("QUARTZ_TUI", raising=False)
+    else:
+        monkeypatch.setenv("QUARTZ_TUI", env_value)
+    if platform is not None:
+        monkeypatch.setattr(cli.sys, "platform", platform)
+    assert cli._select_tui() == expected

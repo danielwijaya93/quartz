@@ -13,10 +13,12 @@ from pathlib import Path
 from quartz import __version__, get_version
 from quartz.logging_config import configure_logging
 
-
 # --- from test_version.py ---
+
 def test_version_is_consistent() -> None:
     assert __version__ == get_version()
+
+
 def test_cli_version_flag() -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "quartz", "--version"],
@@ -26,7 +28,9 @@ def test_cli_version_flag() -> None:
     )
     assert f"quartz {__version__}" in proc.stdout
 
+
 # --- from test_logging_config.py ---
+
 def test_configure_logging_creates_file_and_is_idempotent(tmp_path: Path) -> None:
     log_file = tmp_path / "logs" / "quartz.log"
     quartz_logger = logging.getLogger("quartz")

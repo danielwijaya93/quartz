@@ -17,8 +17,8 @@ import pytest
 
 from quartz.storage import Migration, MigrationError, QuartzDB, StorageError, default_db_path
 
-
 # --- from test_db.py ---
+
 class TestDefaultDbPath:
     def test_defaults_to_home_quartz_db(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv("QUARTZ_DB_PATH", raising=False)
@@ -38,6 +38,8 @@ class TestDefaultDbPath:
         monkeypatch.setenv("QUARTZ_DB_PATH", "   ")
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         assert default_db_path() == (tmp_path / ".quartz" / "quartz.db").resolve()
+
+
 class TestQuartzDbLifecycle:
     def test_fresh_db_creates_file_wal_pragmas_permissions_and_schema(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nested" / "quartz.db"
@@ -163,6 +165,8 @@ class TestQuartzDbLifecycle:
             assert busy == 0
             assert log_frames >= 0
             assert checkpointed >= 0
+
+
 class TestQuartzDbConcurrency:
     def test_multithreaded_atomic_increments_zero_lost_updates(self, tmp_path: Path) -> None:
         db_path = tmp_path / "concurrent.db"
@@ -296,7 +300,9 @@ class TestQuartzDbConcurrency:
         with pytest.raises(sqlite3.ProgrammingError):
             other_conn_holder[0].execute("SELECT 1")  # type: ignore[attr-defined]
 
+
 # --- from test_migrations.py ---
+
 class TestMigrations:
     def test_reopening_db_is_idempotent_and_preserves_data(self, tmp_path: Path) -> None:
         db_path = tmp_path / "quartz.db"

@@ -30,8 +30,8 @@ from quartz.kernel.helpers import (
 from quartz.kernel.outline import outline
 from quartz.tui.command_modals import _handle_slash_command
 
-
 # --- from test_helpers.py ---
+
 def test_builtin_helpers_loaded_by_default() -> None:
     loaded = load_helpers(global_helpers_path=Path("/nonexistent/helpers.py"))
     assert "ls" in loaded.functions
@@ -47,6 +47,8 @@ def test_builtin_helpers_loaded_by_default() -> None:
         assert info.source == "builtin"
         assert callable(info.func)
         assert info.doc
+
+
 def test_load_global_helpers(tmp_path: Path) -> None:
     global_file = tmp_path / "global_helpers.py"
     global_file.write_text(
@@ -63,6 +65,8 @@ def test_load_global_helpers(tmp_path: Path) -> None:
     assert "(a: int, b: int) -> int" in info.signature
     assert info.doc == "Add two numbers together."
     assert loaded.functions["custom_calc"](2, 3) == 5
+
+
 def test_load_project_helpers_and_override(tmp_path: Path) -> None:
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir(parents=True)
@@ -84,6 +88,8 @@ def test_load_project_helpers_and_override(tmp_path: Path) -> None:
     # Verify override
     assert loaded.infos["ls"].source == "project"
     assert loaded.functions["ls"]() == ["custom_listing"]
+
+
 def test_protected_primitives_cannot_be_overridden(tmp_path: Path) -> None:
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir(parents=True)
@@ -107,6 +113,8 @@ def test_protected_primitives_cannot_be_overridden(tmp_path: Path) -> None:
     assert len(loaded.warnings) == 2
     assert any("Cannot override protected primitive 'bash'" in w for w in loaded.warnings)
     assert any("Cannot override protected primitive 'mcp'" in w for w in loaded.warnings)
+
+
 def test_syntax_error_in_helpers_handled_gracefully(tmp_path: Path) -> None:
     bad_file = tmp_path / "bad_helpers.py"
     bad_file.write_text("def broken(:\n", encoding="utf-8")
@@ -116,6 +124,8 @@ def test_syntax_error_in_helpers_handled_gracefully(tmp_path: Path) -> None:
     assert "read" in loaded.functions
     assert len(loaded.warnings) == 1
     assert "Failed to load helpers" in loaded.warnings[0]
+
+
 def test_helper_file_with_dataclass_loads(tmp_path: Path) -> None:
     """Decorators that resolve annotations via sys.modules need registration first.
 
@@ -158,6 +168,8 @@ def test_helper_file_with_dataclass_loads(tmp_path: Path) -> None:
         assert loaded.functions["effective_limit"](limits_cls(context=200_000)) == 100_000
     finally:
         sys.modules.pop(mod_name, None)
+
+
 def test_failed_helper_file_leaves_no_module_entry(tmp_path: Path) -> None:
     """A helper file that raises mid-execution must not stay in sys.modules."""
     bad_file = tmp_path / "boom_helpers.py"
@@ -176,6 +188,8 @@ def test_failed_helper_file_leaves_no_module_entry(tmp_path: Path) -> None:
         assert mod_name not in sys.modules
     finally:
         sys.modules.pop(mod_name, None)
+
+
 def test_reloading_same_helper_file_replaces_module_entry(tmp_path: Path) -> None:
     """Repeated load_helpers calls (e.g. /helpers) must not leak stale modules.
 
@@ -207,6 +221,8 @@ def test_reloading_same_helper_file_replaces_module_entry(tmp_path: Path) -> Non
         assert sys.modules[mod_name] is not first_mod
     finally:
         sys.modules.pop(mod_name, None)
+
+
 def test_same_stem_global_and_project_helpers_coexist(tmp_path: Path) -> None:
     """Global and project helper files share the stem 'helpers' but not a module name."""
     global_file = tmp_path / "global" / "helpers.py"
@@ -234,6 +250,8 @@ def test_same_stem_global_and_project_helpers_coexist(tmp_path: Path) -> None:
     finally:
         sys.modules.pop("_quartz_helpers_global_helpers", None)
         sys.modules.pop("_quartz_helpers_project_helpers", None)
+
+
 def test_format_helpers_for_prompt_includes_custom(tmp_path: Path) -> None:
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir(parents=True)
@@ -249,6 +267,8 @@ def test_format_helpers_for_prompt_includes_custom(tmp_path: Path) -> None:
     assert "## REPL Functions" in prompt
     assert "Custom user helpers:" in prompt
     assert "`deploy_db(env: str) -> bool`: Migrate database for target environment. (project)" in prompt
+
+
 async def test_kernel_executes_custom_project_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir(parents=True)
@@ -277,6 +297,8 @@ async def test_kernel_executes_custom_project_helper(tmp_path: Path, monkeypatch
         assert mult_info["doc"] == "Multiply two numbers."
     finally:
         kernel.close()
+
+
 def test_slash_command_helpers_execution(tmp_path: Path) -> None:
     from quartz.core.loop import TurnUsage
     session = Session.create(tmp_path)
@@ -300,6 +322,8 @@ def test_slash_command_helpers_execution(tmp_path: Path) -> None:
     )
     result = _handle_slash_command(rt, "/helpers")
     assert result is False
+
+
 def test_custom_helper_can_compose_builtin_helpers(tmp_path: Path) -> None:
     sample_file = tmp_path / "sample.txt"
     sample_file.write_text("first line\nsecond line\n", encoding="utf-8")
@@ -318,6 +342,8 @@ def test_custom_helper_can_compose_builtin_helpers(tmp_path: Path) -> None:
     assert "read_first_line" in loaded.functions
     res = loaded.functions["read_first_line"](str(sample_file))
     assert "1: first line" in res
+
+
 async def test_custom_helper_can_call_bash_in_kernel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir(parents=True)
@@ -339,6 +365,8 @@ async def test_custom_helper_can_call_bash_in_kernel(tmp_path: Path, monkeypatch
         assert str(tmp_path.resolve()) == res.result.strip("'\"")
     finally:
         kernel.close()
+
+
 def test_edit_and_write_atomic_and_crlf_safe(tmp_path: Path) -> None:
     from quartz.kernel.helpers import edit, write
 
@@ -359,6 +387,8 @@ def test_edit_and_write_atomic_and_crlf_safe(tmp_path: Path) -> None:
     raw2 = f.read_bytes()
     assert raw2 == b"greeting\r\ngalaxy\r\n"
     assert b"\n" not in raw2.replace(b"\r\n", b"")
+
+
 def test_rg_fixed_literal_search(tmp_path: Path) -> None:
     from unittest.mock import patch
 
@@ -395,17 +425,23 @@ def test_rg_fixed_literal_search(tmp_path: Path) -> None:
         fb_bracket = rg("[tag]", str(tmp_path), fixed=True)
         assert "[tag] item" in fb_bracket
         assert "tag item" not in fb_bracket
+
+
 def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None:
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
     prompt = format_helpers_for_prompt(loaded)
     assert "rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)" in prompt
     assert "fixed=True for literal search" in prompt
+
+
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.prompt import PROMPT_CORE
 
     assert "Chain aggressively in ONE cell" in PROMPT_CORE
     assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
     assert "curated helpers refined from real usage" in PROMPT_CORE
+
+
 def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
     from quartz.kernel.helpers import edit, write
 
@@ -419,6 +455,8 @@ def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
     assert "[python check]" in out_edit
     assert "undefined name 'Path'" in out_edit
     assert "Path('.').name" in py_file.read_text(encoding="utf-8")
+
+
 def test_write_and_edit_py_check_valid_and_edge_cases(tmp_path: Path) -> None:
     from quartz.kernel.helpers import _check_python_source, write
 
@@ -449,6 +487,8 @@ def test_write_and_edit_py_check_valid_and_edge_cases(tmp_path: Path) -> None:
     for py_path in sorted((repo_root / "src" / "quartz").rglob("*.py")):
         warnings = _check_python_source(py_path, py_path.read_text(encoding="utf-8"))
         assert warnings == [], f"Unexpected warnings for {py_path}: {warnings}"
+
+
 def test_write_py_check_syntax_error_and_non_py_skip(tmp_path: Path) -> None:
     from quartz.kernel.helpers import write
 
@@ -461,10 +501,14 @@ def test_write_py_check_syntax_error_and_non_py_skip(tmp_path: Path) -> None:
     txt_file = tmp_path / "notes.txt"
     out_txt = write(str(txt_file), "undefined_name_here()\ndef broken(:\n")
     assert "[python check]" not in out_txt
+
+
 def test_system_prompt_mentions_stdlib_auto_import_and_explicit_py_imports(tmp_path: Path) -> None:
     prompt = build_system_prompt(tmp_path, global_helpers_path=Path("/nonexistent"))
     assert "auto-import" in prompt
     assert "explicit imports in `.py` files" in prompt
+
+
 def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
     import os
     import stat
@@ -485,6 +529,8 @@ def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
         assert stat.S_IMODE(new_file.stat().st_mode) == 0o644
     finally:
         os.umask(prev_umask)
+
+
 def test_rg_leading_dash_patterns(tmp_path: Path) -> None:
     from quartz.kernel.helpers import rg
 
@@ -496,10 +542,14 @@ def test_rg_leading_dash_patterns(tmp_path: Path) -> None:
 
     out_regex = rg("-n", str(tmp_path), fixed=False)
     assert "-n line" in out_regex
+
+
 def _pycheck(src: str, name: str = "m.py") -> list[str]:
     from quartz.kernel.pycheck import check_python_source
 
     return check_python_source(Path("/tmp") / name, src)
+
+
 def test_pycheck_symtable_scoping_cases() -> None:
     assert _pycheck("def f():\n    return missing_a\n") == [
         "line 2: undefined name 'missing_a' (missing import?)"
@@ -522,6 +572,8 @@ def test_pycheck_symtable_scoping_cases() -> None:
     assert _pycheck("type Alias[T] = list[T]\nx: Alias[int] = []\n") == []
     assert _pycheck("def f(:\n") and _pycheck("def f(:\n")[0].startswith("SyntaxError")
     assert _pycheck("x = 1\n", "notes.txt") == []
+
+
 def test_pycheck_quartz_helpers_allows_builtins(tmp_path: Path) -> None:
     """Only the project helpers file is checked against the injected namespace."""
     from quartz.kernel.helpers import _check_python_source
@@ -533,6 +585,8 @@ def test_pycheck_quartz_helpers_allows_builtins(tmp_path: Path) -> None:
     # helpers._check_python_source is the caller that knows the rule.
     assert _check_python_source(tmp_path / ".quartz" / "helpers.py", src) == []
     assert _check_python_source(tmp_path / "other.py", "def h():\n    return read('x')\n")
+
+
 def test_atomic_write_never_touches_process_umask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
     import stat
@@ -547,6 +601,8 @@ def test_atomic_write_never_touches_process_umask(tmp_path: Path, monkeypatch: p
     _atomic_write(target, "hi\n")
     assert stat.S_IMODE(target.stat().st_mode) in (0o644, 0o664, 0o666 & ~0o022, 0o666 & ~0o002)
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
 def test_atomic_write_cleans_tmp_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
 
@@ -559,6 +615,8 @@ def test_atomic_write_cleans_tmp_on_failure(tmp_path: Path, monkeypatch: pytest.
     with pytest.raises(OSError):
         _atomic_write(tmp_path / "f.txt", "x")
     assert list(tmp_path.iterdir()) == []
+
+
 def test_ls_find_rg_error_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
@@ -588,6 +646,8 @@ def test_ls_find_rg_error_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(helpers.subprocess, "run", slow)
     assert "timed out" in helpers.rg("hello", str(tmp_path))
+
+
 def test_rg_expands_tilde_for_external_rg(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -609,6 +669,8 @@ def test_rg_expands_tilde_for_external_rg(
     out = helpers.rg("needle", "~/sub")
     assert "needle" in out
     assert seen_cmds and seen_cmds[0][-1] == str(sub)
+
+
 def test_kernel_client_close_unregisters_atexit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -625,6 +687,8 @@ def test_kernel_client_close_unregisters_atexit(
 
     assert client._atexit_registered is False
     assert unregistered == [client.close]
+
+
 def test_find_skips_unreadable_and_symlink_dirs(tmp_path: Path) -> None:
     import os
 
@@ -644,6 +708,8 @@ def test_find_skips_unreadable_and_symlink_dirs(tmp_path: Path) -> None:
         os.chmod(locked, 0o755)
     assert "real/x.py" in hits
     assert not any(h.startswith("link/") for h in hits)
+
+
 def test_find_and_rg_skip_build_and_clip_long_lines(tmp_path: Path) -> None:
     from quartz.kernel.helpers import find, rg
 
@@ -669,6 +735,8 @@ def test_find_and_rg_skip_build_and_clip_long_lines(tmp_path: Path) -> None:
     dist_hits = rg("needle", str(tmp_path / "dist"))
     assert "bundle.js" in dist_hits
     assert len(dist_hits) < 350
+
+
 def test_read_and_edit_output_caps(tmp_path: Path) -> None:
     from quartz.kernel.helpers import MAX_EDIT_DIFF_CHARS, MAX_READ_CHARS, edit, read
 
@@ -690,6 +758,8 @@ def test_read_and_edit_output_caps(tmp_path: Path) -> None:
     edit_out = edit(str(edit_file), old_block, new_block)
     assert "chars truncated" in edit_out
     assert len(edit_out) <= MAX_EDIT_DIFF_CHARS + 200
+
+
 def test_worker_output_limits_and_prompt_rules() -> None:
     from quartz.kernel.helpers import LoadedHelpers, format_helpers_for_prompt
     from quartz.kernel.worker import MAX_OUTPUT_CHARS, MAX_REPR_CHARS
@@ -699,6 +769,8 @@ def test_worker_output_limits_and_prompt_rules() -> None:
     formatted = format_helpers_for_prompt(LoadedHelpers(functions={}, infos={}))
     assert "keep outputs lean" in formatted
     assert "outline(path)" in formatted
+
+
 def test_edit_trailing_whitespace_fallback_and_diagnostics(tmp_path: Path) -> None:
     from quartz.kernel.helpers import edit
 
@@ -719,6 +791,8 @@ def test_edit_trailing_whitespace_fallback_and_diagnostics(tmp_path: Path) -> No
     f2.write_text("x = 1\ny = 2\nx = 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"lines 1, 3"):
         edit(str(f2), "x = 1", "x = 2")
+
+
 def test_ls_find_rg_accept_cwd(tmp_path: Path) -> None:
     from quartz.kernel.helpers import find, ls, rg
 
@@ -730,6 +804,8 @@ def test_ls_find_rg_accept_cwd(tmp_path: Path) -> None:
     assert find("*.py", ".", cwd=sub) == ["a.py"]
     assert "needle = 1" in rg("needle", ".", cwd=sub)
     assert rg("needle", ".", cwd=tmp_path / "missing").startswith("Path not found")
+
+
 def test_path_helpers_include_closest_match_hints(tmp_path: Path) -> None:
     from quartz.kernel.helpers import ls, read, rg
 
@@ -745,6 +821,8 @@ def test_path_helpers_include_closest_match_hints(tmp_path: Path) -> None:
 
     rg_out = rg("x", str(sub / "helper.py"))
     assert rg_out.startswith("Path not found") and "helpers.py" in rg_out
+
+
 async def test_kernel_module_not_found_hints_project_venv(tmp_path: Path) -> None:
     venv_bin = tmp_path / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -758,6 +836,8 @@ async def test_kernel_module_not_found_hints_project_venv(tmp_path: Path) -> Non
         assert ".venv/bin/python" in res.stderr
     finally:
         kernel.close()
+
+
 def test_unified_read_raw_and_end_none(tmp_path: Path) -> None:
     from quartz.kernel.helpers import edit, read
 
@@ -781,6 +861,8 @@ def test_unified_read_raw_and_end_none(tmp_path: Path) -> None:
     full_raw = read(f, start=1, end=None, raw=True)
     assert "line_11 = 11" in full_raw
     assert "more lines" not in full_raw
+
+
 def test_unified_read_multiple_paths_and_errors(tmp_path: Path) -> None:
     import pytest
 
@@ -810,6 +892,8 @@ def test_unified_read_multiple_paths_and_errors(tmp_path: Path) -> None:
     multi_raw = read(a, b, start=2, end=2, raw=True)
     assert "beta" in multi_raw and "2: beta" not in multi_raw
     assert "two" in multi_raw and "2: two" not in multi_raw
+
+
 def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     from quartz.core.compact import estimate_text_tokens
     from quartz.core.prompt import PROMPT_CORE, build_system_prompt
@@ -837,13 +921,17 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     # budget: grows only when AGENTS.md/skills demand it
     assert estimate_text_tokens(prompt) < 1000
 
+
 # --- from test_env_info_helper.py ---
+
 def test_env_info_registered_and_formatted(tmp_path: Path) -> None:
     assert "env_info" in BUILTIN_HELPERS
     loaded = load_helpers(cwd=tmp_path)
     assert "env_info" in loaded.functions
     prompt_block = format_helpers_for_prompt(loaded)
     assert "env_info(" in prompt_block
+
+
 def test_env_info_reports_venvs_manifests_and_tools(tmp_path: Path) -> None:
     venv_bin = tmp_path / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -862,17 +950,23 @@ def test_env_info_reports_venvs_manifests_and_tools(tmp_path: Path) -> None:
     assert "pyproject.toml" in out
     assert "package.json" in out
     assert "nonexistent_tool_xyz: not found" in out
+
+
 def test_env_info_empty_dir(tmp_path: Path) -> None:
     out = env_info(cwd=tmp_path)
     assert str(tmp_path.resolve()) in out
     assert "venvs: none" in out
     assert "manifests: none" in out
+
+
 def test_env_info_missing_cwd_raises(tmp_path: Path) -> None:
     missing = tmp_path / "does_not_exist"
     with pytest.raises(FileNotFoundError):
         env_info(cwd=missing)
 
+
 # --- from test_outline.py ---
+
 def test_python_outline(tmp_path: Path) -> None:
     p = tmp_path / "sample.py"
     p.write_text(
@@ -887,6 +981,8 @@ def test_python_outline(tmp_path: Path) -> None:
     assert "L1-3: class Foo" in out
     assert "L2-3:   def bar(self, x)" in out
     assert "L5-6: async def top(a, b)" in out
+
+
 def test_ts_and_md_outline(tmp_path: Path) -> None:
     p = tmp_path / "widget.ts"
     p.write_text(
@@ -903,6 +999,8 @@ def test_ts_and_md_outline(tmp_path: Path) -> None:
     md_out = outline(md)
     assert "L1: # Intro" in md_out
     assert "L3: ## Details" in md_out
+
+
 def test_rg_context_lines(tmp_path: Path) -> None:
     p = tmp_path / "notes.txt"
     p.write_text("line1\nline2\nTARGET_HIT\nline4\nline5\n", encoding="utf-8")
@@ -911,6 +1009,8 @@ def test_rg_context_lines(tmp_path: Path) -> None:
     assert "TARGET_HIT" in out
     assert "line4" in out
     assert "line1" not in out
+
+
 def test_outline_edge_cases_and_python_rg_context(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         outline(tmp_path / "missing.py")
@@ -926,6 +1026,8 @@ def test_outline_edge_cases_and_python_rg_context(tmp_path: Path) -> None:
     py_rg = _rg_python("NEEDLE", str(plain), None, 10, True, 1)
     assert "LINE_2" in py_rg and "NEEDLE" in py_rg and "LINE_4" in py_rg
     assert "LINE_1" not in py_rg and "LINE_5" not in py_rg
+
+
 def test_go_rust_java_outline(tmp_path: Path) -> None:
     go = tmp_path / "server.go"
     go.write_text(
@@ -972,19 +1074,26 @@ def test_go_rust_java_outline(tmp_path: Path) -> None:
     assert "L5-7:   method greet()" in java_out
     assert "MAX" not in java_out
 
+
 # --- from test_project_verify_helper.py ---
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 def _load_verify_module() -> Any:
     loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent")
     assert "verify" in loaded.functions, f"verify() not loaded; warnings={loaded.warnings}"
     fn = loaded.functions["verify"]
     return fn, fn.__globals__
+
+
 def test_project_helper_exports_verify() -> None:
     loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent")
     assert "verify" in loaded.infos
     info = loaded.infos["verify"]
     assert info.source == "project"
     assert "verify" in info.doc.lower() or "parallel" in info.doc.lower() or "check" in info.doc.lower()
+
+
 async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
     started: list[str] = []
@@ -1006,6 +1115,8 @@ async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monk
     assert "PASS" in summary
     # Passing checks should not dump verbose stdout
     assert "verbose ruff ok" not in summary
+
+
 async def test_verify_default_scope_runs_the_ci_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
     commands: dict[str, list[str]] = {}
@@ -1020,6 +1131,8 @@ async def test_verify_default_scope_runs_the_ci_checks(monkeypatch: pytest.Monke
     assert set(res.results.keys()) == {"ruff", "ty", "pytest"}
     # CI lints scripts/ too; verify has to agree or it passes what CI rejects.
     assert commands["ruff"][-3:] == ["src", "tests", "scripts"]
+
+
 async def test_verify_failure_prints_only_failed_check_output(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
 
@@ -1036,10 +1149,14 @@ async def test_verify_failure_prints_only_failed_check_output(monkeypatch: pytes
     assert "FAIL" in rendered
     assert "src/foo.py:1: error: bad type" in rendered
     assert "ruff noisy passing output" not in rendered
+
+
 async def test_verify_rejects_unknown_scope() -> None:
     verify_fn, _ns = _load_verify_module()
     with pytest.raises(ValueError, match="Unknown scope"):
         await verify_fn("bogus")
+
+
 async def test_verify_gen_index_runs_before_checks_and_stops_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
     order: list[str] = []
@@ -1060,7 +1177,9 @@ async def test_verify_gen_index_runs_before_checks_and_stops_on_error(monkeypatc
     assert commands["gen_index"][-1] == "--check"
     assert "index failed" in str(res)
 
+
 # --- from test_perf_helpers.py ---
+
 async def test_kernel_helpers_ls_find_rg_read_edit_write(tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "hello.py").write_text("alpha = 1\nbeta = 2\n", encoding="utf-8")
@@ -1094,6 +1213,8 @@ async def test_kernel_helpers_ls_find_rg_read_edit_write(tmp_path: Path) -> None
         assert (tmp_path / "sub" / "new.txt").read_text(encoding="utf-8") == "hi"
     finally:
         kernel.close()
+
+
 async def test_parallel_exec_cell_isolates_stdout(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1110,6 +1231,8 @@ async def test_parallel_exec_cell_isolates_stdout(tmp_path: Path) -> None:
         assert rb.stdout.splitlines() == ["B1", "B2"]
     finally:
         kernel.close()
+
+
 def test_action_classifier_recognizes_kernel_helpers() -> None:
     assert describe_cell_actions("ls('agent')") == "List directory and files"
     assert describe_cell_actions("find('*.py')") == "Find files"
@@ -1117,6 +1240,8 @@ def test_action_classifier_recognizes_kernel_helpers() -> None:
     assert describe_cell_actions("read('agent/cli.py', 1, 50)") == "Read files"
     assert describe_cell_actions("edit('a.py', 'x', 'y')") == "Edit files"
     assert describe_cell_actions("write('a.py', 'x')") == "Edit files"
+
+
 def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert [t["function"]["name"] for t in TOOLS] == ["ipython"]
     interactive = build_system_prompt(tmp_path, headless=False)
@@ -1125,6 +1250,8 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "## Headless Mode" in headless
     assert "launch_worker(" in interactive
     assert "launch_worker(" not in headless
+
+
 async def test_parallel_cells_isolate_trailing_expr(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1141,6 +1268,8 @@ async def test_parallel_cells_isolate_trailing_expr(tmp_path: Path) -> None:
         assert rb.result == "'result_from_B'"
     finally:
         kernel.close()
+
+
 async def test_kernel_captures_syntax_warning_in_cell_stderr(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1152,6 +1281,8 @@ async def test_kernel_captures_syntax_warning_in_cell_stderr(tmp_path: Path) -> 
         assert res.result == repr("\\.")
     finally:
         kernel.close()
+
+
 async def test_kernel_preimported_stdlib_available_without_imports(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1172,6 +1303,8 @@ async def test_kernel_preimported_stdlib_available_without_imports(tmp_path: Pat
 
     finally:
         kernel.close()
+
+
 async def test_kernel_lazy_stdlib_auto_import_modules_and_symbols(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1201,6 +1334,8 @@ async def test_kernel_lazy_stdlib_auto_import_modules_and_symbols(tmp_path: Path
         assert "(2, 1, 3, 1)" in (res_sym.result or "")
     finally:
         kernel.close()
+
+
 async def test_kernel_lazy_auto_import_guards_against_false_positives(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1216,6 +1351,8 @@ async def test_kernel_lazy_auto_import_guards_against_false_positives(tmp_path: 
         assert "AttributeError" not in r2.stderr
     finally:
         kernel.close()
+
+
 async def test_kernel_lazy_auto_import_shadowing(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1230,6 +1367,8 @@ async def test_kernel_lazy_auto_import_shadowing(tmp_path: Path) -> None:
         assert "(42, 64, 2)" in (res.result or "")
     finally:
         kernel.close()
+
+
 async def test_kernel_lazy_auto_import_inside_function_and_blocklist(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1251,6 +1390,8 @@ async def test_kernel_lazy_auto_import_inside_function_and_blocklist(tmp_path: P
         assert "NameError" in r_this.stderr
     finally:
         kernel.close()
+
+
 async def test_kernel_auto_imports_dotted_stdlib_chains(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1272,6 +1413,8 @@ async def test_kernel_auto_imports_dotted_stdlib_chains(tmp_path: Path) -> None:
         assert not res.ok and "NameError" in res.stderr
     finally:
         kernel.close()
+
+
 async def test_concurrent_cells_are_serialized_without_cwd_interleaving(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()

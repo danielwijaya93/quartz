@@ -37,6 +37,8 @@ def greet(name: str) -> dict:
 if __name__ == "__main__":
     mcp.run(transport="stdio")
 '''
+
+
 def _setup_demo_mcp(tmp_path: Path) -> Path:
     server_script = tmp_path / "demo_mcp_server.py"
     server_script.write_text(DEMO_MCP_SERVER, encoding="utf-8")
@@ -51,6 +53,8 @@ def _setup_demo_mcp(tmp_path: Path) -> Path:
     cfg_path = tmp_path / "mcp.json"
     cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
     return cfg_path
+
+
 async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
     cfg_path = _setup_demo_mcp(tmp_path)
     monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
@@ -83,6 +87,8 @@ async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
         assert "hello, world" in (r4.result or "")
     finally:
         kernel.close()
+
+
 def test_mcp_cli_add_list_remove_and_disabled(tmp_path: Path, monkeypatch) -> None:
     cfg_path = tmp_path / "mcp.json"
     monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
@@ -105,6 +111,8 @@ def test_mcp_cli_add_list_remove_and_disabled(tmp_path: Path, monkeypatch) -> No
     assert remove_mcp_server("http_srv", cfg_path) is True
     assert remove_mcp_server("missing", cfg_path) is False
     assert set(load_mcp_servers().keys()) == set()
+
+
 def test_add_mcp_server_writes_0600_mode(tmp_path: Path) -> None:
     import stat
 
@@ -114,6 +122,8 @@ def test_add_mcp_server_writes_0600_mode(tmp_path: Path) -> None:
         config_path=tmp_path / "mcp.json",
     )
     assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+
+
 def test_mcp_http_auth_uses_read_timeout_300(tmp_path: Path, monkeypatch) -> None:
     import asyncio
     from contextlib import asynccontextmanager
@@ -172,11 +182,15 @@ def test_mcp_http_auth_uses_read_timeout_300(tmp_path: Path, monkeypatch) -> Non
     assert isinstance(timeout, httpx2.Timeout)
     assert timeout.read == 300.0
     assert captured["initialized"] is True
+
+
 def _write_cfg(path: Path, servers: dict) -> None:
     import json
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
 def test_project_mcp_config_merges_over_global(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
 
@@ -196,6 +210,8 @@ def test_project_mcp_config_merges_over_global(tmp_path: Path, monkeypatch) -> N
     assert set(servers) == {"a", "c", "d"}
     assert set(load_mcp_servers()) == {"a", "b", "c"}
     assert set(load_mcp_servers(tmp_path / "empty")) == {"a", "b", "c"}
+
+
 def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     import stat
 
@@ -207,6 +223,8 @@ def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     assert set(load_mcp_tool_cache(cache)) == {"s", "s2"}
     assert stat.S_IMODE(cache.stat().st_mode) == 0o600
     assert [p.name for p in cache.parent.iterdir()] == ["cache.json"]
+
+
 class _FakeSession:
     def __init__(self, exc: BaseException | None = None, delay: float = 0.0) -> None:
         self.exc, self.delay = exc, delay
@@ -219,6 +237,8 @@ class _FakeSession:
         if self.exc is not None:
             raise self.exc
         return SimpleNamespace(isError=False, structuredContent={"ok": tool}, content=[])
+
+
 def _manager_with(session: _FakeSession, tmp_path: Path, timeout: float | None = None):
     from quartz.mcp.client import MCPManager
 
@@ -229,6 +249,8 @@ def _manager_with(session: _FakeSession, tmp_path: Path, timeout: float | None =
     mgr._servers = lambda: {"s": spec}  # type: ignore[method-assign]
     mgr._sessions["s"] = session
     return mgr
+
+
 def test_call_tool_keeps_session_on_application_error(tmp_path: Path) -> None:
     import asyncio
 
@@ -251,6 +273,8 @@ def test_call_tool_keeps_session_on_application_error(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         asyncio.run(mgr.call_tool("s", "t", {}))
     assert "s" not in mgr._sessions
+
+
 def test_call_tool_timeout_drops_session(tmp_path: Path) -> None:
     import asyncio
 
@@ -265,6 +289,8 @@ def test_call_tool_timeout_drops_session(tmp_path: Path) -> None:
     assert asyncio.run(ok.call_tool("s", "fast", {})) == {"ok": "fast"}
     assert ok._call_timeout("s") == 5.0
     assert ok._call_timeout("missing") == 60.0
+
+
 def test_search_tools_uses_cache_without_connecting(tmp_path: Path, monkeypatch) -> None:
     import asyncio
 
@@ -298,6 +324,8 @@ def test_search_tools_uses_cache_without_connecting(tmp_path: Path, monkeypatch)
     # limit= slices results instead of raising TypeError
     limited = asyncio.run(mgr.search_tools("", limit=1))
     assert len(limited) == 1
+
+
 def test_mcp_manager_list_tools_refresh_and_proxy_dict_arg(tmp_path: Path) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -324,7 +352,9 @@ def test_mcp_manager_list_tools_refresh_and_proxy_dict_arg(tmp_path: Path) -> No
     assert asyncio.run(proxy({"a": 1}, b=2)) == "ok"
     assert seen == [{"a": 1}, {"a": 1, "b": 2}]
 
+
 # --- from test_mcp_ranked_search.py ---
+
 @pytest.mark.asyncio
 async def test_search_tools_ranks_partial_multi_word_queries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -351,6 +381,8 @@ async def test_search_tools_ranks_partial_multi_word_queries(
     # browser_navigate matches 'browser' + 'navigate' in name (higher score than click)
     assert names.index("browser_navigate") < names.index("browser_click")
     assert "web_search_exa" not in names
+
+
 @pytest.mark.asyncio
 async def test_search_tools_returns_empty_when_no_terms_match(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -364,7 +396,9 @@ async def test_search_tools_returns_empty_when_no_terms_match(
 
     assert await mgr.search_tools("nonexistent_xyz") == []
 
+
 # --- from test_pool.py ---
+
 def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -401,7 +435,9 @@ def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_proje
         pool.close()
         assert pool.manager_count() == 0
 
+
 # --- from test_host_proxy.py ---
+
 @pytest.mark.anyio
 async def test_host_mcp_proxy_methods_and_images() -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -442,6 +478,8 @@ async def test_host_mcp_proxy_methods_and_images() -> None:
     assert len(images) == 2
 
     await proxy.close()
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("error_type", "expected_exc"),
@@ -459,6 +497,8 @@ async def test_host_mcp_proxy_error_mapping(error_type: str, expected_exc: type[
     proxy = HostMCPProxy(failing_rpc)
     with pytest.raises(expected_exc, match="boom"):
         await proxy.call_tool("missing", "tool")
+
+
 async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mcp_cfg = tmp_path / "mcp.json"
     mcp_cfg.write_text(

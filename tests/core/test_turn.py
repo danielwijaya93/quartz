@@ -26,8 +26,8 @@ from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
 from quartz.kernel.client import CellResult
 from quartz.providers.base import TextDelta, ToolCallDelta, Usage, UsageEvent
 
-
 # --- from test_turn.py ---
+
 class _View(TurnView):
     """Records the turn-level hooks; `streamed` presets the "text arrived" flag."""
 
@@ -44,6 +44,8 @@ class _View(TurnView):
 
     def show_final(self, answer: str) -> None:
         self.calls.append(f"final:{answer}")
+
+
 class _Session:
     """Stands in for `Session`, recording each persist step in order."""
 
@@ -59,6 +61,8 @@ class _Session:
 
     def record_cell_meta(self, tool_call_id: str, *, ok: bool, duration_s: float) -> None:
         self.cell_meta[tool_call_id] = {"ok": ok, "duration_s": duration_s}
+
+
 def _runtime(tmp_path: Path, interrupts: list[str]) -> AgentRuntime:
     return AgentRuntime(
         cwd=tmp_path,
@@ -78,6 +82,8 @@ def _runtime(tmp_path: Path, interrupts: list[str]) -> AgentRuntime:
         plain_output=True,
         headless=True,
     )
+
+
 def _script_loop(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -93,6 +99,8 @@ def _script_loop(
         return answer, messages or [], tokens
 
     monkeypatch.setattr(turn, "agent_loop", _loop)
+
+
 async def test_successful_turn_persists_once_and_advances_the_counters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,6 +119,8 @@ async def test_successful_turn_persists_once_and_advances_the_counters(
     assert rt.active_session.steps == ["messages", "ui_meta"]  # one persist()
     assert view.calls == ["reset", "finish", "final:answer"]
     assert interrupts == []
+
+
 async def test_progress_cadence_is_read_fresh_for_every_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,6 +146,8 @@ async def test_progress_cadence_is_read_fresh_for_every_turn(
     await run_interactive_turn(rt, _View())
 
     assert seen == [3, 15]
+
+
 async def test_streamed_answer_is_not_rendered_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _runtime(tmp_path, [])
     view = _View(streamed=True)
@@ -144,6 +156,8 @@ async def test_streamed_answer_is_not_rendered_twice(tmp_path: Path, monkeypatch
     await run_interactive_turn(rt, view)
 
     assert view.calls == ["reset", "finish"]
+
+
 async def test_aborted_turn_interrupts_and_persists_before_reporting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -159,6 +173,8 @@ async def test_aborted_turn_interrupts_and_persists_before_reporting(
     assert rt.active_session.steps == ["messages", "ui_meta"]
     assert rt.turn_count == 0
     assert view.calls == ["reset", "finish"]
+
+
 async def test_interrupted_turn_interrupts_without_persisting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,6 +188,8 @@ async def test_interrupted_turn_interrupts_without_persisting(
     assert interrupts == ["interrupt"]
     assert rt.active_session.steps == []
     assert rt.turn_count == 0
+
+
 async def test_failed_turn_persists_nothing_and_reports_the_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,6 +204,8 @@ async def test_failed_turn_persists_nothing_and_reports_the_error(
     assert rt.active_session.steps == []
     assert rt.turn_count == 0
     assert interrupts == []
+
+
 async def test_turn_records_cell_metadata_for_the_tool_calls_it_produced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,6 +229,8 @@ async def test_turn_records_cell_metadata_for_the_tool_calls_it_produced(
     await run_interactive_turn(rt, _View())
 
     assert rt.active_session.cell_meta == {"tc_1": {"ok": True, "duration_s": 0.25}}
+
+
 def _snapshot_runtime(tmp_path: Path, manifest: dict[str, Any]) -> AgentRuntime:
     """A non-headless runtime whose kernel reports a given snapshot manifest."""
 
@@ -240,6 +262,8 @@ def _snapshot_runtime(tmp_path: Path, manifest: dict[str, Any]) -> AgentRuntime:
         plain_output=True,
         headless=False,
     )
+
+
 async def test_failed_turn_restores_in_memory_messages_on_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,6 +284,8 @@ async def test_failed_turn_restores_in_memory_messages_on_error(
 
     assert outcome.status is TurnStatus.ERROR
     assert rt.messages == [{"role": "user", "content": "hi"}]
+
+
 @pytest.mark.asyncio
 async def test_run_interactive_turn_tracks_completion_tokens_delta(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -278,6 +304,7 @@ async def test_run_interactive_turn_tracks_completion_tokens_delta(
     assert outcome.tokens == 1500
     assert outcome.completion_tokens == 240
 
+
 # --- from test_turn_observer.py ---
 HOOKS = (
     "on_status",
@@ -289,6 +316,8 @@ HOOKS = (
     "on_bash_notice",
     "on_steering",
 )
+
+
 class _ScriptedClient:
     """Streams a text chunk plus one ``ipython`` call, then a final text answer."""
 
@@ -308,6 +337,8 @@ class _ScriptedClient:
                 ]
             )
         return FakeStream([TextDelta(text="The answer is 42."), UsageEvent(usage=usage)])
+
+
 class _StubKernel:
     """Stands in for KernelClient: no background events, one canned cell result."""
 
@@ -323,6 +354,8 @@ class _StubKernel:
 
     def interrupt(self) -> None:
         pass
+
+
 async def _run_scripted_turn(**loop_kwargs: Any) -> tuple[str, list[dict[str, Any]], int, TurnUsage]:
     kernel = _StubKernel()
     usage = TurnUsage()
@@ -336,10 +369,14 @@ async def _run_scripted_turn(**loop_kwargs: Any) -> tuple[str, list[dict[str, An
         **loop_kwargs,
     )
     return answer, messages, tokens, usage
+
+
 def test_agent_loop_defaults_to_the_shared_no_op_observer() -> None:
     param = inspect.signature(agent_loop).parameters["observer"]
     assert param.default is NO_OBSERVER
     assert isinstance(param.default, TurnObserver)
+
+
 async def test_default_observer_is_a_no_op_and_the_turn_is_unchanged() -> None:
     answer_default, messages_default, tokens_default, usage_default = await _run_scripted_turn()
     answer_bare, messages_bare, tokens_bare, usage_bare = await _run_scripted_turn(observer=TurnObserver())
@@ -367,6 +404,8 @@ async def test_default_observer_is_a_no_op_and_the_turn_is_unchanged() -> None:
         {"role": "assistant", "content": "The answer is 42."},
     ]
     assert usage_default.total_prompt_tokens == 240
+
+
 def test_base_observer_hooks_are_all_no_ops() -> None:
     observer = TurnObserver()
     compaction = CompactionResult(messages=[], reason=CompactionReason.NOTHING_TO_DO)
@@ -381,6 +420,8 @@ def test_base_observer_hooks_are_all_no_ops() -> None:
     assert observer.on_compaction(compaction) is None
     assert observer.on_bash_notice("[bash-done pid:1 exit:0 duration:0.1s]") is None
     assert observer.on_steering("go left") is None
+
+
 class _TextOnlyObserver(TurnObserver):
     """Overrides a single hook; everything else stays the inherited no-op."""
 
@@ -389,6 +430,8 @@ class _TextOnlyObserver(TurnObserver):
 
     def on_text_delta(self, text: str) -> None:
         self.deltas.append(text)
+
+
 async def test_subclass_overriding_only_text_delta_receives_deltas_and_ignores_the_rest() -> None:
     observer = _TextOnlyObserver()
     answer, _, _, _ = await _run_scripted_turn(observer=observer)
@@ -409,6 +452,8 @@ async def test_subclass_overriding_only_text_delta_receives_deltas_and_ignores_t
     assert observer.on_compaction(CompactionResult(messages=[])) is None
     assert observer.on_bash_notice("[bash-done pid:1 exit:0]") is None
     assert observer.on_steering("go left") is None
+
+
 async def test_events_arrive_in_the_order_the_old_callbacks_did() -> None:
     observer = RecordingObserver()
     await _run_scripted_turn(observer=observer)
@@ -434,17 +479,25 @@ async def test_events_arrive_in_the_order_the_old_callbacks_did() -> None:
     assert observer.text_deltas == ["Checking...", "The answer is 42."]
     assert [tc_id for tc_id, _ in observer.tool_calls] == ["tc-1"]
     assert observer.tool_results[0][1].result == "42"
+
+
 def _loop_ast(module: Any = loop_mod) -> ast.Module:
     path = module.__file__
     assert path is not None
     return ast.parse(Path(path).read_text(encoding="utf-8"))
+
+
 def _function(tree: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
             return node
     raise AssertionError(f"{name} not found in core/loop.py")
+
+
 def _params(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
     return [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+
+
 def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # The budgets are a tripwire on turn configuration accumulating, not a target.
     # They count plain knob parameters too (`progress_every` was the last raise),
@@ -462,6 +515,8 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     agent_loop_params = [p.arg for p in _params(_function(_loop_ast(), "agent_loop"))]
     assert "observer" in agent_loop_params
     assert not [name for name in agent_loop_params if name.startswith("on_")]
+
+
 def test_loop_module_keeps_no_on_star_identifiers() -> None:
     tree = _loop_ast()
     path = loop_mod.__file__
