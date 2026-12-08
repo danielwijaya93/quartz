@@ -84,9 +84,8 @@ class KernelClientTransport(BaseKernel):
     _active_procs: dict[str, asyncio.subprocess.Process]
     _proc: _AsyncProcHandle | None
     _io_loop: asyncio.AbstractEventLoop | None
-    _rpc_tasks: set[asyncio.Task[None]]
-    _stderr_tail: deque[str]
     _closed: bool
+    _stderr_tail: deque[str]
     _host_mcp_override: bool | None
     _host_rpc: HostRpcHandler
     _interrupted_cells: set[str]
@@ -315,7 +314,6 @@ class KernelClientTransport(BaseKernel):
         self._stderr_tail = stderr_tail
         result_fut: asyncio.Future[KernelRpcFrame] = io_loop.create_future()
         rpc_tasks: set[asyncio.Task[None]] = set()
-        self._rpc_tasks = rpc_tasks
         stdout_task = asyncio.create_task(
             self._read_cell_stdout(proc, proc.stdout, result_fut, rpc_tasks)
         )
