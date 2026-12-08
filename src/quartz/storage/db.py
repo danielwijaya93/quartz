@@ -8,7 +8,6 @@ import logging
 import os
 import sqlite3
 import threading
-import time
 import weakref
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -214,24 +213,6 @@ class QuartzDB:
             conn.execute(f"RELEASE SAVEPOINT {sp_name}")
         finally:
             self._local.tx_depth = depth
-
-    def get_meta(self, key: str) -> str | None:
-        """Read one string value from the ``meta`` table, or ``None`` if absent."""
-        row = self.read_connection().execute(
-            "SELECT value FROM meta WHERE key = ?", (key,)
-        ).fetchone()
-        return str(row["value"]) if row is not None else None
-
-    def set_meta(self, key: str, value: str) -> None:
-        """Upsert one string value in the ``meta`` table atomically."""
-        with self.write_transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-                """,
-                (key, value, time.time()),
-            )
 
     def health_check(self) -> bool:
         """Verify the database responds to a quick read query."""

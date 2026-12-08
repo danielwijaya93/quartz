@@ -8,7 +8,7 @@ import contextlib
 import dataclasses
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -82,7 +82,6 @@ class BaseKernel:
         self._events_cond = threading.Condition()
         self._running_bash_count = 0
         self._running_bash_jobs: list[dict[str, Any]] = []
-        self._on_bg_count: Callable[[int], None] | None = None
         self._headless = False
         self._configured = False
         self._restart_notice: str | None = None
@@ -128,10 +127,6 @@ class BaseKernel:
 
     def _update_bg_count(self, count: int) -> None:
         self._running_bash_count = count
-        cb = self._on_bg_count
-        if cb is not None:
-            with contextlib.suppress(Exception):
-                cb(count)
 
     def _update_bg_jobs(self, jobs: Any) -> None:
         self._running_bash_jobs = (
@@ -160,10 +155,6 @@ class BaseKernel:
             self._push_event(msg)
             return True
         return False
-
-    def set_bg_count_callback(self, callback: Callable[[int], None] | None) -> None:
-        """Register a listener notified whenever the running bash job count changes."""
-        self._on_bg_count = callback
 
     def _live_bash_jobs(self) -> list[dict[str, Any]]:
         """Return running bash job snapshots with elapsed_s recomputed from started_at."""

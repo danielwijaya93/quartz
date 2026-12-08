@@ -125,12 +125,6 @@ class InProcessKernel(BaseKernel):
         if self._loop is None or not self._loop.is_running() or self._worker is None:
             self.start()
 
-    def _run_coro(self, coro: Any, timeout: float | None = None) -> Any:
-        self._ensure_started()
-        assert self._loop is not None
-        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
-
     def configure(
         self,
         *,
