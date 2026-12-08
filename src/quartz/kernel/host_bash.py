@@ -18,7 +18,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from quartz.kernel.base import STATUS_TAIL_LINES
 from quartz.kernel.bash_jobs import BashHandle, BashResult
 from quartz.kernel.helpers import _truncate
 
@@ -120,20 +119,16 @@ class HostBashManager:
         self._active_cell_ids: set[str] = set()
         self._pending_done_for_cell: dict[str, list[BashHandle]] = {}
         self.headless = False
-        self.background_check_every = 0.0
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
 
     def configure(
         self,
         *,
         headless: bool | None = None,
-        background_check_every: float | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
-        if background_check_every is not None:
-            self.background_check_every = max(0.0, float(background_check_every))
         if inline_wait_s is not INLINE_WAIT_UNSET:
             self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
 
@@ -202,20 +197,6 @@ class HostBashManager:
         return not handle._awaited and (
             handle._started_cell_id is None
             or handle._started_cell_id not in self._active_cell_ids
-        )
-
-    def _on_bash_status(self, handle: BashHandle) -> None:
-        if not self._should_emit_event(handle):
-            return
-        self._on_event(
-            {
-                "type": "event",
-                "event": "bash_status",
-                "pid": handle.pid,
-                "command": handle.command,
-                "elapsed_s": round(handle.elapsed_s, 1),
-                "tail": _truncate(handle.tail(STATUS_TAIL_LINES), 2000),
-            }
         )
 
     def _emit_done_event(self, handle: BashHandle) -> None:
@@ -291,8 +272,6 @@ class HostBashManager:
             timeout=timeout,
             started_cell_id=cell_id,
             on_done_callback=self._on_bash_done,
-            check_every=self.background_check_every,
-            on_status_callback=self._on_bash_status,
             argv=argv,
             cwd=run_cwd,
             env=env,

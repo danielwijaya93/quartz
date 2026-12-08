@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_COMPACT_RESERVE_TOKENS = 16_384
 DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 5
-DEFAULT_BACKGROUND_CHECK_EVERY = 300
 DEFAULT_SANDBOX_ENABLED = True
 DEFAULT_WEB_IDLE_HOURS = 2
 DEFAULT_WEB_MAX_LIVE_SESSIONS = 4
@@ -56,7 +55,6 @@ FORBIDDEN_PASSTHROUGH_ENV: frozenset[str] = frozenset(
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
 _MAX_PROGRESS_EVERY = 1_000
-_MAX_BACKGROUND_CHECK_EVERY = 86_400
 _MAX_INLINE_WAIT_S = 3_600
 DEFAULT_HEADLESS_INLINE_WAIT_S = 120
 _MAX_RETENTION_DAYS = 3_650
@@ -71,7 +69,6 @@ _PERSISTED_FIELDS = (
     "compact_reserve_tokens",
     "keep_recent_tokens",
     "progress_every",
-    "background_check_every",
     "headless_inline_wait_s",
     "web_idle_hours",
     "web_max_live_sessions",
@@ -102,7 +99,6 @@ class Settings:
     compact_reserve_tokens: int = DEFAULT_COMPACT_RESERVE_TOKENS
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS
     progress_every: int = DEFAULT_PROGRESS_EVERY
-    background_check_every: int = DEFAULT_BACKGROUND_CHECK_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     sandbox: bool = DEFAULT_SANDBOX_ENABLED
     web_idle_hours: int = DEFAULT_WEB_IDLE_HOURS
@@ -278,7 +274,6 @@ def load_settings(path: Path | None = None) -> Settings:
         compact_reserve_tokens=_coerce_int_range(raw.get("compact_reserve_tokens"), DEFAULT_COMPACT_RESERVE_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         keep_recent_tokens=_coerce_int_range(raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
-        background_check_every=_coerce_int_range(raw.get("background_check_every"), DEFAULT_BACKGROUND_CHECK_EVERY, 0, _MAX_BACKGROUND_CHECK_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         sandbox=_coerce_bool(raw.get("sandbox"), DEFAULT_SANDBOX_ENABLED),
         web_idle_hours=_coerce_int_range(raw.get("web_idle_hours"), DEFAULT_WEB_IDLE_HOURS, 0, _MAX_WEB_IDLE_HOURS),
@@ -329,10 +324,6 @@ def validate_tokens(value: int) -> bool:
 
 def validate_progress_every(value: int) -> bool:
     return _valid_int_range(value, 0, _MAX_PROGRESS_EVERY)
-
-
-def validate_background_check_every(value: int) -> bool:
-    return _valid_int_range(value, 0, _MAX_BACKGROUND_CHECK_EVERY)
 
 
 def validate_headless_inline_wait_s(value: int | None) -> bool:

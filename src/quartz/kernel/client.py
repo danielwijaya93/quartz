@@ -191,27 +191,18 @@ class KernelClient(KernelClientTransport):
         self._io_loop = get_kernel_io_loop()
         self._register_atexit()
 
-    async def aconfigure(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
-    ) -> None:
-        self._apply_config_values(headless=headless, background_check_every=background_check_every)
-        self._bash_manager.configure(
-            headless=headless, background_check_every=background_check_every
-        )
+    async def aconfigure(self, *, headless: bool | None = None) -> None:
+        self._apply_config_values(headless=headless)
+        self._bash_manager.configure(headless=headless)
 
     def configure(
         self,
         *,
         headless: bool | None = None,
-        background_check_every: float | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
-        self._apply_config_values(headless=headless, background_check_every=background_check_every)
-        self._bash_manager.configure(
-            headless=headless,
-            background_check_every=background_check_every,
-            inline_wait_s=inline_wait_s,
-        )
+        self._apply_config_values(headless=headless)
+        self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
 
     async def _exec_cell_on_io_loop(
         self, cell_id: str, code: str, timeout: float | None

@@ -42,7 +42,6 @@ class SettingsValuesPayload(TypedDict):
     reserve: int
     keep: int
     progress: int
-    bg: int
     idle: int
     notifications: bool
     notifyTurn: bool

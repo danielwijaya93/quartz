@@ -21,8 +21,8 @@ describe("SettingsView", () => {
       }
       return new Response(
         JSON.stringify({
-          values: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
-          defaults: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
+          values: { reserve: 16384, keep: 32768, progress: 5 },
+          defaults: { reserve: 16384, keep: 32768, progress: 5 },
           configPath: "~/.quartz/config.json",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -54,8 +54,8 @@ describe("SettingsView", () => {
       }
       return new Response(
         JSON.stringify({
-          values: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
-          defaults: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
+          values: { reserve: 16384, keep: 32768, progress: 5 },
+          defaults: { reserve: 16384, keep: 32768, progress: 5 },
           configPath: "~/.quartz/config.json",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -89,8 +89,8 @@ describe("SettingsView", () => {
       }
       return new Response(
         JSON.stringify({
-          values: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
-          defaults: { reserve: 16384, keep: 32768, progress: 5, bg: 30 },
+          values: { reserve: 16384, keep: 32768, progress: 5 },
+          defaults: { reserve: 16384, keep: 32768, progress: 5 },
           configPath: "~/.quartz/config.json",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -129,7 +129,6 @@ describe("SettingsView", () => {
               reserve: 16384,
               keep: 32000,
               progress: 5,
-              bg: 300,
               idle: 2,
               sandboxEnvPassthrough: "MY_APP_ENV",
             },
@@ -143,7 +142,6 @@ describe("SettingsView", () => {
             reserve: 16384,
             keep: 32000,
             progress: 5,
-            bg: 300,
             idle: 2,
             sandboxEnvPassthrough: "MY_APP_ENV",
           },
@@ -151,7 +149,6 @@ describe("SettingsView", () => {
             reserve: 16384,
             keep: 32000,
             progress: 5,
-            bg: 300,
             idle: 2,
             sandboxEnvPassthrough: "",
           },
@@ -192,8 +189,8 @@ describe("SettingsView", () => {
       }
       return new Response(
         JSON.stringify({
-          values: { reserve: 16384, keep: 32000, progress: 5, bg: 300, idle: 2, autoRenameEnabled: true },
-          defaults: { reserve: 16384, keep: 32000, progress: 5, bg: 300, idle: 2, autoRenameEnabled: true },
+          values: { reserve: 16384, keep: 32000, progress: 5, idle: 2, autoRenameEnabled: true },
+          defaults: { reserve: 16384, keep: 32000, progress: 5, idle: 2, autoRenameEnabled: true },
           configPath: "~/.quartz/config.json",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -218,12 +215,8 @@ describe("SettingsView", () => {
     const reserveInput = screen.getByLabelText("Reserve tokens");
     expect(reserveInput).toHaveClass("rounded-lg", "w-28", "text-right", "tabular-nums");
 
-    const bgInput = screen.getByLabelText("Background job check (seconds)");
-    expect(bgInput).toHaveClass("rounded-lg", "w-24", "text-right", "tabular-nums");
-
     expect(screen.getAllByText("tokens")).toHaveLength(2);
     expect(screen.getByText("calls")).toBeInTheDocument();
-    expect(screen.getByText("s")).toBeInTheDocument();
     expect(screen.getByText("h")).toBeInTheDocument();
   });
 });

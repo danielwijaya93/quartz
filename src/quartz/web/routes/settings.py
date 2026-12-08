@@ -42,7 +42,7 @@ def _fail(error: str, status_code: int = 400) -> JSONResponse:
 
 async def _sync_live_session_cadence(manager: Any, loaded: Any, touched_keys: set[str]) -> None:
     if not any(
-        k in {"reset", "progress", "progress_every", "bg", "background", "background_check_every"}
+        k in {"reset", "progress", "progress_every"}
         for k in touched_keys
     ):
         return
@@ -52,10 +52,6 @@ async def _sync_live_session_cadence(manager: Any, loaded: Any, touched_keys: se
         rt = ws.runtime
         if getattr(rt.active_session, "progress_every", None) is None:
             rt.progress_every = 0 if rt.headless else loaded.progress_every
-        if getattr(rt.active_session, "background_check_every", None) is None:
-            eff_bg = 0 if rt.headless else loaded.background_check_every
-            rt.background_check_every = eff_bg
-            rt.kernel.configure(background_check_every=eff_bg)
         ws.emit(await ws.asnapshot())
 
 

@@ -93,7 +93,6 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     opts = RuntimeOptions(
         headless=True,
         progress_every=5,
-        background_check_every=30,
         notifications=False,
         transport="web",
     )
@@ -123,7 +122,6 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     assert rt.keep_recent_tokens == 24_000
     assert rt.headless is True
     assert rt.progress_every == 5
-    assert rt.background_check_every == 30
     assert rt.notifications is False
     assert rt.transport == "web"
     assert rt.pending_images == []
@@ -146,12 +144,10 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
 
     rt.headless = False
     rt.progress_every = 10
-    rt.background_check_every = 60
     rt.notifications = True
     rt.transport = "cli"
     assert opts.headless is False
     assert opts.progress_every == 10
-    assert opts.background_check_every == 60
     assert opts.notifications is True
     assert opts.transport == "cli"
 
@@ -182,7 +178,6 @@ def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
     )
     assert rt.headless is False
     assert rt.progress_every == 0
-    assert rt.background_check_every == 0
     assert rt.notifications is True
     assert rt.transport == "cli"
     assert rt.verbose is False
