@@ -29,13 +29,13 @@ __all__ = [
     "Palette",
     "active_palette",
     "apply_theme",
-    "follows_terminal",
     "palette_for",
     "register_themes",
     "resolve_theme_name",
     "rich_theme",
     "set_active_palette",
     "theme_names",
+    "uses_terminal_palette",
 ]
 
 # Ansi themes carry the terminal-native look; only the accent differs from
@@ -125,12 +125,12 @@ def resolve_theme_name() -> str:
     return stored if stored in THEME_NAMES else DEFAULT_THEME
 
 
-def follows_terminal(name: str) -> bool:
-    """True when a theme leaves the background and foreground to the terminal.
+def uses_terminal_palette(name: str) -> bool:
+    """True when a theme draws its colours from the terminal instead of itself.
 
-    Only ANSI themes do: Textual composites its region, so a theme with real
-    colours always paints the dock, and the scrollback above it keeps the
-    terminal's palette. That is a visible seam, so the UI says which is which.
+    The dock always composites onto the terminal's canvas; this only says where
+    the accents come from. ANSI themes borrow the terminal's 16 colours, every
+    other theme brings its own truecolor accents.
     """
     theme = BUILTIN_THEMES.get(name)
     if theme is None:

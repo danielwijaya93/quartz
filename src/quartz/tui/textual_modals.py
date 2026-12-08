@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from quartz.tui.palette import follows_terminal, palette_for, register_themes, set_active_palette, theme_names
+from quartz.tui.palette import palette_for, register_themes, set_active_palette, theme_names, uses_terminal_palette
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 
 
@@ -326,14 +326,14 @@ class ThemePicker(_ModalBase):
             Static(" Theme", id="dialog-title"),
             OptionList(
                 *[
-                    Option(f"{name}  · follows terminal" if follows_terminal(name) else name, id=name)
+                    Option(f"{name}  · terminal palette" if uses_terminal_palette(name) else name, id=name)
                     for name in self._names
                 ],
                 id="dialog-options",
             ),
             Static(
                 " ↑/↓ previews · Enter keeps · Esc reverts\n"
-                " ANSI themes follow your terminal; colour themes paint the dock only",
+                " quartz-ansi uses your terminal's palette; colour themes bring their own",
                 id="dialog-hint",
             ),
         )

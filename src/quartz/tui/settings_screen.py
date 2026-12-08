@@ -19,7 +19,7 @@ from textual.widgets import Button, Input, Select, Static, Switch, TabbedContent
 
 from quartz.core.commands import CommandResult
 from quartz.core.commands.settings_cmds import cmd_settings
-from quartz.tui.palette import follows_terminal, theme_names
+from quartz.tui.palette import theme_names, uses_terminal_palette
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -110,7 +110,7 @@ class SettingsScreen(ModalScreen[None]):
                     yield Static(" Theme (applies immediately)", classes="field-label")
                     yield Select(
                         [
-                            (f"{name}  · follows terminal" if follows_terminal(name) else name, name)
+                            (f"{name}  · terminal palette" if uses_terminal_palette(name) else name, name)
                             for name in theme_names()
                         ],
                         value=self.app.theme,
