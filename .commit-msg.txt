@@ -1,5 +1,0 @@
-docs: say where index regeneration lives
-
-verify(gen_index=True) checks docs/SYMBOL_INDEX.md and reports drift but never
-rewrites it. The command that does rewrite it now sits in AGENTS.md next to the
-pre-push instruction, and the workflow skill spells out the difference.
