@@ -127,36 +127,6 @@ def test_bg_done_wakes_idle_web_session(tmp_path: Path) -> None:
         session.close()
 
 
-def test_bg_status_wakes_idle_web_session(tmp_path: Path) -> None:
-    kernel = _BgKernel()
-    rt = _runtime(tmp_path, kernel)
-    ran = threading.Event()
-
-    session = WebSession(
-        build=lambda session_id, cwd=None: (rt, False),
-        cwd=tmp_path,
-        runner=lambda runtime, view, **_: (ran.set(), TurnOutcome(TurnStatus.OK, elapsed_s=0.01))[1],
-    )
-    session.ensure_runtime()
-
-    try:
-        kernel.push_event(
-            {
-                "event": "bash_status",
-                "pid": 5678,
-                "elapsed_s": 65,
-                "command": "gradle assembleDebug",
-                "tail": "> Task :app:compileDebug",
-            }
-        )
-        assert ran.wait(timeout=3.0)
-        assert _wait_until(lambda: not session.turn_running)
-        assert len(rt.messages) == 1
-        assert "[bash-status pid:5678 elapsed:1m05s]" in rt.messages[0]["content"]
-    finally:
-        session.close()
-
-
 def test_bg_event_waits_while_turn_is_running(tmp_path: Path) -> None:
     kernel = _BgKernel()
     rt = _runtime(tmp_path, kernel)

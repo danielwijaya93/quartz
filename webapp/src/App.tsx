@@ -197,7 +197,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
     setSandbox: qSetSandbox,
     setRichUi: qSetRichUi,
     setProgressEvery: qSetProgressEvery,
-    setBackgroundCheckEvery: qSetBackgroundCheckEvery,
     runCommand: qRunCommand,
     clearBgFailed: qClearBgFailed,
     dismissActiveSession: qDismissActiveSession,
@@ -472,7 +471,6 @@ function AuthenticatedApp({ onAuthError }: { onAuthError: () => void }): React.R
           onRichUiModeChange={handleRichUiModeChange}
           onToggleSandbox={handleToggleSandbox}
           onSetProgressEvery={qSetProgressEvery}
-          onSetBackgroundCheckEvery={qSetBackgroundCheckEvery}
           turnRunning={turnRunning}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}

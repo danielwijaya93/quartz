@@ -36,7 +36,6 @@ interface SettingsValues {
   reserve: number;
   keep: number;
   progress: number;
-  bg: number;
   idle?: number;
   sandboxEnvPassthrough?: string;
   watcherProvider?: string;
@@ -72,7 +71,6 @@ const SESSION_FIELDS: readonly SettingFieldDef[] = [
   { apiKey: "reserve", valueKey: "reserve", label: "Reserve tokens", unit: "tokens", inputWidth: "w-28", hint: (d) => `Default ${(d.reserve ?? 16384).toLocaleString()}` },
   { apiKey: "keep", valueKey: "keep", label: "Keep recent tokens", unit: "tokens", inputWidth: "w-28", hint: (d) => `Default ${(d.keep ?? 32000).toLocaleString()}` },
   { apiKey: "progress", valueKey: "progress", label: "Progress update every (calls)", unit: "calls", inputWidth: "w-24", hint: (d) => `Default ${d.progress ?? 5} · 0 disables` },
-  { apiKey: "bg", valueKey: "bg", label: "Background job check (seconds)", unit: "s", inputWidth: "w-24", hint: (d) => `Default ${d.bg ?? 300}s · 0 disables` },
   { apiKey: "idle", valueKey: "idle", label: "Idle session auto-close (hours)", unit: "h", inputWidth: "w-24", hint: (d) => `Default ${d.idle ?? 2}h · 0 disables` },
 ];
 
@@ -132,7 +130,6 @@ function draftsFromValues(values: SettingsValues, defaults: SettingsValues): Rec
     reserve: formatValueForDraft(values.reserve, defaults.reserve ?? 16384),
     keep: formatValueForDraft(values.keep, defaults.keep ?? 32000),
     progress: formatValueForDraft(values.progress, defaults.progress ?? 5),
-    bg: formatValueForDraft(values.bg, defaults.bg ?? 300),
     idle: formatValueForDraft(values.idle, defaults.idle ?? 2),
     sandbox_env: formatValueForDraft(values.sandboxEnvPassthrough, defaults.sandboxEnvPassthrough ?? ""),
     watcher_provider: formatValueForDraft(values.watcherProvider, defaults.watcherProvider ?? ""),

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.settings import (
-    DEFAULT_BACKGROUND_CHECK_EVERY,
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
@@ -21,7 +20,6 @@ from quartz.settings import (
     parse_sandbox_env_passthrough,
     save_settings,
     settings_as_dict,
-    validate_background_check_every,
     validate_progress_every,
     validate_tokens,
     validate_watcher_delay_seconds,
@@ -39,7 +37,6 @@ _SETTING_ALIASES: dict[str, str] = {
     "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
     "keep": "keep", "keep_recent": "keep", "keep_recent_tokens": "keep",
     "progress": "progress", "progress_every": "progress",
-    "bg": "bg", "background": "bg", "background_check_every": "bg",
     "idle": "idle", "web_idle_hours": "idle",
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
     "notify_turn": "notify_turn", "notifyTurn": "notify_turn", "notifyturn": "notify_turn", "notify-turn": "notify_turn",
@@ -60,7 +57,7 @@ _SETTING_ALIASES: dict[str, str] = {
 }
 
 _SETTINGS_USAGE = (
-    "Usage: /settings reserve|keep <tokens> | progress <n> | bg <seconds> | idle <hours> | "
+    "Usage: /settings reserve|keep <tokens> | progress <n> | idle <hours> | "
     "notifications|rich_ui <on|off> | sandbox_env <VAR1,VAR2|none> | reset | list"
 )
 
@@ -74,7 +71,6 @@ class _IntSettingSpec:
     range_msg: str
     usage: str
     format_saved: Callable[[int], str]
-    configure_kernel: bool = False
 
 
 _INT_SETTINGS: dict[str, _IntSettingSpec] = {
@@ -83,13 +79,6 @@ _INT_SETTINGS: dict[str, _IntSettingSpec] = {
         "an integer call count", "between 0 and 1,000 calls",
         "Usage: /settings progress <n> (0 disables updates)",
         lambda v: f"Saved. progress_every = {v} ({'off' if v == 0 else f'every {v} ipython calls'}). Applies from your next message.",
-    ),
-    "bg": _IntSettingSpec(
-        "background_check_every", "background_check_every", validate_background_check_every,
-        "a number of seconds", "between 0 and 86,400 seconds",
-        "Usage: /settings bg <seconds> (0 disables status checks)",
-        lambda v: f"Saved. background_check_every = {v}s ({'off' if v == 0 else f'every {v}s while a job runs'}). Applies from your next message.",
-        configure_kernel=True,
     ),
     "reserve": _IntSettingSpec(
         "compact_reserve_tokens", "compact_reserve_tokens", validate_tokens,
@@ -148,7 +137,6 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  reserve_tokens: {current.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})\n"
         f"  keep_recent_tokens: {current.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})\n"
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
-        f"  background_check_every: {current.background_check_every}s (default {DEFAULT_BACKGROUND_CHECK_EVERY}s, 0 disables; off in -p)\n"
         f"  web_idle_hours: {current.web_idle_hours}h (default {DEFAULT_WEB_IDLE_HOURS}h, 0 disables)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
         f"  rich_ui: {'on' if current.rich_ui else 'off'} (default off)\n\n"
@@ -161,7 +149,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|bg|idle|sandbox_env|notifications|reset|list]",
+    usage="[reserve|keep|progress|idle|sandbox_env|notifications|reset|list]",
     immediate=True,
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
@@ -174,7 +162,6 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         compact_reserve_tokens=rt.compact_reserve_tokens,
         keep_recent_tokens=rt.keep_recent_tokens,
         progress_every=rt.progress_every,
-        background_check_every=rt.background_check_every,
         notifications=getattr(rt, "notifications", stored_settings.notifications),
     )
     parts = (arg or "").split(None, 1)
@@ -197,7 +184,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     if parts[0] == "reset":
         defaults = Settings()
         save_settings(defaults)
-        for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "background_check_every", "notifications"):
+        for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "notifications"):
             setattr(rt, attr, getattr(defaults, attr))
         return CommandResult.text(
             f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,})."
@@ -216,8 +203,6 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(dataclasses.replace(current, **{spec.field: value}))
         if spec.rt_attr is not None:
             setattr(rt, spec.rt_attr, value)
-        if spec.configure_kernel:
-            rt.kernel.configure(background_check_every=value)
         return CommandResult.text(spec.format_saved(value))
 
     if len(parts) == 2 and parts[0] in _BOOL_SETTINGS:

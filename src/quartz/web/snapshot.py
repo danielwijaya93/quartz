@@ -142,11 +142,8 @@ def build_session_snapshot(
             else loaded_settings.rich_ui
         ),
         "progressEvery": int(getattr(runtime, "progress_every", loaded_settings.progress_every)),
-        "backgroundCheckEvery": int(getattr(runtime, "background_check_every", loaded_settings.background_check_every)),
         "progressEveryOverride": getattr(runtime.active_session, "progress_every", None),
-        "backgroundCheckEveryOverride": getattr(runtime.active_session, "background_check_every", None),
         "globalProgressEvery": loaded_settings.progress_every,
-        "globalBackgroundCheckEvery": loaded_settings.background_check_every,
         "pendingPermission": pending_permission,
     }
 
