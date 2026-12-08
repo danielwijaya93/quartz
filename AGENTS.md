@@ -2,8 +2,15 @@
 
 ## Operating Model & Identity
 - **User (Daniel Wijaya)** directs vision, requirements, architecture, and approvals; does not write code or run Git/GitHub commands.
-- **AI Agent** owns implementation, unit tests (`tests/`), Git/PRs, CI checks, and releases.
+- **AI Agent** owns implementation, unit tests (`tests/`), Git, CI checks, and releases.
+- **Single-contributor repo**: commit directly to `main`. No pull requests, no review step, no branch protection.
 - **Repo**: `danielwijaya93/quartz` | **PyPI**: `quartz-agent` | **CLI**: `quartz` (`uv tool install --editable .`) | **Default branch**: `main` | **Git Author**: `Daniel Wijaya <danielwijaya93@gmail.com>`
+
+## Workflow
+- Work on `main`. Make one coherent commit per change and push when the checks pass.
+- `main` is expected to be green: run `verify()` (ruff, pyright, pytest, symbol index) before every push.
+- CI repeats those checks on a clean machine for every push to `main`.
+- Tag releases from `main` after `scripts/bump_version.py`.
 
 ## Engineering Standards
 - **Smallest complete change**: Reuse existing helpers, layers (`core/`), and conventions (`asyncio`, SQLite WAL); skip unrequested abstractions, wrappers, or boilerplate. Deletion beats addition.
