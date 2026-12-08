@@ -1,31 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { fireEvent } from "@testing-library/react";
 import { HeaderBar } from "./HeaderBar";
 import { EMPTY_SESSION, type SessionMeta } from "@/lib/transcript";
-import type { WatcherState } from "@/protocol";
 
-function makeWatcher(overrides: Partial<WatcherState> = {}): WatcherState {
-  return {
-    configured: true,
-    provider: "google",
-    model: "gemini-2.5-flash",
-    mode: "auto",
-    status: "idle",
-    goal: "",
-    promptTemplate: "Continue with the next step you mentioned.",
-    delaySeconds: 30,
-    maxTurns: 10,
-    turnCount: 0,
-    nudgesUsed: 0,
-    maxNudges: 3,
-    paused: false,
-    countdownRemaining: 0,
-    lastReason: "",
-    ...overrides,
-  };
-}
 
 const SESSION: SessionMeta = {
   ...EMPTY_SESSION,
@@ -146,78 +124,14 @@ describe("HeaderBar", () => {
     expect(onSetProgressEvery).toHaveBeenCalledWith(null);
   });
 
-  it("renders simplified watcher pill without 'Watch' or Pause button and portals settings dialog", async () => {
-    const onConfigureWatcher = vi.fn();
-    renderHeader({
-      watcher: makeWatcher({ mode: "auto" }),
-      onConfigureWatcher,
-      onWatcherAction: vi.fn(),
-    });
-
-    const pill = screen.getByRole("button", { name: "Turn Watcher controls" });
-    expect(pill).toHaveTextContent("Auto");
-    expect(pill).not.toHaveTextContent(/Watch/i);
-    expect(screen.queryByRole("button", { name: /Pause|Resume/i })).not.toBeInTheDocument();
-
-    fireEvent.click(pill);
-    const dialog = screen.getByRole("dialog", { name: "Session Turn Watcher Settings" });
-    expect(dialog).toBeInTheDocument();
-    expect(dialog.closest("header")).toBeNull();
-    fireEvent.pointerDown(dialog);
-    expect(screen.getByRole("dialog", { name: "Session Turn Watcher Settings" })).toBeInTheDocument();
-
-    await userEvent.setup().click(screen.getByRole("button", { name: /Session watcher mode/i }));
-    await userEvent.setup().click(screen.getByRole("option", { name: "Goal (/goal)" }));
-    fireEvent.change(screen.getByLabelText("Session goal"), { target: { value: "Make tests green" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-
-    expect(onConfigureWatcher).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: "goal",
-        goal: "Make tests green",
-      }),
-    );
-  });
-
-  it("hides top-bar watcher pill when mode is off and exposes Turn Watcher inside Session Config", async () => {
-    const user = userEvent.setup();
-    const onConfigureWatcher = vi.fn();
-    renderHeader({
-      watcher: makeWatcher({ mode: "off" }),
-      onConfigureWatcher,
-      onWatcherAction: vi.fn(),
-    });
-
-    expect(screen.queryByRole("button", { name: "Turn Watcher controls" })).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Session configuration" }));
-    const watcherToggle = screen.getByRole("button", { name: "Turn Watcher settings" });
-    expect(watcherToggle).toHaveTextContent("Off");
-
-    await user.click(watcherToggle);
-    await user.click(screen.getByRole("button", { name: /Session watcher mode/i }));
-    await user.click(screen.getByRole("option", { name: "Auto (anti-stall)" }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-
-    expect(onConfigureWatcher).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: "auto",
-      }),
-    );
-  });
-
   it("hides session-specific controls when isGlobalView is true", () => {
     renderHeader({
       session: { ...SESSION, gitBranch: "feat/global-scope", sandboxed: true },
-      watcher: makeWatcher({ mode: "auto" }),
-      onConfigureWatcher: vi.fn(),
-      onWatcherAction: vi.fn(),
       isGlobalView: true,
     });
 
     expect(screen.queryByLabelText("Git branch feat/global-scope")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Session configuration" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Turn Watcher controls" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide the session sidebar" })).toBeInTheDocument();
   });
 

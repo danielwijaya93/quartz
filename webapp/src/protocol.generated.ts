@@ -85,20 +85,6 @@ export interface NotificationsReadFrame {
   type: "notifications_read";
 }
 
-export interface WatcherConfigureFrame {
-  type: "watcher_configure";
-  mode?: "auto" | "goal" | "loop" | "off" | null;
-  goal?: string | null;
-  promptTemplate?: string | null;
-  delaySeconds?: number | null;
-  maxTurns?: number | null;
-}
-
-export interface WatcherActionFrame {
-  type: "watcher_action";
-  action: "continue_now" | "cancel_countdown" | "pause" | "resume" | "clear";
-}
-
 export interface PingFrame {
   type: "ping";
 }
@@ -119,8 +105,6 @@ export type GeneratedClientFrame =
   | ActiveSessionDismissFrame
   | ActiveSessionsClearReadFrame
   | NotificationsReadFrame
-  | WatcherConfigureFrame
-  | WatcherActionFrame
   | PingFrame;
 
 export interface BotCreateRequest {
