@@ -16,19 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.base import BaseKernel
-from quartz.kernel.bash_jobs import _read_bwrap_child_pid
 from quartz.kernel.bridge_server import HostBridgeServer
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
-from quartz.kernel.sandbox import (
-    SandboxConfig,
-    SandboxUnavailableError,
-    build_sandbox_env,
-    detect_sandbox_backend,
-    sandbox_env_overrides,
-    sandbox_unavailable_message,
-    wrap_command,
-)
 from quartz.kernel.types import KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
@@ -92,14 +82,12 @@ class KernelClientTransport(BaseKernel):
     """Spawns fresh one-shot cell subprocesses and manages the shared host bridge."""
 
     _active_proc: asyncio.subprocess.Process | None
-    _active_sandbox_child_pid: int | None
-    _active_procs: dict[str, tuple[asyncio.subprocess.Process, int | None]]
+    _active_procs: dict[str, asyncio.subprocess.Process]
     _proc: _AsyncProcHandle | None
     _io_loop: asyncio.AbstractEventLoop | None
     _rpc_tasks: set[asyncio.Task[None]]
     _stderr_tail: deque[str]
     _closed: bool
-    _sandbox_config: SandboxConfig
     _host_mcp_override: bool | None
     _host_bridge_override: bool | None
     _host_rpc: HostRpcHandler
@@ -111,18 +99,10 @@ class KernelClientTransport(BaseKernel):
         return self._closed
 
     def _host_mcp_enabled(self) -> bool:
-        return (
-            self._sandbox_config.enabled
-            if self._host_mcp_override is None
-            else self._host_mcp_override
-        )
+        return True if self._host_mcp_override is None else self._host_mcp_override
 
     def _host_bridge_enabled(self) -> bool:
-        return (
-            self._sandbox_config.enabled
-            if self._host_bridge_override is None
-            else self._host_bridge_override
-        )
+        return True if self._host_bridge_override is None else self._host_bridge_override
 
     def _ensure_bridge_server(self) -> HostBridgeServer | None:
         if not self._host_bridge_enabled():
@@ -133,18 +113,7 @@ class KernelClientTransport(BaseKernel):
         return self._bridge_server
 
     def _build_env(self, *, for_worker: bool) -> dict[str, str]:
-        if self._sandbox_config.enabled:
-            env = build_sandbox_env(os.environ, passthrough=self._sandbox_config.env_passthrough)
-            env.update(sandbox_env_overrides(env, cwd=self.cwd))
-            # ~/.quartz/config.json is masked inside the sandbox, so a worker cannot
-            # read trusted_projects itself. Decide trust here and forward the exact
-            # path, otherwise the project's helpers and MCP config vanish silently.
-            from quartz.settings import is_project_trusted
-
-            if is_project_trusted(self.cwd):
-                env["QUARTZ_TRUSTED_PROJECT"] = str(Path(self.cwd).resolve())
-        else:
-            env = os.environ.copy()
+        env = os.environ.copy()
         if for_worker:
             pkg_root = str(Path(__file__).resolve().parent.parent.parent)
             existing_pp = env.get("PYTHONPATH", "")
@@ -156,53 +125,12 @@ class KernelClientTransport(BaseKernel):
             env.update(bridge.env_overrides(env.get("PATH", "")))
         return env
 
-    def _open_bwrap_info_pipe(self) -> tuple[int, int] | None:
-        if not self._sandbox_config.enabled or detect_sandbox_backend() != "bwrap":
-            return None
-        r_fd, w_fd = os.pipe()
-        os.set_inheritable(w_fd, True)
-        return r_fd, w_fd
+    def _build_spawn_cmd_and_env(self) -> tuple[list[str], dict[str, str]]:
+        return [sys.executable, "-m", "quartz.kernel.worker"], self._build_env(for_worker=True)
 
-    def _build_spawn_cmd_and_env(
-        self, *, info_fd: int | None = None
-    ) -> tuple[list[str], dict[str, str]]:
-        env = self._build_env(for_worker=True)
-        cmd = [sys.executable, "-m", "quartz.kernel.worker"]
-        bridge = self._bridge_server
-        if self._sandbox_config.enabled:
-            cmd = wrap_command(
-                cmd,
-                self.cwd,
-                self._sandbox_config,
-                bridge_shims_dir=bridge.shims_dir if bridge is not None else None,
-                bridge_sock_path=bridge.sock_path if bridge is not None else None,
-                info_fd=info_fd,
-            )
-        return cmd, env
-
-    def _build_bash_spawn_spec(
-        self, command: str
-    ) -> tuple[list[str] | None, dict[str, str], tuple[int, int] | None]:
-        env = self._build_env(for_worker=False)
-        if not self._sandbox_config.enabled:
-            return None, env, None
-        bridge = self._bridge_server
-        info_fds = self._open_bwrap_info_pipe()
-        argv = wrap_command(
-            ["/bin/sh", "-c", command],
-            self.cwd,
-            self._sandbox_config,
-            bridge_shims_dir=bridge.shims_dir if bridge is not None else None,
-            bridge_sock_path=bridge.sock_path if bridge is not None else None,
-            info_fd=info_fds[1] if info_fds is not None else None,
-        )
-        return argv, env, info_fds
-
-    def _validate_sandbox(self) -> None:
-        if not self._sandbox_config.enabled:
-            return
-        if detect_sandbox_backend() is None:
-            raise SandboxUnavailableError(sandbox_unavailable_message())
+    def _build_bash_spawn_spec(self, command: str) -> tuple[list[str] | None, dict[str, str]]:
+        del command
+        return None, self._build_env(for_worker=False)
 
     def _ensure_io_loop(self) -> asyncio.AbstractEventLoop:
         if self._io_loop is not None and self._io_loop.is_running() and not self._io_loop.is_closed():
@@ -229,13 +157,7 @@ class KernelClientTransport(BaseKernel):
         self,
         proc: asyncio.subprocess.Process,
         sig: int = signal.SIGKILL,
-        *,
-        sandbox_child_pid: int | None = None,
     ) -> None:
-        child_pid = sandbox_child_pid if sandbox_child_pid is not None else self._active_sandbox_child_pid
-        if child_pid is not None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.kill(child_pid, sig)
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(proc.pid, sig)
         if sig == signal.SIGKILL:
@@ -327,13 +249,11 @@ class KernelClientTransport(BaseKernel):
         rpc_tasks: set[asyncio.Task[None]],
         stdout_task: asyncio.Task[None],
         stderr_task: asyncio.Task[None],
-        sandbox_child_pid: int | None,
     ) -> None:
         self._active_procs.pop(cell_id, None)
         self._interrupted_cells.discard(cell_id)
         if self._active_proc is proc:
             self._active_proc = None
-            self._active_sandbox_child_pid = None
             self._proc = None
         for task in list(rpc_tasks):
             task.cancel()
@@ -341,12 +261,9 @@ class KernelClientTransport(BaseKernel):
             with contextlib.suppress(Exception):
                 proc.stdin.close()
         if proc.returncode is None:
-            self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=sandbox_child_pid)
+            self._kill_proc_group(proc, signal.SIGKILL)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=1.0)
-        elif sandbox_child_pid is not None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.kill(sandbox_child_pid, signal.SIGKILL)
         stdout_task.cancel()
         stderr_task.cancel()
         with contextlib.suppress(Exception):
@@ -382,38 +299,23 @@ class KernelClientTransport(BaseKernel):
         msg = f"Cell process exited unexpectedly (exit code {proc.returncode})"
         return {"type": "error", "error": f"{msg}:\n{tail_txt}" if tail_txt else msg}
 
-    async def _spawn_oneshot_proc(self) -> tuple[asyncio.subprocess.Process, int | None]:
-        info_fds = self._open_bwrap_info_pipe()
-        cmd, env = self._build_spawn_cmd_and_env(info_fd=info_fds[1] if info_fds else None)
-        pass_fds: tuple[int, ...] = (info_fds[1],) if info_fds is not None else ()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(self.cwd),
-                env=env,
-                start_new_session=True,
-                limit=_STREAM_READER_LIMIT,
-                pass_fds=pass_fds,
-            )
-        finally:
-            if info_fds is not None:
-                with contextlib.suppress(OSError):
-                    os.close(info_fds[1])
-        child_pid = (
-            await asyncio.to_thread(_read_bwrap_child_pid, info_fds[0])
-            if info_fds is not None
-            else None
+    async def _spawn_oneshot_proc(self) -> asyncio.subprocess.Process:
+        cmd, env = self._build_spawn_cmd_and_env()
+        return await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(self.cwd),
+            env=env,
+            start_new_session=True,
+            limit=_STREAM_READER_LIMIT,
         )
-        return proc, child_pid
 
     def _warm_spawn_fingerprint(self) -> tuple[Any, ...]:
         env = self._build_env(for_worker=True)
         return (
             str(self.cwd),
-            self._sandbox_config,
             self._host_mcp_enabled(),
             self._host_bridge_enabled(),
             tuple(sorted(env.items())),
@@ -424,13 +326,11 @@ class KernelClientTransport(BaseKernel):
     ) -> KernelRpcFrame:
         self._closed = False
         self._interrupted_cells.discard(cell_id)
-        self._validate_sandbox()
-        proc, sandbox_child_pid = await self._warm_pool.acquire()
+        proc = await self._warm_pool.acquire()
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         io_loop = asyncio.get_running_loop()
-        self._active_procs[cell_id] = (proc, sandbox_child_pid)
+        self._active_procs[cell_id] = proc
         self._active_proc = proc
-        self._active_sandbox_child_pid = sandbox_child_pid
         self._proc = _AsyncProcHandle(proc, io_loop)
         stderr_tail: deque[str] = deque(maxlen=40)
         self._stderr_tail = stderr_tail
@@ -462,9 +362,7 @@ class KernelClientTransport(BaseKernel):
                 return resp
             return self._format_incomplete_cell(cell_id, proc, timeout, stderr_tail)
         finally:
-            await self._cleanup_oneshot_proc(
-                cell_id, proc, rpc_tasks, stdout_task, stderr_task, sandbox_child_pid
-            )
+            await self._cleanup_oneshot_proc(cell_id, proc, rpc_tasks, stdout_task, stderr_task)
 
     def _close_bridge_server(self) -> None:
         if self._bridge_server is not None:

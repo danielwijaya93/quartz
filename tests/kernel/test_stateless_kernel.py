@@ -7,12 +7,9 @@ import importlib.util
 import tomllib
 from pathlib import Path
 
-import pytest
-
 from quartz.kernel.base import CellExecutor, Kernel, KernelIntrospector
 from quartz.kernel.client import KernelClient
 from quartz.kernel.inprocess import InProcessKernel
-from quartz.kernel.sandbox import SandboxConfig, detect_sandbox_backend
 
 
 async def _wait_for_event(kernel: KernelClient, kind: str, timeout: float = 5.0) -> dict[str, object]:
@@ -206,49 +203,6 @@ async def test_inprocess_kernel_is_stateless(tmp_path: Path) -> None:
         assert f"False {tmp_path.resolve()}" in r2.stdout
     finally:
         kernel.close()
-
-
-async def test_sandboxed_cell_and_host_bash_enforce_isolation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if detect_sandbox_backend() != "bwrap":
-        pytest.skip("Requires Linux bwrap sandbox")
-
-    fake_home = tmp_path / "home"
-    quartz_dir = fake_home / ".quartz"
-    quartz_dir.mkdir(parents=True)
-    secret_file = quartz_dir / "web-token"
-    secret_file.write_text("SUPER_SECRET_TOKEN", encoding="utf-8")
-    work = tmp_path / "work"
-    work.mkdir()
-
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-do-not-leak")
-
-    kernel = KernelClient(cwd=work)
-    kernel.enable_sandbox(SandboxConfig(enabled=True))
-    kernel.start()
-    try:
-        # 1. Direct Python cell cannot see secret file or env secret
-        r1 = await kernel.exec_cell(
-            f"import os\n"
-            f"print('TOKEN_EXISTS', Path({str(secret_file)!r}).exists())\n"
-            f"print('KEY_ENV', os.environ.get('OPENAI_API_KEY'))"
-        )
-        assert r1.ok, r1.stderr
-        assert "TOKEN_EXISTS False" in r1.stdout
-        assert "KEY_ENV None" in r1.stdout
-
-        # 2. Host-managed background bash() ALSO runs inside bwrap sandbox!
-        r2 = await kernel.exec_cell(
-            f"res = await bash('test -f {secret_file} && echo LEAKED || echo MASKED; echo KEY=$OPENAI_API_KEY')\n"
-            "print(res.output)"
-        )
-        assert r2.ok, r2.stderr
-        assert "MASKED" in r2.stdout
-        assert "sk-secret-do-not-leak" not in r2.stdout
-    finally:
-        await kernel.aclose()
 
 
 def test_snapshots_module_and_dill_removed(tmp_path: Path) -> None:

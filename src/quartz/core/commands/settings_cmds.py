@@ -14,7 +14,6 @@ from quartz.settings import (
     DEFAULT_PROGRESS_EVERY,
     Settings,
     load_settings,
-    parse_sandbox_env_passthrough,
     save_settings,
     settings_as_dict,
     validate_progress_every,
@@ -31,12 +30,11 @@ _SETTING_ALIASES: dict[str, str] = {
     "keep": "keep", "keep_recent": "keep", "keep_recent_tokens": "keep",
     "progress": "progress", "progress_every": "progress",
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
-    "sandbox_env": "sandbox_env", "sandbox_env_passthrough": "sandbox_env", "sandboxEnvPassthrough": "sandbox_env", "sandbox-env": "sandbox_env",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | idle <hours> | "
-    "notifications <on|off> | sandbox_env <VAR1,VAR2|none> | reset | list"
+    "notifications <on|off> | reset | list"
 )
 
 
@@ -78,15 +76,12 @@ _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
 
 
 def _format_settings_overview(current: Settings, cfg_path: str) -> str:
-    env_pass = ", ".join(current.sandbox_env_passthrough) if current.sandbox_env_passthrough else "(none)"
     return (
         "Session & UI:\n"
         f"  reserve_tokens: {current.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})\n"
         f"  keep_recent_tokens: {current.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})\n"
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n\n"
-        "Security & Sandbox:\n"
-        f"  sandbox_env_passthrough: {env_pass}\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}" 
     )
 
@@ -94,7 +89,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|idle|sandbox_env|notifications|reset|list]",
+    usage="[reserve|keep|progress|notifications|reset|list]",
     immediate=True,
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
@@ -166,17 +161,5 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         if rt_attr is not None:
             setattr(rt, rt_attr, enabled)
         return CommandResult.text(f"Saved. {parts[0]} = {'on' if enabled else 'off'}.")
-
-    if parts[0] == "sandbox_env":
-        raw_val = parts[1] if len(parts) == 2 else ""
-        parsed, err = parse_sandbox_env_passthrough(raw_val)
-        if err is not None or parsed is None:
-            return CommandResult.error(
-                err or "Invalid environment variable list.",
-                body="Usage: /settings sandbox_env <VAR1,VAR2|none>",
-            )
-        save_settings(dataclasses.replace(current, sandbox_env_passthrough=parsed))
-        summary = ", ".join(parsed) if parsed else "(none)"
-        return CommandResult.text(f"Saved. sandbox_env_passthrough = {summary}. Applies on next kernel start.")
 
     return CommandResult.error(f"Unknown settings argument {arg!r}.", body=_SETTINGS_USAGE)

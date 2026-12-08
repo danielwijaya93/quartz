@@ -20,7 +20,7 @@ from quartz.kernel.host_bash import (
 def _make_manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
         cwd=tmp_path,
-        spawn_spec=lambda _cmd: (None, {}, None),
+        spawn_spec=lambda _cmd: (None, {}),
         on_bg_update=lambda _n, _jobs: None,
         on_event=lambda _ev: None,
         bridge_enabled=lambda: False,

@@ -1,4 +1,4 @@
-"""Host-side Unix-socket bridge server shared by one-shot cells and sandboxed bash jobs."""
+"""Host-side Unix-socket bridge server shared by one-shot cells and background bash jobs."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class HostBridgeServer:
     """Host-side Unix socket server answering shim requests for ``git``/``gh``/``quartz``.
 
     Created once per ``KernelClient`` (lazily when host bridge is enabled) so both
-    one-shot cell subprocesses and host-spawned sandboxed ``bash()`` jobs share the
+    one-shot cell subprocesses and host-spawned ``bash()`` jobs share the
     exact same read-only shim directory and Unix socket.
     """
 

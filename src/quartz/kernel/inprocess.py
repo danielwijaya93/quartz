@@ -1,11 +1,7 @@
 """Single-process stateless Python execution kernel driving :class:`KernelWorker` in-process.
 
 Eliminates the second Python interpreter subprocess for headless ``quartz -p``
-workers running without OS sandboxing (e.g. ``--sandbox-off`` or
-``QUARTZ_SANDBOX=0`` on memory-constrained hosts).
-
-Never selected when OS sandboxing (``bwrap``) is enabled: sandboxing always uses
-the isolated subprocess :class:`~quartz.kernel.client.KernelClient`.
+workers (``QUARTZ_IN_PROCESS_KERNEL=1``) on memory-constrained hosts.
 """
 
 from __future__ import annotations

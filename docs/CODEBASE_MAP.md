@@ -11,7 +11,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/tui/` | Terminal UI (`prompt_toolkit` dock, rendering, modals, replay) |
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`google.py`, `openai.py`), registry, HTTP pool |
-| `src/quartz/kernel/` | Stateless one-shot Python cell runner, OS sandbox (`bwrap`/`sandbox-exec`), host-managed bash jobs |
+| `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
 | `src/quartz/mcp/` | MCP client and connection pool |
 | `src/quartz/storage/` | Embedded SQLite WAL database engine and schema migrations |
 | `src/quartz/auth/` | OAuth and token storage |
@@ -26,7 +26,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | Slash commands | `src/quartz/core/commands/` (`registry.py`, `*_cmds.py`) |
 | TUI rendering or keybindings | `src/quartz/tui/dock.py`, `dock_keys.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
-| Sandbox / cell runner | `src/quartz/kernel/worker.py`, `client.py`, `sandbox.py`, `host_bash.py`, `helpers.py` |
+| Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers.py` |
 
 ## Architecture Rules
 

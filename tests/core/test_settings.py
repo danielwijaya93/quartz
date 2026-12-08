@@ -95,7 +95,6 @@ def test_settings_as_dict() -> None:
         "progress_every": 7,
         "headless_inline_wait_s": 120,
         "notifications": True,
-        "sandbox_env_passthrough": [],
     }
 
 
@@ -195,3 +194,32 @@ def test_project_trust_files_and_status(
     after = project_trust_status(proj)
     assert after["trusted"] is True
     assert after["needsTrust"] is False
+
+
+def test_load_settings_prunes_keys_for_removed_features(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "progress_every": 9,
+                "provider": "openrouter",
+                "sandbox": False,
+                "background_check_every": 300,
+                "watcher_model": "gemini-2.5-flash",
+                "rich_ui": True,
+                "stt_model": "whisper",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_settings(cfg)
+    assert loaded.progress_every == 9
+
+    rewritten = json.loads(cfg.read_text(encoding="utf-8"))
+    assert rewritten == {"progress_every": 9, "provider": "openrouter"}
+
+    # A second load is a no-op: nothing left to prune.
+    before = cfg.stat().st_mtime_ns
+    assert load_settings(cfg).progress_every == 9
+    assert cfg.stat().st_mtime_ns == before

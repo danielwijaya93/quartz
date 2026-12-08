@@ -8,7 +8,7 @@ import signal
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-SpawnFn = Callable[[], Awaitable[tuple[asyncio.subprocess.Process, int | None]]]
+SpawnFn = Callable[[], Awaitable[asyncio.subprocess.Process]]
 FingerprintFn = Callable[[], tuple[Any, ...]]
 KillFn = Callable[..., None]
 
@@ -18,7 +18,7 @@ class WarmWorkerPool:
 
     Each acquired worker is used for exactly one stateless cell and then exits,
     preserving strict per-cell isolation while eliminating the ~50 ms cold
-    CPython + sandbox spawn floor between cells.
+    CPython spawn floor between cells.
     """
 
     def __init__(
@@ -26,7 +26,6 @@ class WarmWorkerPool:
         *,
         enabled: bool,
         idle_ttl: float,
-        validate_sandbox: Callable[[], None],
         fingerprint: FingerprintFn,
         spawn: SpawnFn,
         kill_proc_group: KillFn,
@@ -34,12 +33,11 @@ class WarmWorkerPool:
     ) -> None:
         self.enabled = enabled
         self.idle_ttl = idle_ttl
-        self._validate_sandbox = validate_sandbox
         self._fingerprint = fingerprint
         self._spawn = spawn
         self._kill_proc_group = kill_proc_group
         self._is_closed = is_closed
-        self._warm_proc: tuple[asyncio.subprocess.Process, int | None, tuple[Any, ...]] | None = None
+        self._warm_proc: tuple[asyncio.subprocess.Process, tuple[Any, ...]] | None = None
         self._warm_task: asyncio.Task[None] | None = None
         self._warm_reaper: asyncio.TimerHandle | None = None
 
@@ -61,12 +59,12 @@ class WarmWorkerPool:
         warm = self._warm_proc
         self._warm_proc = None
         if warm is not None:
-            proc, child_pid, _ = warm
+            proc, _ = warm
             if proc.stdin is not None:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
             if proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                self._kill_proc_group(proc, signal.SIGKILL)
 
     def schedule(self) -> None:
         if not self.enabled or self._is_closed():
@@ -85,13 +83,11 @@ class WarmWorkerPool:
 
     async def _prewarm_on_loop(self) -> None:
         proc: asyncio.subprocess.Process | None = None
-        child_pid: int | None = None
         try:
             if self._is_closed() or not self.enabled:
                 return
-            self._validate_sandbox()
             fp = self._fingerprint()
-            proc, child_pid = await self._spawn()
+            proc = await self._spawn()
             if (
                 self._is_closed()
                 or not self.enabled
@@ -100,9 +96,9 @@ class WarmWorkerPool:
                 or fp != self._fingerprint()
             ):
                 if proc.returncode is None:
-                    self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                    self._kill_proc_group(proc, signal.SIGKILL)
                 return
-            self._warm_proc = (proc, child_pid, fp)
+            self._warm_proc = (proc, fp)
             if self._warm_reaper is not None:
                 self._warm_reaper.cancel()
             if self.idle_ttl > 0:
@@ -111,13 +107,13 @@ class WarmWorkerPool:
             proc = None  # Ownership transferred to self._warm_proc.
         except asyncio.CancelledError:
             if proc is not None and proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                self._kill_proc_group(proc, signal.SIGKILL)
             raise
         except Exception:
             if proc is not None and proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                self._kill_proc_group(proc, signal.SIGKILL)
 
-    async def acquire(self) -> tuple[asyncio.subprocess.Process, int | None]:
+    async def acquire(self) -> asyncio.subprocess.Process:
         if self.enabled:
             if self._warm_proc is None and self._warm_task is not None and not self._warm_task.done():
                 with contextlib.suppress(Exception):
@@ -128,12 +124,12 @@ class WarmWorkerPool:
                 if self._warm_reaper is not None:
                     self._warm_reaper.cancel()
                     self._warm_reaper = None
-                proc, child_pid, fp = warm
+                proc, fp = warm
                 if proc.returncode is None and fp == self._fingerprint():
                     self.schedule()
-                    return proc, child_pid
+                    return proc
                 if proc.returncode is None:
-                    self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
-        proc, child_pid = await self._spawn()
+                    self._kill_proc_group(proc, signal.SIGKILL)
+        proc = await self._spawn()
         self.schedule()
-        return proc, child_pid
+        return proc

@@ -21,20 +21,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_COMPACT_RESERVE_TOKENS = 16_384
 DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 5
-DEFAULT_SANDBOX_ENABLED = True
 DEFAULT_NOTIFICATIONS_ENABLED = True
 DEFAULT_BRIDGE_TIMEOUT_S = 290
 DEFAULT_BRIDGE_WORKER_TIMEOUT_S = 1800
-
-FORBIDDEN_PASSTHROUGH_ENV: frozenset[str] = frozenset(
-    {
-        "QUARTZ_WEB_TOKEN",
-        "QUARTZ_WEB_TOKEN_FILE",
-        "QUARTZ_SNAPSHOT_KEY",
-        "QUARTZ_SNAPSHOT_KEY_FILE",
-        "QUARTZ_DB_PATH",
-    }
-)
 
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
@@ -50,7 +39,6 @@ _PERSISTED_FIELDS = (
     "progress_every",
     "headless_inline_wait_s",
     "notifications",
-    "sandbox_env_passthrough",
 )
 _OPTIONAL_FIELDS = ("bridge_timeout_s", "bridge_worker_timeout_s")
 
@@ -63,11 +51,9 @@ class Settings:
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS
     progress_every: int = DEFAULT_PROGRESS_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
-    sandbox: bool = DEFAULT_SANDBOX_ENABLED
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
     bridge_timeout_s: int | None = None
     bridge_worker_timeout_s: int | None = None
-    sandbox_env_passthrough: tuple[str, ...] = ()
 
 
 def _config_path(path: Path | None = None) -> Path:
@@ -99,6 +85,45 @@ def clear_settings_cache(path: Path | None = None) -> None:
             _SETTINGS_CACHE.clear()
         else:
             _SETTINGS_CACHE.pop(path.expanduser().resolve(), None)
+
+
+#: Settings keys that belonged to features Quartz no longer has. A config file
+#: written by an older version keeps them forever unless something removes them.
+_REMOVED_SETTINGS_KEYS: frozenset[str] = frozenset(
+    {
+        "auto_rename_enabled",
+        "background_check_every",
+        "notify_approval",
+        "notify_background",
+        "notify_error",
+        "notify_turn",
+        "rich_ui",
+        "sandbox",
+        "sandbox_env_passthrough",
+        "stt_model",
+        "watcher_antistall_default",
+        "watcher_antistall_max_nudges",
+        "watcher_default_max_turns",
+        "watcher_default_prompt",
+        "watcher_delay_seconds",
+        "watcher_model",
+        "watcher_provider",
+        "web_idle_hours",
+        "web_max_live_sessions",
+    }
+)
+
+
+def _prune_removed_keys(cfg: Path, raw: dict[str, Any]) -> dict[str, Any]:
+    """Drop settings for removed features and rewrite the file once when they exist."""
+    if not _REMOVED_SETTINGS_KEYS.intersection(raw):
+        return raw
+    with contextlib.suppress(OSError):
+        update_config_json(
+            lambda data: {k: v for k, v in data.items() if k not in _REMOVED_SETTINGS_KEYS},
+            path=cfg,
+        )
+    return {k: v for k, v in raw.items() if k not in _REMOVED_SETTINGS_KEYS}
 
 
 def _read_raw_checked(cfg: Path) -> tuple[dict[str, Any], bool]:
@@ -168,45 +193,6 @@ def _coerce_bridge_timeout(value: Any) -> int | None:
     return None
 
 
-def _coerce_env_passthrough(value: Any) -> tuple[str, ...]:
-    items: list[str] = []
-    if isinstance(value, str):
-        raw_items = value.split(",")
-    elif isinstance(value, (list, tuple)):
-        raw_items = [str(x) for x in value if isinstance(x, str)]
-    else:
-        return ()
-    seen: set[str] = set()
-    for raw in raw_items:
-        name = raw.strip()
-        if not name or name in seen or name in FORBIDDEN_PASSTHROUGH_ENV or not _ENV_VAR_RE.match(name):
-            continue
-        seen.add(name)
-        items.append(name)
-    return tuple(items)
-
-
-def parse_sandbox_env_passthrough(raw: str) -> tuple[tuple[str, ...] | None, str | None]:
-    """Parse and validate a comma-separated list of sandbox env passthrough variable names."""
-    cleaned = raw.strip()
-    if not cleaned or cleaned.lower() in {"none", "off", "clear", "-"}:
-        return (), None
-    out: list[str] = []
-    seen: set[str] = set()
-    for token in cleaned.split(","):
-        name = token.strip()
-        if not name:
-            continue
-        if name in FORBIDDEN_PASSTHROUGH_ENV:
-            return None, f"{name} is a host-only secret and cannot be forwarded into the sandbox."
-        if not _ENV_VAR_RE.match(name):
-            return None, f"Invalid environment variable name: {name!r}."
-        if name not in seen:
-            seen.add(name)
-            out.append(name)
-    return tuple(out), None
-
-
 def load_settings(path: Path | None = None) -> Settings:
     """Load settings from config.json with a stat-validated in-memory cache (never raises)."""
     cfg = _config_path(path).expanduser().resolve()
@@ -217,16 +203,16 @@ def load_settings(path: Path | None = None) -> Settings:
             return cached[1]
 
     raw, cacheable = _read_raw_checked(cfg)
+    if cacheable:
+        raw = _prune_removed_keys(cfg, raw)
     loaded = Settings(
         compact_reserve_tokens=_coerce_int_range(raw.get("compact_reserve_tokens"), DEFAULT_COMPACT_RESERVE_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         keep_recent_tokens=_coerce_int_range(raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
-        sandbox=_coerce_bool(raw.get("sandbox"), DEFAULT_SANDBOX_ENABLED),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
         bridge_timeout_s=_coerce_bridge_timeout(raw.get("bridge_timeout_s")),
         bridge_worker_timeout_s=_coerce_bridge_timeout(raw.get("bridge_worker_timeout_s")),
-        sandbox_env_passthrough=_coerce_env_passthrough(raw.get("sandbox_env_passthrough")),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.
@@ -335,10 +321,8 @@ def load_trusted_projects(path: Path | None = None) -> list[str]:
 def _forwarded_trusted_projects() -> list[str]:
     """Trusted project paths the host forwarded via ``QUARTZ_TRUSTED_PROJECT``.
 
-    ``~/.quartz/config.json`` is masked inside the kernel sandbox, so a sandboxed
-    worker cannot read ``trusted_projects`` itself. The host resolves trust once
-    and passes the exact paths down; without this the project's helpers and MCP
-    config are silently dropped.
+    A parent process resolves trust once and passes the exact paths down, so a
+    child never has to re-read ``~/.quartz/config.json`` to find them.
     """
     raw = os.getenv("QUARTZ_TRUSTED_PROJECT", "")
     if not raw.strip():

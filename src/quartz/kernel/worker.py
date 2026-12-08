@@ -310,7 +310,6 @@ class KernelWorker:
         provider: str | None = None,
         model: str | None = None,
         effort: str | None = None,
-        sandbox_off: bool = False,
     ) -> BashHandle | RemoteBashHandle:
         if getattr(self, "_host_bash", False):
             info = self._host_rpc_sync(
@@ -323,7 +322,6 @@ class KernelWorker:
                     "provider": provider,
                     "model": model,
                     "effort": effort,
-                    "sandbox_off": sandbox_off,
                     "cell_id": _CELL_ID_VAR.get(),
                 },
                 30.0,
@@ -348,7 +346,6 @@ class KernelWorker:
             provider=provider,
             model=model,
             effort=effort,
-            sandbox_off=sandbox_off,
         )
         return self._start_bash(command, timeout)
 

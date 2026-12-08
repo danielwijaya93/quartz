@@ -17,7 +17,7 @@ from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, HostBashManager
 def _manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
         cwd=tmp_path,
-        spawn_spec=lambda _cmd: (None, None, None),
+        spawn_spec=lambda _cmd: (None, {}),
         on_bg_update=lambda *_args: None,
         on_event=lambda _ev: None,
         bridge_enabled=lambda: False,

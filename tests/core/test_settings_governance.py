@@ -1,4 +1,4 @@
-"""Tests for surfacing kernel quotas and security governance in /settings and /api/settings."""
+"""Tests for surfacing session quotas in /settings."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from typing import Any
 import pytest
 
 from quartz.core.commands.settings_cmds import cmd_settings
-from quartz.kernel.sandbox import build_sandbox_env
-from quartz.settings import Settings, load_settings, save_settings
+from quartz.settings import load_settings, save_settings
 
 
 class _FakeRuntime:
@@ -18,7 +17,6 @@ class _FakeRuntime:
         self.compact_reserve_tokens = 16_384
         self.keep_recent_tokens = 32_000
         self.progress_every = 5
-        self.background_check_every = 300
         self.notifications = True
         self.kernel = SimpleNamespace(configure=lambda **_kw: None)
         self.cwd = cwd or Path(".")
@@ -35,56 +33,31 @@ def _fake_runtime(cwd: Path | None = None) -> Any:
     return _FakeRuntime(cwd=cwd)
 
 
-def test_settings_persists_new_governance_and_security_fields(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.json"
-    s = Settings(
-        sandbox_env_passthrough=("MY_APP_ENV", "CUSTOM_FLAG"),
-    )
-    save_settings(s, path=cfg)
-    loaded = load_settings(path=cfg)
-    assert loaded.sandbox_env_passthrough == ("MY_APP_ENV", "CUSTOM_FLAG")
-
-
-def test_sandbox_env_passthrough_honors_config_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = tmp_path / "config.json"
-    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
-    save_settings(Settings(sandbox_env_passthrough=("CUSTOM_FLAG",)), path=cfg)
-
-    env = build_sandbox_env({"PATH": "/usr/bin", "CUSTOM_FLAG": "yes", "OPENAI_API_KEY": "sk-no"})
-    assert env.get("CUSTOM_FLAG") == "yes"
-    assert "OPENAI_API_KEY" not in env
-
-
-def test_tui_settings_command_updates_validates_and_blocks_host_secrets(
+def test_tui_settings_command_updates_cadence_and_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "config.json"
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
     rt = _fake_runtime()
 
-    # Empty /settings shows all new sections
     overview = cmd_settings(rt, "")
     assert overview is not None
-    assert "sandbox_env_passthrough" in overview.body
+    assert "progress_every" in overview.body
 
-    # Update passthrough settings
-    r6 = cmd_settings(rt, "sandbox_env MY_VAR,OTHER_VAR")
-    assert r6 is not None and r6.kind != "error"
-
+    r_progress = cmd_settings(rt, "progress 9")
+    assert r_progress is not None and r_progress.kind != "error"
     loaded = load_settings(path=cfg)
-    assert loaded.sandbox_env_passthrough == ("MY_VAR", "OTHER_VAR")
+    assert loaded.progress_every == 9
 
-    # Attempting to add host secret to sandbox_env_passthrough MUST fail validation
-    r_bad = cmd_settings(rt, "sandbox_env QUARTZ_WEB_TOKEN,MY_VAR")
+    r_bad = cmd_settings(rt, "progress -1")
     assert r_bad is not None and r_bad.kind == "error"
-    assert "QUARTZ_WEB_TOKEN" in (r_bad.message or r_bad.body)
 
-    # Clear passthrough with "none"
-    r_clr = cmd_settings(rt, "sandbox_env none")
-    assert r_clr is not None and r_clr.kind != "error"
-    loaded2 = load_settings(path=cfg)
-    assert loaded2.sandbox_env_passthrough == ()
+    r_notify = cmd_settings(rt, "notifications off")
+    assert r_notify is not None and r_notify.kind != "error"
+    assert load_settings(path=cfg).notifications is False
 
+    r_tokens = cmd_settings(rt, "reserve 8189")
+    assert r_tokens is not None and r_tokens.kind != "error"
+    assert load_settings(path=cfg).compact_reserve_tokens == 8189
 
+    save_settings(load_settings(path=cfg), path=cfg)
