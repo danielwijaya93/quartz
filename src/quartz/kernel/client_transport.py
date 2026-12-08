@@ -15,9 +15,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from quartz.asyncbridge import get_kernel_bridge, run_on_loop
 from quartz.kernel.base import BaseKernel
 from quartz.kernel.host_rpc import HostRpcHandler
-from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
 from quartz.kernel.types import KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
@@ -123,7 +123,7 @@ class KernelClientTransport(BaseKernel):
                 return running
         except RuntimeError:
             pass
-        self._io_loop = get_kernel_io_loop()
+        self._io_loop = get_kernel_bridge().loop
         return self._io_loop
 
     @staticmethod

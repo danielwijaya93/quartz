@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from quartz.asyncbridge import get_kernel_bridge
 from quartz.core.session import Session
 from quartz.core.session_index import get_session_index
 from quartz.kernel.actions import _describe_shell_command
@@ -31,7 +32,6 @@ from quartz.kernel.host_bash import (
 )
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.inprocess import InProcessKernel
-from quartz.kernel.io_loop import get_kernel_io_loop
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
 # --- from test_async_client.py ---
@@ -142,7 +142,7 @@ class TestAsyncKernelClientNativeTransport:
             bm.close_all()
 
     def test_sync_start_works_across_multiple_asyncio_run_loops(self, tmp_path: Path) -> None:
-        io_loop = get_kernel_io_loop()
+        io_loop = get_kernel_bridge().loop
         assert io_loop.is_running()
 
         client = KernelClient(cwd=tmp_path)

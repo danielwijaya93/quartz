@@ -1,7 +1,7 @@
 """Single-process stateless Python execution kernel driving :class:`KernelWorker` in-process.
 
 Eliminates the second Python interpreter subprocess for headless ``quartz -p``
-workers (``QUARTZ_IN_PROCESS_KERNEL=1``) on memory-constrained hosts.
+workers (``QUARTZ_INPROCESS_KERNEL=1``) on memory-constrained hosts.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import functools
 import json
 import os
 import threading
@@ -17,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from quartz.asyncbridge import AsyncBridge
 from quartz.kernel.base import BaseKernel, CellResult
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET
 
@@ -47,14 +49,22 @@ class _ProtoSink:
         return None
 
 
+def _kill_handles(worker: Any) -> None:
+    """Terminate every bash job the in-process worker still owns (runs on the loop)."""
+    for handle in list(worker._handles):
+        handle._awaited = True
+        with contextlib.suppress(Exception):
+            handle.kill()
+    worker._handles.clear()
+
+
 class InProcessKernel(BaseKernel):
     """In-process stateless implementation of the :class:`~quartz.kernel.base.Kernel` protocol."""
 
     def __init__(self, cwd: Path | None = None) -> None:
         super().__init__(cwd)
         self._worker: Any = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
+        self._bridge: AsyncBridge | None = None
         self._active_task: asyncio.Task[Any] | None = None
         self._task_lock = threading.Lock()
         self._closed = False
@@ -71,58 +81,35 @@ class InProcessKernel(BaseKernel):
         return list(self._running_bash_jobs)
 
     def start(self, timeout: float = 10.0) -> None:
-        if self._loop is not None and self._loop.is_running() and self._worker is not None:
+        if self._bridge is not None and self._bridge.running and self._worker is not None:
             return
         from quartz.kernel.worker import KernelWorker
 
         self._closed = False
         os.chdir(self.cwd)
-
-        ready = threading.Event()
-        err_box: list[BaseException] = []
-        loop_box: list[asyncio.AbstractEventLoop] = []
-
-        def _runner() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop_box.append(loop)
-            try:
-                self._worker = KernelWorker(
+        bridge = AsyncBridge("quartz-inprocess-kernel")
+        try:
+            worker = bridge.call(
+                functools.partial(
+                    KernelWorker,
                     proto_out=_ProtoSink(self._handle_common_proto_message),
                     isolate_stdio=False,
                     host_bash=False,
                     base_cwd=self.cwd,
-                )
-                if self._configured:
-                    self._worker.headless = self._headless
-            except BaseException as exc:
-                err_box.append(exc)
-                ready.set()
-                loop.close()
-                return
-            ready.set()
-            try:
-                loop.run_forever()
-            finally:
-                pending = asyncio.all_tasks(loop)
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    with contextlib.suppress(Exception):
-                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                loop.close()
-
-        self._thread = threading.Thread(target=_runner, name="quartz-inprocess-kernel", daemon=True)
-        self._thread.start()
-        if not ready.wait(timeout=timeout):
-            raise RuntimeError("Timed out starting in-process kernel")
-        if err_box:
-            raise RuntimeError(f"In-process kernel failed to start: {err_box[0]}") from err_box[0]
-        self._loop = loop_box[0]
+                ),
+                timeout=timeout,
+            )
+        except BaseException:
+            bridge.close()
+            raise
+        if self._configured:
+            worker.headless = self._headless
+        self._bridge = bridge
+        self._worker = worker
         self._register_atexit()
 
     def _ensure_started(self) -> None:
-        if self._loop is None or not self._loop.is_running() or self._worker is None:
+        if self._bridge is None or not self._bridge.running or self._worker is None:
             self.start()
 
     def configure(
@@ -132,37 +119,39 @@ class InProcessKernel(BaseKernel):
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         self._apply_config_values(headless=headless)
-        if self._worker is not None and self._loop is not None and self._loop.is_running():
-            self._loop.call_soon_threadsafe(
-                lambda: self._worker.configure(
-                    headless=headless,
-                    inline_wait_s=inline_wait_s,
-                )
-            )
+        worker, bridge = self._worker, self._bridge
+        if worker is None or bridge is None or not bridge.running:
+            return
+        apply = functools.partial(worker.configure, headless=headless, inline_wait_s=inline_wait_s)
+        if bridge.is_loop_thread():
+            apply()
+            return
+        with contextlib.suppress(RuntimeError):
+            bridge.call(apply)
+
+    async def _run_cell_tracked(self, cell_id: str, code: str) -> dict[str, Any]:
+        """Run one cell on the kernel loop, publishing it for :meth:`interrupt`."""
+        task = asyncio.create_task(self._worker._exec_cell(cell_id, code))
+        with self._task_lock:
+            self._active_task = task
+        try:
+            return await task
+        finally:
+            with self._task_lock:
+                if self._active_task is task:
+                    self._active_task = None
 
     async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult:
         self._ensure_started()
-        assert self._loop is not None and self._worker is not None
+        assert self._bridge is not None and self._worker is not None
         cell_id = uuid.uuid4().hex[:8]
-
-        async def _run_tracked() -> dict[str, Any]:
-            task = asyncio.create_task(self._worker._exec_cell(cell_id, code))
-            with self._task_lock:
-                self._active_task = task
-            try:
-                return await task
-            finally:
-                with self._task_lock:
-                    if self._active_task is task:
-                        self._active_task = None
-
-        cfut = asyncio.run_coroutine_threadsafe(_run_tracked(), self._loop)
+        future = self._bridge.submit(self._run_cell_tracked, cell_id, code)
         try:
-            resp = await asyncio.wait_for(asyncio.wrap_future(cfut), timeout=timeout)
+            resp = await asyncio.wait_for(asyncio.wrap_future(future), timeout=timeout)
         except TimeoutError:
             self.interrupt()
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(asyncio.wrap_future(cfut), timeout=1.0)
+                await asyncio.wait_for(asyncio.wrap_future(future), timeout=1.0)
             return CellResult(
                 ok=False, stdout="", stderr=f"Cell execution timed out after {timeout}s\n", result=None
             )
@@ -175,9 +164,14 @@ class InProcessKernel(BaseKernel):
     def interrupt(self) -> None:
         with self._task_lock:
             task = self._active_task
-        if task is not None and self._loop is not None and self._loop.is_running():
-            with contextlib.suppress(RuntimeError):
-                self._loop.call_soon_threadsafe(task.cancel)
+        bridge = self._bridge
+        if task is None or bridge is None or not bridge.running:
+            return
+        if bridge.is_loop_thread():
+            task.cancel()
+            return
+        with contextlib.suppress(RuntimeError):
+            bridge.call(task.cancel)
 
     def list_helpers(self, timeout: float = 5.0) -> dict[str, Any]:
         del timeout
@@ -190,23 +184,12 @@ class InProcessKernel(BaseKernel):
         self._unregister_atexit()
         self.interrupt()
         worker, self._worker = self._worker, None
-        loop, self._loop = self._loop, None
-        thread, self._thread = self._thread, None
-        if worker is not None and loop is not None and loop.is_running():
-            async def _kill_jobs() -> None:
-                for h in list(worker._handles):
-                    h._awaited = True
-                    with contextlib.suppress(Exception):
-                        h.kill()
-                worker._handles.clear()
-
+        bridge, self._bridge = self._bridge, None
+        if worker is not None and bridge is not None and bridge.running and not bridge.is_loop_thread():
             with contextlib.suppress(Exception):
-                asyncio.run_coroutine_threadsafe(_kill_jobs(), loop).result(timeout=2.0)
-        if loop is not None and loop.is_running():
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(loop.stop)
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2.0)
+                bridge.call(functools.partial(_kill_handles, worker), timeout=2.0)
+        if bridge is not None:
+            bridge.close()
         self._running_bash_count = 0
         self._running_bash_jobs.clear()
         self.wake_event_waiters(result=False)

@@ -13,12 +13,12 @@ from collections import deque
 from pathlib import Path
 from typing import Any, cast
 
+from quartz.asyncbridge import get_kernel_bridge, run_on_loop
 from quartz.kernel.base import CellResult
 from quartz.kernel.client_transport import KernelClientTransport, _AsyncProcHandle
 from quartz.kernel.helpers import load_helpers
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
 from quartz.kernel.host_rpc import _HOST_IMAGE_SINK, HostRpcHandler
-from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
 from quartz.kernel.types import BashJobInfo, HelperListResult, KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
@@ -101,7 +101,7 @@ class KernelClient(KernelClientTransport):
         """Bind the I/O loop synchronously (spawns zero workers)."""
         del timeout
         self._closed = False
-        self._io_loop = get_kernel_io_loop()
+        self._io_loop = get_kernel_bridge().loop
         self._register_atexit()
 
     def configure(
