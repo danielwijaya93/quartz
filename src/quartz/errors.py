@@ -1,7 +1,7 @@
 """Typed errors shared by model providers so callers can react precisely.
 
 Every provider translates its own transport/status failures into these types.
-Callers (agent loop, CLI, web) branch on the type, never on message text.
+Callers (agent loop, CLI) branch on the type, never on message text.
 """
 
 from __future__ import annotations
@@ -93,9 +93,9 @@ class SessionNotFoundError(FileNotFoundError):
     """A resume/continue request had no session to resume.
 
     Subclasses `FileNotFoundError` because that is what it is: a named file was
-    asked for and is absent. It carries `cwd` so each transport can phrase the
-    message itself -- the terminal collapses the home directory, a web server
-    reports whatever its client sent. `str()` is the unformatted fallback so a
+    asked for and is absent. It carries `cwd` so the caller can phrase the
+    message itself -- the terminal collapses the home directory while a library
+    caller reports whatever it was given. `str()` is the unformatted fallback so a
     caller that does not special-case it still gets a usable line.
     """
 

@@ -2,20 +2,19 @@
 
 `cli/app.py` used to build the runtime inline from an `argparse.Namespace`: it read
 `args.*` throughout, printed a red line on a credential problem, and called
-`sys.exit(1)` when a resume target was missing. A server can do neither -- it has no
-command line, and it must not kill the process because one request named a session
-that no longer exists. So the *decisions* live here, expressed as a plain dataclass
-and typed exceptions; each transport (terminal, headless, web) decides how to
-report them.
+`sys.exit(1)` when a resume target was missing. A library caller can do neither: it
+has no command line, and it must not kill the process because one named session no
+longer exists. So the *decisions* live here, expressed as a plain dataclass and
+typed exceptions; each front end (terminal, headless) decides how to report them.
 
 Layer note: this module sits above `core/` (it composes the provider, the kernel and
 the session) and below `cli/`, which supplies the argparse adapter. It must not
 import `quartz.tui` or `quartz.cli`; `tests/test_bootstrap.py` enforces that, because
-importing a front end from here would make the browser transport depend on the
+importing a front end from here would make the headless entry point depend on the
 terminal one.
 
 Callers are responsible for process-level environment setup. `cli/app.py` calls
-`_load_env_files()` before building a runtime; a web server must do the same (or
+`_load_env_files()` before building a runtime; any other caller must do the same (or
 supply configuration another way) before calling `build_runtime`.
 """
 
@@ -114,15 +113,12 @@ class BootstrapOptions:
     """Everything `build_runtime` needs, with no reference to a command line.
 
     One field per input the old `_build_runtime(args)` read off the namespace. The
-    terminal adapter fills it from argparse; a web server fills it from its own
-    request/config handling.
+    terminal adapter fills it from argparse.
     """
 
     cwd: Path
     # `None` (or "") means "resolve automatically", exactly like the terminal's
-    # `--provider auto` default -- NOT "no provider". A transport that has no
-    # provider selector at all (the web server) leaves this alone and gets the
-    # same auto-resolution the terminal does; `build_runtime` applies the
+    # `--provider auto` default -- NOT "no provider". `build_runtime` applies the
     # coercion, so no caller has to remember it. An explicit name still wins.
     provider: str | None = None
     model: str | None = None
@@ -135,20 +131,15 @@ class BootstrapOptions:
     cont: bool = False
     verbose: bool = False
     # Whether output is plain text. The terminal derives this from `--prompt` and
-    # TTY detection; a web transport simply sets it.
+    # TTY detection; headless runs set it directly.
     plain_output: bool = False
     show_thinking: bool = False
     show_details: bool = False
     progress_every: int | None = None
-    # Which transport is asking. Recorded in the session's `meta` record so the
-    # web sidebar can list browser sessions and leave terminal ones alone until
-    # they are imported. `core.session.ORIGIN_CLI` for every terminal path.
+    # Recorded in the session's `meta` record. `core.session.ORIGIN_CLI` is the only
+    # value written today; the field stays so sessions written by older versions
+    # keep parsing.
     origin: str = "cli"
-    # Where that transport draws: `"cli"` or `"web"`. Same information as `origin`,
-    # kept separate because they answer different questions -- `origin` is a fact
-    # about the session on disk and never changes on resume, while this is a fact
-    # about who is looking at it now.
-    transport: str = "cli"
     trust_project: bool = False
     compact_reserve_tokens: int | None = None
     keep_recent_tokens: int | None = None
@@ -353,7 +344,6 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 ),
             ),
             notifications=settings.notifications,
-            transport=options.transport,
         )
         runtime = AgentRuntime.from_configs(
             cwd=cwd,

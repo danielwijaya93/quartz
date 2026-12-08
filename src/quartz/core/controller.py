@@ -172,53 +172,17 @@ class SessionController:
     def _finalize_command_result(
         self,
         cleaned: str,
-        effective_transport: str,
         result: CommandResult | None,
     ) -> tuple[bool, CommandResult]:
         if result is None:
-            if effective_transport == "web":
-                return True, CommandResult.text(
-                    f"/{cleaned} does nothing in the browser.",
-                    title=f"/{cleaned}",
-                )
             return True, CommandResult.text("", title=f"/{cleaned}")
         return result.kind != "error", result
-
-    async def run_command_async(
-        self,
-        name: str,
-        arg: str = "",
-        *,
-        transport: str | None = None,
-        turn_running: bool | None = None,
-    ) -> tuple[bool, CommandResult]:
-        """Dispatch a slash command asynchronously through :data:`COMMAND_REGISTRY`."""
-        cleaned, command, err = self._prepare_command(name, turn_running=turn_running)
-        if err is not None:
-            return False, err
-        assert command is not None
-
-        effective_transport = (
-            transport if transport is not None else getattr(self._runtime, "transport", "cli")
-        )
-        prev_transport = getattr(self._runtime, "transport", "cli")
-        if transport is not None:
-            self._runtime.transport = transport
-        try:
-            raw_result = command.handler(self._runtime, arg.strip())
-            result = await raw_result if inspect.isawaitable(raw_result) else raw_result
-        finally:
-            if transport is not None:
-                self._runtime.transport = prev_transport
-
-        return self._finalize_command_result(cleaned, effective_transport, result)
 
     def run_command(
         self,
         name: str,
         arg: str = "",
         *,
-        transport: str | None = None,
         turn_running: bool | None = None,
     ) -> tuple[bool, CommandResult]:
         """Dispatch a slash command through :data:`COMMAND_REGISTRY`."""
@@ -227,17 +191,6 @@ class SessionController:
             return False, err
         assert command is not None
 
-        effective_transport = (
-            transport if transport is not None else getattr(self._runtime, "transport", "cli")
-        )
-        prev_transport = getattr(self._runtime, "transport", "cli")
-        if transport is not None:
-            self._runtime.transport = transport
-        try:
-            raw_result = command.handler(self._runtime, arg.strip())
-            result = asyncio.run(raw_result) if inspect.isawaitable(raw_result) else raw_result
-        finally:
-            if transport is not None:
-                self._runtime.transport = prev_transport
-
-        return self._finalize_command_result(cleaned, effective_transport, result)
+        raw_result = command.handler(self._runtime, arg.strip())
+        result = asyncio.run(raw_result) if inspect.isawaitable(raw_result) else raw_result
+        return self._finalize_command_result(cleaned, result)
