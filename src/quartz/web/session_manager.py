@@ -11,7 +11,6 @@ from typing import Any
 
 from quartz.core.event_bus import EventBus
 from quartz.core.turn import run_interactive_turn
-from quartz.core.watcher import TurnWatcherService
 from quartz.web.attachments import AttachedFileRegistry
 from quartz.web.bridge import Frame, Push
 from quartz.web.session_activity import SessionActivityTracker
@@ -52,7 +51,6 @@ class SessionManager:
         self._closed = False
         self.file_registry = AttachedFileRegistry()
         self.event_bus = EventBus()
-        self.watcher = TurnWatcherService(self.event_bus)
         self._fanout_hub = SessionFanout(self._lock)
         self._activity = SessionActivityTracker(
             lock=self._lock,
@@ -129,7 +127,6 @@ class SessionManager:
             targets = list(self._sessions.values()) + (
                 [self._placeholder] if self._placeholder is not None else []
             )
-        self.watcher.bind_loop(loop)
         for ws in targets:
             ws.bind_loop(loop)
         return loop
@@ -205,42 +202,12 @@ class SessionManager:
         for ws in targets:
             ws.set_system_prompt_append(cleaned)
 
-    def _attach_session_watcher(self, ws: WebSession) -> None:
-        if not ws.built:
-            return
-        sid = ws.runtime.active_session.id
-        ws.runtime.watcher_service = self.watcher
-
-        def _inject(prompt_text: str) -> bool:
-            if ws.turn_running or ws.has_pending_permission or not ws.built:
-                return False
-            ws.start_turn(prompt_text, [])
-            return True
-
-        ws.set_watcher_active_check(lambda: self.watcher.is_active_for_session(sid))
-        self.watcher.register_session(
-            sid,
-            get_messages=lambda: list(ws.runtime.messages) if ws.built else [],
-            inject_prompt=_inject,
-            has_background_jobs=lambda: ws.has_running_background_jobs,
-            has_pending_permission=lambda: ws.has_pending_permission,
-            is_turn_running=lambda: ws.turn_running,
-            on_state_change=lambda payload: ws.emit({"type": "watcher_state", "watcher": payload}),
-        )
-
-    def broadcast_watcher_states(self) -> None:
-        for ws in self.all_sessions():
-            if ws.built:
-                sid = ws.runtime.active_session.id
-                ws.emit({"type": "watcher_state", "watcher": self.watcher.state_payload(sid)})
-
     def _register_session(self, ws: WebSession, cwd: Path | None) -> WebSession:
         ws.ensure_runtime(cwd)
         sid = ws.runtime.active_session.id
         with self._lock:
             self._sessions[sid] = ws
             self._current_id = sid
-        self._attach_session_watcher(ws)
         self.evict_lru_sessions(keep_id=sid)
         return ws
 
@@ -288,7 +255,6 @@ class SessionManager:
                 return race
             self._sessions[cleaned] = ws
             self._current_id = cleaned
-        self._attach_session_watcher(ws)
         self.evict_lru_sessions(keep_id=cleaned)
         return ws
 
@@ -298,7 +264,6 @@ class SessionManager:
         with self._lock:
             self._sessions[sid] = ws
             self._current_id = sid
-        self._attach_session_watcher(ws)
         await self.aevict_lru_sessions(keep_id=sid)
         return ws
 
@@ -357,8 +322,7 @@ class SessionManager:
                 await ws.aclose()
                 winner.mark_active()
             else:
-                self._attach_session_watcher(ws)
-                await self.aevict_lru_sessions(keep_id=cleaned)
+                        await self.aevict_lru_sessions(keep_id=cleaned)
             if not inflight.done():
                 inflight.set_result(winner)
             return winner
@@ -485,8 +449,6 @@ class SessionManager:
             placeholder, self._placeholder = self._placeholder, None
             self._current_id = None
         await self._reaper.astop_watcher()
-        with contextlib.suppress(Exception):
-            await self.watcher.aclose()
         targets = sessions + ([placeholder] if placeholder is not None else [])
         for ws in targets:
             with contextlib.suppress(Exception):

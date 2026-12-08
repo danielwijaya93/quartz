@@ -4,7 +4,6 @@ import { apiUrl, isNativeCapacitor } from "../lib/serverUrl";
 import { NativePlugin } from "../lib/nativeBridge";
 import { BiometricLockCard } from "./BiometricLockCard";
 import { SttSettingsCard } from "./SttSettingsCard";
-import { TurnWatcherSettingsCard } from "./TurnWatcherSettingsCard";
 import { GlobalAgentsCard } from "./GlobalAgentsCard";
 import { authFetch } from "../lib/authToken";
 import { Button, Input, cn } from "@heroui/react";
@@ -38,13 +37,6 @@ interface SettingsValues {
   progress: number;
   idle?: number;
   sandboxEnvPassthrough?: string;
-  watcherProvider?: string;
-  watcherModel?: string;
-  watcherAntistallDefault?: boolean;
-  watcherDelaySeconds?: number;
-  watcherDefaultMaxTurns?: number;
-  watcherAntistallMaxNudges?: number;
-  watcherDefaultPrompt?: string;
   autoRenameEnabled?: boolean;
   sttModel?: string;
 }
@@ -132,12 +124,6 @@ function draftsFromValues(values: SettingsValues, defaults: SettingsValues): Rec
     progress: formatValueForDraft(values.progress, defaults.progress ?? 5),
     idle: formatValueForDraft(values.idle, defaults.idle ?? 2),
     sandbox_env: formatValueForDraft(values.sandboxEnvPassthrough, defaults.sandboxEnvPassthrough ?? ""),
-    watcher_provider: formatValueForDraft(values.watcherProvider, defaults.watcherProvider ?? ""),
-    watcher_model: formatValueForDraft(values.watcherModel, defaults.watcherModel ?? ""),
-    watcher_delay_seconds: formatValueForDraft(values.watcherDelaySeconds, defaults.watcherDelaySeconds ?? 30),
-    watcher_default_max_turns: formatValueForDraft(values.watcherDefaultMaxTurns, defaults.watcherDefaultMaxTurns ?? 10),
-    watcher_antistall_max_nudges: formatValueForDraft(values.watcherAntistallMaxNudges, defaults.watcherAntistallMaxNudges ?? 3),
-    watcher_default_prompt: formatValueForDraft(values.watcherDefaultPrompt, defaults.watcherDefaultPrompt ?? "Continue with the next step you mentioned."),
   };
 }
 
@@ -269,21 +255,6 @@ export function SettingsView({
     const sandboxDraft = (drafts.sandbox_env ?? sandboxCur).trim();
     if (sandboxDraft !== sandboxCur) {
       updates.sandbox_env = sandboxDraft || "none";
-    }
-    const watcherDraftSpecs: readonly [string, keyof SettingsValues, string][] = [
-      ["watcher_provider", "watcherProvider", "none"],
-      ["watcher_model", "watcherModel", "none"],
-      ["watcher_delay_seconds", "watcherDelaySeconds", "30"],
-      ["watcher_default_max_turns", "watcherDefaultMaxTurns", "10"],
-      ["watcher_antistall_max_nudges", "watcherAntistallMaxNudges", "3"],
-      ["watcher_default_prompt", "watcherDefaultPrompt", "default"],
-    ];
-    for (const [apiKey, valueKey, emptyVal] of watcherDraftSpecs) {
-      const current = formatValueForDraft(data.values[valueKey], data.defaults[valueKey] ?? "");
-      const draftVal = (drafts[apiKey] ?? current).trim();
-      if (draftVal !== current) {
-        updates[apiKey] = draftVal === "" ? emptyVal : draftVal;
-      }
     }
     return updates;
   }, [data, drafts]);
@@ -549,7 +520,7 @@ export function SettingsView({
               <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">Auto-rename web sessions</p>
                 <p className="text-xs text-muted">
-                  Automatically generate a title after the first turn using the same model as the Global Turn Watcher. Skipped if you rename the session manually.
+                  Automatically generate a title after the first turn using this session's model. Skipped if you rename the session manually.
                 </p>
               </div>
               <ToggleSwitch
@@ -574,24 +545,6 @@ export function SettingsView({
         <div role="tabpanel" aria-label="Advanced" className="space-y-4">
           {data ? (
             <>
-              <TurnWatcherSettingsCard
-                provider={drafts.watcher_provider ?? data.values.watcherProvider ?? ""}
-                model={drafts.watcher_model ?? data.values.watcherModel ?? ""}
-                antistallDefault={data.values.watcherAntistallDefault ?? false}
-                delaySeconds={drafts.watcher_delay_seconds ?? String(data.values.watcherDelaySeconds ?? 30)}
-                defaultMaxTurns={drafts.watcher_default_max_turns ?? String(data.values.watcherDefaultMaxTurns ?? 10)}
-                antistallMaxNudges={drafts.watcher_antistall_max_nudges ?? String(data.values.watcherAntistallMaxNudges ?? 3)}
-                defaultPrompt={drafts.watcher_default_prompt ?? data.values.watcherDefaultPrompt ?? ""}
-                saving={saving}
-                onChangeDraft={(key, value) => setDrafts((prev) => ({ ...prev, [key]: value }))}
-                onToggleAntistall={() =>
-                  void saveSingleKey(
-                    "watcher_antistall_default",
-                    (data.values.watcherAntistallDefault ?? false) ? "off" : "on",
-                  )
-                }
-              />
-
               <section
                 aria-label="Security and Sandbox"
                 className="rounded-xl border border-border bg-surface/50 px-4 py-3"
