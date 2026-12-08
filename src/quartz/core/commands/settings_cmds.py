@@ -13,6 +13,7 @@ from quartz.settings import (
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
     Settings,
+    config_file_path,
     load_settings,
     save_settings,
     settings_as_dict,
@@ -95,7 +96,6 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     """Show or update persisted user preferences."""
-    from quartz.providers.registry import config_file_path
 
     stored_settings = load_settings()
     current = dataclasses.replace(

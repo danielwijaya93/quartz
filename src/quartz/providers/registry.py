@@ -31,6 +31,7 @@ from quartz.auth.store import (
 from quartz.auth.store import (
     save_provider_auth as save_provider_auth,
 )
+from quartz.settings import config_file_path, update_config_json
 
 
 @dataclasses.dataclass(frozen=True)
@@ -600,13 +601,6 @@ def resolve_effort(
     return fallback
 
 
-def config_file_path() -> Path:
-    override = os.getenv("QUARTZ_CONFIG_FILE")
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / ".quartz" / "config.json").resolve()
-
-
 def load_model_config(path: Path | None = None) -> dict[str, str]:
     cfg = path or config_file_path()
     if not cfg.is_file():
@@ -628,8 +622,6 @@ def load_model_config(path: Path | None = None) -> dict[str, str]:
 def save_model_config(
     provider: str, model: str, effort: str, path: Path | None = None
 ) -> Path:
-    from quartz.settings import update_config_json
-
     def _mutate(data: dict[str, Any]) -> None:
         data["provider"] = provider
         data["model"] = model
