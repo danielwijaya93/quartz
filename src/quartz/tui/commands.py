@@ -16,7 +16,7 @@ from quartz.core.commands import (
     CommandResult,
     SlashCommand,
 )
-from quartz.core.images import load_clipboard_image, load_image_file
+from quartz.core.images import load_image_file
 from quartz.core.runtime import AgentRuntime
 from quartz.providers.registry import (
     discover_models,
@@ -112,7 +112,7 @@ def _queue_image(rt: AgentRuntime, img: Any, label: str) -> None:
 def _terminal_image(rt: AgentRuntime, arg: str) -> None:
     if not arg:
         if not rt.pending_images:
-            console.print("[dim]No images queued. Use /image <path>, /paste, or @image_path.[/dim]")
+            console.print("[dim]No images queued. Use /image <path> or @image_path.[/dim]")
         else:
             names = ", ".join(img.label for img in rt.pending_images)
             console.print(f"[cyan]Queued ({len(rt.pending_images)}):[/cyan] {escape(names)}")
@@ -130,16 +130,6 @@ def _terminal_image(rt: AgentRuntime, arg: str) -> None:
         console.print(f"[red]Error: {escape(str(exc))}[/red]")
         return
     _queue_image(rt, img, f"[bold]{escape(img.label)}[/bold] ([cyan]{escape(img.mime_type)}[/cyan])")
-
-
-def _terminal_paste(rt: AgentRuntime, arg: str) -> None:
-    del arg
-    try:
-        img = load_clipboard_image()
-    except Exception as exc:
-        console.print(f"[red]Error: {escape(str(exc))}[/red]")
-        return
-    _queue_image(rt, img, f"clipboard image ([bold]{escape(img.mime_type)}[/bold])")
 
 
 def _terminal_session(rt: AgentRuntime, arg: str) -> None:
@@ -162,7 +152,6 @@ _TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
     "/jobs": _terminal_jobs,
     "/continue": _terminal_continue,
     "/image": _terminal_image,
-    "/paste": _terminal_paste,
     "/session": _terminal_session,
 }
 

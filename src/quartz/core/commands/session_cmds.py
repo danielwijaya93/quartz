@@ -65,18 +65,6 @@ def _cmd_image(rt: AgentRuntime, arg: str) -> CommandResult | None:
 
 
 @COMMAND_REGISTRY.register(
-    "/paste",
-    "Attach an image from the system clipboard",
-    needs_terminal=True,
-)
-def _cmd_paste(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /paste in the terminal: the system clipboard is not readable from a cell."
-    )
-
-
-@COMMAND_REGISTRY.register(
     "/helpers",
     "List available REPL helper functions (built-in and custom)",
 )

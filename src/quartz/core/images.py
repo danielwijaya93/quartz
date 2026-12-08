@@ -1,11 +1,8 @@
-"""Image loading, clipboard capture, and multimodal content helpers."""
+"""Image loading and multimodal content helpers."""
 
 from __future__ import annotations
 
-import base64
 import re
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +10,6 @@ from quartz.media import (
     IMAGE_MIME_TYPES,
     ImageAttachment,
     load_image_file,
-    validate_image_bytes,
 )
 from quartz.media import (
     MAX_IMAGE_BYTES as MAX_IMAGE_BYTES,
@@ -21,56 +17,6 @@ from quartz.media import (
 from quartz.media import (
     parse_data_url as parse_data_url,
 )
-
-_CLIPBOARD_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
-
-
-# (tool, kind, list-types argv, fetch argv template with {mime})
-_CLIPBOARD_TOOLS: tuple[tuple[str, str, list[str], list[str]], ...] = (
-    ("wl-paste", "Wayland", ["wl-paste", "--list-types"], ["wl-paste", "--type", "{mime}"]),
-    (
-        "xclip",
-        "X11",
-        ["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"],
-        ["xclip", "-selection", "clipboard", "-t", "{mime}", "-o"],
-    ),
-)
-
-
-def _read_clipboard_with(kind: str, list_cmd: list[str], fetch_cmd: list[str]) -> ImageAttachment:
-    types_proc = subprocess.run(list_cmd, capture_output=True, text=True, timeout=3)
-    if types_proc.returncode == 0:
-        available = {line.strip() for line in types_proc.stdout.splitlines() if line.strip()}
-        for mime in _CLIPBOARD_MIMES:
-            if mime not in available:
-                continue
-            cmd = [part.format(mime=mime) for part in fetch_cmd]
-            data_proc = subprocess.run(cmd, capture_output=True, timeout=5)
-            if data_proc.returncode == 0 and data_proc.stdout:
-                ext = mime.split("/", 1)[1]
-                validate_image_bytes(data_proc.stdout, mime, f"clipboard.{ext}")
-                return ImageAttachment(
-                    mime_type=mime,
-                    data_b64=base64.b64encode(data_proc.stdout).decode("ascii"),
-                    label=f"clipboard.{ext}",
-                )
-    raise RuntimeError(f"No image found in {kind} clipboard.")
-
-
-def load_clipboard_image() -> ImageAttachment:
-    """Capture an image from the system clipboard (Wayland wl-paste or X11 xclip)."""
-    last_exc: Exception | None = None
-    for tool, kind, list_cmd, fetch_cmd in _CLIPBOARD_TOOLS:
-        if not shutil.which(tool):
-            continue
-        try:
-            return _read_clipboard_with(kind, list_cmd, fetch_cmd)
-        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
-            last_exc = exc
-    if last_exc is not None:
-        raise last_exc
-    raise RuntimeError("Clipboard image paste requires 'wl-paste' (Wayland) or 'xclip' (X11).")
-
 
 _MENTION_RE = re.compile(r"""@(?:"([^"]+)"|'([^']+)'|(\S+))""")
 _LEADING_DELIMS = "(["
