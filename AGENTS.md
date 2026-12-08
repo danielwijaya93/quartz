@@ -20,7 +20,7 @@
 
 ## Verification
 - Quartz is a terminal-only product: verify changes with the TUI (`quartz`), headless mode (`quartz -p`), and `uv run pytest`.
-- Project helpers (`.quartz/helpers.py`, e.g. `verify()`) and `.quartz/mcp.json` load **only for a trusted project**; the host forwards that decision via `QUARTZ_TRUSTED_PROJECT`. If a helper is missing, run `/helpers` instead of assuming it does not exist.
+- Project helpers (`.quartz/helpers.py`, e.g. `verify()`) and `.quartz/mcp.json` load automatically from the working directory. If a helper is missing, run `/helpers` instead of assuming it does not exist.
 
 ## Security & Environment
 - Never commit secrets; load via env vars or secret loaders.

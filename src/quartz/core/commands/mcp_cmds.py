@@ -38,10 +38,8 @@ async def areload_runtime_mcp(rt: AgentRuntime) -> None:
         logger.debug("Failed to close kernel MCP sessions", exc_info=True)
     try:
         from quartz.core.prompt import build_system_prompt
-        from quartz.settings import is_project_trusted
 
-        trusted = is_project_trusted(rt.cwd)
-        rt.system_prompt = build_system_prompt(rt.cwd, trusted=trusted)
+        rt.system_prompt = build_system_prompt(rt.cwd)
     except Exception:
         logger.debug("Failed to rebuild system prompt", exc_info=True)
 

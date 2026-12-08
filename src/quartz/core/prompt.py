@@ -96,7 +96,6 @@ def build_system_prompt(
     global_helpers_path: Path | None = None,
     project_helpers_path: Path | None = None,
     headless: bool = False,
-    trusted: bool | None = None,
 ) -> str:
     """Assemble the static prompt plus dynamic environment, skills, and context files."""
     work_dir = (cwd or Path.cwd()).resolve()
@@ -104,7 +103,6 @@ def build_system_prompt(
         cwd=work_dir,
         global_helpers_path=global_helpers_path,
         project_helpers_path=project_helpers_path,
-        trusted=trusted,
     )
     helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless)
     prompt_base = f"{PROMPT_CORE}\n\n{helpers_block}"
@@ -116,7 +114,7 @@ def build_system_prompt(
     )
     sections.append(env_block)
 
-    mcp_servers = load_mcp_servers(work_dir, trusted=trusted)
+    mcp_servers = load_mcp_servers(work_dir)
     if mcp_servers:
         counts = _mcp_tool_counts()
         catalog = ", ".join(

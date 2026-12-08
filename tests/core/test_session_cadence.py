@@ -81,7 +81,6 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
             resume_id=sess.id,
             kernel_factory=lambda cwd: _FakeKernel(),
             client_factory=lambda: (fake_client, "openai", "gpt-5", "medium", 128_000),
-            trust_project=True,
         )
     )
     assert rt.progress_every == 2

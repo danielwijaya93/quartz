@@ -97,6 +97,7 @@ _REMOVED_SETTINGS_KEYS: frozenset[str] = frozenset(
         "model_pricing",
         "strict_snapshots",
         "track_chat_usage",
+        "trusted_projects",
         "unpriced_fallback_input_per_m",
         "unpriced_fallback_output_per_m",
         "notify_approval",
@@ -252,86 +253,6 @@ def update_config_json(
         raise
     clear_settings_cache(cfg)
     return cfg
-
-
-def _normalize_project_paths(entries: Any) -> list[str]:
-    if not isinstance(entries, list):
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in entries:
-        if isinstance(item, str) and item.strip():
-            norm = str(Path(item).expanduser().resolve())
-            if norm not in seen:
-                seen.add(norm)
-                out.append(norm)
-    return out
-
-
-def load_trusted_projects(path: Path | None = None) -> list[str]:
-    """Return normalized trusted project paths from config.json."""
-    return _normalize_project_paths(_read_raw(path).get("trusted_projects"))
-
-
-def _forwarded_trusted_projects() -> list[str]:
-    """Trusted project paths the host forwarded via ``QUARTZ_TRUSTED_PROJECT``.
-
-    A parent process resolves trust once and passes the exact paths down, so a
-    child never has to re-read ``~/.quartz/config.json`` to find them.
-    """
-    raw = os.getenv("QUARTZ_TRUSTED_PROJECT", "")
-    if not raw.strip():
-        return []
-    return _normalize_project_paths([item for item in raw.split(os.pathsep) if item.strip()])
-
-
-def is_project_trusted(cwd: Path | str | None = None, path: Path | None = None) -> bool:
-    """Return True if `cwd` is trusted by config, env switch, or host-forwarded paths."""
-    if os.getenv("QUARTZ_TRUST_PROJECT", "").strip().lower() in ("1", "true", "yes", "on"):
-        return True
-    target = str((Path(cwd) if cwd is not None else Path.cwd()).expanduser().resolve())
-    if target in load_trusted_projects(path):
-        return True
-    return target in _forwarded_trusted_projects()
-
-
-def trust_project(cwd: Path | str, path: Path | None = None) -> Path:
-    """Persist `cwd` (resolved) to `trusted_projects` in config.json."""
-    target = str(Path(cwd).expanduser().resolve())
-
-    def _add(data: dict[str, Any]) -> None:
-        items = _normalize_project_paths(data.get("trusted_projects"))
-        if target not in items:
-            items.append(target)
-        data["trusted_projects"] = items
-
-    return update_config_json(_add, path=path)
-
-
-def project_trust_files(cwd: Path | str) -> list[str]:
-    """Return project-local `.quartz/` files in `cwd` that require trust."""
-    target = Path(cwd).expanduser().resolve()
-    files: list[str] = []
-    specs = (
-        ("QUARTZ_GLOBAL_HELPERS", ".quartz/helpers.py", "helpers.py"),
-        ("MCP_CONFIG", ".quartz/mcp.json", "mcp.json"),
-    )
-    for env_var, rel, default_name in specs:
-        env_val = os.getenv(env_var)
-        global_path = (Path(env_val).expanduser() if env_val else Path.home() / ".quartz" / default_name).resolve()
-        project_path = target / rel
-        with contextlib.suppress(OSError):
-            if project_path.is_file() and project_path.resolve() != global_path:
-                files.append(rel)
-    return files
-
-
-def project_trust_status(cwd: Path | str, path: Path | None = None) -> dict[str, Any]:
-    """Return `{cwd, trusted, files, needsTrust}` for `cwd`."""
-    target = Path(cwd).expanduser().resolve()
-    files = project_trust_files(target)
-    trusted = is_project_trusted(target, path=path)
-    return {"cwd": str(target), "trusted": trusted, "files": files, "needsTrust": bool(files) and not trusted}
 
 
 def settings_as_dict(settings: Settings) -> dict[str, Any]:

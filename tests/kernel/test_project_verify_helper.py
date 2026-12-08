@@ -14,14 +14,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_verify_module() -> Any:
-    loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent", trusted=True)
+    loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent")
     assert "verify" in loaded.functions, f"verify() not loaded; warnings={loaded.warnings}"
     fn = loaded.functions["verify"]
     return fn, fn.__globals__
 
 
-def test_project_helper_exports_verify_when_trusted() -> None:
-    loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent", trusted=True)
+def test_project_helper_exports_verify() -> None:
+    loaded = load_helpers(cwd=REPO_ROOT, global_helpers_path=REPO_ROOT / ".nonexistent")
     assert "verify" in loaded.infos
     info = loaded.infos["verify"]
     assert info.source == "project"

@@ -46,7 +46,7 @@ from quartz.kernel.client import KernelClient
 from quartz.providers.base import ProviderCapabilities
 from quartz.providers.registry import resolve_context_tokens
 from quartz.providers.selection import build_provider, resolve_provider_selection
-from quartz.settings import load_settings, trust_project
+from quartz.settings import load_settings
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +138,6 @@ class BootstrapOptions:
     # value written today; the field stays so sessions written by older versions
     # keep parsing.
     origin: str = "cli"
-    trust_project: bool = False
     compact_reserve_tokens: int | None = None
     keep_recent_tokens: int | None = None
     max_context_tokens: int | None = None
@@ -193,8 +192,6 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     """
     _prune_legacy_bot_dirs()
     cwd = options.cwd.resolve()
-    if options.trust_project:
-        trust_project(cwd)
 
     settings = load_settings()
 

@@ -284,7 +284,7 @@ class TextPrompt(_ModalBase):
 
 
 class _ModalHost(StdoutInlineMixin, App[str | None]):
-    """Throwaway inline app used when no dock is running (e.g. the trust prompt)."""
+    """Throwaway inline app used when no dock is running (e.g. the provider login prompt)."""
 
     def __init__(self, screen: ModalScreen[str | None]) -> None:
         super().__init__()
