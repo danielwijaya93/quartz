@@ -51,8 +51,11 @@ uv tool install --editable .
 | `Esc` | Abort the running turn |
 | `Ctrl+C` | Abort the turn, clear the draft, or exit |
 | `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
+| `Ctrl+Shift+P` | Search every slash command (command palette) |
 | `/login` | Authenticate or switch provider credentials |
 | `/model` / `/settings` | Change model, effort, or session settings |
+| `/theme` | Preview and switch themes (saved to config) |
+| `/jobs` | Live background-job dashboard: bash jobs and subagent workers |
 | `/new` / `/resume` | Start a new session or resume an existing one |
 
-The interactive dock is an inline Textual app that keeps your conversation in the terminal's scrollback. `QUARTZ_TUI=plain` runs the line REPL instead, which is also what Windows uses (Textual has no inline driver there), `QUARTZ_THEME` picks any Textual theme (default `ansi-dark`, which follows your terminal palette), and `QUARTZ_MOUSE=1` enables mouse tracking for clicking completions and modals.
+The interactive dock is an inline Textual app that keeps your conversation in the terminal's scrollback. `QUARTZ_TUI=plain` runs the line REPL instead, which is also what Windows uses (Textual has no inline driver there), `/theme` picks any Textual theme with live preview (default `quartz-ansi`, which follows your terminal palette; the choice is saved in `~/.quartz/config.json` and `QUARTZ_THEME` overrides it for one run), and `QUARTZ_MOUSE=1` enables mouse tracking for clicking completions and modals.
