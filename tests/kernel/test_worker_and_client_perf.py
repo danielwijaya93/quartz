@@ -7,14 +7,21 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from quartz.kernel.actions import _describe_shell_command
 from quartz.kernel.client import KernelClient
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
 
-def test_launch_worker_uses_python_module_instead_of_uv_run(tmp_path: Path) -> None:
+def test_launch_worker_uses_python_module_instead_of_uv_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from quartz.kernel.worker import KernelWorker
 
+    # The shim path is chosen by the bridge env; pin it off so the assertion
+    # describes the plain launch rather than whatever shell ran the tests.
+    monkeypatch.delenv("QUARTZ_HOST_BRIDGE_SOCK", raising=False)
     captured: list[str] = []
 
     worker = KernelWorker.__new__(KernelWorker)
