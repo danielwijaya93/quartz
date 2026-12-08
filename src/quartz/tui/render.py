@@ -14,8 +14,8 @@ from rich.text import Text
 
 from quartz.core.commands import parse_expand_range
 
-# `/expand` parses in core so the web transport can read the same ranges; the
-# name stays here because this is where callers (and tests) look for it.
+# `/expand` parses in core so the ranges are not tied to the terminal; the name
+# stays here because this is where callers (and tests) look for it.
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from quartz.core.session import ORIGIN_CLI, ORIGIN_WEB, Session
+from quartz.core.session import ORIGIN_CLI, Session
 from quartz.core.session_index import SessionIndex
 from quartz.storage import QuartzDB
 
@@ -18,7 +18,8 @@ def _write_session(
     cwd: Path,
     messages: list[dict[str, object]],
     *,
-    origin: str = ORIGIN_WEB,
+    # Legacy value: sessions written by the removed web transport still parse.
+    origin: str = "web",
 ) -> Path:
     sessions_dir.mkdir(parents=True, exist_ok=True)
     path = sessions_dir / f"{session_id}.jsonl"
@@ -45,7 +46,7 @@ class TestSessionIndex:
                 {"role": "user", "content": "Help me migrate Quartz bots to SQLite WAL mode"},
                 {"role": "assistant", "content": "Sure, let's enable PRAGMA journal_mode=WAL."},
             ],
-            origin=ORIGIN_WEB,
+            origin="web",
         )
         _write_session(
             sessions_dir,
@@ -106,7 +107,7 @@ class TestSessionIndex:
                 {"role": "user", "content": "Investigate kubernetes pod eviction"},
                 {"role": "assistant", "content": "Checking OOMKilled events."},
             ],
-            origin=ORIGIN_WEB,
+            origin="web",
         )
 
         # Core classmethod works directly
@@ -126,11 +127,11 @@ class TestSessionIndex:
         ws = tmp_path / "ws"
         ws.mkdir()
 
-        s1 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s1 = Session.create(ws, sessions_dir=sessions_dir)
         s1.save_messages([{"role": "user", "content": "alpha topic"}])
-        s2 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s2 = Session.create(ws, sessions_dir=sessions_dir)
         s2.save_messages([{"role": "user", "content": "beta topic"}])
-        s3 = Session.create(ws, sessions_dir=sessions_dir, origin=ORIGIN_WEB)
+        s3 = Session.create(ws, sessions_dir=sessions_dir)
         s3.save_messages([{"role": "user", "content": "gamma topic"}])
 
         now = time.time()

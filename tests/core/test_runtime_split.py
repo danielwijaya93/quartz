@@ -94,7 +94,6 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
         headless=True,
         progress_every=5,
         notifications=False,
-        transport="web",
     )
 
     rt = AgentRuntime.from_configs(
@@ -123,7 +122,6 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     assert rt.headless is True
     assert rt.progress_every == 5
     assert rt.notifications is False
-    assert rt.transport == "web"
     assert rt.pending_images == []
 
     # Mutating via AgentRuntime properties syncs back to ModelConfig / RuntimeOptions
@@ -145,11 +143,9 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     rt.headless = False
     rt.progress_every = 10
     rt.notifications = True
-    rt.transport = "cli"
     assert opts.headless is False
     assert opts.progress_every == 10
     assert opts.notifications is True
-    assert opts.transport == "cli"
 
 
 def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
@@ -179,6 +175,5 @@ def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
     assert rt.headless is False
     assert rt.progress_every == 0
     assert rt.notifications is True
-    assert rt.transport == "cli"
     assert rt.verbose is False
     assert rt.pending_images == []

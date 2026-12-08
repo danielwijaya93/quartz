@@ -162,23 +162,24 @@ def test_session_save_messages_detects_in_place_and_grown_compaction(tmp_path: P
 
 def test_created_session_records_its_origin(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
-    web = Session.create(tmp_path, sessions_dir=sessions_dir, origin="web")
+    legacy = Session.create(tmp_path, sessions_dir=sessions_dir, origin="web")
     cli = Session.create(tmp_path, sessions_dir=sessions_dir)
-    for session in (web, cli):
+    for session in (legacy, cli):
         session.save_messages([{"role": "user", "content": "hi"}])
 
-    meta = json.loads((sessions_dir / f"{web.id}.jsonl").read_text().splitlines()[0])
-    assert meta["origin"] == "web"
-    # The terminal path is the default, and it is written explicitly so a reader
-    # never has to know which fields were optional when the file was created.
+    # "web" belonged to the removed web transport; it normalizes to the one
+    # origin that still exists. The field is written explicitly so a reader never
+    # has to know which fields were optional when the file was created.
+    meta = json.loads((sessions_dir / f"{legacy.id}.jsonl").read_text().splitlines()[0])
+    assert meta["origin"] == "cli"
     assert json.loads((sessions_dir / f"{cli.id}.jsonl").read_text().splitlines()[0])["origin"] == "cli"
 
-    loaded_web, _ = Session.load(web.id, sessions_dir=sessions_dir)
-    assert loaded_web.origin == "web"
+    loaded, _ = Session.load(legacy.id, sessions_dir=sessions_dir)
+    assert loaded.origin == "cli"
 
 
 def test_unknown_origin_is_stamped_as_cli(tmp_path: Path) -> None:
-    """A typo must not create a third origin the sidebar cannot reason about."""
+    """A typo must not create a second origin nothing can reason about."""
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir, origin="browser")
     assert session.origin == "cli"
@@ -209,7 +210,7 @@ def test_list_all_surfaces_origin_and_whether_the_cwd_still_exists(tmp_path: Pat
     gone = tmp_path / "gone"
     gone.mkdir()
 
-    present = Session.create(here, sessions_dir=sessions_dir, origin="web")
+    present = Session.create(here, sessions_dir=sessions_dir)
     present.save_messages([{"role": "user", "content": "in here"}])
     vanished = Session.create(gone, sessions_dir=sessions_dir)
     vanished.save_messages([{"role": "user", "content": "in a removed worktree"}])
@@ -218,14 +219,14 @@ def test_list_all_surfaces_origin_and_whether_the_cwd_still_exists(tmp_path: Pat
 
     rows, _ = Session.list_all(sessions_dir=sessions_dir)
     by_id = {row["sessionId"]: row for row in rows}
-    assert by_id[present.id]["origin"] == "web"
+    assert by_id[present.id]["origin"] == "cli"
     assert by_id[present.id]["cwdExists"] is True
     assert by_id[vanished.id]["origin"] == "cli"
     assert by_id[vanished.id]["cwdExists"] is False
 
 
 def test_list_all_without_a_limit_returns_every_session(tmp_path: Path) -> None:
-    """The web sidebar draws folders, not pages: it asks for all of them."""
+    """A caller that draws folders rather than pages asks for all of them."""
     sessions_dir = tmp_path / "sessions"
     for index in range(3):
         session = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -238,11 +239,22 @@ def test_list_all_without_a_limit_returns_every_session(tmp_path: Path) -> None:
 
 def test_fork_keeps_the_origin_of_its_source(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
-    source = Session.create(tmp_path, sessions_dir=sessions_dir, origin="web")
-    source.save_messages([{"role": "user", "content": "one"}])
+    sessions_dir.mkdir()
+    # A log written by the removed web transport; load normalizes it.
+    legacy = sessions_dir / "20200101-000000-legacy.jsonl"
+    legacy.write_text(
+        json.dumps({"type": "meta", "id": "20200101-000000-legacy", "cwd": str(tmp_path), "origin": "web"})
+        + "\n"
+        + json.dumps({"type": "message", "message": {"role": "user", "content": "one"}})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    source, _ = Session.load("20200101-000000-legacy", sessions_dir=sessions_dir)
+    assert source.origin == "cli"
 
     forked, _ = Session.fork(source.id, tmp_path, sessions_dir=sessions_dir)
-    assert forked.origin == "web"
+    assert forked.origin == "cli"
 
 
 def test_session_id_rejects_path_traversal(tmp_path: Path) -> None:

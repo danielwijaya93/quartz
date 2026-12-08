@@ -5,12 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
-from quartz.core.commands.registry import (
-    _SERVES_WEB_ATTR,
-    COMMAND_REGISTRY,
-    CommandResult,
-    get_transport,
-)
+from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.session import Session
 
@@ -77,7 +72,7 @@ def _cmd_image(rt: AgentRuntime, arg: str) -> CommandResult | None:
 def _cmd_paste(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del rt, arg
     return CommandResult.needs_terminal(
-        "Run /paste in the terminal: the system clipboard is not readable from a browser."
+        "Run /paste in the terminal: the system clipboard is not readable from a cell."
     )
 
 
@@ -130,20 +125,10 @@ def _cmd_helpers(rt: AgentRuntime, arg: str) -> CommandResult | None:
     needs_terminal=True,
 )
 def _cmd_session(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del arg
-    if get_transport(rt) == "web":
-        name_line = f"Name: {rt.active_session.name}\n" if getattr(rt.active_session, "name", None) else ""
-        return CommandResult.text(
-            f"Session ID: {rt.active_session.id}\n"
-            f"{name_line}"
-            f"Log: {rt.active_session.jsonl_path}"
-        )
+    del rt, arg
     return CommandResult.needs_terminal(
         "Run /session in the terminal to print the session ID and log path."
     )
-
-
-setattr(_cmd_session, _SERVES_WEB_ATTR, True)
 
 
 @COMMAND_REGISTRY.register(
@@ -310,7 +295,7 @@ def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
 )
 def _cmd_help(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
-    return CommandResult.text(COMMAND_REGISTRY.format_help(transport=get_transport(rt)))
+    return CommandResult.text(COMMAND_REGISTRY.format_help())
 
 
 @COMMAND_REGISTRY.register(

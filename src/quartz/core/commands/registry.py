@@ -18,7 +18,6 @@ __all__ = [
     "CommandRegistry",
     "CommandResult",
     "SlashCommand",
-    "serves_web",
 ]
 
 CommandKind = Literal["text", "list", "error", "needs_terminal"]
@@ -31,10 +30,10 @@ class CommandResult:
     ``kind`` is the only field a renderer must switch on:
 
     - ``text``: prose for the user. ``title`` non-empty means "put this in a titled
-      frame" (the terminal draws a panel, the web a card); empty means bare prose.
+      frame" (the terminal draws a panel); empty means bare prose.
     - ``list``: ``items`` of flat dicts. The shapes are documented per command,
-      because a list is data first -- the terminal may draw it as a table and the
-      web as rows, but neither invents the values.
+      because a list is data first -- the terminal draws it as a table and never
+      invents the values.
     - ``error``: something the user asked for could not be done. ``message`` is the
       failure, ``body`` an optional hint on how to do it right.
     - ``needs_terminal``: the command exists but only the terminal can run it.
@@ -67,24 +66,6 @@ CommandHandler = Callable[
     ["AgentRuntime", str],
     "CommandResult | Awaitable[CommandResult | None] | None",
 ]
-
-#: Set on a handler that answers outside a terminal too, even though its command is
-#: registered `needs_terminal`. The flag stays because the *terminal* owns these
-#: commands' richer form; this marks the ones whose transport-neutral answer is real
-#: rather than a redirect, so a browser is never told to go and run something it just
-#: ran. Read it through `serves_web`, never by name.
-_SERVES_WEB_ATTR = "serves_web"
-
-
-def serves_web(command: SlashCommand) -> bool:
-    """Whether a command answers in a browser despite its `needs_terminal` flag."""
-    return bool(getattr(command.handler, _SERVES_WEB_ATTR, False))
-
-
-def get_transport(rt: AgentRuntime) -> str:
-    """Which transport is drawing. ``"cli"`` unless the runtime says otherwise."""
-    return getattr(rt, "transport", "cli")
-
 
 @dataclasses.dataclass
 class SlashCommand:
@@ -175,14 +156,9 @@ class CommandRegistry:
     def to_completion_dict(self) -> dict[str, str]:
         return {cmd.name: cmd.description for cmd in self._commands.values()}
 
-    def format_help(self, *, transport: str = "cli") -> str:
-        """The one help text, for the terminal and for the browser's command list.
-
-        The command list is identical in every transport, because the commands are.
-        Only the keybinding block moves: they are listed here rather than in the TUI
-        so that "what can I type" has a single answer, and `transport` picks which
-        set of keys that answer is about. Defaulting to ``"cli"`` is what keeps the
-        terminal's output byte-identical to what it has always printed.
+    def format_help(self) -> str:
+        """The help text. Keybindings live here rather than in the TUI so that
+        "what can I type" has a single answer.
         """
         lines: list[str] = []
         for cmd in self._commands.values():
@@ -190,8 +166,7 @@ class CommandRegistry:
                 continue
             cmd_str = f"{cmd.name} {cmd.usage}".strip()
             lines.append(f"{cmd_str:<17}{cmd.description}")
-        keys = _WEB_KEYBINDINGS if transport == "web" else _CLI_KEYBINDINGS
-        lines.extend(["", "Keybindings:", *keys])
+        lines.extend(["", "Keybindings:", *_CLI_KEYBINDINGS])
         return "\n".join(lines)
 
     async def handle_async(self, rt: AgentRuntime, user_input: str) -> CommandResult | None:
@@ -240,14 +215,4 @@ _CLI_KEYBINDINGS = [
     "  Ctrl+T           Toggle thinking trace",
     "  Ctrl+O           Toggle detail tool calls",
     "  @path            Attach or mention a file",
-]
-
-#: The browser's. Same headings, different keys: Ctrl+T and `@path` do nothing in a
-#: page, and a help card full of dead keys is worse than no help at all.
-_WEB_KEYBINDINGS = [
-    "  Enter            Send the prompt, or steer the running turn",
-    "  Shift+Enter      Insert a newline",
-    "  Esc              Abort the running turn or close the palette",
-    "  Up               Recall the previous prompt",
-    "  /                Open the command palette",
 ]

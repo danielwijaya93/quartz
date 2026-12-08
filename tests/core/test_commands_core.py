@@ -1,7 +1,7 @@
 """The transport-independent half of slash commands: results, not printing.
 
 Every test here talks to `quartz.core.commands` only. That is the point of the
-module -- if a command can be exercised without a terminal, a web transport can
+module -- if a command can be exercised without a terminal, another front end can
 run it too.
 """
 
@@ -23,8 +23,7 @@ from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 from quartz.kernel.client import CellResult
 
-#: The commands that must tell a non-terminal transport to stay away. Phase 4
-#: turns them into real web controls one at a time.
+#: The commands that must tell a non-terminal caller to stay away.
 NEEDS_TERMINAL = {
     "/login",
     "/logout",
@@ -222,50 +221,24 @@ def test_session_sends_a_terminal_user_to_the_terminal(
     assert result.kind == "needs_terminal"
 
 
-def test_session_in_the_browser_prints_the_id_and_paths(
+#: Keys the help must list; they are the whole reason the block lives in core.
+_TERMINAL_KEYS = ("Ctrl+T", "Ctrl+O", "Ctrl+D", "Ctrl+C", "Ctrl+J", "@path", "\\+Enter")
+
+
+def test_help_lists_the_terminal_keybindings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A browser has no terminal to send someone to, so the values are the answer."""
-    rt = _make_rt(tmp_path, monkeypatch)
-    rt.transport = "web"
-
-    result = _run(rt, "/session")
-
-    assert isinstance(result, CommandResult)
-    assert result.kind == "text"
-    assert rt.active_session.id in result.body
-    assert str(rt.active_session.jsonl_path) in result.body
-
-
-#: Keys that only work in a terminal window. The web's help must not list any of
-#: them, because a browser user has no way to press them.
-_TERMINAL_ONLY_KEYS = ("Ctrl+T", "Ctrl+O", "Ctrl+D", "Ctrl+C", "Ctrl+J", "@path", "\\+Enter")
-
-
-def test_help_lists_the_keybindings_of_the_transport_that_asked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Terminal output is unchanged; the browser gets keys a browser actually has."""
     rt = _make_rt(tmp_path, monkeypatch)
 
-    terminal = _run(rt, "/help")
-    assert isinstance(terminal, CommandResult)
-    assert terminal.body == COMMAND_REGISTRY.format_help()
-    for key in _TERMINAL_ONLY_KEYS:
-        assert key in terminal.body, f"{key} is a terminal key; the terminal help lost it"
+    help_result = _run(rt, "/help")
+    assert isinstance(help_result, CommandResult)
+    assert help_result.body == COMMAND_REGISTRY.format_help()
+    for key in _TERMINAL_KEYS:
+        assert key in help_result.body, f"/help lost the {key} keybinding"
 
-    rt.transport = "web"
-    browser = _run(rt, "/help")
-    assert isinstance(browser, CommandResult)
-    for key in _TERMINAL_ONLY_KEYS:
-        assert key not in browser.body, f"the browser help still advertises {key}"
-    for browser_key in ("Enter", "Shift+Enter", "Esc", "Up", "command palette"):
-        assert browser_key in browser.body
-
-    # Same commands either way: only the keys describe a different surface.
     for cmd in COMMAND_REGISTRY.list_commands():
         if cmd.name != "/help":
-            assert cmd.name in browser.body
+            assert cmd.name in help_result.body
 
 
 def test_helpers_put_builtins_first_and_carry_warnings(

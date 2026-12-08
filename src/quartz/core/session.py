@@ -29,14 +29,11 @@ def _new_session_id() -> str:
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
 
 
-#: Which transport created a session. Only the web transport cares: its sidebar
-#: lists sessions the browser started, and hides everything else until the user
-#: imports it. Sessions written before this field existed have no `origin`, and
-#: those are terminal sessions by definition -- so a missing value reads as
-#: `ORIGIN_CLI` everywhere, and no old file has to be rewritten.
-ORIGIN_WEB = "web"
+#: Which front end created a session. Only `"cli"` is written today; sessions from
+#: older versions may carry `"web"`, which now reads as `ORIGIN_CLI`. A missing
+#: value reads as `ORIGIN_CLI` everywhere, so no old file has to be rewritten.
 ORIGIN_CLI = "cli"
-_ORIGINS = frozenset({ORIGIN_WEB, ORIGIN_CLI})
+_ORIGINS = frozenset({ORIGIN_CLI})
 
 
 def _is_dir(path: str) -> bool:
@@ -191,9 +188,8 @@ class Session:
         self.id = session_id
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.jsonl_path = jsonl_path
-        # Which transport created this log; see `ORIGIN_CLI`. Set from the meta
-        # record by `create`/`load`, and read by a fresh session created in the
-        # same seat (`/new` must not turn a browser session into a terminal one).
+        # Which front end created this log; see `ORIGIN_CLI`. Set from the meta
+        # record by `create`/`load`.
         self.origin = ORIGIN_CLI
         self.name: str | None = None
         self.progress_every: int | None = None
@@ -210,11 +206,11 @@ class Session:
     def create(
         cls, cwd: Path, sessions_dir: Path | None = None, *, origin: str = ORIGIN_CLI
     ) -> Session:
-        """Start a session log, stamping which transport created it.
+        """Start a session log, stamping which front end created it.
 
         ``origin`` is recorded in the `meta` record because it is a property of the
-        session, not of the sidebar: the web sidebar can be deleted and rebuilt from
-        the logs, and an unknown origin still reads as a terminal session.
+        session. An unknown origin reads as a terminal session, so old logs still
+        parse.
         """
         session = cls(_new_session_id(), sessions_dir=sessions_dir)
         session.origin = origin if origin in _ORIGINS else ORIGIN_CLI
@@ -240,13 +236,6 @@ class Session:
             self._append_record({"type": "meta_patch", "patch": {key: value}})
             with _SESSION_FACTS_LOCK:
                 _SESSION_FACTS_CACHE.pop(str(self.jsonl_path), None)
-
-    def set_origin(self, origin: str) -> None:
-        """Update this session's origin in memory, pending meta, and persisted JSONL."""
-        if origin not in _ORIGINS:
-            raise ValueError(f"Unsupported session origin: {origin!r}")
-        self.origin = origin
-        self._update_meta_field("origin", origin)
 
     def set_progress_every(self, value: int | None) -> None:
         """Persist or clear this session's progress_every override in meta and JSONL."""
@@ -419,15 +408,12 @@ class Session:
         ``None`` all sessions are returned. ``cursor`` is the opaque token
         returned by a previous call (the ``sessionId`` of the last entry of the
         previous page); the next page resumes strictly after it. ``limit=None``
-        returns everything, which is what the web sidebar wants: it draws folders
-        rather than pages, and paging a sidebar would hide sessions behind a
-        control nobody would find. Returns ``(sessions, next_cursor)`` where
+        returns everything in one page. Returns ``(sessions, next_cursor)`` where
         ``next_cursor`` is ``None`` when no further page exists.
 
         Each entry carries ``origin`` and ``cwdExists`` besides the core session fields.
-        ``cwdExists`` is computed here, not in the browser: the sidebar dims a
-        folder whose directory has been deleted (worktrees get removed), and a
-        browser has no way to check a path on this machine.
+        ``cwdExists`` is computed here against this machine's filesystem: callers
+        dim a folder whose directory has been deleted (worktrees get removed).
         """
         from quartz.core.session_index import get_session_index
 

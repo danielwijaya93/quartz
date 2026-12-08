@@ -5,12 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from quartz.core.commands.registry import (
-    _SERVES_WEB_ATTR,
-    COMMAND_REGISTRY,
-    CommandResult,
-    get_transport,
-)
+from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -183,15 +178,6 @@ def _cmd_model(rt: AgentRuntime, arg: str) -> CommandResult | None:
             return CommandResult.error(f"Failed to switch model: {msg}")
         return CommandResult.text(msg, title="/model")
 
-    if get_transport(rt) == "web":
-        return CommandResult.text(
-            f"Active model: **{rt.model}** ({rt.provider_name}, effort: {rt.effort}).\n\n"
-            f"Use the model picker in the header or run `/model <name> [effort]` to switch.",
-            title="/model",
-        )
     return CommandResult.needs_terminal(
         "Run /model in the terminal to pick provider, model, and reasoning effort."
     )
-
-
-setattr(_cmd_model, _SERVES_WEB_ATTR, True)

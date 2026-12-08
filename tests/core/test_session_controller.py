@@ -190,20 +190,18 @@ def test_run_command_known_unknown_and_web_filtered(tmp_path: Path) -> None:
     assert res_unk.kind == "error"
     assert "Unknown command: /does_not_exist" in res_unk.message
 
-    # Web-filtered / terminal-only command: /exit returns None from handler;
-    # in web transport it acknowledges browser no-op cleanly, and /edit returns needs_terminal.
-    ok_exit, res_exit = ctrl.run_command("exit", transport="web")
+    # /exit returns None from its handler; the controller still reports success.
+    ok_exit, res_exit = ctrl.run_command("exit")
     assert ok_exit is True
     assert res_exit.kind == "text"
-    assert "does nothing in the browser" in res_exit.body
+    assert res_exit.body == ""
 
-    ok_paste, res_paste = ctrl.run_command("paste", transport="web")
+    ok_paste, res_paste = ctrl.run_command("paste")
     assert ok_paste is True
     assert res_paste.kind == "needs_terminal"
-    assert rt.transport == "cli"  # restored after temporary transport override
 
     # Non-immediate command blocked while turn is running
-    ok_helpers, res_helpers = ctrl.run_command("helpers", transport="web", turn_running=True)
+    ok_helpers, res_helpers = ctrl.run_command("helpers", turn_running=True)
     assert ok_helpers is False
     assert res_helpers.kind == "error"
     assert "needs the kernel" in res_helpers.message
