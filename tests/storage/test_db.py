@@ -65,11 +65,11 @@ class TestQuartzDbLifecycle:
                 "sessions_fts",
                 "sidebar_state",
                 "attached_files",
-                "push_subscriptions",
-                "push_config",
             }
             assert expected_tables.issubset(tables)
-            assert db.schema_version >= 1
+            # The web push transport is gone; v10 drops the tables v1 used to create.
+            assert {"push_subscriptions", "push_config"}.isdisjoint(tables)
+            assert db.schema_version >= 10
             assert db.health_check() is True
 
     def test_fts5_search_works_on_sessions_fts(self, tmp_path: Path) -> None:

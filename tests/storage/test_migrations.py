@@ -99,6 +99,30 @@ class TestMigrations:
             assert "t2" not in tables
             assert db.read_connection().execute("SELECT COUNT(*) FROM t1").fetchone()[0] == 0
 
+    def test_v10_drops_push_tables_left_by_older_schema(self, tmp_path: Path) -> None:
+        from quartz.storage.migrations import CORE_MIGRATIONS
+
+        db_path = tmp_path / "quartz.db"
+        with QuartzDB(db_path, migrations=CORE_MIGRATIONS[:9]) as db:
+            tables = {
+                r[0]
+                for r in db.read_connection().execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            assert {"push_subscriptions", "push_config"}.issubset(tables)
+            assert db.schema_version == 9
+
+        with QuartzDB(db_path) as db:
+            assert db.schema_version == 10
+            tables = {
+                r[0]
+                for r in db.read_connection().execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            assert {"push_subscriptions", "push_config"}.isdisjoint(tables)
+
     def test_newer_database_schema_version_fails_closed(self, tmp_path: Path) -> None:
         db_path = tmp_path / "future.db"
         v2 = (
