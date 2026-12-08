@@ -124,38 +124,27 @@ def test_jobs_no_running_jobs_prints_message_without_modal(
     assert "No background jobs running." in captured_output.getvalue()
 
 
-def test_jobs_interactive_tail_and_kill(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+def test_jobs_opens_the_activity_screen_when_the_dock_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from quartz.tui import command_modals
+    from quartz.tui.activity_screen import ActivityScreen
+
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    jobs = [{"pid": 1234, "command": "uv run pytest", "elapsed_s": 12.0}]
-    rt.kernel.running_bash_jobs.side_effect = lambda: list(jobs)  # type: ignore[attr-defined]
-    rt.kernel.bash_tail.return_value = "3 passed in 0.5s"  # type: ignore[attr-defined]
-
-    def fake_kill(pid: int) -> bool:
-        jobs[:] = [j for j in jobs if j["pid"] != pid]
-        return True
-
-    rt.kernel.kill_bash.side_effect = fake_kill  # type: ignore[attr-defined]
-
-    picks = iter(["1234", "tail", "1234", "kill"])
-    seen_titles: list[str] = []
-
-    def fake_pick(title: str, options: list[tuple[str, str]], current: str | None = None) -> str | None:
-        del options, current
-        seen_titles.append(title)
-        return next(picks)
-
-    monkeypatch.setattr(commands, "_pick_option", fake_pick)
+    rt.kernel.running_bash_jobs.return_value = [  # type: ignore[attr-defined]
+        {"pid": 1234, "command": "uv run pytest", "elapsed_s": 12.0, "kind": "bash"}
+    ]
+    shown: list[ActivityScreen] = []
+    dock = SimpleNamespace(
+        is_running=True,
+        run_screen=shown.append,
+        _refresh_bg_count=lambda: None,
+    )
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
 
     assert _handle_slash_command(rt, "/jobs") is False
-    assert seen_titles == ["Background Jobs", "Job pid 1234", "Background Jobs", "Job pid 1234"]
-    rt.kernel.bash_tail.assert_called_once_with(1234)  # type: ignore[attr-defined]
-    rt.kernel.kill_bash.assert_called_once_with(1234)  # type: ignore[attr-defined]
-    out = captured_output.getvalue()
-    assert "3 passed in 0.5s" in out
-    assert "Killed job pid 1234." in out
-    assert "No background jobs running." in out
+    assert len(shown) == 1
+    assert isinstance(shown[0], ActivityScreen)
 
 
 def test_interactive_mcp_adds_and_toggles_server(
