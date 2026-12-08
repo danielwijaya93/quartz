@@ -8,7 +8,7 @@
 
 ## Workflow
 - Work on `main`. Make one coherent commit per change and push when the checks pass.
-- `main` is expected to be green: run `verify()` (ruff, ty, pytest, symbol index) before every push.
+- `main` is expected to be green: run `verify(gen_index=True)` (ruff over `src tests scripts`, ty, pytest, symbol-index check) before every push. It only reports index drift; regenerate with `uv run python scripts/gen_index.py`.
 - CI repeats those checks on a clean machine for every push to `main`.
 - Tag releases from `main` after `scripts/bump_version.py`.
 

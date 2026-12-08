@@ -1,10 +1,5 @@
-tooling: make verify() agree with CI
+docs: say where index regeneration lives
 
-verify() linted `src tests` while CI lints `src tests scripts`, so a lint error
-in scripts/ passed locally and failed the push. `gen_index=True` also rewrote
-docs/SYMBOL_INDEX.md instead of reporting drift, which hid the difference
-instead of surfacing it.
-
-It now runs `ruff check src tests scripts` and `gen_index.py --check`. The
-`auto`, `python`, and `py` scopes all returned the same list as `all`, so they
-are gone; `all` is the default and `fast` stays ruff+ty.
+verify(gen_index=True) checks docs/SYMBOL_INDEX.md and reports drift but never
+rewrites it. The command that does rewrite it now sits in AGENTS.md next to the
+pre-push instruction, and the workflow skill spells out the difference.
