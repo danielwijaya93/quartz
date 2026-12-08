@@ -98,7 +98,7 @@ class TestAsyncKernelClientNativeTransport:
         events: list[dict[str, object]] = []
         bm = HostBashManager(
             cwd=tmp_path,
-            spawn_spec=lambda _cmd: (None, None, None),
+            spawn_spec=lambda _cmd: (None, {}),
             on_bg_update=lambda *_args: None,
             on_event=events.append,
             bridge_enabled=lambda: False,
@@ -147,7 +147,7 @@ class TestHostRpcHandler:
 
         bm = HostBashManager(
             cwd=tmp_path,
-            spawn_spec=lambda _cmd: (None, None, None),
+            spawn_spec=lambda _cmd: (None, {}),
             on_bg_update=lambda *_args: None,
             on_event=lambda _ev: None,
             bridge_enabled=lambda: False,

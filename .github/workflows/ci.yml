@@ -18,11 +18,6 @@ jobs:
           python-version: "3.14"
           enable-cache: true
 
-      - name: Install bubblewrap
-        run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-
       - name: Lint with ruff
         run: uv run ruff check src tests scripts
 
@@ -33,8 +28,6 @@ jobs:
         run: uv run pyright
 
       - name: Run tests
-        env:
-          QUARTZ_REQUIRE_BWRAP_TESTS: "1"
         run: uv run pytest
 
   # `uv run pytest` uses the repo venv. The `quartz` command users run uses a uv

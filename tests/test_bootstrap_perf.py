@@ -8,20 +8,24 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.kernel.client import KernelClient
 from quartz.kernel.inprocess import InProcessKernel
 
 
-async def test_bootstrap_selects_inprocess_kernel_for_unsandboxed_headless(tmp_path: Path) -> None:
+async def test_bootstrap_selects_inprocess_kernel_when_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def _fake_client():
         return object(), "stub", "stub-model", "high", 128_000
 
+    monkeypatch.setenv("QUARTZ_IN_PROCESS_KERNEL", "1")
     rt_inproc, _ = build_runtime(
         BootstrapOptions(
             cwd=tmp_path,
             headless=True,
-            sandbox=False,
             client_factory=_fake_client,
         )
     )
@@ -32,11 +36,11 @@ async def test_bootstrap_selects_inprocess_kernel_for_unsandboxed_headless(tmp_p
     finally:
         rt_inproc.kernel.close()
 
+    monkeypatch.delenv("QUARTZ_IN_PROCESS_KERNEL", raising=False)
     rt_interactive, _ = build_runtime(
         BootstrapOptions(
             cwd=tmp_path,
             headless=False,
-            sandbox=False,
             client_factory=_fake_client,
         )
     )

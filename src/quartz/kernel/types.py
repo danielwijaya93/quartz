@@ -51,7 +51,6 @@ class HostRpcParams(TypedDict, total=False):
     provider: str | None
     model: str | None
     effort: str | None
-    sandbox_off: bool
 
 
 class HostRpcResult(TypedDict, total=False):

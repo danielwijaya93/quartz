@@ -1,6 +1,6 @@
 # Quartz
 
-A lightweight, token-efficient coding agent built around sandboxed Python cells.
+A lightweight, token-efficient coding agent built around stateless Python cells.
 
 ## Why Quartz
 
@@ -8,13 +8,12 @@ A lightweight, token-efficient coding agent built around sandboxed Python cells.
 - **Fast and light on resources:** ~162 ms CLI startup and ~43 MB per headless run, defying Python's heavy-runtime reputation.
 - **Built-in non-blocking subagents:** Delegate parallel tasks to background `quartz -p` workers without blocking the main session.
 - **Long-running sessions:** background job tracking and enforced progress check-ins keep you informed while a long task runs.
-- **Toggleable OS sandbox:** Runs inside `bwrap` (Linux) / Seatbelt (macOS) by default with per-session `/tmp` and shared cache, or disable with `--sandbox-off` on dedicated machines.
 - **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
 - **Modern agent standard:** Progressive `SKILL.md` and MCP loading, global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for Google Antigravity, OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom endpoints.
 
 ## Installation
 
-Requires **Python >= 3.14**, [`uv`](https://docs.astral.sh/uv/), and `bubblewrap` (`bwrap`) on Linux for sandboxing.
+Requires **Python >= 3.14** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/danielwijaya93/quartz.git
@@ -38,7 +37,7 @@ uv tool install --editable .
    # Interactive terminal UI
    quartz
 
-   # Headless single-turn prompt (or disable sandbox with --sandbox-off)
+   # Headless single-turn prompt
    quartz -p "Summarize this repository."
    ```
 

@@ -44,7 +44,6 @@ from quartz.core.runtime import (
 from quartz.core.session import Session
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.client import KernelClient
-from quartz.kernel.sandbox import SandboxConfig
 from quartz.providers.base import ProviderCapabilities
 from quartz.providers.registry import resolve_context_tokens
 from quartz.providers.selection import build_provider, resolve_provider_selection
@@ -157,38 +156,16 @@ class BootstrapOptions:
     client_factory: Callable[[], tuple[Any, ...]] | None = None
     kernel_factory: Any | None = None
     lazy_provider: bool = False
-    sandbox: bool | None = None
 
 
-def _resolve_sandbox_enabled(explicit: bool | None, setting: bool) -> bool:
-    if explicit is not None:
-        return explicit
-    env_val = os.getenv("QUARTZ_SANDBOX")
-    if env_val is not None:
-        norm = env_val.strip().lower()
-        if norm in {"0", "false", "no", "off"}:
-            return False
-        if norm in {"1", "true", "yes", "on"}:
-            return True
-    return setting
-
-
-def _resolve_in_process_kernel(options: BootstrapOptions, sandbox_enabled: bool) -> bool:
-    """Use a single-process in-memory kernel for unsandboxed headless `-p` workers.
-
-    Never returns True when OS sandboxing is enabled: sandboxing requires an
-    isolated subprocess.
-    """
-    if sandbox_enabled or options.kernel_factory is not None:
+def _resolve_in_process_kernel(options: BootstrapOptions) -> bool:
+    """Use a single-process in-memory kernel. Opt-in via ``QUARTZ_IN_PROCESS_KERNEL=1``."""
+    if options.kernel_factory is not None:
         return False
     env_val = os.getenv("QUARTZ_IN_PROCESS_KERNEL")
-    if env_val is not None:
-        norm = env_val.strip().lower()
-        if norm in {"0", "false", "no", "off"}:
-            return False
-        if norm in {"1", "true", "yes", "on"}:
-            return True
-    return bool(options.headless)
+    if env_val is None:
+        return False
+    return env_val.strip().lower() in {"1", "true", "yes", "on"}
 
 
 _LEGACY_BOT_DIRS_PRUNED = False
@@ -231,17 +208,14 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         trust_project(cwd)
 
     settings = load_settings()
-    sandbox_enabled = _resolve_sandbox_enabled(options.sandbox, settings.sandbox)
 
-    if _resolve_in_process_kernel(options, sandbox_enabled):
+    if _resolve_in_process_kernel(options):
         from quartz.kernel.inprocess import InProcessKernel
 
         kernel: Any = InProcessKernel(cwd=cwd)
     else:
         kernel_cls = options.kernel_factory or KernelClient
         kernel = kernel_cls(cwd=cwd)
-    if sandbox_enabled and hasattr(kernel, "enable_sandbox"):
-        kernel.enable_sandbox(SandboxConfig(enabled=True))
     kernel_err: list[BaseException] = []
 
     def _start_kernel() -> None:
