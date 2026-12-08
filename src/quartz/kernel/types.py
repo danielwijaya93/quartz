@@ -20,9 +20,6 @@ class BashJobInfo(TypedDict, total=False):
     started_at: float
     status: str
     kind: str
-    steerable: bool
-    steerCount: int
-    lastSteer: str | None
 
 
 class HelperListResult(TypedDict):
