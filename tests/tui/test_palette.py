@@ -16,13 +16,13 @@ from quartz.tui.palette import (
     ANSI_PALETTE,
     _rich_color,
     apply_theme,
-    follows_terminal,
     palette_for,
     register_themes,
     resolve_theme_name,
     rich_theme,
     set_active_palette,
     theme_names,
+    uses_terminal_palette,
 )
 from quartz.tui.textual_modals import ThemePicker
 
@@ -127,12 +127,12 @@ async def test_theme_picker_enter_keeps_the_preview() -> None:
 
 
 def test_only_ansi_themes_follow_the_terminal() -> None:
-    assert follows_terminal("quartz-ansi")
-    assert follows_terminal("quartz-ansi-light")
-    assert follows_terminal("ansi-dark")
-    assert not follows_terminal("nord")
-    assert not follows_terminal("textual-dark")
-    assert not follows_terminal("nope")
+    assert uses_terminal_palette("quartz-ansi")
+    assert uses_terminal_palette("quartz-ansi-light")
+    assert uses_terminal_palette("ansi-dark")
+    assert not uses_terminal_palette("nord")
+    assert not uses_terminal_palette("textual-dark")
+    assert not uses_terminal_palette("nope")
 
 
 async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
@@ -150,9 +150,9 @@ async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
             str(options.get_option_at_index(i).id): str(options.get_option_at_index(i).prompt)
             for i in range(len(theme_names()))
         }
-    assert "follows terminal" in labels["quartz-ansi"]
-    assert "follows terminal" in labels["ansi-dark"]
-    assert "follows terminal" not in labels["nord"]
+    assert "terminal palette" in labels["quartz-ansi"]
+    assert "terminal palette" in labels["ansi-dark"]
+    assert "terminal palette" not in labels["nord"]
 
 
 def test_rich_theme_maps_the_names_the_renderers_use() -> None:
