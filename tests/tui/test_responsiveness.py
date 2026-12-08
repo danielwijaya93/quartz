@@ -17,7 +17,6 @@ def test_dock_sets_low_ttimeoutlen_and_redraw_interval(tmp_path: Path) -> None:
         usage_stats=SimpleNamespace(prompt_tokens=0, total_prompt_tokens=0),
         kernel=SimpleNamespace(
             running_bash_count=lambda: 0,
-            set_bg_count_callback=lambda cb: None,
             has_pending_events=lambda: False,
         ),
         messages=[],

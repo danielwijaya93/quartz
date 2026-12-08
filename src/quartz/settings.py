@@ -27,7 +27,6 @@ _MAX_TOKENS = 10_000_000
 _MAX_PROGRESS_EVERY = 1_000
 _MAX_INLINE_WAIT_S = 3_600
 DEFAULT_HEADLESS_INLINE_WAIT_S = 120
-_MAX_RETENTION_DAYS = 3_650
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _PERSISTED_FIELDS = (
@@ -222,13 +221,6 @@ def validate_tokens(value: int) -> bool:
 
 def validate_progress_every(value: int) -> bool:
     return _valid_int_range(value, 0, _MAX_PROGRESS_EVERY)
-
-
-def validate_headless_inline_wait_s(value: int | None) -> bool:
-    """None keeps the wait unbounded; 0 disables it; otherwise seconds."""
-    if value is None:
-        return True
-    return _valid_int_range(value, 0, _MAX_INLINE_WAIT_S)
 
 
 def update_config_json(

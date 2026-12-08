@@ -524,10 +524,6 @@ class Session:
             forked.save_usage(src.last_usage)
         return forked, messages
 
-    def ensure_persisted(self) -> None:
-        """Write the initial session metadata record to disk if still pending."""
-        self._ensure_meta_written()
-
     def _ensure_meta_written(self) -> None:
         with self._io_lock:
             if self._pending_meta is not None:
@@ -582,12 +578,6 @@ class Session:
             existing = dict(self.cell_meta.get(tool_call_id) or {})
             existing["ok"] = bool(ok)
             existing["duration_s"] = float(duration_s)
-            self.cell_meta[tool_call_id] = existing
-
-    def record_cell_files(self, tool_call_id: str, files: list[dict[str, Any]]) -> None:
-        if tool_call_id and files:
-            existing = dict(self.cell_meta.get(tool_call_id) or {})
-            existing["files"] = [dict(f) for f in files]
             self.cell_meta[tool_call_id] = existing
 
     def record_steering(self, message_index: int) -> None:

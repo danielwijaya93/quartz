@@ -29,7 +29,6 @@ from quartz.tui.dock_layout import (
     format_banner_fragments,
     format_divider_fragments,
     format_progress_fragments,
-    get_input_line_prefix,
     make_input_modal_state,
     make_option_modal_state,
     make_searchable_modal_state,
@@ -354,9 +353,6 @@ class InteractiveDock:
             submit_mode=submit_mode,
             queued_count=queued_count,
         )
-
-    def _get_input_line_prefix(self, line_number: int, wrap_count: int) -> StyleAndTextTuples:
-        return get_input_line_prefix(line_number, wrap_count)
 
     def _get_banner_fragments(self) -> StyleAndTextTuples:
         with self._lock:

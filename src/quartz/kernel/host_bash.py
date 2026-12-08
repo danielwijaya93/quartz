@@ -168,12 +168,6 @@ class HostBashManager:
             "steerCount": len(handle.steer_history),
         }
 
-    def _should_emit_event(self, handle: BashHandle) -> bool:
-        return not handle._awaited and (
-            handle._started_cell_id is None
-            or handle._started_cell_id not in self._active_cell_ids
-        )
-
     def _emit_done_event(self, handle: BashHandle) -> None:
         if handle._result is None:
             return

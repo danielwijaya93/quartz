@@ -100,11 +100,6 @@ class ProgressCheckpointer:
         """Tool calls executed since the last update (or the start of the turn)."""
         return self._since
 
-    @property
-    def owed(self) -> bool:
-        """True while a checkpoint has been raised and not yet answered."""
-        return self._owed
-
     def record(self, calls: int = 1) -> None:
         """Count ``calls`` executed tool calls."""
         if self._every and calls > 0:
