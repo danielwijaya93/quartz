@@ -94,3 +94,13 @@ class RecordingObserver(TurnObserver):
     def on_steering(self, text: str) -> None:
         self.log.append(("steering", text))
         self.steering.append(text)
+
+
+@pytest.fixture(autouse=True)
+def reset_transcript_palette() -> Iterator[None]:
+    """A dock applies its theme palette globally; tests must not inherit it."""
+    from quartz.tui.palette import ANSI_PALETTE, set_active_palette
+
+    set_active_palette(ANSI_PALETTE)
+    yield
+    set_active_palette(ANSI_PALETTE)

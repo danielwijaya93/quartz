@@ -9,6 +9,7 @@ from typing import Any
 
 from rich.console import Console, Group
 from rich.markdown import Markdown
+from rich.style import Style
 from rich.text import Text
 
 from quartz.core.compact import CompactionReason, CompactionResult
@@ -18,6 +19,7 @@ from quartz.kernel.actions import describe_cell_actions, describe_cell_intent
 from quartz.kernel.client import CellResult
 from quartz.tui.banner import _fmt_k, format_usage_metrics
 from quartz.tui.banner import _short_path as _short_path
+from quartz.tui.palette import active_palette
 
 console = Console()
 
@@ -218,8 +220,8 @@ def _render_prefixed_lines(
     text_or_str: str | Text,
     *,
     prefix: str = "│ ",
-    prefix_style: str = "dim",
-    text_style: str = "",
+    prefix_style: str | Style = "dim",
+    text_style: str | Style = "",
     width: int | None = None,
 ) -> Text:
     """Wrap content lines to fit inside `width` and prepend `prefix` to every wrapped line."""
@@ -258,8 +260,8 @@ def _render_gutter_block(
     title: str,
     content: str,
     *,
-    title_style: str = "dim",
-    bar_style: str = "dim",
+    title_style: str | Style = "dim",
+    bar_style: str | Style = "dim",
     width: int | None = None,
 ) -> None:
     """Render a borderless wrap-safe left-gutter block (fx-style, no Panel box)."""
@@ -283,7 +285,7 @@ def _render_tool_call(code: str) -> None:
 def _render_tool_result(res: CellResult) -> None:
     text = res.format_for_model()
     title = "out" if res.ok else "error"
-    style = "dim" if res.ok else "red"
+    style = "dim" if res.ok else active_palette().error
     _render_gutter_block(title, text, title_style=style, bar_style=style)
 
 
@@ -338,7 +340,7 @@ def format_grouped_cell_summary(
         return Group(
             Text(
                 format_compact_cell_summary(idx, code, res, duration),
-                style="dim" if res.ok else "red",
+                style="dim" if res.ok else active_palette().error,
             )
         )
 
@@ -354,7 +356,7 @@ def format_grouped_cell_summary(
             err_lines = [ln.strip() for ln in (res.stderr or out_text).splitlines() if ln.strip()]
             err_preview = err_lines[-1][:60] if err_lines else "error"
             lines.append(
-                Text(f"  ✗ #{idx} · {action} · {duration:.2f}s · {err_preview}", style="red")
+                Text(f"  ✗ #{idx} · {action} · {duration:.2f}s · {err_preview}", style=active_palette().error)
             )
     if not failed:
         lines.append(Text(f"  {len(entries)} cells · {total_dur:.2f}s", style="dim"))
@@ -468,7 +470,7 @@ class TurnProgressTracker:
 
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
-            items.append(Text(f"[steering · pending] {preview}", style="cyan"))
+            items.append(Text(f"[steering · pending] {preview}", style=active_palette().accent))
 
         return Group(*items)
 

@@ -183,6 +183,8 @@ def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
         if not chosen:
             c.console_print("[dim]Cancelled.[/dim]")
             return
+        if dock is not None and hasattr(dock, "apply_theme"):
+            dock.apply_theme(chosen)
 
     result = _resolve_command_result_sync(cmd_settings(rt, f"theme {chosen}"))
     if result is not None:

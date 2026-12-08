@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from rich.console import Console
 
+from quartz.tui.palette import active_palette, rich_theme
 from quartz.tui.textual_support import terminal_size
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **k
         force_terminal=True,
         color_system="truecolor",
         legacy_windows=False,
+        theme=rich_theme(active_palette()),
     )
     offscreen.print(*objects, **kwargs)
     raw = buf.getvalue()

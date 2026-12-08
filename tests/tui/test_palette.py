@@ -20,6 +20,8 @@ from quartz.tui.palette import (
     palette_for,
     register_themes,
     resolve_theme_name,
+    rich_theme,
+    set_active_palette,
     theme_names,
 )
 from quartz.tui.textual_modals import ThemePicker
@@ -151,3 +153,32 @@ async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
     assert "follows terminal" in labels["quartz-ansi"]
     assert "follows terminal" in labels["ansi-dark"]
     assert "follows terminal" not in labels["nord"]
+
+
+def test_rich_theme_maps_the_names_the_renderers_use() -> None:
+    from textual.theme import BUILTIN_THEMES
+
+    palette = palette_for(BUILTIN_THEMES["nord"])
+    theme = rich_theme(palette)
+    assert theme.styles["cyan"].color == palette.accent.color
+    assert theme.styles["green"].color == palette.success.color
+    assert theme.styles["red"].color == palette.error.color
+
+
+def test_transcript_markup_follows_the_active_palette() -> None:
+    from textual.theme import BUILTIN_THEMES
+
+    from quartz.tui.textual_output import render_to_ansi
+
+    palette = palette_for(BUILTIN_THEMES["nord"])
+    set_active_palette(palette)
+    out = render_to_ansi("[cyan]x[/cyan]", width=10)
+    rgb = palette.accent.color.get_truecolor()
+    assert f"38;2;{rgb.red};{rgb.green};{rgb.blue}" in out
+
+
+def test_ansi_palette_keeps_terminal_colour_names() -> None:
+    from quartz.tui.textual_output import render_to_ansi
+
+    assert "\x1b[36m" in render_to_ansi("[cyan]x[/cyan]", width=10)
+

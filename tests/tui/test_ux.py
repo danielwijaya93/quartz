@@ -375,9 +375,11 @@ def test_grouped_cell_summary_with_failure() -> None:
         "  ✓ #3 · Run Python · 0.05s",
         "  2 ok · 1 failed · 0.20s",
     ]
-    # Only the failed line is red; ok lines and count stay dim.
+    # Only the failed line takes the palette's error colour; ok lines stay dim.
+    from quartz.tui.palette import active_palette
+
     assert grouped.renderables[0].style == "dim"
-    assert grouped.renderables[1].style == "red"
+    assert grouped.renderables[1].style == active_palette().error
     assert grouped.renderables[2].style == "dim"
     assert grouped.renderables[3].style == "dim"
 
@@ -401,7 +403,10 @@ def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None
         "  ✓ #5 · Run Python · 0.06s",
         "  3 ok · 2 failed · 0.30s",
     ]
-    assert [r.style for r in grouped.renderables] == ["dim", "red", "dim", "red", "dim", "dim"]
+    from quartz.tui.palette import active_palette
+
+    error = active_palette().error
+    assert [r.style for r in grouped.renderables] == ["dim", error, "dim", error, "dim", "dim"]
 
 
 def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:

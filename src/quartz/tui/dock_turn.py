@@ -15,6 +15,7 @@ from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.core.loop import drain_bash_events
 from quartz.core.turn import TurnStatus, run_interactive_turn
 from quartz.tui.commands import _handle_slash_command_async
+from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
     _format_turn_timing,
@@ -80,7 +81,7 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
     try:
         inline_images = extract_inline_image_mentions(text, dock.rt.cwd)
     except (OSError, ValueError) as exc:
-        active_printer.block(Text(f"Error: {exc}", style="red"))
+        active_printer.block(Text(f"Error: {exc}", style=active_palette().error))
         dock._invalidate()
         return
 
@@ -119,7 +120,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         if hasattr(dock.rt.active_session, "record_steering") and dock.rt.messages:
             dock.rt.active_session.record_steering(len(dock.rt.messages) - 1)
         preview = msg[:60] + ("..." if len(msg) > 60 else "")
-        active_printer.block(Text(f"[steered] {preview}", style="cyan"))
+        active_printer.block(Text(f"[steered] {preview}", style=active_palette().accent))
 
     should_drain_queued = False
     try:
@@ -131,11 +132,11 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             steering_queue=dock._steering_queue,
         )
         if outcome.status is TurnStatus.ABORTED:
-            active_printer.block(Text("Aborted (Esc).", style="yellow"))
+            active_printer.block(Text("Aborted (Esc).", style=active_palette().warning))
         elif outcome.status is TurnStatus.INTERRUPTED:
-            active_printer.block(Text("Interrupted.", style="yellow"))
+            active_printer.block(Text("Interrupted.", style=active_palette().warning))
         elif outcome.status is TurnStatus.ERROR:
-            active_printer.block(Text(f"Error: {outcome.error}", style="red"))
+            active_printer.block(Text(f"Error: {outcome.error}", style=active_palette().error))
             dock._notify("Quartz: Turn failed", str(outcome.error or "An error occurred"))
         else:
             timing = _format_turn_timing(
@@ -148,7 +149,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._notify("Quartz: Turn finished", f"Completed in {outcome.elapsed_s:.1f}s")
             should_drain_queued = True
     except asyncio.CancelledError:
-        active_printer.block(Text("Aborted (Esc).", style="yellow"))
+        active_printer.block(Text("Aborted (Esc).", style=active_palette().warning))
     finally:
         tracker.close()
         with dock._lock:
