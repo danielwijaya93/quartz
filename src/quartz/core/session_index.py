@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "SessionIndex",
     "build_fts_query",
-    "clear_session_index_cache",
     "get_session_index",
 ]
 
@@ -769,12 +768,6 @@ class SessionIndex:
 
 _SESSION_INDEXES_LOCK = threading.Lock()
 _SESSION_INDEXES: dict[Path, SessionIndex] = {}
-
-
-def clear_session_index_cache() -> None:
-    """Clear cached ``SessionIndex`` instances (useful for tests)."""
-    with _SESSION_INDEXES_LOCK:
-        _SESSION_INDEXES.clear()
 
 
 def get_session_index(sessions_dir: Path | None = None) -> SessionIndex:

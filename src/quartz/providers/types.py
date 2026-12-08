@@ -19,9 +19,6 @@ __all__ = [
     "CloudCodeRequestBody",
     "CloudCodeSsePayload",
     "CloudCodeToolEntry",
-    "ImageContentBlock",
-    "ImageUrlRef",
-    "TextContentBlock",
     "ThinkingConfig",
     "ToolCallAccumulator",
     "ToolCallDict",
@@ -52,20 +49,6 @@ class ToolFunctionSchema(TypedDict):
 class ToolDef(TypedDict):
     type: Literal["function"]
     function: ToolFunctionSchema
-
-
-class ImageUrlRef(TypedDict):
-    url: str
-
-
-class TextContentBlock(TypedDict):
-    type: Literal["text"]
-    text: str
-
-
-class ImageContentBlock(TypedDict):
-    type: Literal["image_url"]
-    image_url: ImageUrlRef
 
 
 class ChatMessage(TypedDict, total=False):
