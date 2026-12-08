@@ -196,9 +196,9 @@ def test_run_command_known_unknown_and_web_filtered(tmp_path: Path) -> None:
     assert res_exit.kind == "text"
     assert res_exit.body == ""
 
-    ok_paste, res_paste = ctrl.run_command("paste")
-    assert ok_paste is True
-    assert res_paste.kind == "needs_terminal"
+    ok_image, res_image = ctrl.run_command("image")
+    assert ok_image is True
+    assert res_image.kind == "needs_terminal"
 
     # Non-immediate command blocked while turn is running
     ok_helpers, res_helpers = ctrl.run_command("helpers", turn_running=True)

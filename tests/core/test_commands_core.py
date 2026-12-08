@@ -26,7 +26,6 @@ NEEDS_TERMINAL = {
     "/session",
     "/continue",
     "/image",
-    "/paste",
 }
 
 KINDS = {"text", "list", "error", "needs_terminal"}
@@ -105,7 +104,6 @@ def test_the_registry_lists_every_command_once() -> None:
         "/rename",
         "/continue",
         "/image",
-        "/paste",
         "/helpers",
         "/session",
         "/usage",

@@ -14,7 +14,6 @@ from quartz.core.images import (
     build_user_content,
     content_to_text,
     extract_inline_image_mentions,
-    load_clipboard_image,
     load_image_file,
     parse_data_url,
 )
@@ -86,27 +85,6 @@ def test_extract_inline_image_mentions(tmp_path: Path) -> None:
     )
     assert len(found) == 1
     assert found[0].label == "shot.png"
-
-
-def test_load_clipboard_image_wl_paste(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("quartz.core.images.shutil.which", lambda name: "/usr/bin/wl-paste" if name == "wl-paste" else None)
-
-    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
-        if "--list-types" in cmd:
-            return SimpleNamespace(returncode=0, stdout="text/plain\nimage/png\n")
-        return SimpleNamespace(returncode=0, stdout=_TINY_PNG)
-
-    monkeypatch.setattr("quartz.core.images.subprocess.run", fake_run)
-    att = load_clipboard_image()
-    assert att.mime_type == "image/png"
-    assert att.label == "clipboard.png"
-    assert base64.b64decode(att.data_b64) == _TINY_PNG
-
-
-def test_load_clipboard_image_no_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("quartz.core.images.shutil.which", lambda _name: None)
-    with pytest.raises(RuntimeError, match="wl-paste"):
-        load_clipboard_image()
 
 
 def test_google_provider_converts_multimodal_user_message() -> None:
@@ -252,35 +230,6 @@ def test_load_image_file_too_large(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         load_image_file(p)
 
 
-def test_clipboard_rejects_oversized_or_fake(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("quartz.core.images.shutil.which", lambda n: "/x/xclip" if n == "xclip" else None)
-
-    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
-        if "TARGETS" in cmd:
-            return SimpleNamespace(returncode=0, stdout="image/png\n")
-        return SimpleNamespace(returncode=0, stdout=b"garbage")
-
-    monkeypatch.setattr("quartz.core.images.subprocess.run", fake_run)
-    with pytest.raises(ValueError, match="not a valid"):
-        load_clipboard_image()
-
-
-def test_clipboard_xclip_and_no_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("quartz.core.images.shutil.which", lambda n: "/x/xclip" if n == "xclip" else None)
-    state = {"targets": "image/png\n"}
-
-    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
-        if "TARGETS" in cmd:
-            return SimpleNamespace(returncode=0, stdout=state["targets"])
-        return SimpleNamespace(returncode=0, stdout=_TINY_PNG)
-
-    monkeypatch.setattr("quartz.core.images.subprocess.run", fake_run)
-    assert load_clipboard_image().label == "clipboard.png"
-    state["targets"] = "text/plain\n"
-    with pytest.raises(RuntimeError, match="X11 clipboard"):
-        load_clipboard_image()
-
-
 def test_inline_mentions_quoted_and_delimited(tmp_path: Path) -> None:
     (tmp_path / "my shot.png").write_bytes(_TINY_PNG)
     (tmp_path / "b.png").write_bytes(_TINY_PNG)
@@ -290,20 +239,3 @@ def test_inline_mentions_quoted_and_delimited(tmp_path: Path) -> None:
     found = extract_inline_image_mentions("see @'my shot.png'", tmp_path)
     assert [f.label for f in found] == ["my shot.png"]
     assert extract_inline_image_mentions("mail me@b.png", tmp_path) == []
-
-
-def test_clipboard_falls_back_to_next_tool_when_first_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("quartz.core.images.shutil.which", lambda n: f"/usr/bin/{n}")
-
-    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
-        del kwargs
-        if cmd[0] == "wl-paste":
-            raise OSError("no wayland display")
-        if "TARGETS" in cmd:
-            return SimpleNamespace(returncode=0, stdout="image/png\n")
-        return SimpleNamespace(returncode=0, stdout=_TINY_PNG)
-
-    monkeypatch.setattr("quartz.core.images.subprocess.run", fake_run)
-    assert load_clipboard_image().label == "clipboard.png"

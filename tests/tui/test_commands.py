@@ -109,7 +109,7 @@ def test_completion_engine_reflects_registry(tmp_path: Path) -> None:
     engine = CompletionEngine(tmp_path)
     offered = [c.value for c in engine.complete("/")]
 
-    for expected in ["/login", "/logout", "/model", "/continue", "/image", "/paste", "/helpers", "/help", "/exit"]:
+    for expected in ["/login", "/logout", "/model", "/continue", "/image", "/helpers", "/help", "/exit"]:
         assert expected in offered
 
 
