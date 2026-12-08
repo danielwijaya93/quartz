@@ -90,6 +90,7 @@ class SettingsScreen(ModalScreen[None]):
         super().__init__()
         self._rt = rt
         self._loading = False
+        self._theme_at_open = ""
 
     # -- composition -----------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -116,6 +117,9 @@ class SettingsScreen(ModalScreen[None]):
             yield Static(" changes save as you make them · esc closes", id="settings-hint")
 
     def on_mount(self) -> None:
+        # Constructing Select fires Changed for the value it was built with; that is
+        # not a user choice, and saving it would overwrite the real preference.
+        self._theme_at_open = self.app.theme
         self.query_one("#reserve", Input).focus()
 
     # -- state -----------------------------------------------------------
@@ -172,6 +176,8 @@ class SettingsScreen(ModalScreen[None]):
         if self._loading or event.select.id != "theme" or event.value is Select.NULL:
             return
         name = str(event.value)
+        if name == self._theme_at_open:
+            return
         self.app.theme = name
         self._apply(f"theme {name}")
 
