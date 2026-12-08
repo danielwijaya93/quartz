@@ -27,8 +27,8 @@ from quartz.tui.banner import BannerState, format_banner_plain
 from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
-
 # --- from test_jobs.py ---
+
 def test_describe_job_label_known_shapes() -> None:
     assert describe_job_label("uv run pytest -q") == "Run pytest"
     assert describe_job_label("git log --oneline") == "git log"
@@ -36,6 +36,8 @@ def test_describe_job_label_known_shapes() -> None:
     assert describe_job_label('cat ~/.quartz/log') == "Read ~/.quartz/log"
     assert describe_job_label("rg foo agent/") == 'Search "foo" in agent/'
     assert describe_job_label("ls .worktrees/") == "List .worktrees/"
+
+
 def test_describe_job_label_quartz_worker() -> None:
     assert (
         describe_job_label(
@@ -49,6 +51,8 @@ def test_describe_job_label_quartz_worker() -> None:
     out = describe_job_label(long)
     assert out.startswith("Quartz: ")
     assert len(out) <= 60
+
+
 def test_describe_job_label_quartz_worker_launcher_plumbing() -> None:
     """``-p "$(cat <prompt_file>)"`` must not leak into the label (repro)."""
     # cwd is .worktrees/feat/... so the basename is the leaf worktree name.
@@ -110,6 +114,8 @@ def test_describe_job_label_quartz_worker_launcher_plumbing() -> None:
         )
         == "Quartz worker · docs-readme"
     )
+
+
 def test_describe_job_label_quartz_worker_empty_prompt() -> None:
     """A prompt that was passed but is empty still means a forked worker."""
     assert describe_job_label("quartz --cwd .worktrees/foo -p ''") == "Quartz worker · foo"
@@ -118,6 +124,8 @@ def test_describe_job_label_quartz_worker_empty_prompt() -> None:
     assert describe_job_label("quartz --help") == "Run quartz"
     assert describe_job_label("quartz") == "Run quartz"
     assert describe_job_label("uv run quartz") == "Run quartz"
+
+
 def test_describe_job_label_fallback_never_raises() -> None:
     assert describe_job_label("") == "Background job"
     assert describe_job_label("   ") == "Background job"
@@ -126,6 +134,8 @@ def test_describe_job_label_fallback_never_raises() -> None:
     # Defensive on weird input
     assert isinstance(describe_job_label("\x00\xff"), str)
     assert len(describe_job_label("\x00\xff")) <= 60
+
+
 def test_banner_shows_count_only_even_with_job_labels() -> None:
     usage = TurnUsage(prompt_tokens=0, cached_tokens=0)
     state = BannerState(
@@ -141,6 +151,8 @@ def test_banner_shows_count_only_even_with_job_labels() -> None:
     assert line.endswith("· bg x2")
     assert "Run pytest" not in line
     assert "git log" not in line
+
+
 def test_banner_count_without_jobs() -> None:
     usage = TurnUsage(prompt_tokens=0, cached_tokens=0)
     state = BannerState(
@@ -154,6 +166,8 @@ def test_banner_count_without_jobs() -> None:
     )
     line = format_banner_plain(state, width=140)[0]
     assert line.endswith("· bg x3")
+
+
 async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -191,6 +205,8 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
+
+
 def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -218,6 +234,8 @@ def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
         assert 4.5 <= float(jobs[0]["elapsed_s"]) <= 6.0
     finally:
         kernel.close()
+
+
 async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -264,6 +282,8 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         assert "sleep 0.4" in out
     finally:
         rt.kernel.close()
+
+
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     from quartz.tui.textual_dock import TextualDock
 
@@ -281,6 +301,8 @@ def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     text = buf.getvalue()
     assert "Run pytest... 12s" in text
     assert "pid 4242" in text
+
+
 def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
     """submit_input must route /... to slash handling even mid-turn.
 
@@ -299,6 +321,8 @@ def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
     # Non-slash input while running DOES steer.
     dock.submit_input("keep going")
     assert not dock._steering_queue.empty()
+
+
 def _bare_dock(turn_running: bool) -> Any:
     """A dock with just the state `submit_input` touches, no Textual app."""
     import queue
@@ -320,6 +344,8 @@ def _bare_dock(turn_running: bool) -> Any:
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock.exit = lambda: None  # type: ignore[assignment]
     return dock
+
+
 def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> None:
     """`/settings` answers mid-turn instead of waiting behind the worker lock.
 
@@ -351,6 +377,8 @@ def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypa
 
     assert calls == ["progress 20"]
     assert queued == [], "it must not go through the worker lock"
+
+
 def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> None:
     """`/jobs` reports background jobs mid-turn instead of queueing behind the turn.
 
@@ -386,6 +414,8 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     shown = "\n".join(printed)
     assert "4242" in shown, "the pid must be shown while the turn is still running"
     assert "Run pytest" in shown, "the job is labelled, not dumped as a raw command"
+
+
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
     """A kernel-reading command waits for the turn, and no longer waits silently."""
     import quartz.tui.command_modals as commands
@@ -414,6 +444,8 @@ def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -
     assert commands.COMMAND_REGISTRY.get("/settings").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/help").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/jobs").immediate is True  # type: ignore[union-attr]
+
+
 async def test_launch_worker_uses_bash_tracking(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -423,6 +455,8 @@ async def test_launch_worker_uses_bash_tracking(tmp_path: Path) -> None:
         assert "session_id" in (missing.stderr or missing.stdout)
     finally:
         kernel.close()
+
+
 async def test_bash_result_returncode_and_handle_exit_code() -> None:
     from quartz.kernel.bash_jobs import BashHandle, BashResult
 
@@ -436,7 +470,9 @@ async def test_bash_result_returncode_and_handle_exit_code() -> None:
     assert res.exit_code == 0
     assert handle.exit_code == 0
 
+
 # --- from test_inline_wait.py ---
+
 def _manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
         cwd=tmp_path,
@@ -444,6 +480,8 @@ def _manager(tmp_path: Path) -> HostBashManager:
         on_bg_update=lambda *_args: None,
         on_event=lambda _ev: None,
     )
+
+
 class TestBoundedInlineWait:
     async def test_never_exiting_command_returns_control(self, tmp_path: Path) -> None:
         """A server must not block the cell; it stays running for a later cell."""
@@ -524,6 +562,8 @@ class TestBoundedInlineWait:
             assert "later-output" in res.output
         finally:
             bm.close_all()
+
+
 class TestRecoveringACutoverJob:
     async def test_output_readable_after_cutover(self, tmp_path: Path) -> None:
         """A job cut off by the budget must still yield its output by pid."""
@@ -561,6 +601,8 @@ class TestRecoveringACutoverJob:
             assert res["exit_code"] == 0
         finally:
             bm.close_all()
+
+
 class TestBashResultErgonomics:
     def test_result_reports_pid_and_stopped(self) -> None:
         """`await bash(...)` yields a finished result; .pid/.running must not raise."""
@@ -571,10 +613,14 @@ class TestBashResultErgonomics:
 
     def test_result_pid_defaults_to_none(self) -> None:
         assert BashResult(exit_code=0, output="", duration=0.0).pid is None
+
+
 def test_default_budget_is_two_minutes() -> None:
     assert DEFAULT_INLINE_WAIT_S == 120.0
 
+
 # --- from test_actions.py ---
+
 def test_invalid_escape_sequence_emits_no_syntax_warning() -> None:
     code = r'rg("\(foo\)")'.replace('\\\\', '\\')
     # Verify our test string actually has single backslashes like rg("\(foo\)")

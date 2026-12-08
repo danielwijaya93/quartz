@@ -43,8 +43,8 @@ from quartz.providers.base import (
 )
 from quartz.providers.registry import resolve_provider_credentials
 
-
 # --- from test_agent.py ---
+
 async def test_kernel_trailing_expr_and_stateless_isolation(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -58,6 +58,8 @@ async def test_kernel_trailing_expr_and_stateless_isolation(tmp_path: Path) -> N
         assert r2.result == "False"
     finally:
         kernel.close()
+
+
 async def test_kernel_top_level_await(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -69,6 +71,8 @@ async def test_kernel_top_level_await(tmp_path: Path) -> None:
         assert r.result == "'done_async'"
     finally:
         kernel.close()
+
+
 async def test_kernel_bash_await_and_chdir(tmp_path: Path) -> None:
     sub = tmp_path / "subdir"
     sub.mkdir()
@@ -82,6 +86,8 @@ async def test_kernel_bash_await_and_chdir(tmp_path: Path) -> None:
         assert f"(0, {str(sub)!r})" == r1.result
     finally:
         kernel.close()
+
+
 async def test_kernel_bash_background_event(tmp_path: Path) -> None:
     import asyncio
 
@@ -107,6 +113,8 @@ async def test_kernel_bash_background_event(tmp_path: Path) -> None:
         assert "bg_ok" in notice
     finally:
         kernel.close()
+
+
 async def test_kernel_wait_for_events_and_running_count(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -121,6 +129,8 @@ async def test_kernel_wait_for_events_and_running_count(tmp_path: Path) -> None:
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
+
+
 async def test_kernel_bash_timeout(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -130,6 +140,8 @@ async def test_kernel_bash_timeout(tmp_path: Path) -> None:
         assert r.result == "True"
     finally:
         kernel.close()
+
+
 def test_prompt_discovery(tmp_path: Path) -> None:
     global_agents = tmp_path / "global_AGENTS.md"
     global_agents.write_text("Global rule: be concise.", encoding="utf-8")
@@ -162,6 +174,8 @@ def test_prompt_discovery(tmp_path: Path) -> None:
     assert "A demo skill for testing" not in prompt
     assert "ignored-skill" not in prompt
     assert "Details here." not in prompt
+
+
 def test_compaction_safe_split_and_python_state() -> None:
     messages = [
         {"role": "user", "content": "u1"},
@@ -190,6 +204,8 @@ def test_compaction_safe_split_and_python_state() -> None:
     notice_with_helpers = format_python_state_notice(helper_names=["read_json", "sh"])
     assert "[python-state]" in notice_with_helpers
     assert "Loaded REPL helpers are available in every cell: read_json(), sh()." in notice_with_helpers
+
+
 def test_turn_usage_telemetry() -> None:
     from quartz.providers.base import Usage
 
@@ -206,6 +222,8 @@ def test_turn_usage_telemetry() -> None:
     assert stats.total_prompt_tokens == 1500
     assert stats.total_cached_tokens == 750
     assert stats.cache_hit_rate == 0.0
+
+
 def test_turn_usage_empty_update_preserves_last_turn_pair() -> None:
     from quartz.providers.base import Usage
 
@@ -222,6 +240,8 @@ def test_turn_usage_empty_update_preserves_last_turn_pair() -> None:
 
     stats.update(None)
     assert stats.cache_hit_rate == 0.75
+
+
 def test_turn_usage_cache_hit_rate_clamped() -> None:
     from quartz.providers.base import Usage
 
@@ -232,6 +252,8 @@ def test_turn_usage_cache_hit_rate_clamped() -> None:
     assert not stats.is_overflowing(1000)
     assert stats.is_overflowing(50)
     assert stats.context_pct(50) == 200.0  # raw, unclamped
+
+
 async def test_agent_loop_abort_event(tmp_path: Path) -> None:
     import asyncio
 
@@ -264,6 +286,8 @@ async def test_agent_loop_abort_event(tmp_path: Path) -> None:
             )
     finally:
         kernel.close()
+
+
 async def test_agent_loop_steering_queue(tmp_path: Path) -> None:
     import asyncio
 
@@ -312,6 +336,8 @@ async def test_agent_loop_steering_queue(tmp_path: Path) -> None:
         assert any(m.get("role") == "user" and m.get("content") == "Actually check bar too" for m in updated)
     finally:
         kernel.close()
+
+
 async def test_kernel_close_cleans_up_child_processes(tmp_path: Path) -> None:
     import asyncio
     import os
@@ -331,6 +357,8 @@ async def test_kernel_close_cleans_up_child_processes(tmp_path: Path) -> None:
             return
         await asyncio.sleep(0.05)
     raise AssertionError(f"Child process {child_pid} survived kernel.close()")
+
+
 def test_multiline_skill_frontmatter_discovery(tmp_path: Path) -> None:
     from quartz.core.prompt import discover_skills
 
@@ -351,6 +379,8 @@ def test_multiline_skill_frontmatter_discovery(tmp_path: Path) -> None:
     assert len(found) == 1
     assert found[0][0] == "demo-skill"
     assert found[0][1] == "First line of description and second line."
+
+
 def test_find_skills_helper(tmp_path: Path) -> None:
     from quartz.kernel.helpers import find_skills
 
@@ -372,6 +402,8 @@ def test_find_skills_helper(tmp_path: Path) -> None:
     assert len(find_skills("", skills_dir=skills_dir)) == 3  # default limit must not truncate
     limited = find_skills("", skills_dir=skills_dir, limit=2)
     assert len(limited) == 2
+
+
 def test_discover_skills_includes_project_local_and_overrides_global(tmp_path: Path) -> None:
     from quartz.kernel.helpers import discover_skills, find_skills
 
@@ -407,6 +439,8 @@ def test_discover_skills_includes_project_local_and_overrides_global(tmp_path: P
 
     hits = find_skills("repo", skills_dir=global_dir, cwd=project_dir)
     assert [h["name"] for h in hits] == ["repo-only"]
+
+
 async def test_compact_messages_summarizes_and_keeps_kernel(tmp_path: Path) -> None:
     from quartz.core.compact import CompactionReason, compact_messages
     from quartz.providers.base import CompletionResult, Usage
@@ -439,6 +473,8 @@ async def test_compact_messages_summarizes_and_keeps_kernel(tmp_path: Path) -> N
         assert "[python-state]" in result.messages[0]["content"]
     finally:
         kernel.close()
+
+
 async def test_bash_handle_pruned_and_output_preserved(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -449,6 +485,8 @@ async def test_bash_handle_pruned_and_output_preserved(tmp_path: Path) -> None:
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
+
+
 def test_kernel_wait_for_events_returns_fast_on_close(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -458,6 +496,8 @@ def test_kernel_wait_for_events_returns_fast_on_close(tmp_path: Path) -> None:
     elapsed = time.monotonic() - t0
     assert events == []
     assert elapsed < 2.0
+
+
 async def test_kernel_spill_large_output(tmp_path: Path) -> None:
     import re
 
@@ -477,6 +517,8 @@ async def test_kernel_spill_large_output(tmp_path: Path) -> None:
         if spill_file is not None and spill_file.exists():
             spill_file.unlink()
         kernel.close()
+
+
 def test_mcp_proxy_delegates_to_call_tool() -> None:
     import asyncio
 
@@ -504,6 +546,8 @@ def test_mcp_proxy_delegates_to_call_tool() -> None:
         ("github", "search_issues", {"q": "bug", "limit": 5}),
         ("my-server", "my-tool", {"x": 1}),
     ]
+
+
 async def test_kernel_interrupt_sync_loop(tmp_path: Path) -> None:
     import asyncio
 
@@ -523,6 +567,8 @@ async def test_kernel_interrupt_sync_loop(tmp_path: Path) -> None:
         assert r2.result == "2"
     finally:
         kernel.close()
+
+
 async def test_kernel_edit_returns_unified_diff(tmp_path: Path) -> None:
     target = tmp_path / "sample.py"
     target.write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
@@ -540,6 +586,8 @@ async def test_kernel_edit_returns_unified_diff(tmp_path: Path) -> None:
         assert "+    return 'hello'" in res.result
     finally:
         kernel.close()
+
+
 async def test_agent_loop_abort_during_parallel_ipython(tmp_path: Path) -> None:
     import asyncio
 
@@ -585,6 +633,8 @@ async def test_agent_loop_abort_during_parallel_ipython(tmp_path: Path) -> None:
         assert all("KeyboardInterrupt" in m["content"] or m["content"] == "[aborted by user]" for m in tool_msgs)
     finally:
         kernel.close()
+
+
 async def test_agent_loop_records_explicit_abort_reason_on_tool_message(tmp_path: Path) -> None:
     import asyncio
 
@@ -640,6 +690,8 @@ async def test_agent_loop_records_explicit_abort_reason_on_tool_message(tmp_path
     tool_msgs = [m for m in messages if m.get("role") == "tool"]
     assert len(tool_msgs) == 1
     assert tool_msgs[0]["content"] == "[aborted: server shutdown]"
+
+
 async def test_agent_loop_streaming_steering_preemption(tmp_path: Path) -> None:
     import asyncio
 
@@ -707,6 +759,8 @@ async def test_agent_loop_streaming_steering_preemption(tmp_path: Path) -> None:
         assert any(m.get("role") == "user" and m.get("content") == "Stop and do Y instead" for m in updated)
     finally:
         kernel.close()
+
+
 async def test_kernel_fd1_write_does_not_corrupt_protocol(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -719,6 +773,8 @@ async def test_kernel_fd1_write_does_not_corrupt_protocol(tmp_path: Path) -> Non
         assert not kernel.has_pending_events()
     finally:
         kernel.close()
+
+
 async def test_bash_handle_api_zero_threads_and_dropped_lines(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -741,7 +797,9 @@ async def test_bash_handle_api_zero_threads_and_dropped_lines(tmp_path: Path) ->
     finally:
         kernel.close()
 
+
 # --- from test_async_loop.py ---
+
 class _FakeAsyncProvider:
     def __init__(
         self,
@@ -778,6 +836,8 @@ class _FakeAsyncProvider:
         if self._completions:
             return self._completions.pop(0)
         return CompletionResult(text="Summary of earlier conversation.", tool_calls=[], usage=Usage())
+
+
 class _FakeKernel:
     dirty = False
 
@@ -814,6 +874,8 @@ class _FakeKernel:
     def list_helpers(self, timeout: float = 5.0) -> dict[str, Any]:
         del timeout
         return {"helpers": [{"name": "sh", "source": "global"}]}
+
+
 async def test_agent_loop_streaming_and_tool_calls() -> None:
     stream1 = FakeStream(
         [
@@ -854,6 +916,8 @@ async def test_agent_loop_streaming_and_tool_calls() -> None:
     assert len(obs.tool_results) == 1
     assert usage_stats.prompt_tokens == 150
     assert updated[-1] == {"role": "assistant", "content": "Done: 42"}
+
+
 async def test_compact_messages_and_loop_compaction() -> None:
     provider = _FakeAsyncProvider(completions=[CompletionResult(text="Concise summary.", tool_calls=[], usage=Usage())])
     kernel = _FakeKernel()
@@ -899,6 +963,8 @@ async def test_compact_messages_and_loop_compaction() -> None:
     assert answer == "All good"
     assert len(obs.compactions) == 1
     assert obs.compactions[0].reason is CompactionReason.SUMMARIZED
+
+
 async def test_agent_loop_abort_via_asyncio_event() -> None:
     stream = FakeStream(
         [TextDelta("part1"), TextDelta("part2"), TextDelta("part3")],
@@ -924,6 +990,8 @@ async def test_agent_loop_abort_via_asyncio_event() -> None:
         )
     await trigger
     assert stream.closed
+
+
 async def test_agent_loop_mid_turn_steering() -> None:
     stream1 = FakeStream(
         [TextDelta("initial "), TextDelta("slow1"), TextDelta("slow2")],
@@ -954,6 +1022,8 @@ async def test_agent_loop_mid_turn_steering() -> None:
     assert answer == "steered answer"
     assert obs.steering == ["change direction"]
     assert any(m.get("role") == "user" and m.get("content") == "change direction" for m in updated)
+
+
 async def test_run_interactive_turn_outcomes(tmp_path: Path) -> None:
     class _View(TurnView):
         def __init__(self) -> None:
@@ -1008,7 +1078,9 @@ async def test_run_interactive_turn_outcomes(tmp_path: Path) -> None:
     assert isinstance(outcome_err.error, RuntimeError)
     assert len(rt_err.messages) == 1
 
+
 # --- from test_loop_reliability.py ---
+
 def _make_events_test_p0_reliability(content: str | None = None, prompt_tokens: int = 0) -> FakeStream:
     events: list[Any] = []
     if content is not None:
@@ -1016,6 +1088,8 @@ def _make_events_test_p0_reliability(content: str | None = None, prompt_tokens: 
     if prompt_tokens:
         events.append(UsageEvent(usage=Usage(input_tokens=prompt_tokens, output_tokens=10)))
     return FakeStream(events)
+
+
 async def test_steering_preemption_swallows_close_error_and_omits_empty_assistant(tmp_path: Path) -> None:
     steering_q: asyncio.Queue[str] = asyncio.Queue()
     stream_started = asyncio.Event()
@@ -1084,6 +1158,8 @@ async def test_steering_preemption_swallows_close_error_and_omits_empty_assistan
         ]
     finally:
         kernel.close()
+
+
 async def test_initial_prompt_tokens_does_not_trigger_premature_compaction(tmp_path: Path) -> None:
     observer = RecordingObserver()
 
@@ -1117,6 +1193,8 @@ async def test_initial_prompt_tokens_does_not_trigger_premature_compaction(tmp_p
         assert observer.compactions == []
     finally:
         kernel.close()
+
+
 async def test_overflow_compaction_does_not_double_compact(tmp_path: Path) -> None:
     observer = RecordingObserver()
     calls = 0
@@ -1161,6 +1239,8 @@ async def test_overflow_compaction_does_not_double_compact(tmp_path: Path) -> No
         assert len(observer.compactions) == 1
     finally:
         kernel.close()
+
+
 async def test_compaction_mutates_messages_in_place_before_turn_aborted(tmp_path: Path) -> None:
     abort_event = asyncio.Event()
     observer = RecordingObserver()
@@ -1203,6 +1283,8 @@ async def test_compaction_mutates_messages_in_place_before_turn_aborted(tmp_path
         assert len(messages) < original_len
     finally:
         kernel.close()
+
+
 async def test_agent_loop_rolls_back_assistant_tool_call_on_exec_error() -> None:
     from quartz.providers.base import ToolCall
 
@@ -1231,12 +1313,16 @@ async def test_agent_loop_rolls_back_assistant_tool_call_on_exec_error() -> None
         await agent_loop(_Provider(), "test-model", "sys", messages, _FailingKernel(), stream=False)  # type: ignore[arg-type]
 
     assert messages == [{"role": "user", "content": "Run 1+1"}]
+
+
 class _IdleKernel:
     def drain_events(self) -> list[dict]:
         return []
 
     def interrupt(self) -> None:
         pass
+
+
 async def test_agent_loop_retries_transient_503_before_output_and_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1278,6 +1364,8 @@ async def test_agent_loop_retries_transient_503_before_output_and_succeeds(
     assert 0.75 <= sleeps[0] <= 1.25
     assert 1.5 <= sleeps[1] <= 2.5
     assert any(s and "retrying" in s.lower() for s in obs.statuses)
+
+
 async def test_agent_loop_retries_429_respects_capped_retry_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1316,6 +1404,8 @@ async def test_agent_loop_retries_429_respects_capped_retry_after(
     assert answer == "ok"
     assert attempts == 3
     assert sleeps == [30.0, 2.5]
+
+
 async def test_agent_loop_stops_after_max_transient_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1354,6 +1444,8 @@ async def test_agent_loop_stops_after_max_transient_retries(
     assert 0.75 <= sleeps[0] <= 1.25
     assert 1.5 <= sleeps[1] <= 2.5
     assert 3.0 <= sleeps[2] <= 5.0
+
+
 @pytest.mark.parametrize(
     "exc",
     [
@@ -1405,6 +1497,8 @@ async def test_agent_loop_never_retries_non_retryable_errors(
 
     assert attempts == 1
     assert sleeps == []
+
+
 async def test_agent_loop_never_retries_after_partial_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1453,6 +1547,8 @@ async def test_agent_loop_never_retries_after_partial_output(
 
     assert attempts == 1
     assert sleeps == []
+
+
 async def test_agent_loop_abort_cancels_retry_backoff_immediately() -> None:
     from quartz.errors import RateLimitError
 
@@ -1481,6 +1577,8 @@ async def test_agent_loop_abort_cancels_retry_backoff_immediately() -> None:
     elapsed = asyncio.get_running_loop().time() - t0
     assert attempts == 1
     assert elapsed < 1.0
+
+
 async def test_agent_loop_steering_preempts_retry_backoff_immediately() -> None:
     from quartz.errors import RateLimitError
 
@@ -1513,6 +1611,8 @@ async def test_agent_loop_steering_preempts_retry_backoff_immediately() -> None:
     assert attempts == 2
     assert elapsed < 1.0
     assert any(m.get("content") == "change plan" for m in seen_messages[1])
+
+
 async def test_agent_loop_retries_pre_token_network_error_and_stops_after_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1587,13 +1687,17 @@ async def test_agent_loop_retries_pre_token_network_error_and_stops_after_output
         )
     assert mid_attempts == 1
 
+
 # --- from test_p0_reliability.py ---
+
 def _make_events(text: str | None = None, prompt_tokens: int = 100) -> FakeStream:
     events = []
     if text is not None:
         events.append(TextDelta(text=text))
     events.append(UsageEvent(usage=Usage(input_tokens=prompt_tokens, output_tokens=10)))
     return FakeStream(events)
+
+
 async def test_running_bash_count_push_does_not_kill_sync_cell(tmp_path: Path) -> None:
     """Repeated running_bash_count() calls must not use IPC or SIGINT-kill a running sync cell."""
     kernel = KernelClient(cwd=tmp_path)
@@ -1632,6 +1736,8 @@ async def test_running_bash_count_push_does_not_kill_sync_cell(tmp_path: Path) -
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
+
+
 async def test_list_helpers_does_not_block_or_interrupt_running_cell(tmp_path: Path) -> None:
     """Host-side list_helpers() answers immediately without touching a running cell."""
     kernel = KernelClient(cwd=tmp_path)
@@ -1649,6 +1755,8 @@ async def test_list_helpers_does_not_block_or_interrupt_running_cell(tmp_path: P
         assert interrupts == []
     finally:
         kernel.close()
+
+
 async def test_kernel_stderr_over_128kib_does_not_deadlock(tmp_path: Path) -> None:
     """Writing >128 KiB to fd 2 / sys.__stderr__ must be drained without deadlocking."""
     kernel = KernelClient(cwd=tmp_path)
@@ -1666,6 +1774,8 @@ async def test_kernel_stderr_over_128kib_does_not_deadlock(tmp_path: Path) -> No
         assert len(kernel._stderr_tail) > 0
     finally:
         kernel.close()
+
+
 def test_resolve_provider_credentials_no_openai_fallback_for_deepseek(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "missing_auth.json"))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
@@ -1679,6 +1789,8 @@ def test_resolve_provider_credentials_no_openai_fallback_for_deepseek(tmp_path: 
     oai_key, _, oai_src = resolve_provider_credentials("openai")
     assert oai_key is None
     assert oai_src == "none"
+
+
 async def test_agent_loop_raises_provider_error_with_nonempty_steering_queue(tmp_path: Path) -> None:
     """A real ProviderError during stream iteration must not be swallowed when steering_queue is non-empty."""
 
@@ -1719,6 +1831,8 @@ async def test_agent_loop_raises_provider_error_with_nonempty_steering_queue(tmp
             )
     finally:
         kernel.close()
+
+
 async def test_agent_loop_abort_event_closes_stream_immediately(tmp_path: Path) -> None:
     closed = asyncio.Event()
     started = asyncio.Event()
@@ -1770,6 +1884,8 @@ async def test_agent_loop_abort_event_closes_stream_immediately(tmp_path: Path) 
         assert len(messages) == 1
     finally:
         kernel.close()
+
+
 async def test_agent_loop_steering_preemption_discards_partial_text(tmp_path: Path) -> None:
     closed = asyncio.Event()
     started = asyncio.Event()
@@ -1827,6 +1943,8 @@ async def test_agent_loop_steering_preemption_discards_partial_text(tmp_path: Pa
         assert any(m.get("role") == "user" and m.get("content") == "change direction" for m in updated)
     finally:
         kernel.close()
+
+
 async def test_cmd_compact_resets_prompt_tokens_preventing_double_compact(tmp_path: Path, monkeypatch) -> None:
     class _FakeClient:
         async def complete(self, model, messages, tools=None, *, effort=None):
@@ -1885,6 +2003,8 @@ async def test_cmd_compact_resets_prompt_tokens_preventing_double_compact(tmp_pa
         assert observer.compactions == []
     finally:
         kernel.close()
+
+
 def test_session_load_survives_corrupt_line_and_detects_nested_mutation(tmp_path: Path) -> None:
     sdir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sdir)
@@ -1909,6 +2029,8 @@ def test_session_load_survives_corrupt_line_and_detects_nested_mutation(tmp_path
     with pytest.warns(UserWarning, match="Skipping corrupt JSONL line"):
         _, reloaded_msgs = Session.load(s.id, sessions_dir=sdir)
     assert reloaded_msgs[0]["content"][0]["text"] == "mutated"
+
+
 def test_serialize_for_summary_respects_max_total_chars_and_clear_old_tool_results_safe_split() -> None:
     msgs = [{"role": "user", "content": f"msg {i}: " + ("z" * 400)} for i in range(50)]
     serialized = _serialize_for_summary(msgs, max_total_chars=2_500)
@@ -1934,6 +2056,8 @@ def test_serialize_for_summary_respects_max_total_chars_and_clear_old_tool_resul
     cleared_msgs, cleared_count = clear_old_tool_results(conv, keep_recent_tokens=300)
     assert cleared_count == 0
     assert cleared_msgs == conv
+
+
 async def test_kernel_crash_leaves_next_cell_clean(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -1945,6 +2069,8 @@ async def test_kernel_crash_leaves_next_cell_clean(tmp_path: Path) -> None:
         assert res.result == "2"
     finally:
         kernel.close()
+
+
 def test_kernel_close_is_idempotent(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()

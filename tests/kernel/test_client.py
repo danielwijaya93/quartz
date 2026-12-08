@@ -34,8 +34,8 @@ from quartz.kernel.inprocess import InProcessKernel
 from quartz.kernel.io_loop import get_kernel_io_loop
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
-
 # --- from test_async_client.py ---
+
 class TestAsyncKernelClientNativeTransport:
     async def test_astart_on_bound_loop_spawns_zero_os_threads(self, tmp_path: Path) -> None:
         client = KernelClient(cwd=tmp_path)
@@ -157,6 +157,8 @@ class TestAsyncKernelClientNativeTransport:
             assert "helpers" in client.list_helpers()
         finally:
             client.close()
+
+
 class TestHostRpcHandler:
     async def test_bash_jobs_and_kill_rpc(self, tmp_path: Path) -> None:
         from quartz.kernel.host_bash import HostBashManager
@@ -181,11 +183,15 @@ class TestHostRpcHandler:
         finally:
             bm.close_all()
 
+
 # --- from test_async_kernel.py ---
+
 def test_async_protocol_conformance(tmp_path: Path) -> None:
     assert isinstance(KernelClient(cwd=tmp_path), CellExecutor)
     assert isinstance(InProcessKernel(cwd=tmp_path), CellExecutor)
     assert isinstance(FakeKernel(cwd=tmp_path), CellExecutor)
+
+
 async def test_fake_kernel_exec_cell_and_wait_event(tmp_path: Path) -> None:
     fake = FakeKernel(cwd=tmp_path)
     res = await fake.exec_cell("x = 1")
@@ -195,6 +201,8 @@ async def test_fake_kernel_exec_cell_and_wait_event(tmp_path: Path) -> None:
     assert await fake.wait_event(timeout=0.01) is False
     fake.events.append({"type": "event", "kind": "bash-done"})
     assert await fake.wait_event(timeout=0.01) is True
+
+
 async def test_kernel_client_exec_cell_nonblocking_and_errors(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     try:
@@ -232,6 +240,8 @@ async def test_kernel_client_exec_cell_nonblocking_and_errors(tmp_path: Path) ->
         assert c2.ok is True and c2.result == "44"
     finally:
         client.close()
+
+
 async def test_kernel_client_exec_cell_timeout_and_cancel(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     try:
@@ -258,6 +268,8 @@ async def test_kernel_client_exec_cell_timeout_and_cancel(tmp_path: Path) -> Non
         assert r_after.result == "2" 
     finally:
         client.close()
+
+
 async def test_kernel_client_exec_cell_unexpected_exit(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     try:
@@ -268,6 +280,8 @@ async def test_kernel_client_exec_cell_unexpected_exit(tmp_path: Path) -> None:
         assert "exited unexpectedly" in res.stderr
     finally:
         client.close()
+
+
 async def test_kernel_client_wait_event_bash_timeout_cancel(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     try:
@@ -303,6 +317,8 @@ async def test_kernel_client_wait_event_bash_timeout_cancel(tmp_path: Path) -> N
         assert any(ev.get("event") == "bash_done" for ev in events)
     finally:
         client.close()
+
+
 async def test_inprocess_kernel_async_methods(tmp_path: Path) -> None:
     kernel = InProcessKernel(cwd=tmp_path)
     try:
@@ -325,17 +341,23 @@ async def test_inprocess_kernel_async_methods(tmp_path: Path) -> None:
     finally:
         kernel.close()
 
+
 # --- from test_kernel_protocol.py ---
+
 def test_kernel_client_conforms_to_protocols(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     assert isinstance(client, CellExecutor)
     assert isinstance(client, KernelIntrospector)
     assert isinstance(client, Kernel)
+
+
 def test_fake_kernel_conforms_to_protocols(tmp_path: Path) -> None:
     fake = FakeKernel(cwd=tmp_path)
     assert isinstance(fake, CellExecutor)
     assert isinstance(fake, KernelIntrospector)
     assert isinstance(fake, Kernel)
+
+
 async def test_fake_kernel_lifecycle(tmp_path: Path) -> None:
     fake = FakeKernel(cwd=tmp_path)
     assert fake.started is False
@@ -353,7 +375,9 @@ async def test_fake_kernel_lifecycle(tmp_path: Path) -> None:
     fake.close()
     assert fake.closed is True
 
+
 # --- from test_inprocess_kernel.py ---
+
 async def test_inprocess_kernel_exec_await_and_stateless_isolation(tmp_path: Path) -> None:
     k = InProcessKernel(cwd=tmp_path)
     k.start()
@@ -374,7 +398,9 @@ async def test_inprocess_kernel_exec_await_and_stateless_isolation(tmp_path: Pat
     finally:
         k.close()
 
+
 # --- from test_stateless_kernel.py ---
+
 async def _wait_for_event(kernel: KernelClient, kind: str, timeout: float = 5.0) -> dict[str, object]:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -386,6 +412,8 @@ async def _wait_for_event(kernel: KernelClient, kind: str, timeout: float = 5.0)
         if remaining <= 0:
             raise AssertionError(f"Timed out waiting for kernel event {kind!r}")
         await kernel.wait_event(timeout=min(remaining, 0.5))
+
+
 async def test_stateless_isolation_vars_cwd_and_env(tmp_path: Path) -> None:
     sub = tmp_path / "subdir"
     sub.mkdir()
@@ -407,6 +435,8 @@ async def test_stateless_isolation_vars_cwd_and_env(tmp_path: Path) -> None:
         assert f"False {tmp_path.resolve()} None" in r2.stdout
     finally:
         await kernel.aclose()
+
+
 async def test_zero_idle_worker_processes(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -423,6 +453,8 @@ async def test_zero_idle_worker_processes(tmp_path: Path) -> None:
         assert getattr(kernel, "_raw_proc", None) is None
     finally:
         await kernel.aclose()
+
+
 async def test_tool_chaining_auto_import_and_top_level_await(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -440,6 +472,8 @@ async def test_tool_chaining_auto_import_and_top_level_await(tmp_path: Path) -> 
         assert '"hit": true' in (res.result or "")
     finally:
         await kernel.aclose()
+
+
 async def test_host_managed_background_bash_survives_cell_exit(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -460,6 +494,8 @@ async def test_host_managed_background_bash_survives_cell_exit(tmp_path: Path) -
         assert kernel.running_bash_count() == 0
     finally:
         await kernel.aclose()
+
+
 async def test_awaited_bash_inside_cell_emits_no_duplicate_done_event(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -472,6 +508,8 @@ async def test_awaited_bash_inside_cell_emits_no_duplicate_done_event(tmp_path: 
         assert done_events == []
     finally:
         await kernel.aclose()
+
+
 async def test_remote_bash_handle_methods_inside_cell(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -491,6 +529,8 @@ async def test_remote_bash_handle_methods_inside_cell(tmp_path: Path) -> None:
         assert "ok 0" in r.stdout
     finally:
         await kernel.aclose()
+
+
 async def test_headless_bash_runs_inline_and_refuses_launch_worker(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.configure(headless=True)
@@ -505,6 +545,8 @@ async def test_headless_bash_runs_inline_and_refuses_launch_worker(tmp_path: Pat
         assert "headless" in r2.stderr.lower() or "-p" in r2.stderr
     finally:
         await kernel.aclose()
+
+
 async def test_cell_crash_does_not_affect_next_cell(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -515,6 +557,8 @@ async def test_cell_crash_does_not_affect_next_cell(tmp_path: Path) -> None:
         assert r2.ok and "still_clean" in r2.stdout
     finally:
         await kernel.aclose()
+
+
 async def test_cell_timeout_and_interrupt(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -533,6 +577,8 @@ async def test_cell_timeout_and_interrupt(tmp_path: Path) -> None:
         assert r_next.ok and "recovered" in r_next.stdout
     finally:
         await kernel.aclose()
+
+
 async def test_inprocess_kernel_is_stateless(tmp_path: Path) -> None:
     sub = tmp_path / "inner"
     sub.mkdir()
@@ -546,6 +592,8 @@ async def test_inprocess_kernel_is_stateless(tmp_path: Path) -> None:
         assert f"False {tmp_path.resolve()}" in r2.stdout
     finally:
         kernel.close()
+
+
 def test_snapshots_module_and_dill_removed(tmp_path: Path) -> None:
     assert importlib.util.find_spec("quartz.kernel.snapshots") is None
     root = Path(__file__).resolve().parents[2]
@@ -559,6 +607,8 @@ def test_snapshots_module_and_dill_removed(tmp_path: Path) -> None:
     assert not hasattr(client, "snapshot")
     assert not hasattr(client, "restore")
     assert not hasattr(client, "list_vars")
+
+
 def test_tool_description_and_prompt_describe_stateless_execution() -> None:
     from quartz.core.loop import TOOLS
     from quartz.core.prompt import PROMPT_CORE
@@ -570,7 +620,9 @@ def test_tool_description_and_prompt_describe_stateless_execution() -> None:
     assert "stateless" in header
     assert "do not persist" in header
 
+
 # --- from test_history.py ---
+
 def test_search_history_and_read_session(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     proj_a = tmp_path / "proj_a"
@@ -632,7 +684,9 @@ def test_search_history_and_read_session(tmp_path: Path) -> None:
     assert len(tail["messages"]) == 1
     assert tail["messages"][0]["role"] == "assistant"
 
+
 # --- from test_worker_launch.py ---
+
 def _make_manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
         cwd=tmp_path,
@@ -640,12 +694,16 @@ def _make_manager(tmp_path: Path) -> HostBashManager:
         on_bg_update=lambda _n, _jobs: None,
         on_event=lambda _ev: None,
     )
+
+
 def test_is_worker_command_detection() -> None:
     assert is_worker_command('quartz -p "fix tests" --cwd .') is True
     assert is_worker_command('/venv/bin/python -m quartz -p "hi" --cwd .') is True
     assert is_worker_command("cd /repo && python3 -m quartz --prompt 'go'") is True
     assert is_worker_command("pytest -q tests/") is False
     assert is_worker_command("echo quartz") is False
+
+
 def test_build_launch_worker_command() -> None:
     cmd = build_launch_worker_command(
         "/tmp/prompt.md",
@@ -661,14 +719,20 @@ def test_build_launch_worker_command() -> None:
     assert "--model gpt-5" in cmd
     assert "--effort high" in cmd
     assert "--steer-file" not in cmd
+
+
 def test_build_launch_worker_command_requires_session_id() -> None:
     with pytest.raises(ValueError, match="session_id"):
         build_launch_worker_command("/tmp/prompt.md", "/repo", "")
+
+
 def test_launch_worker_refused_in_headless(tmp_path: Path) -> None:
     mgr = _make_manager(tmp_path)
     mgr.configure(headless=True)
     with pytest.raises(RuntimeError, match="headless"):
         mgr.start_launch_worker(prompt_file="/tmp/prompt.md", cwd=str(tmp_path), session_id="sess-123")
+
+
 @pytest.mark.asyncio
 async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
     mgr = _make_manager(tmp_path)
@@ -687,7 +751,9 @@ async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
         await mgr.akill_job(int(worker["pid"]), grace=0.2)
         mgr.close_all()
 
+
 # --- from test_worker_and_client_perf.py ---
+
 def test_launch_worker_uses_python_module_instead_of_uv_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -713,11 +779,15 @@ def test_launch_worker_uses_python_module_instead_of_uv_run(
     assert "uv run" not in cmd
     assert "-m quartz -p" in cmd
     assert "sess-123" in cmd
+
+
 def test_action_classifier_recognizes_python_m_quartz() -> None:
     label = _describe_shell_command(
         '/opt/venv/bin/python -m quartz -p "$(cat prompt.md)" -r abc --fork --cwd /repo/wt'
     )
     assert label == "Quartz worker · wt"
+
+
 async def test_kernel_client_wait_until_event_wakes_immediately_on_wake_event_waiters() -> None:
     kc = KernelClient(cwd=Path.cwd())
     task = asyncio.create_task(kc.wait_event(timeout=None))
@@ -728,6 +798,8 @@ async def test_kernel_client_wait_until_event_wakes_immediately_on_wake_event_wa
     # wait_for's 1.0s bound is the timing assertion: without the wake the task never finishes.
     res = await asyncio.wait_for(task, timeout=1.0)
     assert res is False
+
+
 def test_kernel_client_shared_host_mcp_keeps_pool_alive_after_close(tmp_path: Path) -> None:
     close_shared_host_mcp_pool()
     try:
@@ -750,6 +822,8 @@ def test_kernel_client_shared_host_mcp_keeps_pool_alive_after_close(tmp_path: Pa
         kc2.close()
     finally:
         close_shared_host_mcp_pool()
+
+
 async def test_prewarm_reuses_fresh_worker_preserves_isolation_and_reaps_on_close(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

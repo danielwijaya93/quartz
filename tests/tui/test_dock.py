@@ -36,8 +36,8 @@ from quartz.tui.images import (
 from quartz.tui.textual_dock import TextualDock
 from quartz.tui.textual_modals import OptionPicker
 
-
 # --- from test_textual_dock.py ---
+
 def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
     kernel = SimpleNamespace(
         interrupt=lambda: None,
@@ -76,12 +76,16 @@ def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
         headless=False,
         notifications=False,
     )
+
+
 def _dock_test_dock_status_wake(tmp_path: Path, **kwargs: object) -> TextualDock:
     return TextualDock(
         _make_runtime(tmp_path),
         history_path=tmp_path / "history",
         **kwargs,  # type: ignore[arg-type]
     )
+
+
 async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -99,6 +103,8 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
         assert dock.progress_pane.display is False
         assert dock.completions_pane.display is False
         dock.exit()
+
+
 async def test_enter_submits_and_records_history(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -110,6 +116,8 @@ async def test_enter_submits_and_records_history(tmp_path: Path) -> None:
         assert (tmp_path / "history").read_text().count("+hello") == 1
         assert any("hello" in chunk for chunk in dock._pending_output)
         dock.exit()
+
+
 async def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -127,6 +135,8 @@ async def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
         assert dock.input.text == dock._completions[0].value if dock._completions else True
         assert dock.completions_pane.display is False
         dock.exit()
+
+
 async def test_backslash_enter_inserts_newline(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -138,6 +148,8 @@ async def test_backslash_enter_inserts_newline(tmp_path: Path) -> None:
         assert dock.input.text == "lineone\n"
         assert not dock._pending_output
         dock.exit()
+
+
 async def test_ctrl_c_clears_draft_then_exits(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -148,6 +160,8 @@ async def test_ctrl_c_clears_draft_then_exits(tmp_path: Path) -> None:
         assert dock.input.text == ""
         assert dock.is_running
         dock.exit()
+
+
 async def test_history_up_and_down_restore_draft(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     FileHistory(tmp_path / "history").append("older entry")
@@ -161,6 +175,8 @@ async def test_history_up_and_down_restore_draft(tmp_path: Path) -> None:
         await pilot.pause()
         assert dock.input.text == "draft"
         dock.exit()
+
+
 def test_print_above_sequence_writes_text_above_region(tmp_path: Path) -> None:
     writes: list[str] = []
 
@@ -182,6 +198,8 @@ def test_print_above_sequence_writes_text_above_region(tmp_path: Path) -> None:
     assert sequence.startswith("\r\x1b[2A\x1b[J")
     assert "scrollback line\n" in sequence
     assert dock._pending_output == []
+
+
 def test_history_file_is_prompt_toolkit_compatible(tmp_path: Path) -> None:
     path = tmp_path / "history"
     path.write_text("\n# 2024-01-01 00:00:00\n+first line\n+second line\n\n# 2024-01-02\n+later\n")
@@ -190,6 +208,8 @@ def test_history_file_is_prompt_toolkit_compatible(tmp_path: Path) -> None:
     assert entries == ["later", "first line\nsecond line"]
     history.append("new entry")
     assert FileHistory(path).load()[0] == "new entry"
+
+
 def test_completion_engine_slash_and_at(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")
@@ -200,11 +220,15 @@ def test_completion_engine_slash_and_at(tmp_path: Path) -> None:
     files = engine.complete("look at @app")
     assert [c.value for c in files] == ["@src/app.py"]
     assert files[0].start == len("look at ")
+
+
 def test_usage_bar_banner_reflects_context(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     text = dock._banner_text()
     assert "ctx 100.0k (12.0%)" in text.plain
     assert "CH 50.0%" in text.plain
+
+
 def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from quartz.tui.textual_support import DEFAULT_THEME, theme_name
 
@@ -212,6 +236,8 @@ def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyp
     assert theme_name() == DEFAULT_THEME
     monkeypatch.setenv("QUARTZ_THEME", "ansi-light")
     assert theme_name() == "ansi-light"
+
+
 async def test_ask_pushes_a_screen_and_returns_the_choice(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
@@ -235,6 +261,8 @@ async def test_ask_pushes_a_screen_and_returns_the_choice(tmp_path: Path) -> Non
             if "value" in results:
                 break
         assert results["value"] == "beta"
+
+
 async def test_turn_work_runs_in_a_textual_worker(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test():
@@ -246,6 +274,8 @@ async def test_turn_work_runs_in_a_textual_worker(tmp_path: Path) -> None:
         dock._launch_worker(work)
         await asyncio.wait_for(done.wait(), 2)
         assert any(worker.group == "turn" for worker in dock.workers)
+
+
 async def test_immediate_work_skips_the_turn_lock(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test():
@@ -262,6 +292,8 @@ async def test_immediate_work_skips_the_turn_lock(tmp_path: Path) -> None:
         finally:
             lock.release()
         assert any(worker.group == "command" for worker in dock.workers)
+
+
 def test_textual_private_hooks_still_exist() -> None:
     """The scrollback bridge and input filter depend on these Textual internals."""
     assert hasattr(App, "_print")
@@ -273,6 +305,8 @@ def test_textual_private_hooks_still_exist() -> None:
         for binding in TextArea.BINDINGS
     }
     assert {"up", "down", "ctrl+c,super+c", "delete,ctrl+d"} <= keys
+
+
 def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     seen: dict[str, Any] = {}
@@ -285,6 +319,8 @@ def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.M
     TextualDock.run(dock)
     assert seen["inline"] is True
     assert seen["size"] == (91, 41)
+
+
 async def test_ctrl_shift_p_opens_the_command_palette(tmp_path: Path) -> None:
     from textual.command import CommandPalette
 
@@ -293,12 +329,16 @@ async def test_ctrl_shift_p_opens_the_command_palette(tmp_path: Path) -> None:
         await pilot.press("ctrl+shift+p")
         await pilot.pause()
         assert isinstance(dock.screen, CommandPalette)
+
+
 async def test_ctrl_p_stays_history_in_the_input(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
         await pilot.press("ctrl+p")
         await pilot.pause()
         assert dock.focused is dock.input
+
+
 async def test_run_command_text_dispatches_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,6 +353,8 @@ async def test_run_command_text_dispatches_immediately(
         dock.run_command_text("/theme")
         await pilot.pause()
     assert calls == ["/theme"]
+
+
 async def test_run_command_text_ignores_input_while_a_modal_is_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -329,6 +371,8 @@ async def test_run_command_text_ignores_input_while_a_modal_is_open(
         dock.run_command_text("/theme")
         await pilot.pause()
     assert calls == []
+
+
 async def test_the_dock_publishes_its_palette_when_the_theme_changes(tmp_path: Path) -> None:
     from textual.theme import BUILTIN_THEMES
 
@@ -340,6 +384,8 @@ async def test_the_dock_publishes_its_palette_when_the_theme_changes(tmp_path: P
         dock.apply_theme("nord")
         await pilot.pause()
         assert active_palette() == palette_for(BUILTIN_THEMES["nord"])
+
+
 async def test_the_dock_keeps_the_terminal_background_for_any_theme(tmp_path: Path) -> None:
     """The scrollback is terminal-owned; a theme must not paint a canvas under it."""
     dock = _dock_test_dock_status_wake(tmp_path)
@@ -349,7 +395,9 @@ async def test_the_dock_keeps_the_terminal_background_for_any_theme(tmp_path: Pa
         # `ansi=-1` is Textual's default colour: the terminal decides the background.
         assert dock.screen.styles.background.ansi == -1
 
+
 # --- from test_dock_status_wake.py ---
+
 def _dock(rt: AgentRuntime) -> TextualDock:
     """A dock with only the state the watcher loop touches, no Textual app."""
     dock = TextualDock.__new__(TextualDock)
@@ -367,6 +415,8 @@ def _dock(rt: AgentRuntime) -> TextualDock:
     dock._refresh_bg_count = lambda: None  # type: ignore[assignment]
     dock._notify = lambda *a, **k: None  # type: ignore[assignment]
     return dock
+
+
 def _runtime(kernel: KernelClient, tmp_path: Path) -> AgentRuntime:
     return AgentRuntime(
         cwd=tmp_path,
@@ -386,6 +436,8 @@ def _runtime(kernel: KernelClient, tmp_path: Path) -> AgentRuntime:
         plain_output=True,
         headless=False,
     )
+
+
 async def _run_watcher(dock: TextualDock, turns: list[str], *, seconds: float = 1.0) -> None:
     """Run the (endless) watcher loop as an asyncio task for a bounded moment, then stop it."""
     assert dock._stop_event is not None
@@ -403,6 +455,8 @@ async def _run_watcher(dock: TextualDock, turns: list[str], *, seconds: float = 
         stop_event.set()
     await asyncio.wait_for(task, timeout=2.0)
     assert task.done(), "watcher loop did not stop"
+
+
 async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -419,6 +473,8 @@ async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path) -> None:
         assert "[bash-done" in rt.messages[-1]["content"]
     finally:
         kernel.close()
+
+
 async def test_a_running_turn_is_not_interrupted_by_a_done_notice(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -443,20 +499,27 @@ async def test_a_running_turn_is_not_interrupted_by_a_done_notice(tmp_path: Path
     finally:
         kernel.close()
 
+
 # --- from test_inline_images.py ---
 PNG = ImageAttachment("image/png", "QUJD" * 2000, "a.png")
 JPG = ImageAttachment("image/jpeg", "QUJD", "a.jpg")
+
+
 def test_detect_protocols() -> None:
     assert detect_image_protocol({"QUARTZ_IMAGE_PROTOCOL": "kitty"}, isatty=False) == "kitty"
     assert detect_image_protocol({"KITTY_WINDOW_ID": "1"}, isatty=True) == "kitty"
     assert detect_image_protocol({"TERM": "xterm-ghostty"}, isatty=True) == "kitty"
     assert detect_image_protocol({"TERM_PROGRAM": "iTerm.app"}, isatty=True) == "iterm2"
     assert detect_image_protocol({"TERM_PROGRAM": "WezTerm"}, isatty=True) == "iterm2"
+
+
 def test_detect_none_for_pipes_tmux_unknown() -> None:
     assert detect_image_protocol({"KITTY_WINDOW_ID": "1"}, isatty=False) == "none"
     assert detect_image_protocol({"KITTY_WINDOW_ID": "1", "TMUX": "x"}, isatty=True) == "none"
     assert detect_image_protocol({"TERM": "xterm-256color"}, isatty=True) == "none"
     assert detect_image_protocol({"QUARTZ_IMAGE_PROTOCOL": "none", "KITTY_WINDOW_ID": "1"}, isatty=True) == "none"
+
+
 def test_kitty_chunking() -> None:
     seq = kitty_sequence("A" * 10000, 30)
     parts = seq.split("\x1b\\")[:-1]
@@ -464,16 +527,22 @@ def test_kitty_chunking() -> None:
     assert parts[0].startswith("\x1b_Ga=T,f=100,c=30,m=1;")
     assert parts[1].startswith("\x1b_Gm=1;")
     assert parts[2].startswith("\x1b_Gm=0;")
+
+
 def test_iterm2_sequence() -> None:
     seq = iterm2_sequence("QUJD", 20, "x.png")
     assert seq.startswith("\x1b]1337;File=inline=1;") and seq.endswith(":QUJD\x07")
     assert "width=20" in seq
+
+
 def test_format_support_and_fallback() -> None:
     assert image_sequence(PNG, "kitty", 20) is not None
     assert image_sequence(JPG, "kitty", 20) is None  # kitty needs PNG
     assert image_sequence(JPG, "iterm2", 20) is not None
     assert image_sequence(PNG, "none", 20) is None
     assert preview_renderable(JPG, protocol="kitty") is None
+
+
 def test_renderable_emits_raw_sequence_on_terminal_only() -> None:
     seq = "\x1b_Gtest\x1b\\"
     term = io.StringIO()
@@ -482,6 +551,8 @@ def test_renderable_emits_raw_sequence_on_terminal_only() -> None:
     plain = io.StringIO()
     Console(file=plain, force_terminal=False, width=80).print(InlineImage(seq))
     assert seq not in plain.getvalue()
+
+
 def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -515,7 +586,9 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
     __import__("asyncio").run(TextualDock._handle_submitted_idle(fake_dock, "check @bad.png"))  # type: ignore[arg-type]
     assert any("Error:" in str(item) for item in printed)
 
+
 # --- from test_banner.py ---
+
 def _make_state(
     *,
     model: str = "gpt-5.4",
@@ -538,6 +611,8 @@ def _make_state(
         bg_count=bg_count,
         version=version,
     )
+
+
 def test_wide_one_line_layout():
     state = _make_state(bg_count=0)
     lines = format_banner_plain(state, width=140)
@@ -551,6 +626,8 @@ def test_wide_one_line_layout():
     assert "CH 50.0% · $0.00" in line
     assert "bg " not in line
     assert len(line) <= 140
+
+
 def test_narrow_two_line_wrap():
     state = _make_state(bg_count=0)
     lines = format_banner_plain(state, width=70)
@@ -559,6 +636,8 @@ def test_narrow_two_line_wrap():
     assert lines[0] == "quartz v0.1.0 · gpt-5.4 (high) · ~/workspace/quartz"
     assert lines[1] == "ctx 128.0k (9.7%) · CH 50.0% · $0.00"
     assert all(len(line) <= 70 for line in lines)
+
+
 def test_effort_absent_omits_parentheses():
     for effort in (None, ""):
         state = _make_state(effort=effort)
@@ -566,6 +645,8 @@ def test_effort_absent_omits_parentheses():
         assert len(lines) == 1
         assert "gpt-5.4 ·" in lines[0]
         assert "()" not in lines[0]
+
+
 def test_effort_not_duplicated_when_model_name_ends_with_effort():
     state = _make_state(model="gemini-3.8-flash-high", effort="high")
     lines = format_banner_plain(state, width=140)
@@ -576,11 +657,15 @@ def test_effort_not_duplicated_when_model_name_ends_with_effort():
     state_diff = _make_state(model="gemini-3.8-flash-high", effort="medium")
     lines_diff = format_banner_plain(state_diff, width=140)
     assert "gemini-3.8-flash-high (medium)" in lines_diff[0]
+
+
 def test_banner_shows_total_cost_right_of_ch():
     state = _make_state(total_cost_usd=0.0424, bg_count=2)
     lines = format_banner_plain(state, width=140)
     assert len(lines) == 1
     assert "CH 50.0% · $0.042 · bg x2" in lines[0]
+
+
 def test_bg_count_shown_when_positive_on_both_layouts():
     state = _make_state(bg_count=3)
 
@@ -592,6 +677,8 @@ def test_bg_count_shown_when_positive_on_both_layouts():
     assert len(narrow) == 2
     assert "bg x3" not in narrow[0]
     assert narrow[1].endswith("· bg x3")
+
+
 def test_home_path_collapse():
     home = Path.home()
 
@@ -603,6 +690,8 @@ def test_home_path_collapse():
 
     outside_home = format_banner_plain(_make_state(cwd="/tmp/quartz-demo"), width=140)[0]
     assert " · /tmp/quartz-demo · " in outside_home
+
+
 def test_zero_tokens_and_zero_max_context():
     state = _make_state(prompt_tokens=0, cached_tokens=0, max_context_tokens=0)
     lines = format_banner_plain(state, width=140)
@@ -610,6 +699,8 @@ def test_zero_tokens_and_zero_max_context():
     assert len(lines) == 1
     assert "ctx 0 (0.0%)" in lines[0]
     assert "CH 0.0%" in lines[0]
+
+
 def test_extreme_narrow_widths_truncate_gracefully():
     long_cwd = Path.home() / "workspace" / "very" / "deeply" / "nested" / "repository"
     state = _make_state(cwd=long_cwd, bg_count=2)
@@ -624,12 +715,16 @@ def test_extreme_narrow_widths_truncate_gracefully():
     lines_40 = format_banner_plain(state, width=40)
     assert len(lines_40) == 2
     assert "…" in lines_40[0]
+
+
 def test_formatted_text_matches_plain():
     state = _make_state(bg_count=1)
     for width in (140, 70, 30):
         text = format_banner_text(state, width=width)
         plain_lines = format_banner_plain(state, width=width)
         assert text.plain == "\n".join(plain_lines)
+
+
 def test_fmt_k_m_format():
     assert _fmt_k(0) == "0"
     assert _fmt_k(500) == "500"
@@ -642,6 +737,8 @@ def test_fmt_k_m_format():
     assert _fmt_k(1_048_576) == "1.0M"
     assert _fmt_k(1_500_000) == "1.5M"
     assert _fmt_k(2_000_000) == "2.0M"
+
+
 def test_banner_m_format_context_window():
     # 1M window -> "ctx 1.0M (...)" (spec example `ctx 1M` is the same value
     # rendered with one decimal; the formatter keeps ".0" for symmetry).
@@ -652,6 +749,8 @@ def test_banner_m_format_context_window():
     state_half = _make_state(prompt_tokens=750_000, cached_tokens=0, max_context_tokens=1_500_000)
     line_half = format_banner_plain(state_half, width=140)[0]
     assert "ctx 1.5M (50.0%)" in line_half
+
+
 def test_bg_count_only_even_when_bg_jobs_present():
     state = BannerState(
         model="gpt-5.4",
@@ -673,6 +772,8 @@ def test_bg_count_only_even_when_bg_jobs_present():
     assert len(narrow) == 2
     assert narrow[1].endswith("· bg x4")
     assert "Run pytest" not in " ".join(narrow)
+
+
 def test_turn_footer_compact_format():
     from quartz.tui.render import _format_turn_footer
 
@@ -681,6 +782,8 @@ def test_turn_footer_compact_format():
     assert _format_turn_footer(usage, 1_000_000) == "ctx 1.0M (1.2%) · CH 50.0%"
     zero = TurnUsage(prompt_tokens=0, cached_tokens=0)
     assert _format_turn_footer(zero, 0) == "ctx 0 (0.0%) · CH 0.0%"
+
+
 def test_banner_overflow_renders_warning():
     from quartz.tui.render import _format_turn_footer
 
@@ -698,6 +801,8 @@ def test_banner_overflow_renders_warning():
     )
     # Zero window never overflows.
     assert "overflow" not in _format_turn_footer(TurnUsage(prompt_tokens=999), 0)
+
+
 def test_banner_ch_one_decimal_shows_99_6_not_100():
     """Real session case: 64000/64230 = 99.64% must read 99.6%, not 100%."""
     from quartz.tui.render import _format_turn_footer

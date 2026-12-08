@@ -27,6 +27,8 @@ from quartz.providers.google import (
 # --- from test_import_boundaries.py ---
 SRC = Path(__file__).resolve().parents[2] / "src"
 PKG = SRC / "quartz"
+
+
 def _modules() -> dict[str, ast.Module]:
     out: dict[str, ast.Module] = {}
     for path in sorted(PKG.rglob("*.py")):
@@ -36,6 +38,8 @@ def _modules() -> dict[str, ast.Module]:
             parts.pop()
         out[".".join(parts)] = ast.parse(path.read_text(encoding="utf-8"))
     return out
+
+
 def _imports(name: str, tree: ast.Module) -> set[str]:
     """Absolute names a module imports, resolving relative imports against ``name``."""
     found: set[str] = set()
@@ -49,8 +53,12 @@ def _imports(name: str, tree: ast.Module) -> set[str]:
             parts = name.split(".")[:-1][: -(node.level - 1) or None]
             found.add(".".join([*parts, node.module]) if node.module else ".".join(parts))
     return found
+
+
 def _belongs_to(module: str, package: str) -> bool:
     return module == package or module.startswith(f"{package}.")
+
+
 def test_tui_does_not_import_cli() -> None:
     offenders = [
         f"{name} -> {imported}"
@@ -60,6 +68,8 @@ def test_tui_does_not_import_cli() -> None:
         if _belongs_to(imported, "quartz.cli")
     ]
     assert offenders == []
+
+
 def test_tui_sources_do_not_even_name_the_cli_package() -> None:
     # `sys.modules.get("quartz.cli.app")` is a reference without an import; the
     # string check is what catches it.
@@ -69,10 +79,14 @@ def test_tui_sources_do_not_even_name_the_cli_package() -> None:
         if "quartz.cli" in path.read_text(encoding="utf-8")
     ]
     assert offenders == []
+
+
 def test_core_turn_has_no_front_end_edge() -> None:
     tree = _modules()["quartz.core.turn"]
     imported = _imports("quartz.core.turn", tree)
     assert sorted(m for m in imported if _belongs_to(m, "quartz.tui") or _belongs_to(m, "quartz.cli")) == []
+
+
 def test_core_never_imports_a_front_end() -> None:
     """`core/` is the transport-independent half of quartz.
 
@@ -91,11 +105,15 @@ def test_core_never_imports_a_front_end() -> None:
     )
     assert offenders == []
 _SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "cli")
+
+
 def _subpackage_of(module: str) -> str | None:
     for pkg in _SUBPACKAGES:
         if _belongs_to(module, f"quartz.{pkg}"):
             return pkg
     return None
+
+
 def test_subpackage_dependency_graph_is_acyclic() -> None:
     """The subpackage dependency graph across src/quartz must be a strict DAG."""
     edges: dict[str, set[str]] = {pkg: set() for pkg in _SUBPACKAGES}
@@ -130,6 +148,8 @@ def test_subpackage_dependency_graph_is_acyclic() -> None:
             dfs(pkg, [])
 
     assert cycles == [], f"Circular subpackage dependencies found: {cycles}"
+
+
 def _forbidden_edges(src_pkg: str, forbidden: tuple[str, ...]) -> list[str]:
     offenders: list[str] = []
     for name, tree in _modules().items():
@@ -146,6 +166,8 @@ def _forbidden_edges(src_pkg: str, forbidden: tuple[str, ...]) -> list[str]:
                 if hit:
                     offenders.append(f"{name} -> {imported}")
     return sorted(offenders)
+
+
 def test_storage_layer_boundaries() -> None:
     assert (
         _forbidden_edges(
@@ -154,18 +176,31 @@ def test_storage_layer_boundaries() -> None:
         )
         == []
     )
+
+
 def test_auth_layer_boundaries() -> None:
     assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "cli")) == []
+
+
 def test_providers_layer_boundaries() -> None:
     assert _forbidden_edges("providers", ("core", "kernel", "tui", "cli")) == []
+
+
 def test_kernel_layer_boundaries() -> None:
     assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "cli")) == []
+
+
 def test_mcp_layer_boundaries() -> None:
     assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "cli")) == []
+
+
 def test_core_layer_boundaries() -> None:
     assert _forbidden_edges("core", ("tui", "cli", "rich", "fastapi")) == []
+
+
 def test_tui_layer_boundaries() -> None:
     assert _forbidden_edges("tui", ("cli", "fastapi")) == []
+
 
 # --- from test_module_modularity.py ---
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +215,8 @@ DECOMPOSED_MODULES = (
     "src/quartz/core/loop.py",
     "src/quartz/core/loop_model.py",
 )
+
+
 def test_decomposed_modules_exist_and_stay_under_500_lines() -> None:
     missing: list[str] = []
     oversized: list[str] = []
@@ -193,6 +230,8 @@ def test_decomposed_modules_exist_and_stay_under_500_lines() -> None:
             oversized.append(f"{rel} ({loc} LOC)")
     assert missing == [], f"Missing extracted modules: {missing}"
     assert oversized == [], f"Modules exceeding 500 LOC budget: {oversized}"
+
+
 def test_decomposed_module_functions_stay_under_80_lines() -> None:
     offenders: list[str] = []
     for rel in DECOMPOSED_MODULES:
@@ -206,6 +245,8 @@ def test_decomposed_module_functions_stay_under_80_lines() -> None:
                 if span > 80:
                     offenders.append(f"{rel}:{node.lineno} {node.name}() ({span} LOC)")
     assert offenders == [], f"Functions exceeding 80 LOC budget: {offenders}"
+
+
 def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
@@ -250,7 +291,9 @@ def test_backward_compatible_reexports_preserved() -> None:
     ):
         assert hasattr(loop_mod, name), f"quartz.core.loop missing {name}"
 
+
 # --- from test_runtime_split.py ---
+
 def test_view_config_defaults_and_mutation() -> None:
     cfg = ViewConfig()
     assert cfg.verbose is False
@@ -258,12 +301,16 @@ def test_view_config_defaults_and_mutation() -> None:
 
     cfg.verbose = True
     assert cfg.verbose is True
+
+
 def test_session_state_delegation(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     state = SessionState(session=session, messages=[{"role": "user", "content": "hello"}])
     assert state.session.id == session.id
     assert len(state.messages) == 1
     assert state.turn_count == 0
+
+
 def test_agent_runtime_composes_view_config_and_session_state(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     kernel = FakeKernel(tmp_path)
@@ -303,6 +350,8 @@ def test_agent_runtime_composes_view_config_and_session_state(tmp_path: Path) ->
 
     rt.messages.append({"role": "assistant", "content": "reply"})
     assert len(session_st.messages) == 2
+
+
 def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     from quartz.core.runtime import ModelConfig, RuntimeOptions
 
@@ -377,6 +426,8 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
     assert opts.headless is False
     assert opts.progress_every == 10
     assert opts.notifications is True
+
+
 def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
     from quartz.core.runtime import ModelConfig
 
@@ -407,7 +458,9 @@ def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
     assert rt.verbose is False
     assert rt.pending_images == []
 
+
 # --- from test_typed_boundaries.py ---
+
 def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
     from quartz.kernel.types import (
         BashJobInfo,
@@ -442,6 +495,8 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         HostRpcResult,
     ):
         assert hasattr(td, "__annotations__"), f"{td} must be a TypedDict"
+
+
 def test_completion_to_dict_matches_chat_message_contract() -> None:
     from quartz.providers.types import ChatMessage, ToolCallDict
 
@@ -465,6 +520,8 @@ def test_completion_to_dict_matches_chat_message_contract() -> None:
     assert len(tcs) == 1
     assert set(tcs[0].keys()) <= set(get_type_hints(ToolCallDict).keys())
     assert tcs[0]["thought_signature"] == "sig-abc"
+
+
 def test_google_cloudcode_request_and_thinking_config_match_contracts() -> None:
     from quartz.providers.types import CloudCodeEnvelope, ThinkingConfig
 
@@ -489,6 +546,8 @@ def test_google_cloudcode_request_and_thinking_config_match_contracts() -> None:
     assert set(envelope.keys()) == set(get_type_hints(CloudCodeEnvelope).keys())
     assert envelope["model"] == "gemini-4-hydrogen-low"
     assert len(envelope["request"]["contents"]) == 3
+
+
 def test_google_unhappy_paths_malformed_sse_and_unselectable_models() -> None:
     assert parse_sse_payload({}, [0]) == []
     assert parse_sse_payload({"response": {"candidates": [{"content": {"parts": ["bad", {}]}}]}}, [0]) == []
@@ -498,12 +557,16 @@ def test_google_unhappy_paths_malformed_sse_and_unselectable_models() -> None:
     assert is_selectable_runtime_id("tab_complete", {}) is False
     assert is_selectable_runtime_id("gemini-image-gen", {}) is False
     assert is_selectable_runtime_id("gemini-4-hydrogen", {"displayName": "Gemini 4"}) is True
+
+
 def test_kernel_client_helpers_match_typed_contract(tmp_path: Path) -> None:
     from quartz.kernel.types import HelperListResult
 
     kc = KernelClient(cwd=tmp_path)
     helpers = kc.list_helpers()
     assert set(helpers.keys()) == set(get_type_hints(HelperListResult).keys())
+
+
 def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
     """Prevent untyped dict[str, Any] regression in our hardened hot boundaries."""
     root = Path(__file__).resolve().parents[2]

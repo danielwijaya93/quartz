@@ -47,8 +47,8 @@ from quartz.providers.registry import (
     resolve_context_tokens,
 )
 
-
 # --- from test_openai_client.py ---
+
 class _FakeStreamResp:
     def __init__(
         self,
@@ -81,6 +81,8 @@ class _FakeStreamResp:
     async def aiter_lines(self) -> AsyncIterator[str]:
         for line in self._lines:
             yield line
+
+
 class _FakePostResp:
     def __init__(self, status_code: int, payload: Any = None, text: str = "") -> None:
         self.status_code = status_code
@@ -89,6 +91,8 @@ class _FakePostResp:
 
     def json(self) -> Any:
         return self._payload
+
+
 class _FakeAsyncHttp:
     def __init__(self, stream_resp: _FakeStreamResp | None = None, post_resp: _FakePostResp | None = None) -> None:
         self._stream_resp = stream_resp
@@ -101,6 +105,8 @@ class _FakeAsyncHttp:
     async def post(self, *args: Any, **kwargs: Any) -> _FakePostResp:
         assert self._post_resp is not None
         return self._post_resp
+
+
 async def test_sse_streaming_text_fragmented_tool_calls_usage_and_done() -> None:
     lines = [
         'data: {"choices": [{"delta": {"content": "Hello "}}]}',
@@ -150,6 +156,8 @@ async def test_sse_streaming_text_fragmented_tool_calls_usage_and_done() -> None
     # Calling aclose() again is idempotent and does not double-exit ctx.
     await stream.aclose()
     assert fake_resp.exit_count == 1
+
+
 async def test_sse_close_mid_stream_interrupts_live_blocking_http_server() -> None:
     first_chunk_received = asyncio.Event()
     release_server = threading.Event()
@@ -205,6 +213,8 @@ async def test_sse_close_mid_stream_interrupts_live_blocking_http_server() -> No
         await client.aclose()
         server.shutdown()
         server.server_close()
+
+
 async def test_http_400_bad_request_vs_context_overflow() -> None:
     # 400 non-overflow -> ProviderError (streaming)
     bad_resp = _FakeStreamResp(400, body=b'{"error": {"message": "invalid parameter"}}')
@@ -244,6 +254,8 @@ async def test_http_400_bad_request_vs_context_overflow() -> None:
             messages=[{"role": "user", "content": "hi"}],
         )
     assert exc_413.value.status_code == 413
+
+
 async def test_stream_cleanup_when_read_raises_on_error_status() -> None:
     broken_resp = _FakeStreamResp(500, read_error=OSError("socket reset"))
     client = OpenAIProvider(
@@ -259,6 +271,8 @@ async def test_stream_cleanup_when_read_raises_on_error_status() -> None:
         )
     assert broken_resp.enter_count == 1
     assert broken_resp.exit_count == 1
+
+
 async def test_non_streaming_response_parsing() -> None:
     payload = {
         "choices": [
@@ -302,6 +316,8 @@ async def test_non_streaming_response_parsing() -> None:
     assert resp.usage.input_tokens == 50
     assert resp.usage.output_tokens == 10
     assert resp.usage.cached_tokens == 20
+
+
 def test_models_list(monkeypatch: Any) -> None:
     class _FakeSyncClient:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -324,6 +340,8 @@ def test_models_list(monkeypatch: Any) -> None:
 
     models = client.list_models()
     assert models == ["gpt-4.1", "o4-mini"]
+
+
 def test_parse_usage_deepseek_prompt_cache_hit_tokens() -> None:
     from quartz.providers.openai import _parse_usage
 
@@ -340,6 +358,8 @@ def test_parse_usage_deepseek_prompt_cache_hit_tokens() -> None:
     assert usage.input_tokens == 64230
     assert usage.cached_tokens == 64000
     assert usage.output_tokens == 1188
+
+
 def test_parse_usage_openai_shape_still_preferred() -> None:
     from quartz.providers.openai import _parse_usage
 
@@ -358,7 +378,9 @@ def test_parse_usage_openai_shape_still_preferred() -> None:
     assert _parse_usage(None) is None
     assert _parse_usage("nope") is None
 
+
 # --- from test_effort_discovery.py ---
+
 @pytest.fixture(autouse=True)
 def _enable_effort_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     """Discovery tests must run enabled regardless of outer CI/env settings."""
@@ -393,6 +415,8 @@ OPENCODE_GO_ITEM = {
     },
     "limit": {"context": 1_000_000, "output": 131_072},
 }
+
+
 def test_parse_openrouter_shape() -> None:
     details = parse_model_detail(OPENROUTER_ITEM)
     assert details == ModelDetails(
@@ -402,6 +426,8 @@ def test_parse_openrouter_shape() -> None:
         reasoning_param_supported=True,
         reasoning_effort_param_supported=True,
     )
+
+
 def test_parse_deepseek_shape() -> None:
     details = parse_model_detail(DEEPSEEK_ITEM)
     assert details is not None
@@ -410,6 +436,8 @@ def test_parse_deepseek_shape() -> None:
     assert details.default_effort == "high"
     # DeepSeek does not advertise supported_parameters -> unknown, not False.
     assert details.reasoning_param_supported is None
+
+
 def test_parse_unknown_and_malformed_shapes() -> None:
     plain = parse_model_detail({"id": "openai/gpt-4.1"})
     assert plain is not None
@@ -419,6 +447,8 @@ def test_parse_unknown_and_malformed_shapes() -> None:
     assert parse_model_detail({}) is None
     assert parse_model_detail("nope") is None
     assert parse_model_detail({"id": "x", "reasoning": {"supported_efforts": []}}) is not None
+
+
 def test_parse_opencode_go_shape() -> None:
     details = parse_model_detail(OPENCODE_GO_ITEM)
     assert details is not None
@@ -428,6 +458,8 @@ def test_parse_opencode_go_shape() -> None:
     assert details.context_length == 1_000_000
     # No supported_parameters list -> unknown, not False.
     assert details.reasoning_effort_param_supported is None
+
+
 def test_parse_model_details_dedupes_and_skips_bad_entries() -> None:
     items: Any = [
         OPENROUTER_ITEM,
@@ -439,6 +471,8 @@ def test_parse_model_details_dedupes_and_skips_bad_entries() -> None:
     details = parse_model_details(items)
     assert [d.id for d in details] == ["meta/muse-ember", "deepseek-flash"]
     assert details[0].default_effort == "max"
+
+
 async def test_list_model_details_offline_parse() -> None:
     from quartz.providers.openai import OpenAIProvider
 
@@ -448,9 +482,13 @@ async def test_list_model_details_offline_parse() -> None:
     finally:
         await client.aclose()
     assert [d.id for d in details] == ["meta/muse-ember", "deepseek-flash"]
+
+
 @pytest.fixture(autouse=True)
 def _clear_cache() -> None:
     models.clear_effort_cache()
+
+
 def test_resolve_effort_prefers_discovered_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         models,
@@ -458,6 +496,8 @@ def test_resolve_effort_prefers_discovered_default(monkeypatch: pytest.MonkeyPat
         lambda provider, model, **kw: (["max", "xhigh", "high"], "max"),
     )
     assert models.resolve_effort("openrouter", "meta/muse-ember") == "max"
+
+
 def test_resolve_effort_accepts_valid_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         models,
@@ -465,6 +505,8 @@ def test_resolve_effort_accepts_valid_override(monkeypatch: pytest.MonkeyPatch) 
         lambda provider, model, **kw: (["max", "xhigh", "high"], "max"),
     )
     assert models.resolve_effort("openrouter", "m", override="xhigh") == "xhigh"
+
+
 def test_resolve_effort_warns_and_falls_back_on_invalid_override(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -477,15 +519,21 @@ def test_resolve_effort_warns_and_falls_back_on_invalid_override(
     err = capsys.readouterr().err
     assert "ultra" in err
     assert "max, high" in err
+
+
 def test_resolve_effort_static_fallback_without_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(models, "discover_model_efforts", lambda provider, model, **kw: (None, None))
     # openrouter static default
     assert models.resolve_effort("openrouter", "unknown/model") == "medium"
     # explicit override still wins when nothing to validate against
     assert models.resolve_effort("openrouter", "unknown/model", override="xhigh") == "xhigh"
+
+
 def test_resolve_effort_uses_first_level_when_default_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(models, "discover_model_efforts", lambda provider, model, **kw: (["low", "high"], None))
     assert models.resolve_effort("deepseek", "deepseek-flash") == "low"
+
+
 def test_discover_model_efforts_caches_per_model(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
@@ -519,15 +567,21 @@ def test_discover_model_efforts_caches_per_model(monkeypatch: pytest.MonkeyPatch
     # Different model on the same provider reuses the cached /models response.
     assert models.discover_model_efforts("openrouter", "other/model") == (None, None)
     assert fetched == ["fetch"]  # cached: subsequent calls did not re-fetch
+
+
 def test_discovery_respects_env_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_EFFORT_DISCOVERY", "0")
     assert models.discover_model_efforts("openrouter", "meta/muse-ember") == (None, None)
+
+
 def test_policy_efforts_prefers_discovered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh"], "max")
     )
     assert models.policy_efforts("openrouter", "m") == ["max", "xhigh"]
     assert models.policy_efforts("openai", "gpt-4.1") == ["max", "xhigh"]
+
+
 def test_model_command_picker_uses_discovered_levels(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -587,6 +641,8 @@ def test_model_command_picker_uses_discovered_levels(
     assert asyncio.run(commands._terminal_model(rt, "")) is None
     assert captured["options"] == [("max", "max"), ("xhigh", "xhigh"), ("high", "high")]
     assert captured["current"] == "max"
+
+
 def test_build_provider_uses_discovered_effort(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     from quartz.providers import selection
 
@@ -617,7 +673,9 @@ def test_build_provider_uses_discovered_effort(monkeypatch: pytest.MonkeyPatch, 
     )
     assert effort2 == "max"
 
+
 # --- from test_http_pool.py ---
+
 async def test_shared_http_pool_reuses_client_and_provider_close_keeps_pool_alive() -> None:
     await close_shared_async_http_clients()
     try:
@@ -642,6 +700,8 @@ async def test_shared_http_pool_reuses_client_and_provider_close_keeps_pool_aliv
     c3 = get_shared_async_http_client(timeout=15.0)
     assert c3 is not c1
     await close_shared_async_http_clients()
+
+
 async def test_private_provider_close_closes_owned_http_client() -> None:
     p = OpenAIProvider(api_key="k1", base_url="https://example.com/v1")
     assert p._owns_async_http is True
@@ -649,8 +709,11 @@ async def test_private_provider_close_closes_owned_http_client() -> None:
     await p.aclose()
     assert getattr(client, "is_closed", False) is True
 
+
 # --- from test_opencode_go.py ---
 SPEC = PROVIDERS["opencode-go"]
+
+
 def test_spec_matches_the_documented_endpoint() -> None:
     assert SPEC.backend == "openai"
     assert SPEC.auth_type == "api_key"
@@ -659,19 +722,27 @@ def test_spec_matches_the_documented_endpoint() -> None:
     assert SPEC.models == ()
     assert SPEC.default_model == "glm-5.3"
     assert SPEC.session_header == "x-opencode-session"
+
+
 def test_offline_context_fallback_covers_the_default_model() -> None:
     assert resolve_context_tokens("opencode-go", SPEC.default_model) == 1_000_000
     # Unknown Go models fall back to the spec's window, not the 128k default.
     assert resolve_context_tokens("opencode-go", "some-new-go-model") == 1_000_000
+
+
 def test_request_headers_identify_the_client_and_carry_a_session() -> None:
     headers = provider_request_headers("opencode-go")
     assert headers["User-Agent"].startswith("quartz/")
     assert headers["x-opencode-session"].startswith("quartz-")
     assert provider_request_headers("opencode-go")["x-opencode-session"] != headers["x-opencode-session"]
+
+
 def test_other_providers_get_no_extra_headers() -> None:
     assert provider_request_headers("openrouter") == {}
     assert provider_request_headers("openai") == {}
     assert provider_request_headers("not-a-provider") == {}
+
+
 def test_client_sends_extra_headers() -> None:
     client = OpenAIProvider(
         api_key="sk-test",
@@ -682,6 +753,8 @@ def test_client_sends_extra_headers() -> None:
     assert headers["Authorization"] == "Bearer sk-test"
     assert headers["User-Agent"] == "quartz/9.9.9"
     assert headers["x-opencode-session"] == "quartz-abc"
+
+
 def test_discovery_parses_go_limits_and_effort_levels() -> None:
     details = parse_model_detail(
         {
@@ -693,6 +766,8 @@ def test_discovery_parses_go_limits_and_effort_levels() -> None:
     assert details is not None
     assert details.supported_efforts == ["low", "high", "max"]
     assert details.context_length == 1_000_000
+
+
 def test_discovery_hides_models_that_cannot_serve_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.providers import registry
     from quartz.providers.openai import OpenAIProvider
@@ -714,6 +789,8 @@ def test_discovery_hides_models_that_cannot_serve_chat(monkeypatch: pytest.Monke
     assert models == ["glm-5.3"]
     # Untyped catalogues (OpenRouter/OpenAI) keep every discovered model.
     assert registry._serves_chat(type("D", (), {"type": None})()) is True
+
+
 def test_build_provider_wires_the_go_headers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from quartz.providers import selection
 
@@ -732,12 +809,16 @@ def test_build_provider_wires_the_go_headers(monkeypatch: pytest.MonkeyPatch, tm
     finally:
         asyncio.run(client.aclose())  # type: ignore[attr-defined]
 
+
 # --- from test_google_antigravity.py ---
+
 @pytest.fixture(autouse=True)
 def _reset_caches():
     clear_antigravity_catalog_cache()
     yield
     clear_antigravity_catalog_cache()
+
+
 def test_antigravity_user_agent_default_and_override(monkeypatch):
     monkeypatch.delenv("QUARTZ_ANTIGRAVITY_USER_AGENT", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_USER_AGENT", raising=False)
@@ -747,6 +828,8 @@ def test_antigravity_user_agent_default_and_override(monkeypatch):
 
     monkeypatch.setenv("QUARTZ_ANTIGRAVITY_USER_AGENT", "custom-agent/2.0")
     assert antigravity_user_agent() == "custom-agent/2.0"
+
+
 def test_gemini_4_runtime_routing():
     # Hydrogen routing
     rt_med, enum_med = resolve_antigravity_runtime("gemini-4-hydrogen", effort="medium")
@@ -774,6 +857,8 @@ def test_gemini_4_runtime_routing():
     rt_argon, enum_argon = resolve_antigravity_runtime("gemini-4-argon", effort="high")
     assert rt_argon == "gemini-4-argon-high"
     assert enum_argon == "MODEL_PLACEHOLDER_M417"
+
+
 def test_max_output_tokens():
     assert get_max_output_tokens("gemini-4-hydrogen", "gemini-4-hydrogen-high") == 262_144
     assert get_max_output_tokens("gemini-4-neon", "gemini-4-neon-medium") == 262_144
@@ -782,6 +867,8 @@ def test_max_output_tokens():
     assert get_max_output_tokens("claude-opus-5-5", "claude-opus-5-5-high") == 128_000
     assert get_max_output_tokens("claude-sonnet-4-6", "claude-sonnet-4-6") == 64_000
     assert get_max_output_tokens("gpt-oss-120b", "gpt-oss-120b-medium") == 32_768
+
+
 def test_thinking_config_integers():
     # Gemini 4 with reasoning levels
     high_cfg = get_thinking_config("gemini-4-hydrogen", "gemini-4-hydrogen-high", "high")
@@ -804,6 +891,8 @@ def test_thinking_config_integers():
     # GPT-OSS thinking budget
     gpt_cfg = get_thinking_config("gpt-oss-120b", "gpt-oss-120b-medium", "medium")
     assert gpt_cfg == {"includeThoughts": True, "thinkingBudget": 8192, "thinkingLevel": "MEDIUM"}
+
+
 def test_build_cloudcode_request_gemini_4_labels_and_envelope():
     messages = [
         {"role": "user", "content": "What is the speed of light?"}
@@ -825,6 +914,8 @@ def test_build_cloudcode_request_gemini_4_labels_and_envelope():
     assert labels["used_claude"] == "false"
     assert labels["used_non_gemini_model"] == "false"
     assert "sessionId" in req
+
+
 def test_system_prompt_folding(monkeypatch):
     monkeypatch.setenv("QUARTZ_INLINE_SYSTEM", "1")
     messages = [
@@ -840,6 +931,8 @@ def test_system_prompt_folding(monkeypatch):
     assert "Instruction A" in first_part
     assert "Instruction B" in first_part
     assert req["contents"][0]["parts"][1]["text"] == "User question"
+
+
 def test_discover_antigravity_models_success():
     fake_payload = {
         "models": {
@@ -876,12 +969,16 @@ def test_discover_antigravity_models_success():
 
         # Check dynamic enum was cached
         assert get_model_enum("gemini-4-hydrogen-high") == "MODEL_PLACEHOLDER_M525"
+
+
 def test_discover_models_registry_google():
     models, err = discover_models("google")
     assert err is None
     assert "gemini-4-hydrogen" in models
     assert "gemini-4-neon" in models
     assert "gemini-3.8-flash" in models
+
+
 def test_registry_fallback_when_unauthenticated(monkeypatch):
     with patch("quartz.providers.google.load_google_credentials", return_value=None):
         models = discover_antigravity_models(force=True)

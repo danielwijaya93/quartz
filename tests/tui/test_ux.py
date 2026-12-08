@@ -35,8 +35,8 @@ from quartz.tui.completion import CompletionEngine
 from quartz.tui.render import BlockPrinter, MarkdownBlockStreamer, format_compact_cell_summary
 from quartz.tui.textual_support import StdoutInlineMixin, inline_driver_class, mouse_enabled, terminal_size
 
-
 # --- from test_ux.py ---
+
 def test_compact_cell_summary() -> None:
     ok_res = CellResult(ok=True, stdout="line1\nline2\nline3\n", stderr="", result=None)
     s1 = format_compact_cell_summary(1, "x = 1\nprint('line1')\nprint('line2')", ok_res, 0.12)
@@ -45,6 +45,8 @@ def test_compact_cell_summary() -> None:
     err_res = CellResult(ok=False, stdout="", stderr="Traceback...\nNameError: name 'foo' is not defined\n", result=None)
     s2 = format_compact_cell_summary(2, "foo", err_res, 0.04)
     assert s2 == "× #2 · Run Python · NameError: name 'foo' is not defined · 0.04s"
+
+
 async def test_streaming_agent_loop_with_tool_call(tmp_path: Path) -> None:
     from quartz.providers.base import TextDelta, ToolCallDelta, Usage, UsageEvent
 
@@ -113,6 +115,8 @@ async def test_streaming_agent_loop_with_tool_call(tmp_path: Path) -> None:
         assert any(m.get("role") == "tool" and m.get("content") == "42" for m in msgs)
     finally:
         kernel.close()
+
+
 async def test_keyboard_interrupt_preserves_valid_tool_history(tmp_path: Path) -> None:
     import pytest
 
@@ -173,6 +177,8 @@ async def test_keyboard_interrupt_preserves_valid_tool_history(tmp_path: Path) -
     assert msgs[-1]["role"] == "tool"
     assert msgs[-1]["tool_call_id"] == "tc_int"
     assert msgs[-1]["content"] == "[interrupted by user]"
+
+
 def test_markdown_block_streamer_respects_fences() -> None:
     emitted: list[str] = []
     streamer = MarkdownBlockStreamer(emitted.append)
@@ -189,6 +195,8 @@ def test_markdown_block_streamer_respects_fences() -> None:
 
     streamer.flush()
     assert emitted[-1] == "Last"
+
+
 async def test_agent_loop_forwards_reasoning_effort(tmp_path: Path) -> None:
     from quartz.providers.base import TextDelta
 
@@ -228,11 +236,17 @@ async def test_agent_loop_forwards_reasoning_effort(tmp_path: Path) -> None:
     )
     assert ans == "ok"
     assert captured_kwargs["effort"] == "max"
+
+
 def _recording_console(width: int = 80) -> tuple[Console, io.StringIO]:
     buf = io.StringIO()
     return Console(file=buf, width=width, force_terminal=False, color_system=None), buf
+
+
 def _visible_lines(text: str) -> list[str]:
     return [line.rstrip() for line in text.rstrip("\n").split("\n")]
+
+
 def test_block_printer_separates_markdown_blocks_with_one_blank_line() -> None:
     console, buf = _recording_console()
     printer = BlockPrinter(console)
@@ -275,6 +289,8 @@ def test_block_printer_separates_markdown_blocks_with_one_blank_line() -> None:
         "",
         "That's the answer.",
     ]
+
+
 def test_block_printer_keeps_blank_lines_inside_code_fences() -> None:
     console, buf = _recording_console()
     printer = BlockPrinter(console)
@@ -292,6 +308,8 @@ def test_block_printer_keeps_blank_lines_inside_code_fences() -> None:
     assert lines[lines.index(" a = 1") + 1] == ""
     assert lines[lines.index(" a = 1") + 2] == " b = 2"
     assert "\n\n\n" not in buf.getvalue()
+
+
 def test_printer_reset_starts_a_turn_without_leading_blank_line() -> None:
     console, buf = _recording_console()
     printer = BlockPrinter(console)
@@ -301,6 +319,8 @@ def test_printer_reset_starts_a_turn_without_leading_blank_line() -> None:
     printer.markdown("Second block.")
 
     assert _visible_lines(buf.getvalue()) == ["First block.", "Second block."]
+
+
 def test_cell_summary_chip_keeps_cell_index(monkeypatch: pytest.MonkeyPatch) -> None:
     console, buf = _recording_console()
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
@@ -317,6 +337,8 @@ def test_cell_summary_chip_keeps_cell_index(monkeypatch: pytest.MonkeyPatch) -> 
         "",
         "· #1 · Run Python · hello · 0.01s",
     ]
+
+
 def test_tool_result_panel_keeps_literal_brackets(monkeypatch: pytest.MonkeyPatch) -> None:
     console, buf = _recording_console()
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
@@ -329,6 +351,8 @@ def test_tool_result_panel_keeps_literal_brackets(monkeypatch: pytest.MonkeyPatc
     out = buf.getvalue()
     assert "[red]thing[/red]" in out
     assert "[stderr]" in out
+
+
 def test_grouped_cell_summary_single_and_multi() -> None:
     single = ui.format_grouped_cell_summary(
         [(1, "x = 1", CellResult(True, "", "", None), 0.02)]
@@ -352,6 +376,8 @@ def test_grouped_cell_summary_single_and_multi() -> None:
         "  3 cells · 0.50s",
     ]
     assert all(r.style == "dim" for r in multi.renderables)
+
+
 def test_grouped_cell_summary_with_failure() -> None:
     grouped = ui.format_grouped_cell_summary(
         [
@@ -374,6 +400,8 @@ def test_grouped_cell_summary_with_failure() -> None:
     assert grouped.renderables[1].style == active_palette().error
     assert grouped.renderables[2].style == "dim"
     assert grouped.renderables[3].style == "dim"
+
+
 def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None:
     grouped = ui.format_grouped_cell_summary(
         [
@@ -397,6 +425,8 @@ def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None
 
     error = active_palette().error
     assert [r.style for r in grouped.renderables] == ["dim", error, "dim", error, "dim", "dim"]
+
+
 def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
     console, buf = _recording_console()
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
@@ -418,6 +448,8 @@ def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch)
         "",
         "Done.",
     ]
+
+
 def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) -> None:
     console, buf = _recording_console()
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
@@ -448,6 +480,8 @@ def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) 
         "  ✓ #12 · Run Python · 0.10s",
         "  2 cells · 0.20s",
     ]
+
+
 def test_action_classifier_single_and_combined() -> None:
     from quartz.kernel.actions import describe_cell_actions, describe_group_actions
 
@@ -474,6 +508,8 @@ def test_action_classifier_single_and_combined() -> None:
         describe_group_actions(["bash('rg foo')", "Path('a.py').read_text()"])
         == "Find and Read files"
     )
+
+
 def test_cell_intent_sh_bash() -> None:
     from quartz.kernel.actions import describe_cell_intent
 
@@ -490,6 +526,8 @@ def test_cell_intent_sh_bash() -> None:
     assert describe_cell_intent("sh(cmd_var)") == "Run Python"
     # SyntaxError fallback: sh()/bash() string args rescued via regex.
     assert describe_cell_intent("def broken(:\n    sh('pytest -q')") == "Run pytest"
+
+
 def test_cell_intent_read_edit_write_helpers() -> None:
     from quartz.kernel.actions import describe_cell_intent
 
@@ -509,6 +547,8 @@ def test_cell_intent_read_edit_write_helpers() -> None:
     assert describe_cell_intent("find('*.py')") == "Find *.py"
     assert describe_cell_intent("rg('Spinner', 'agent')") == 'Search "Spinner" in agent'
     assert describe_cell_intent("rg('Spinner')") == 'Search "Spinner"'
+
+
 def test_cell_intent_mcp_and_now() -> None:
     from quartz.kernel.actions import describe_cell_intent
 
@@ -523,6 +563,8 @@ def test_cell_intent_mcp_and_now() -> None:
     assert describe_cell_intent("now('America/New_York')") == "Check date/time"
     # now() loses to any real operation present.
     assert describe_cell_intent("print(now('UTC'))\nread('a.py')") == "Read a.py"
+
+
 def test_cell_intent_boilerplate_and_combination() -> None:
     from quartz.kernel.actions import describe_cell_intent
 
@@ -546,6 +588,8 @@ def test_cell_intent_boilerplate_and_combination() -> None:
     assert describe_cell_intent("read('a.py')\nedit('b.py', 'x', 'y')\nwrite('c.py', 'z')") == (
         "Read a.py · Edit b.py · +1 more"
     )
+
+
 def test_cell_intent_never_raises_and_truncates() -> None:
     from quartz.kernel.actions import describe_cell_intent
 
@@ -558,6 +602,8 @@ def test_cell_intent_never_raises_and_truncates() -> None:
     )
     assert len(long_label) <= 60
     assert long_label.endswith("…")
+
+
 def test_short_path_collapses_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: Path("/home/tester")))
     assert cli._short_path("/home/tester") == "~"
@@ -565,6 +611,8 @@ def test_short_path_collapses_home(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cli._short_path(Path("/home/tester/project")) == "~/project"
     assert cli._short_path("/home/tester2/project") == "/home/tester2/project"
     assert cli._short_path("/opt/data") == "/opt/data"
+
+
 def test_format_turn_timing_and_duration() -> None:
     assert ui._fmt_duration(0.42) == "0.4s"
     assert ui._fmt_duration(7.1) == "7s"
@@ -575,6 +623,8 @@ def test_format_turn_timing_and_duration() -> None:
     assert ui.format_tok_per_sec(9, 2.0) == "4.5 tok/s"
     assert ui.format_tok_per_sec(0, 2.0) is None
     assert ui.format_tok_per_sec(200, 0.0) is None
+
+
 def test_format_thought_duration_and_stopwatch() -> None:
     assert ui._fmt_thought_duration(0.2) == "<1 second"
     assert ui._fmt_thought_duration(1.0) == "1 second"
@@ -586,6 +636,8 @@ def test_format_thought_duration_and_stopwatch() -> None:
     assert ui._fmt_stopwatch(0.4) == "0s"
     assert ui._fmt_stopwatch(5.9) == "5s"
     assert ui._fmt_stopwatch(90.2) == "1m 30s"
+
+
 async def test_run_turn_thought_line_separate_from_grouped_cells(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -645,6 +697,8 @@ async def test_run_turn_thought_line_separate_from_grouped_cells(
     assert lines[2].startswith("✓ #2 · Run Python · ")
     assert lines[3] == "2 cells · 0.00s" or lines[3].startswith("2 cells · ")
     assert lines[4] == "All done."
+
+
 async def test_run_turn_matches_out_of_order_tool_call_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -687,6 +741,8 @@ async def test_run_turn_matches_out_of_order_tool_call_ids(
     assert rt.cell_history[0][1].stdout == "two\n"
     assert rt.cell_history[1][0] == "first_code = 1"
     assert rt.cell_history[1][1].stdout == "one\n"
+
+
 def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -742,6 +798,8 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert raw_lines[3] == "  2 cells · 0.09s"
     assert raw_lines[4] == ""
     assert raw_lines[5].startswith("Final answer text.")
+
+
 def test_turn_progress_tracker_conversational_no_tools() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -758,6 +816,8 @@ def test_turn_progress_tracker_conversational_no_tools() -> None:
     assert raw_lines[0].startswith("Thought for ")
     assert raw_lines[1] == ""
     assert raw_lines[2].startswith("Hello! How can I help?")
+
+
 def test_turn_progress_tracker_with_tool_failure() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -774,6 +834,8 @@ def test_turn_progress_tracker_with_tool_failure() -> None:
     assert raw_lines[0].startswith("Thought for ")
     assert raw_lines[1].startswith("× #1 · Run Python")
     assert "ZeroDivisionError" in raw_lines[1]
+
+
 def test_turn_progress_tracker_chunking_every_five() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -831,6 +893,8 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     assert count_lines[0].strip().startswith("5 cells · ")
     assert count_lines[1].strip().startswith("5 cells · ")
     assert count_lines[2].strip().startswith("2 cells · ")
+
+
 def test_turn_progress_tracker_interactive_steering() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -854,6 +918,8 @@ def test_turn_progress_tracker_interactive_steering() -> None:
     assert not any("[steering]" in t for t in plain_texts3)
 
     tracker.close()
+
+
 def test_block_printer_lifecycle_hooks() -> None:
     from rich.text import Text
 
@@ -870,6 +936,8 @@ def test_block_printer_lifecycle_hooks() -> None:
 
     printer.block(Text("Another block"))
     assert events == ["before", "after", "before", "after"]
+
+
 def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.tui.render import _render_gutter_block, render_user_prompt
 
@@ -893,6 +961,8 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
     for ln in gutter_lines:
         assert ln.startswith("│ ")
         assert len(ln) <= 52
+
+
 def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.core.session import Session
     from quartz.tui.replay import _replay_session
@@ -942,6 +1012,8 @@ def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeyp
     assert "1.25s" in out
     assert "[steering] Try something else instead" in out
     assert "Done!" in out
+
+
 def test_help_includes_keybindings() -> None:
     from quartz.core.commands import COMMAND_REGISTRY
 
@@ -949,6 +1021,8 @@ def test_help_includes_keybindings() -> None:
     assert "Keybindings:" in help_text
     assert "Ctrl+J" in help_text
     assert "Esc" in help_text
+
+
 def test_spinner_frame_unit() -> None:
     assert ui._spinner_frame(0.0) == ui._SPINNER_FRAMES[0]
     assert ui._spinner_frame(0.09) == ui._SPINNER_FRAMES[1]
@@ -958,6 +1032,8 @@ def test_spinner_frame_unit() -> None:
     assert ui._spinner_frame(0.80 + 0.09) == ui._SPINNER_FRAMES[1]
     # custom interval
     assert ui._spinner_frame(0.10, interval=0.05) == ui._SPINNER_FRAMES[2]
+
+
 def test_turn_progress_tracker_spinner_animates(monkeypatch: pytest.MonkeyPatch) -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
@@ -996,17 +1072,23 @@ def test_turn_progress_tracker_spinner_animates(monkeypatch: pytest.MonkeyPatch)
 
     tracker.close()
 
+
 # --- from test_collapsed_view.py ---
+
 def _printer(buf: io.StringIO) -> BlockPrinter:
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
     test_printer.reset()
     return test_printer
+
+
 def _tracker(buf: io.StringIO, **kwargs) -> ui.TurnProgressTracker:
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
     test_printer.reset()
     return ui.TurnProgressTracker(test_console, test_printer, **kwargs)
+
+
 def test_turn_reports_thought_duration_and_one_chip_per_cell() -> None:
     buf = io.StringIO()
     tracker = _tracker(buf)
@@ -1019,6 +1101,8 @@ def test_turn_reports_thought_duration_and_one_chip_per_cell() -> None:
     out = buf.getvalue()
     assert "Thought for " in out
     assert "· #1 · Read agent/loop.py" in out
+
+
 def test_reasoning_never_reaches_the_printer(monkeypatch: pytest.MonkeyPatch) -> None:
     buf = io.StringIO()
     test_printer = _printer(buf)
@@ -1031,6 +1115,8 @@ def test_reasoning_never_reaches_the_printer(monkeypatch: pytest.MonkeyPatch) ->
     assert "secret plan" not in buf.getvalue()
     # Captured all the same: it is persisted with the assistant message.
     assert "".join(view.turn_reasoning) == "secret plan"
+
+
 def test_replay_skips_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.tui.replay import _replay_session
 
@@ -1058,13 +1144,17 @@ def test_replay_skips_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "debug reasoning" not in out
     assert "hello" in out
     assert "· #1 · Run Python" in out
+
+
 def _make_view(tracker: ui.TurnProgressTracker):
     from quartz.tui.turn_view import TuiTurnView
 
     rt = SimpleNamespace(plain_output=False, verbose=False, cell_history=[])
     return TuiTurnView(rt, tracker, ui.MarkdownBlockStreamer(tracker.printer.markdown))
 
+
 # --- from test_command_rendering.py ---
+
 @pytest.fixture()
 def output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
     buf = io.StringIO()
@@ -1072,6 +1162,8 @@ def output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
     monkeypatch.setattr(render, "console", test_console)
     monkeypatch.setattr(render, "printer", BlockPrinter(test_console))
     return buf
+
+
 def _make_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentRuntime:
     monkeypatch.setenv("SESSION_DIR", str(tmp_path / "sessions"))
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
@@ -1093,17 +1185,23 @@ def _make_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentRuntime:
         plain_output=True,
         headless=True,
     )
+
+
 def test_text_with_a_title_is_a_panel(output: io.StringIO) -> None:
     render_command_result(CommandResult.text("reserve_tokens: 16,384", title="Settings"))
     drawn = output.getvalue()
     assert "Settings" in drawn
     assert "reserve_tokens: 16,384" in drawn
     assert "╭" in drawn, "a titled text result is framed, as /settings and /prompt always were"
+
+
 def test_text_without_a_title_is_bare_prose(output: io.StringIO) -> None:
     render_command_result(CommandResult.text("Last context:  0 / 128,000 (0.0%)"))
     drawn = output.getvalue()
     assert "Last context:" in drawn
     assert "╭" not in drawn, "/usage prints bare, not in a frame"
+
+
 def test_list_draws_one_line_per_item(output: io.StringIO) -> None:
     render_command_result(
         CommandResult.listing([{"name": "total", "type": "int"}, {"name": "path", "type": "Path"}])
@@ -1111,11 +1209,15 @@ def test_list_draws_one_line_per_item(output: io.StringIO) -> None:
     drawn = output.getvalue()
     assert "name: total · type: int" in drawn
     assert "name: path · type: Path" in drawn
+
+
 def test_list_keeps_its_trailing_prose(output: io.StringIO) -> None:
     render_command_result(CommandResult.listing([{"name": "bash"}], body="Warning: zap shadows"))
     drawn = output.getvalue()
     assert "Warning: zap shadows" in drawn
     assert "name: bash" in drawn
+
+
 def test_error_is_red_and_keeps_the_usage_hint(output: io.StringIO) -> None:
     render_command_result(
         CommandResult.error("Invalid value 'abc'.", body="Usage: /settings progress <n>")
@@ -1123,11 +1225,15 @@ def test_error_is_red_and_keeps_the_usage_hint(output: io.StringIO) -> None:
     drawn = output.getvalue()
     assert "Invalid value 'abc'." in drawn
     assert "Usage: /settings progress <n>" in drawn
+
+
 def test_error_does_not_render_user_input_as_markup(output: io.StringIO) -> None:
     """A stray bracket in an argument is a character, not a style."""
     render_command_result(CommandResult.error("Unknown settings argument '[red]bogus'."))
     drawn = output.getvalue()
     assert "[red]bogus" in drawn
+
+
 def test_settings_renderer_frames_the_show_and_styles_the_save(output: io.StringIO) -> None:
     rt = SimpleNamespace()
     commands._render_settings(rt, CommandResult.text("reserve_tokens: 16,384", title="Settings"))
@@ -1140,6 +1246,8 @@ def test_settings_renderer_frames_the_show_and_styles_the_save(output: io.String
     plain = output.getvalue()
     assert "Saved. reserve_tokens = 32,768." in plain
     assert "╭" not in plain, "a confirmation is one line, not a card"
+
+
 def test_settings_error_prints_the_usage_on_its_own_line(output: io.StringIO) -> None:
     rt = SimpleNamespace()
     commands._render_settings(
@@ -1148,6 +1256,8 @@ def test_settings_error_prints_the_usage_on_its_own_line(output: io.StringIO) ->
     drawn = output.getvalue()
     assert "Invalid value 'abc'." in drawn
     assert "Usage: /settings reserve <tokens>" in drawn
+
+
 def test_compact_renderer_draws_the_compaction_line_then_the_size(
     output: io.StringIO,
 ) -> None:
@@ -1172,9 +1282,13 @@ def test_compact_renderer_draws_the_compaction_line_then_the_size(
     drawn = output.getvalue()
     assert "· compact · summarized 4 older messages · kept 2 recent" in drawn
     assert "Context is now ~120 tokens." in drawn
+
+
 def test_compact_renderer_handles_nothing_to_do(output: io.StringIO) -> None:
     commands._render_compact(SimpleNamespace(), CommandResult.text("Nothing to compact yet."))
     assert "Nothing to compact yet." in output.getvalue()
+
+
 def test_jobs_renderer_labels_each_job(output: io.StringIO) -> None:
     commands._render_jobs(
         SimpleNamespace(),
@@ -1184,20 +1298,28 @@ def test_jobs_renderer_labels_each_job(output: io.StringIO) -> None:
     assert "pid 42" in drawn
     assert "pytest -q" in drawn
     assert "3s" in drawn
+
+
 def test_jobs_renderer_says_when_nothing_is_running(output: io.StringIO) -> None:
     commands._render_jobs(SimpleNamespace(), CommandResult.text("No background jobs running."))
     assert "No background jobs running." in output.getvalue()
+
+
 def test_help_renderer_prints_the_shared_help_text(output: io.StringIO) -> None:
     commands._render_help(SimpleNamespace(), CommandResult.text("Keybindings:\n  Esc  Abort"))
     drawn = output.getvalue()
     assert "Keybindings:" in drawn
     assert "Esc" in drawn
 
+
 # --- from test_terminal_size.py ---
+
 def _tty_with_size(columns: int, lines: int) -> Any:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
     return master, slave, os.fdopen(slave, "w", buffering=1)
+
+
 def test_terminal_size_ignores_columns_env_when_a_tty_exists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1210,11 +1332,15 @@ def test_terminal_size_ignores_columns_env_when_a_tty_exists(
     finally:
         stream.close()
         os.close(master)
+
+
 def test_terminal_size_falls_back_to_env_without_a_tty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.__stdout__", None)
     monkeypatch.setenv("COLUMNS", "72")
     monkeypatch.setenv("LINES", "30")
     assert terminal_size() == (72, 30)
+
+
 def test_inline_driver_reports_the_tty_size(monkeypatch: pytest.MonkeyPatch) -> None:
     driver_cls = inline_driver_class()
     assert driver_cls is not None
@@ -1222,7 +1348,9 @@ def test_inline_driver_reports_the_tty_size(monkeypatch: pytest.MonkeyPatch) -> 
     # Called unbound: the override must not read the COLUMNS-first shutil path.
     assert driver_cls._get_terminal_size(None) == (91, 41)  # ty: ignore[unresolved-attribute]
 
+
 # --- from test_textual_support.py ---
+
 def test_inline_driver_class_subclasses_the_linux_driver() -> None:
     driver_class = inline_driver_class()
     if sys.platform == "win32" or sys.__stdout__ is None:
@@ -1233,6 +1361,8 @@ def test_inline_driver_class_subclasses_the_linux_driver() -> None:
     assert driver_class is not None
     assert issubclass(driver_class, LinuxInlineDriver)
     assert driver_class is not LinuxInlineDriver
+
+
 def test_mouse_is_opt_in(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.delenv("QUARTZ_MOUSE", raising=False)
     assert mouse_enabled() is False
@@ -1240,12 +1370,16 @@ def test_mouse_is_opt_in(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     assert mouse_enabled() is True
     monkeypatch.setenv("QUARTZ_MOUSE", "0")
     assert mouse_enabled() is False
+
+
 def test_inline_apps_use_the_stdout_mixin() -> None:
     from quartz.tui.textual_dock import TextualDock
     from quartz.tui.textual_modals import _ModalHost
 
     assert issubclass(TextualDock, StdoutInlineMixin)
     assert issubclass(_ModalHost, StdoutInlineMixin)
+
+
 async def test_inline_driver_paints_to_stdout() -> None:
     if sys.platform == "win32" or sys.__stdout__ is None or sys.__stdin__ is None:
         return
@@ -1255,7 +1389,9 @@ async def test_inline_driver_paints_to_stdout() -> None:
     driver = host._build_driver(False, True, False, (80, 24))
     assert driver._file is sys.__stdout__
 
+
 # --- from test_completion.py ---
+
 def test_slash_command_autocomplete(tmp_path: Path) -> None:
     engine = CompletionEngine(tmp_path)
     assert [c.value for c in engine.complete("/co")] == ["/continue", "/compact"]
@@ -1265,6 +1401,8 @@ def test_slash_command_autocomplete(tmp_path: Path) -> None:
     assert "/usage" in all_commands
     # A command that is gone must not still be offered.
     assert "/expand" not in all_commands
+
+
 def test_at_file_autocomplete(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("print(1)\n", encoding="utf-8")
@@ -1275,6 +1413,8 @@ def test_at_file_autocomplete(tmp_path: Path) -> None:
     values = [c.value for c in engine.complete("check @app")]
     assert "@src/app.py" in values
     assert not any("ignored.py" in v for v in values)
+
+
 def test_no_completion_for_plain_prose(tmp_path: Path) -> None:
     engine = CompletionEngine(tmp_path)
     assert engine.complete("just some words") == []

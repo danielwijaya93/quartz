@@ -39,8 +39,8 @@ from quartz.settings import (
     settings_as_dict,
 )
 
-
 # --- from test_background.py ---
+
 def test_format_done_notice_keeps_old_shape() -> None:
     notice = format_bash_events(
         [
@@ -59,6 +59,8 @@ def test_format_done_notice_keeps_old_shape() -> None:
         "[bash-done pid:7 exit:0 duration:1.25s timed_out:true]\n"
         "command: make\ntail:\nok"
     )
+
+
 def test_format_ignores_junk_and_reports_each_done() -> None:
     notice = format_bash_events(
         [
@@ -70,11 +72,15 @@ def test_format_ignores_junk_and_reports_each_done() -> None:
     assert notice is not None
     assert notice.count("[bash-done") == 2
     assert "[bash-done pid:2 exit:1 duration:2s]" in notice
+
+
 def test_format_events_with_nothing_usable_is_none() -> None:
     assert format_bash_events([]) is None
     assert format_bash_events([{"event": "other"}]) is None
 
+
 # --- from test_background_notice.py ---
+
 async def test_drain_reports_done(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -96,6 +102,8 @@ async def test_drain_reports_done(tmp_path: Path) -> None:
         assert "command: sleep 1" in messages[-1]["content"]
     finally:
         kernel.close()
+
+
 def test_replay_renders_a_historical_status_notice_as_a_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -130,6 +138,8 @@ def test_replay_renders_a_historical_status_notice_as_a_notice(
     )
     assert rendered and rendered[0].startswith("[bash-status")
     assert not any(r.startswith("USER:") for r in rendered)
+
+
 def test_replay_renders_done_and_progress_notices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,7 +170,9 @@ def test_replay_renders_done_and_progress_notices(
     assert rendered[1].startswith("[progress]")
     assert rendered[2] == "USER:a real message"
 
+
 # --- from test_progress.py ---
+
 class _ToolLoopClient:
     """Streams ``calls`` ipython calls in a row, then a final answer.
 
@@ -212,6 +224,8 @@ class _ToolLoopClient:
             events.append(UsageEvent(usage=usage))
             return FakeStream(events)
         return FakeStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
+
+
 class _StubKernel:
     def __init__(self) -> None:
         self.executed: list[str] = []
@@ -225,6 +239,8 @@ class _StubKernel:
 
     def interrupt(self) -> None:
         pass
+
+
 async def _run(
     calls: int, *, progress_every: int, narrate: bool = False, comply: bool = True
 ) -> tuple[Any, list[dict[str, Any]]]:
@@ -241,19 +257,27 @@ async def _run(
     )
     client.kernel = kernel  # type: ignore[attr-defined]
     return client, updated
+
+
 def _progress_messages(messages: list[dict[str, Any]]) -> list[str]:
     return [
         str(m["content"])
         for m in messages
         if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")
     ]
+
+
 async def test_disabled_by_default_never_asks_for_an_update() -> None:
     _, messages = await _run(6, progress_every=0)
     assert _progress_messages(messages) == []
+
+
 async def test_asks_once_every_n_tool_calls() -> None:
     # 12 cells at n=5 -> checkpoints after cell 5 and cell 10, not a third at 12.
     _, messages = await _run(12, progress_every=5)
     assert len(_progress_messages(messages)) == 2
+
+
 async def test_notice_lands_after_the_tool_results_it_was_raised_by() -> None:
     _, messages = await _run(5, progress_every=5)
     notice_idx = next(
@@ -264,6 +288,8 @@ async def test_notice_lands_after_the_tool_results_it_was_raised_by() -> None:
     assert messages[notice_idx]["role"] == "user"
     assert messages[notice_idx - 1]["role"] == "tool"
     assert sum(1 for m in messages[:notice_idx] if m["role"] == "tool") == 5
+
+
 def test_count_restarts_after_each_checkpoint() -> None:
     checkpointer = ProgressCheckpointer(3)
     assert checkpointer.take(user_was_told=False) is None
@@ -274,6 +300,8 @@ def test_count_restarts_after_each_checkpoint() -> None:
     # The threshold was consumed: no second injection without fresh work.
     assert checkpointer.take(user_was_told=False) is None
     assert checkpointer.since == 0
+
+
 def test_announced_to_user_follows_the_latest_assistant_message() -> None:
     assert announced_to_user([]) is False
     assert announced_to_user([{"role": "user", "content": "hi"}]) is False
@@ -301,9 +329,13 @@ def test_announced_to_user_follows_the_latest_assistant_message() -> None:
         )
         is False
     )
+
+
 async def test_no_checkpoint_when_the_model_already_narrated() -> None:
     _, messages = await _run(12, progress_every=5, narrate=True)
     assert _progress_messages(messages) == []
+
+
 def test_unprompted_narration_restarts_the_count() -> None:
     # Every turn narrates, so no checkpoint ever fires even though the threshold
     # is crossed repeatedly -- the user was already told.
@@ -311,6 +343,8 @@ def test_unprompted_narration_restarts_the_count() -> None:
     checkpointer.record(2)
     assert checkpointer.take(user_was_told=True) is None
     assert checkpointer.since == 0
+
+
 def test_notice_is_one_line_and_names_no_call_count() -> None:
     notice = progress_notice()
     text = notice["content"]
@@ -322,6 +356,8 @@ def test_notice_is_one_line_and_names_no_call_count() -> None:
     # Only the harness counts. A number here would also be stale the moment the gate
     # refuses a tool call, since no second notice is injected to update it.
     assert not any(char.isdigit() for char in text)
+
+
 async def test_tool_calls_are_refused_while_the_update_is_owed() -> None:
     # The observed failure: the notice is answered with another tool call, no words.
     client, messages = await _run(12, progress_every=5, comply=False)
@@ -335,6 +371,8 @@ async def test_tool_calls_are_refused_while_the_update_is_owed() -> None:
         if m.get("role") == "tool" and m.get("content") == REFUSAL:
             assert messages[i - 1]["role"] == "assistant"
             assert messages[i - 1].get("content") is None
+
+
 async def test_the_gate_stops_the_cell_the_checkpoint_was_raised_for() -> None:
     # 5 cells run, the notice goes out, and the 6th call is refused rather than run.
     _, messages = await _run(6, progress_every=5, comply=False)
@@ -348,11 +386,15 @@ async def test_the_gate_stops_the_cell_the_checkpoint_was_raised_for() -> None:
         "tool_call_id": messages[notice_idx + 1]["tool_calls"][0]["id"],
         "content": REFUSAL,
     }
+
+
 async def test_writing_the_update_releases_the_gate_and_work_continues() -> None:
     client, messages = await _run(8, progress_every=5, comply=True)
     # The model that obeys loses no cells to the gate: nothing was refused.
     assert not [m for m in messages if m.get("content") == REFUSAL]
     assert len(client.kernel.executed) == 8
+
+
 async def test_reasoning_is_not_an_update() -> None:
     class _ThinkingClient(_ToolLoopClient):
         async def stream(self, model, messages, tools=None, *, effort=None):
@@ -388,6 +430,8 @@ async def test_reasoning_is_not_an_update() -> None:
     # Thinking is invisible to the user, so the 6th cell was refused, not run.
     assert len(kernel.executed) == 5
     assert any(m.get("content") == REFUSAL for m in messages)
+
+
 async def test_the_gate_gives_up_after_max_refusals_so_a_turn_cannot_wedge() -> None:
     client, messages = await _run(20, progress_every=5, comply=False)
     refusals = [m for m in messages if m.get("content") == REFUSAL]
@@ -399,6 +443,8 @@ async def test_the_gate_gives_up_after_max_refusals_so_a_turn_cannot_wedge() -> 
     assert len(client.kernel.executed) == 20 - len(refusals)
     assert messages[-1]["role"] == "assistant"
     assert messages[-1]["content"] == "All done."
+
+
 async def test_a_silent_response_with_no_tool_call_is_also_refused() -> None:
     class _MuteClient(_ToolLoopClient):
         """Answers the first checkpoint with nothing -- no text and no call."""
@@ -442,6 +488,8 @@ async def test_a_silent_response_with_no_tool_call_is_also_refused() -> None:
     assert {"role": "user", "content": REFUSAL} in messages
     assert len(kernel.executed) == 6
     assert messages[-1]["content"] == "All done."
+
+
 async def test_the_notice_is_not_repeated_while_the_update_is_owed() -> None:
     _, messages = await _run(12, progress_every=2, comply=False)
     # One notice per threshold, however many calls the gate has to refuse.
@@ -449,6 +497,8 @@ async def test_the_notice_is_not_repeated_while_the_update_is_owed() -> None:
     for i, m in enumerate(messages):
         if str(m.get("content", "")).startswith("[progress]"):
             assert not str(messages[i - 1].get("content", "")).startswith("[progress]")
+
+
 @pytest.mark.parametrize(
     ("override", "headless", "default", "expected"),
     [
@@ -462,6 +512,8 @@ async def test_the_notice_is_not_repeated_while_the_update_is_owed() -> None:
 )
 def test_resolve_every(override: int | None, headless: bool, default: int, expected: int) -> None:
     assert resolve_every(override, headless=headless, default=default) == expected
+
+
 def test_progress_every_round_trips_through_config(tmp_path: Any) -> None:
     path = tmp_path / "config.json"
     save_settings(Settings(progress_every=10), path)
