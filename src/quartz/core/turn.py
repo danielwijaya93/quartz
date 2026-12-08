@@ -16,7 +16,7 @@ import dataclasses
 import enum
 import inspect
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from quartz.core.events import TurnObserver
 from quartz.core.loop import TurnAborted, agent_loop
@@ -108,9 +108,9 @@ async def run_turn(
     resolve_fn = getattr(rt.client, "resolve", None)
     if callable(resolve_fn):
         if inspect.iscoroutinefunction(resolve_fn):
-            res: Any = await resolve_fn()
+            res = await resolve_fn()
         else:
-            res = await asyncio.to_thread(resolve_fn)
+            res = cast(Any, await asyncio.to_thread(resolve_fn))
         if len(res) == 5:
             client, pname, model, effort, resolved_ctx = res
             if resolved_ctx is not None:

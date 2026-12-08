@@ -14,7 +14,7 @@ import warnings
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from quartz.settings import is_project_trusted
 
@@ -766,10 +766,10 @@ class HostMCPProxy:
     def __getattr__(self, server: str) -> _MCPServerProxy:
         if server.startswith("__") and server.endswith("__"):
             raise AttributeError(server)
-        return _MCPServerProxy(self, server)  # type: ignore[arg-type]
+        return _MCPServerProxy(cast(MCPManager, self), server)
 
     def __getitem__(self, server: str) -> _MCPServerProxy:
-        return _MCPServerProxy(self, server)  # type: ignore[arg-type]
+        return _MCPServerProxy(cast(MCPManager, self), server)
 
     def set_servers(self, servers: list[str]) -> None:
         """Update the cached list of configured server names pushed from the host."""

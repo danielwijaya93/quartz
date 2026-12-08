@@ -100,12 +100,12 @@ def _build_checks(root: Path, scope: str, pytest_args: str) -> list[tuple[str, l
     venv_py = root / ".venv" / "bin" / "python"
     py_exe = str(venv_py) if venv_py.is_file() else sys.executable
     ruff = _venv_tool(root, "ruff")
-    pyright = _venv_tool(root, "pyright")
+    ty = _venv_tool(root, "ty")
     pytest_bin = _venv_tool(root, "pytest")
 
     py_lint: list[tuple[str, list[str], Path]] = [
         ("ruff", [ruff, "check", "src", "tests"], root),
-        ("pyright", [pyright, "--pythonpath", py_exe], root),
+        ("ty", [ty, "check", "src/quartz", "--python", py_exe], root),
     ]
     py_test_cmd = [pytest_bin, "-q", "--tb=short", *shlex.split(pytest_args)]
     py_all = [*py_lint, ("pytest", py_test_cmd, root)]
@@ -122,9 +122,9 @@ async def verify(
     pytest_args: str = "",
     gen_index: bool = False,
 ) -> VerifyResult:
-    """Run ruff, pyright, and pytest in parallel.
+    """Run ruff, ty, and pytest in parallel.
 
-    Scopes: 'auto' (default, same as 'python'), 'fast' (ruff+pyright), 'python', 'all'.
+    Scopes: 'auto' (default, same as 'python'), 'fast' (ruff+ty), 'python', 'all'.
     """
     if scope not in _VALID_SCOPES:
         valid = ", ".join(sorted(_VALID_SCOPES))
