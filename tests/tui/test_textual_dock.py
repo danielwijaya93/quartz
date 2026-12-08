@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from textual.app import App
@@ -288,3 +289,17 @@ def test_textual_private_hooks_still_exist() -> None:
         for binding in TextArea.BINDINGS
     }
     assert {"up", "down", "ctrl+c,super+c", "delete,ctrl+d"} <= keys
+
+
+def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dock = _dock(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def fake_run(self: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    monkeypatch.setattr("textual.app.App.run", fake_run)
+    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
+    TextualDock.run(dock)
+    assert seen["inline"] is True
+    assert seen["size"] == (91, 41)

@@ -15,7 +15,6 @@ import concurrent.futures
 import contextlib
 import inspect
 import logging
-import shutil
 import signal
 import threading
 import time
@@ -70,7 +69,7 @@ from quartz.tui.textual_modals import (
     TextPrompt,
 )
 from quartz.tui.textual_output import ScrollbackOutput
-from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
+from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, terminal_size, theme_name
 from quartz.tui.textual_widgets import (
     BannerPane,
     CompletionsPane,
@@ -257,7 +256,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     def run(self, **kwargs: Any) -> None:
         del kwargs
         try:
-            super().run(inline=True, mouse=mouse_enabled())
+            super().run(inline=True, mouse=mouse_enabled(), size=terminal_size())
         finally:
             if self.rt.messages:
                 from rich.markup import escape
@@ -787,16 +786,10 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
             def _on_resize(signum: int, frame: Any) -> None:
                 del signum, frame
-                try:
-                    size = shutil.get_terminal_size()
-                except OSError:
-                    return
+                columns, lines = terminal_size()
                 if loop is None or loop.is_closed():
                     return
-                event = events.Resize(
-                    Size(size.columns, size.lines),
-                    Size(size.columns, size.lines),
-                )
+                event = events.Resize(Size(columns, lines), Size(columns, lines))
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(app.post_message, event)
 
