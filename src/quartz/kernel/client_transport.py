@@ -111,8 +111,7 @@ class KernelClientTransport(BaseKernel):
     def _build_spawn_cmd_and_env(self) -> tuple[list[str], dict[str, str]]:
         return [sys.executable, "-m", "quartz.kernel.worker"], self._build_env(for_worker=True)
 
-    def _build_bash_spawn_spec(self, command: str) -> tuple[list[str] | None, dict[str, str]]:
-        del command
+    def _build_bash_spawn_spec(self, _command: str) -> tuple[list[str] | None, dict[str, str]]:
         return None, self._build_env(for_worker=False)
 
     def _ensure_io_loop(self) -> asyncio.AbstractEventLoop:

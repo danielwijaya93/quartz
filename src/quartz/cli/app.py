@@ -141,12 +141,6 @@ async def _run_turn(
     return await run_turn(rt, _get_attr("make_turn_view")(rt), steering_queue=steering_queue)
 
 
-def _emit_bash_notice(rt: AgentRuntime, notice: str) -> None:
-    """Render a background bash notice and append it to the conversation."""
-    _get_attr("_render_bash_notice")(notice)
-    rt.messages.append({"role": "user", "content": notice})
-
-
 async def _poll_steer_file(
     steer_path: Path,
     queue: asyncio.Queue[str],
