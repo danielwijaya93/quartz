@@ -47,38 +47,34 @@ class ActivityScreen(ModalScreen[None]):
 
     DEFAULT_CSS = """
     ActivityScreen {
-        height: 100%;
-        background: $background;
+        align: center middle;
+        background: $background 60%;
     }
-    ActivityScreen #activity {
-        width: 100%;
-        height: 100%;
-        background: $background;
+    ActivityScreen #dialog {
+        width: 95%;
+        max-width: 120;
+        height: auto;
+        max-height: 90%;
+        border: round $accent;
+        background: $surface;
+        padding: 0 1;
     }
     ActivityScreen #activity-title {
-        height: 1;
-        padding: 0 1;
         text-style: bold;
         color: $accent;
-        background: $background;
     }
     ActivityScreen #kinds {
-        height: 1;
+        height: auto;
     }
     ActivityScreen #jobs {
-        height: 1fr;
-        background: $background;
+        height: 8;
     }
     ActivityScreen #tail {
-        height: 1fr;
+        height: 6;
         border-top: solid $panel;
-        background: $background;
     }
     ActivityScreen #activity-hint {
-        height: 1;
-        padding: 0 1;
         color: $text-muted;
-        background: $background;
     }
     """
 
@@ -94,7 +90,7 @@ class ActivityScreen(ModalScreen[None]):
 
     # -- composition -----------------------------------------------------
     def compose(self) -> ComposeResult:
-        with Vertical(id="activity"):
+        with Vertical(id="dialog"):
             yield Static(" Activity", id="activity-title")
             yield Tabs(Tab("Bash", id="bash"), Tab("Workers", id="workers"), id="kinds")
             yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)

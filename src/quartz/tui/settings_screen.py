@@ -1,10 +1,9 @@
-"""Settings as a screen: every value visible, edits applied and echoed in place.
+"""Settings as one dialog: every value visible, edits applied and echoed in place.
 
-`/settings` used to open a picker, ask one field through a text prompt, print the
-result into scrollback, and loop. That hid the other values, made the current
-one a memory exercise, and put the confirmation somewhere the user had to scroll
-back to. This screen keeps the same `cmd_settings` core, so validation and
-persistence stay in one place, and shows the result next to the field.
+Same shape as the pickers that already work in the dock: a `ModalScreen` that
+centers a dialog whose height comes from its content. Nothing declares a screen
+height -- Textual's `Screen:inline` rule owns that, and fighting it is what made
+this render into zero rows.
 """
 
 from __future__ import annotations
@@ -25,8 +24,8 @@ if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
 _FIELDS = (
-    ("reserve", "Reserve tokens", "Tokens held back from the context window"),
-    ("keep", "Keep recent tokens", "Recent turns never compacted away"),
+    ("reserve", "Reserve tokens", "held back from the context window"),
+    ("keep", "Keep recent tokens", "recent turns never compacted away"),
     ("progress", "Progress every N calls", "0 disables progress updates"),
 )
 
@@ -36,54 +35,46 @@ class SettingsScreen(ModalScreen[None]):
 
     BINDINGS: ClassVar[list[Any]] = [
         Binding("escape", "close", "Close", priority=True),
+        Binding("down", "focus_next", show=False),
+        Binding("up", "focus_previous", show=False),
     ]
 
     DEFAULT_CSS = """
     SettingsScreen {
-        height: 100%;
-        background: $background;
+        align: center middle;
+        background: $background 60%;
     }
-    SettingsScreen #settings {
-        width: 100%;
-        height: 100%;
-        background: $background;
+    SettingsScreen #dialog {
+        width: 90%;
+        max-width: 90;
+        height: auto;
+        max-height: 90%;
+        border: round $accent;
+        background: $surface;
+        padding: 1 2;
     }
-    SettingsScreen #settings-title {
-        height: 1;
-        padding: 0 1;
+    SettingsScreen #dialog-title {
         text-style: bold;
         color: $accent;
     }
-    SettingsScreen #settings-tabs {
-        height: 1fr;
+    SettingsScreen TabbedContent {
+        height: auto;
     }
     SettingsScreen TabPane {
-        padding: 1 2;
+        height: auto;
+        padding: 0 1;
     }
     SettingsScreen .field-label {
-        height: 1;
         color: $text-muted;
     }
     SettingsScreen Input {
         width: 40;
-        background: $surface;
-    }
-    SettingsScreen Select {
-        width: 40;
     }
     SettingsScreen #settings-status {
         height: auto;
-        max-height: 3;
-        padding: 0 1;
-        color: $text-muted;
     }
     SettingsScreen #settings-hint {
-        height: 1;
-        padding: 0 1;
         color: $text-muted;
-    }
-    SettingsScreen Button {
-        margin: 1 0 0 0;
     }
     """
 
@@ -95,8 +86,8 @@ class SettingsScreen(ModalScreen[None]):
 
     # -- composition -----------------------------------------------------
     def compose(self) -> ComposeResult:
-        with Vertical(id="settings"):
-            yield Static(" Settings", id="settings-title")
+        with Vertical(id="dialog"):
+            yield Static(" Settings", id="dialog-title")
             with TabbedContent(id="settings-tabs"):
                 with TabPane("Context", id="context"):
                     for field, label, hint in _FIELDS:
@@ -107,7 +98,7 @@ class SettingsScreen(ModalScreen[None]):
                     yield Static(" Desktop notifications", classes="field-label")
                     yield Switch(value=bool(getattr(self._rt, "notifications", True)), id="notifications")
                 with TabPane("Appearance", id="appearance"):
-                    yield Static(" Theme (applies immediately)", classes="field-label")
+                    yield Static(" Theme", classes="field-label")
                     yield Select(
                         [
                             (f"{name}  · terminal palette" if uses_terminal_palette(name) else name, name)
@@ -118,7 +109,7 @@ class SettingsScreen(ModalScreen[None]):
                         id="theme",
                     )
             yield Static("", id="settings-status")
-            yield Static(" changes save as you make them · esc closes", id="settings-hint")
+            yield Static(" ↑/↓ fields · tab moves focus · enter saves · esc closes", id="settings-hint")
 
     def on_mount(self) -> None:
         # Constructing Select fires Changed for the value it was built with; that is
