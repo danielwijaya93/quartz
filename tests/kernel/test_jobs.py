@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -331,7 +332,6 @@ def _bare_dock(turn_running: bool) -> Any:
     dock._active_tracker = None
     dock._lock = threading.RLock()
     dock._loop = None
-    dock._worker_tasks = set()
     dock._refresh_bg_count = lambda: None  # type: ignore[assignment]
     dock._invalidate = lambda: None  # type: ignore[assignment]
     dock.exit = lambda: None  # type: ignore[assignment]
@@ -363,20 +363,10 @@ def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypa
 
     queued: list[Any] = []
     dock._launch_worker = lambda fn: queued.append(fn)  # type: ignore[assignment]
+    dock._launch_immediate = lambda fn: asyncio.run(fn())  # type: ignore[assignment]
 
-    import threading as _t
-
-    started = _t.Event()
-    original_run = dock._run_slash_command
-
-    def _run(text: str) -> None:
-        original_run(text)
-        started.set()
-
-    dock._run_slash_command = _run  # type: ignore[assignment]
     dock._handle_local_command("/settings progress 20")
 
-    assert started.wait(timeout=2.0), "an immediate command must not wait for the turn"
     assert calls == ["progress 20"]
     assert queued == [], "it must not go through the worker lock"
 
@@ -390,8 +380,6 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     thing it is for: seeing the work happening *now*. The handler reads the cached
     `bg_jobs` snapshot the worker pushes, so it never blocks.
     """
-    import threading as _t
-
     import quartz.tui.commands as commands
 
     dock = _bare_dock(turn_running=True)
@@ -412,18 +400,10 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
 
     queued: list[Any] = []
     dock._launch_worker = lambda fn: queued.append(fn)  # type: ignore[assignment]
+    dock._launch_immediate = lambda fn: asyncio.run(fn())  # type: ignore[assignment]
 
-    started = _t.Event()
-    original_run = dock._run_slash_command
-
-    def _run(text: str) -> None:
-        original_run(text)
-        started.set()
-
-    dock._run_slash_command = _run  # type: ignore[assignment]
     dock._handle_local_command("/jobs")
 
-    assert started.wait(timeout=2.0), "/jobs must not wait for the turn to finish"
     assert queued == [], "it must not go through the worker lock"
     shown = "\n".join(printed)
     assert "4242" in shown, "the pid must be shown while the turn is still running"

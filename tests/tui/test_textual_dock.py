@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+from textual.app import App
+from textual.widgets import OptionList, TextArea
 
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime as _CLIRuntime
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.history import FileHistory
 from quartz.tui.textual_dock import TextualDock
+from quartz.tui.textual_modals import OptionPicker
 
 
 def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
@@ -210,3 +216,75 @@ def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyp
     assert theme_name() == DEFAULT_THEME
     monkeypatch.setenv("QUARTZ_THEME", "ansi-light")
     assert theme_name() == "ansi-light"
+
+
+async def test_run_screen_uses_a_worker_and_push_screen_wait(tmp_path: Path) -> None:
+    dock = _dock(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                dock.pick_option,
+                "Pick",
+                [("alpha", "Alpha"), ("beta", "Beta")],
+                "beta",
+            )
+        )
+        for _ in range(100):
+            await pilot.pause()
+            if isinstance(dock.screen, OptionPicker):
+                break
+        assert isinstance(dock.screen, OptionPicker)
+        assert dock.screen.query_one(OptionList).highlighted == 1
+        await pilot.press("enter")
+        assert await asyncio.wait_for(task, 5) == "beta"
+
+
+async def test_run_screen_refuses_the_app_thread(tmp_path: Path) -> None:
+    dock = _dock(tmp_path)
+    async with dock.run_test():
+        with pytest.raises(RuntimeError, match="app thread"):
+            dock.run_screen(OptionPicker("Pick", [("a", "A")]))
+
+
+async def test_turn_work_runs_in_a_textual_worker(tmp_path: Path) -> None:
+    dock = _dock(tmp_path)
+    async with dock.run_test():
+        done = asyncio.Event()
+
+        async def work() -> None:
+            done.set()
+
+        dock._launch_worker(work)
+        await asyncio.wait_for(done.wait(), 2)
+        assert any(worker.group == "turn" for worker in dock.workers)
+
+
+async def test_immediate_work_skips_the_turn_lock(tmp_path: Path) -> None:
+    dock = _dock(tmp_path)
+    async with dock.run_test():
+        lock = dock._get_worker_lock()
+        await lock.acquire()
+        done = asyncio.Event()
+
+        async def work() -> None:
+            done.set()
+
+        try:
+            dock._launch_immediate(work)
+            await asyncio.wait_for(done.wait(), 2)
+        finally:
+            lock.release()
+        assert any(worker.group == "command" for worker in dock.workers)
+
+
+def test_textual_private_hooks_still_exist() -> None:
+    """The scrollback bridge and input filter depend on these Textual internals."""
+    assert hasattr(App, "_print")
+    assert hasattr(App, "_display")
+    assert hasattr(App, "INLINE_PADDING")
+    assert hasattr(App(), "_previous_cursor_position")
+    keys = {
+        getattr(binding, "key", binding[0] if isinstance(binding, tuple) else "")
+        for binding in TextArea.BINDINGS
+    }
+    assert {"up", "down", "ctrl+c,super+c", "delete,ctrl+d"} <= keys

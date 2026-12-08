@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from quartz.core.loop import TurnUsage
-from quartz.tui.banner import BannerState, _fmt_k, format_banner_lines, format_banner_plain
+from quartz.tui.banner import BannerState, _fmt_k, format_banner_plain, format_banner_text
 
 
 def _make_state(
@@ -136,16 +136,12 @@ def test_extreme_narrow_widths_truncate_gracefully():
     assert "…" in lines_40[0]
 
 
-def test_formatted_lines_match_plain():
+def test_formatted_text_matches_plain():
     state = _make_state(bg_count=1)
     for width in (140, 70, 30):
-        formatted_lines = format_banner_lines(state, width=width)
+        text = format_banner_text(state, width=width)
         plain_lines = format_banner_plain(state, width=width)
-
-        assert len(formatted_lines) == len(plain_lines)
-        for fragments, plain in zip(formatted_lines, plain_lines, strict=True):
-            assert all(isinstance(style, str) and isinstance(text, str) for style, text in fragments)
-            assert "".join(text for _, text in fragments) == plain
+        assert text.plain == "\n".join(plain_lines)
 
 
 def test_fmt_k_m_format():

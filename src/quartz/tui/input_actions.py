@@ -1,7 +1,7 @@
 """Pure decision functions for the dock's Esc / Ctrl+C / Ctrl+D / Enter behaviour.
 
-Keeping the rules here (no prompt_toolkit, no threads) makes them easy to test and
-keeps the key bindings in ``dock.py`` as thin dispatchers.
+Keeping the rules here (no widgets, no threads) makes them easy to test and
+keeps the key bindings in ``textual_widgets.py`` as thin dispatchers.
 """
 
 from __future__ import annotations

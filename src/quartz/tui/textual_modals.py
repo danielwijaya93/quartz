@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from quartz.tui.textual_support import theme_name, use_stdout_driver
+from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 
 
 class _ModalBase(ModalScreen[str | None]):
@@ -283,7 +283,7 @@ class TextPrompt(_ModalBase):
         self.dismiss(event.input.value.strip())
 
 
-class _ModalHost(App[str | None]):
+class _ModalHost(StdoutInlineMixin, App[str | None]):
     """Throwaway inline app used when no dock is running (e.g. the trust prompt)."""
 
     def __init__(self, screen: ModalScreen[str | None]) -> None:
@@ -299,8 +299,7 @@ class _ModalHost(App[str | None]):
 
 
 def run_standalone(screen: ModalScreen[str | None]) -> str | None:
-    use_stdout_driver()
-    return _ModalHost(screen).run(inline=True, mouse=False)
+    return _ModalHost(screen).run(inline=True, mouse=mouse_enabled())
 
 
 def run_standalone_option_picker(title: str, options: list[tuple[str, str]], current: str | None) -> str | None:

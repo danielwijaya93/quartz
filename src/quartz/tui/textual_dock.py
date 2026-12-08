@@ -11,9 +11,10 @@ selection keeps working.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
+import inspect
 import logging
-import os
 import shutil
 import signal
 import threading
@@ -28,6 +29,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal
 from textual.geometry import Size
+from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from quartz.tui.banner import BannerState, format_banner_text
@@ -35,12 +37,10 @@ from quartz.tui.completion import Completion, CompletionEngine
 from quartz.tui.dock_turn import (
     execute_dock_turn,
     handle_submitted_idle,
-    launch_dock_worker,
     query_running_bash,
+    refresh_tick,
     run_bg_watcher_loop,
-    run_refresh_loop,
     run_slash_command_async,
-    run_slash_command_sync,
     signal_abort_turn,
 )
 from quartz.tui.history import FileHistory
@@ -70,7 +70,7 @@ from quartz.tui.textual_modals import (
     TextPrompt,
 )
 from quartz.tui.textual_output import ScrollbackOutput
-from quartz.tui.textual_support import theme_name, use_stdout_driver
+from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 from quartz.tui.textual_widgets import (
     BannerPane,
     CompletionsPane,
@@ -86,10 +86,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from quartz.tui.dock_turn import DockHost
 
-_PENDING_MODAL = object()
-
-
-class TextualDock(ScrollbackOutput, App[None]):
+class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     """Inline Textual dock with scrollback output, completions, and modal screens."""
 
     CSS = """
@@ -163,8 +160,6 @@ class TextualDock(ScrollbackOutput, App[None]):
         self._live_renderable: Any | None = None
         self._transient_status: Any | None = None
         self._active_tracker: Any | None = None
-        self._modal: Any | None = None
-        self._modal_count = 0
 
         self._completions: list[Completion] = []
         self._completion_index: int | None = None
@@ -174,10 +169,7 @@ class TextualDock(ScrollbackOutput, App[None]):
         self._pending_output: list[str] = []
         self._pending_lock = threading.Lock()
 
-        self._bg_task: asyncio.Task[None] | None = None
-        self._refresh_task: asyncio.Task[None] | None = None
         self._turn_task: asyncio.Task[None] | None = None
-        self._worker_tasks: set[asyncio.Task[None]] = set()
         self._previous_sigwinch: Any = None
 
         self._engine = CompletionEngine(self.rt.cwd)
@@ -242,18 +234,20 @@ class TextualDock(ScrollbackOutput, App[None]):
                 steering_indices=getattr(self.rt.active_session, "steering_indices", None),
             )
 
-        self._bg_task = asyncio.create_task(self._bg_watcher_loop())
-        self._refresh_task = asyncio.create_task(self._refresh_loop())
+        self.run_worker(
+            self._bg_watcher_loop(),
+            group="bg",
+            exclusive=False,
+            exit_on_error=False,
+        )
+        self.set_interval(0.1, self._tick_refresh)
 
     def on_unmount(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
         set_active_dock(None)
-        for task in (self._bg_task, self._refresh_task, *self._worker_tasks):
-            if task is not None and not task.done():
-                task.cancel()
-        self._bg_task = None
-        self._refresh_task = None
+        for group in ("bg", "turn", "command", "modal"):
+            self.workers.cancel_group(self, group)
         self._loop = None
         if self._previous_sigwinch is not None:
             with contextlib.suppress(ValueError, OSError):
@@ -262,10 +256,8 @@ class TextualDock(ScrollbackOutput, App[None]):
 
     def run(self, **kwargs: Any) -> None:
         del kwargs
-        use_stdout_driver()
-        mouse = os.environ.get("QUARTZ_MOUSE", "").strip().lower() in {"1", "true", "yes", "on"}
         try:
-            super().run(inline=True, mouse=mouse)
+            super().run(inline=True, mouse=mouse_enabled())
         finally:
             if self.rt.messages:
                 from rich.markup import escape
@@ -287,6 +279,15 @@ class TextualDock(ScrollbackOutput, App[None]):
     def is_turn_running(self) -> bool:
         with self._lock:
             return self._turn_running
+
+    @property
+    def modal_open(self) -> bool:
+        """True while a modal screen is on top of the dock."""
+        try:
+            stack = self.screen_stack
+        except AttributeError:
+            return False
+        return bool(stack) and isinstance(stack[-1], ModalScreen)
 
     def _banner_text(self) -> Text:
         with self._lock:
@@ -373,8 +374,8 @@ class TextualDock(ScrollbackOutput, App[None]):
     async def _bg_watcher_loop(self) -> None:
         await run_bg_watcher_loop(cast("DockHost", self))
 
-    async def _refresh_loop(self) -> None:
-        await run_refresh_loop(cast("DockHost", self))
+    def _tick_refresh(self) -> None:
+        refresh_tick(cast("DockHost", self))
 
     def set_live_renderable(self, renderable: Any | None) -> None:
         with self._lock:
@@ -449,7 +450,7 @@ class TextualDock(ScrollbackOutput, App[None]):
         return before
 
     def _refresh_completions(self) -> None:
-        if self._modal is not None or time.monotonic() < self._suppress_completions_until:
+        if self.modal_open or time.monotonic() < self._suppress_completions_until:
             self._close_completions()
             return
         before = self._text_before_cursor()
@@ -622,21 +623,10 @@ class TextualDock(ScrollbackOutput, App[None]):
 
         cmd = COMMAND_REGISTRY.lookup(text)
         if cmd is not None and cmd.immediate:
-            loop = self._loop
-            if loop is not None and loop.is_running() and not loop.is_closed():
-                task = loop.create_task(self._run_slash_command_async(text))
-                self._worker_tasks.add(task)
-                task.add_done_callback(self._worker_tasks.discard)
-            else:
-                threading.Thread(
-                    target=self._run_slash_command, args=(text,), daemon=True
-                ).start()
+            self._launch_immediate(lambda: self._run_slash_command_async(text))
             return
         self._announce_queued(cmd.name if cmd is not None else text.split()[0])
         self._launch_worker(lambda: self._handle_submitted_idle(text))
-
-    def _run_slash_command(self, text: str) -> None:
-        run_slash_command_sync(cast("DockHost", self), text)
 
     async def _run_slash_command_async(self, text: str) -> None:
         await run_slash_command_async(cast("DockHost", self), text)
@@ -653,12 +643,43 @@ class TextualDock(ScrollbackOutput, App[None]):
         return self._worker_lock
 
     def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None:
-        launch_dock_worker(
-            fn,
-            loop=self._loop,
-            get_worker_lock=self._get_worker_lock,
-            worker_tasks=self._worker_tasks,
+        """Run ``fn`` in a Textual worker, serialized behind the turn lock."""
+        self.run_worker(
+            self._run_worker(fn, use_lock=True),
+            group="turn",
+            exclusive=False,
+            exit_on_error=False,
         )
+
+    def _launch_immediate(self, fn: Callable[[], Awaitable[None] | None]) -> None:
+        """Run ``fn`` in a Textual worker without waiting for the turn lock."""
+        self.run_worker(
+            self._run_worker(fn, use_lock=False),
+            group="command",
+            exclusive=False,
+            exit_on_error=False,
+        )
+
+    async def _run_worker(
+        self,
+        fn: Callable[[], Awaitable[None] | None],
+        *,
+        use_lock: bool,
+    ) -> None:
+        try:
+            if use_lock:
+                async with self._get_worker_lock():
+                    result = fn()
+                    if inspect.isawaitable(result):
+                        await result
+            else:
+                result = fn()
+                if inspect.isawaitable(result):
+                    await result
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Dock worker failed")
 
     async def _handle_submitted_idle(self, text: str) -> None:
         await handle_submitted_idle(cast("DockHost", self), text, active_printer=_active_printer())
@@ -683,33 +704,41 @@ class TextualDock(ScrollbackOutput, App[None]):
     # Modal bridge (called from worker threads by slash commands)
     # ------------------------------------------------------------------
 
-    def run_screen(self, screen: Any) -> str | None:
-        """Push a modal screen and block the calling worker thread for its result."""
+    def run_screen(self, screen: ModalScreen[str | None]) -> str | None:
+        """Push a modal screen in a Textual worker and block the calling thread.
+
+        Slash-command handlers are synchronous, so the caller keeps its blocking
+        API. The screen itself runs in a worker via ``push_screen_wait``, which
+        keeps the app loop free and lets Textual own the screen lifecycle.
+        """
         if self._on_app_thread():
             raise RuntimeError("modal screens must not block the app thread")
-        done = threading.Event()
-        result: list[str | None] = []
-        with self._lock:
-            self._modal_count += 1
-            self._modal = _PENDING_MODAL
+        loop = self._loop
+        if loop is None or not loop.is_running() or not self.is_running:
+            raise RuntimeError("the dock is not running")
+        result: concurrent.futures.Future[str | None] = concurrent.futures.Future()
 
-        def _finished(value: str | None) -> None:
-            with self._lock:
-                self._modal_count -= 1
-                self._modal = _PENDING_MODAL if self._modal_count else None
-            result.append(value)
-            done.set()
+        async def _show() -> None:
+            try:
+                value = await self.push_screen_wait(screen)
+            except BaseException as exc:
+                if not result.done():
+                    result.set_exception(exc)
+                raise
+            if not result.done():
+                result.set_result(value)
 
-        try:
-            self.call_from_thread(lambda: self.push_screen(screen, callback=_finished))
-        except Exception:
-            with self._lock:
-                self._modal_count = max(0, self._modal_count - 1)
-                self._modal = _PENDING_MODAL if self._modal_count else None
-            raise
-        done.wait()
+        def _start() -> None:
+            try:
+                self.run_worker(_show(), group="modal", exclusive=False, exit_on_error=False)
+            except BaseException as exc:
+                if not result.done():
+                    result.set_exception(exc)
+
+        loop.call_soon_threadsafe(_start)
+        value = result.result()
         self._invalidate()
-        return result[0] if result else None
+        return value
 
     def pick_option(
         self, title: str, options: list[tuple[str, str]], current: str | None = None
