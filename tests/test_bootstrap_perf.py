@@ -12,6 +12,7 @@ import pytest
 
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.kernel.client import KernelClient
+from quartz.kernel.fake import FakeKernel
 from quartz.kernel.inprocess import InProcessKernel
 
 
@@ -63,19 +64,7 @@ def test_build_runtime_does_not_block_on_slow_model_discovery(tmp_path: Path, mo
         def close(self) -> None:
             pass
 
-    class _FakeKernel:
-        def __init__(self, cwd: Path | None = None) -> None:
-            self.cwd = cwd
-            self.dirty = False
-
-        def start(self) -> None:
-            pass
-
-        def configure(self, **kwargs: Any) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
+    _FakeKernel = FakeKernel
 
     monkeypatch.setattr(
         "quartz.bootstrap.build_provider",
