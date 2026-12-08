@@ -20,7 +20,6 @@ def _manager(tmp_path: Path) -> HostBashManager:
         spawn_spec=lambda _cmd: (None, {}),
         on_bg_update=lambda *_args: None,
         on_event=lambda _ev: None,
-        bridge_enabled=lambda: False,
     )
 
 

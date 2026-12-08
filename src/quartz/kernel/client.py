@@ -10,23 +10,16 @@ import signal
 import time
 import uuid
 from collections import deque
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 from quartz.kernel.base import CellResult
-from quartz.kernel.bridge import PermissionHandler, PermissionPolicy
 from quartz.kernel.client_transport import KernelClientTransport, _AsyncProcHandle
 from quartz.kernel.helpers import load_helpers
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
-from quartz.kernel.host_rpc import (
-    _HOST_IMAGE_SINK,
-    HostRpcHandler,
-    _abort_bridge_proc,
-    _bridge_err,
-)
+from quartz.kernel.host_rpc import _HOST_IMAGE_SINK, HostRpcHandler
 from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
-from quartz.kernel.types import BashJobInfo, HelperListResult, HostRpcResult, KernelRpcFrame
+from quartz.kernel.types import BashJobInfo, HelperListResult, KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
 logger = logging.getLogger(__name__)
@@ -36,8 +29,6 @@ __all__ = [
     "CellResult",
     "KernelClient",
     "_AsyncProcHandle",
-    "_abort_bridge_proc",
-    "_bridge_err",
 ]
 
 
@@ -55,9 +46,6 @@ class KernelClient(KernelClientTransport):
         cwd: Path | None = None,
         *,
         host_mcp: bool | None = None,
-        host_bridge: bool | None = None,
-        permission_handler: PermissionHandler | None = None,
-        preapproved_scopes: set[str] | None = None,
         shared_host_mcp: bool = False,
         prewarm: bool = True,
         warm_idle_ttl: float = 30.0,
@@ -71,7 +59,6 @@ class KernelClient(KernelClientTransport):
         self._stderr_tail = deque(maxlen=40)
         self._closed = False
         self._interrupted_cells = set()
-        self._bridge_server = None
         self._warm_pool = WarmWorkerPool(
             enabled=prewarm,
             idle_ttl=warm_idle_ttl,
@@ -81,18 +68,14 @@ class KernelClient(KernelClientTransport):
             is_closed=lambda: self._closed,
         )
         self._host_mcp_override = host_mcp
-        self._host_bridge_override = host_bridge
         self._bash_manager = HostBashManager(
             cwd=self.cwd,
             spawn_spec=self._build_bash_spawn_spec,
             on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
-            bridge_enabled=self._host_bridge_enabled,
         )
         self._host_rpc = HostRpcHandler(
             cwd=self.cwd,
-            permission_handler=permission_handler,
-            preapproved_scopes=preapproved_scopes,
             shared_host_mcp=shared_host_mcp,
             bash_manager=self._bash_manager,
         )
@@ -101,34 +84,11 @@ class KernelClient(KernelClientTransport):
         self._update_bg_jobs(jobs)
         self._update_bg_count(count)
 
-    @property
-    def _permission_policy(self) -> PermissionPolicy:
-        return self._host_rpc.permission_policy
-
-    @property
-    def _permission_handler(self) -> PermissionHandler | None:
-        return self._host_rpc.permission_handler
-
-    @_permission_handler.setter
-    def _permission_handler(self, handler: PermissionHandler | None) -> None:
-        self._host_rpc.permission_handler = handler
-
-    def enable_shared_host_mcp(self, enabled: bool = True) -> None:
-        self._host_rpc.shared_host_mcp = bool(enabled)
-
-    def set_permission_handler(self, handler: PermissionHandler | None) -> None:
-        self._host_rpc.permission_handler = handler
-
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
 
     def _ensure_host_loop(self) -> asyncio.AbstractEventLoop:
         return self._ensure_io_loop()
-
-    def _exec_bridge_sync(
-        self, params: Mapping[str, Any], *, cancel_event: Any = None
-    ) -> HostRpcResult:
-        return cast(HostRpcResult, self._host_rpc.exec_bridge_sync(dict(params), cancel_event=cancel_event))
 
     async def astart(self, timeout: float = 10.0) -> None:
         """Bind the I/O loop on the current event loop and pre-warm one spare worker."""
@@ -230,12 +190,6 @@ class KernelClient(KernelClientTransport):
         del timeout
         return self._bash_manager.kill_job(pid)
 
-    async def asteer_bash(self, pid: int, text: str) -> dict[str, Any]:
-        return self._bash_manager.steer_job(pid, text)
-
-    def steer_bash(self, pid: int, text: str) -> dict[str, Any]:
-        return self._bash_manager.steer_job(pid, text)
-
     def wait_for_events(self, timeout: float = 1.0) -> list[KernelRpcFrame]:
         deadline = time.monotonic() + timeout
         with self._events_cond:
@@ -252,8 +206,6 @@ class KernelClient(KernelClientTransport):
         """Interrupt all currently running one-shot cell subprocesses and host RPCs."""
         self._interrupted_cells.update(self._active_procs.keys())
         self._host_rpc.cancel_all()
-        if self._bridge_server is not None:
-            self._bridge_server.cancel_all()
         for proc in list(self._active_procs.values()):
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
@@ -268,7 +220,6 @@ class KernelClient(KernelClientTransport):
             if proc.returncode is None:
                 self._kill_proc_group(proc, signal.SIGKILL)
         self._bash_manager.close_all()
-        self._close_bridge_server()
         await self._host_rpc.aclose()
         self.wake_event_waiters(result=False)
 
@@ -295,7 +246,6 @@ class KernelClient(KernelClientTransport):
                     mcp_closed = True
         else:
             self._bash_manager.close_all()
-        self._close_bridge_server()
         if not mcp_closed:
             self._host_rpc.close_mcp()
         self.wake_event_waiters(result=False)

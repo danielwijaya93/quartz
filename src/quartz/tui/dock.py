@@ -33,7 +33,6 @@ from quartz.tui.dock_layout import (
     make_input_modal_state,
     make_option_modal_state,
     make_searchable_modal_state,
-    permission_request_options,
     render_ansi_fragments,
 )
 from quartz.tui.dock_turn import (
@@ -97,9 +96,6 @@ class InteractiveDock:
 
         self._show_thinking = show_thinking
         self._show_details = show_details
-        set_perm = getattr(self.rt.kernel, "set_permission_handler", None)
-        if callable(set_perm):
-            set_perm(self._handle_permission_request)
         self._turn_running = False
         self._aborting = False
         self._bg_count = 0
@@ -395,13 +391,6 @@ class InteractiveDock:
         from quartz.tui.notify import notify_desktop
 
         notify_desktop(title, body, enabled=True)
-
-    def _handle_permission_request(self, req: Any) -> str:
-        scope = str(getattr(req, "scope", "action"))
-        cmd = str(getattr(req, "command_display", ""))
-        self._notify("Quartz: Approval needed", f"Allow {cmd}?")
-        choice = self.pick_option(f"Allow {cmd}?", permission_request_options(scope))
-        return choice if choice in ("allow_once", "allow_session", "reject") else "reject"
 
     def pick_option(
         self, title: str, options: list[tuple[str, str]], current: str | None = None

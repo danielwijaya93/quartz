@@ -330,16 +330,6 @@ def format_banner_fragments(rt: AgentRuntime, bg_count: int, width: int) -> Styl
     return out
 
 
-def permission_request_options(scope: str) -> list[tuple[str, str]]:
-    """Build option tuples for a kernel permission approval modal."""
-    scope_label = scope.replace("_", " ")
-    return [
-        ("allow_once", "Allow once"),
-        ("allow_session", f"Allow {scope_label} for this session"),
-        ("reject", "Reject"),
-    ]
-
-
 def _find_selected_index(options: list[tuple[str, str]], current: str | None) -> int:
     if current:
         for i, (val, _) in enumerate(options):

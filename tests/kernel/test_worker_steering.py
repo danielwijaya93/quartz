@@ -23,7 +23,6 @@ def _make_manager(tmp_path: Path) -> HostBashManager:
         spawn_spec=lambda _cmd: (None, {}),
         on_bg_update=lambda _n, _jobs: None,
         on_event=lambda _ev: None,
-        bridge_enabled=lambda: False,
     )
 
 
@@ -40,7 +39,6 @@ def test_build_launch_worker_command_includes_steer_file() -> None:
         "/tmp/prompt.md",
         "/repo",
         "sess-123",
-        use_quartz_shim=True,
         steer_file="/tmp/steer-abc.jsonl",
     )
     assert "--steer-file /tmp/steer-abc.jsonl" in cmd

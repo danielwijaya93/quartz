@@ -57,7 +57,7 @@ def test_backward_compatible_reexports_preserved() -> None:
     import quartz.providers.google as google_mod
     import quartz.tui.commands as tui_cmds_mod
 
-    for name in ("KernelClient", "_AsyncProcHandle", "_HOST_IMAGE_SINK", "_abort_bridge_proc", "_bridge_err"):
+    for name in ("KernelClient", "_AsyncProcHandle", "_HOST_IMAGE_SINK"):
         assert hasattr(client_mod, name), f"quartz.kernel.client missing {name}"
 
     for name in (

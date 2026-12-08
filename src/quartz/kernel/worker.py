@@ -342,7 +342,6 @@ class KernelWorker:
             prompt_file,
             cwd,
             session_id,
-            use_quartz_shim=bool(os.environ.get("QUARTZ_HOST_BRIDGE_SOCK")),
             provider=provider,
             model=model,
             effort=effort,
