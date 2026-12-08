@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from quartz.kernel.records import COMPACTION, MESSAGE, iter_file_records, meta_fields, type_of
 from quartz.storage.db import QuartzDB, default_db_path
 
 _MAX_SEARCH_LIMIT = 50
@@ -196,29 +196,14 @@ def read_session(
     title = ""
     cwd = ""
     messages: list[dict[str, Any]] = []
-    for raw_line in jsonl_path.read_text(encoding="utf-8").splitlines():
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            record = json.loads(raw_line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        rtype = record.get("type")
-        if rtype == "meta":
-            title = str(record.get("name") or title)
-            cwd = str(record.get("cwd") or cwd)
-        elif rtype == "meta_patch" and isinstance(record.get("patch"), dict):
-            patch = record["patch"]
-            if patch.get("name"):
-                title = str(patch["name"])
-            if patch.get("cwd"):
-                cwd = str(patch["cwd"])
-        elif rtype == "message" and isinstance(record.get("message"), dict):
+    for record in iter_file_records(jsonl_path):
+        fields = meta_fields(record)
+        if fields is not None:
+            title = str(fields.get("name") or title)
+            cwd = str(fields.get("cwd") or cwd)
+        elif type_of(record) == MESSAGE and isinstance(record.get("message"), dict):
             messages.append(record["message"])
-        elif rtype == "compaction" and isinstance(record.get("messages"), list):
+        elif type_of(record) == COMPACTION and isinstance(record.get("messages"), list):
             messages = list(record["messages"])
 
     formatted: list[dict[str, Any]] = []
@@ -243,3 +228,4 @@ def read_session(
         "offset": start,
         "messages": sliced,
     }
+

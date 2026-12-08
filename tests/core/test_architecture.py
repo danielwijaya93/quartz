@@ -579,3 +579,95 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
         text = (root / rel).read_text(encoding="utf-8")
         count = len(re.findall(r"dict\[str,\s*Any\]", text))
         assert count <= limit, f"{rel} has {count} dict[str, Any] (budget <= {limit})"
+
+
+# --- global size ratchet (one rule, tightens over time) ---
+
+_CONTROL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.Match)
+# Modules may not grow past their current size; lower these as modules shrink.
+_FILE_BUDGET: dict[str, int] = {
+    "src/quartz/core/session.py": 684,
+    "src/quartz/core/session_index.py": 815,
+    "src/quartz/kernel/helpers.py": 985,
+    "src/quartz/kernel/worker.py": 760,
+    "src/quartz/mcp/client.py": 833,
+    "src/quartz/providers/registry.py": 630,
+    "src/quartz/storage/migrations.py": 543,
+    "src/quartz/tui/render.py": 671,
+    "src/quartz/tui/textual_dock.py": 810,
+}
+_DEFAULT_FILE_BUDGET = 500
+_FUNCTION_BUDGET = 100
+_FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
+    ("src/quartz/bootstrap.py", "build_runtime"): 189,
+    ("src/quartz/cli/subcommands.py", "_handle_mcp_cli"): 143,
+    ("src/quartz/auth/google.py", "login_google_interactive"): 124,
+    ("src/quartz/core/session_index.py", "sync_dir"): 112,
+}
+_NESTING_BUDGET = 6
+# Pre-existing deep functions; the ratchet forbids new ones but permits these.
+_NESTING_ALLOWLIST: dict[tuple[str, str], int] = {
+    ("src/quartz/kernel/actions.py", "classify_cell_actions"): 10,
+    ("src/quartz/kernel/history.py", "_format_message_text"): 7,
+    ("src/quartz/kernel/actions.py", "_classify_bash_command"): 7,
+    ("src/quartz/core/turn.py", "_record_cell_meta"): 7,
+}
+
+
+def _nesting_depth(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Deepest statement-nesting in *fn* (`if`/`for`/`try`/...), elif arms included."""
+    best = 0
+
+    def visit(node: ast.AST, depth: int) -> None:
+        nonlocal best
+        best = max(best, depth)
+        for child in ast.iter_child_nodes(node):
+            visit(child, depth + 1 if isinstance(child, _CONTROL) else depth)
+
+    for stmt in fn.body:
+        visit(stmt, 1 if isinstance(stmt, _CONTROL) else 0)
+    return best
+
+
+def test_no_module_outgrows_its_line_budget() -> None:
+    """No `src/quartz` module exceeds 500 lines unless pinned by its own budget."""
+    offenders: list[str] = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(SRC.parent).as_posix()
+        budget = _FILE_BUDGET.get(rel, _DEFAULT_FILE_BUDGET)
+        loc = len(path.read_text(encoding="utf-8").splitlines())
+        if loc > budget:
+            offenders.append(f"{rel} ({loc} LOC > {budget} budget)")
+    assert offenders == [], f"Modules past their line budget: {offenders}"
+
+
+def test_no_function_outgrows_its_line_budget() -> None:
+    """Functions stay under 100 lines; pre-existing giants are pinned, not grown."""
+    offenders: list[str] = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(SRC.parent).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            span = (node.end_lineno or node.lineno) - node.lineno + 1
+            budget = _FUNCTION_ALLOWLIST.get((rel, node.name), _FUNCTION_BUDGET)
+            if span > budget:
+                offenders.append(f"{rel}:{node.lineno} {node.name}() ({span} LOC > {budget} budget)")
+    assert offenders == [], f"Functions past their line budget: {offenders}"
+
+
+def test_no_function_nests_deeper_than_budget() -> None:
+    """No new function nests past 6 statements deep; pre-existing ones are pinned."""
+    offenders: list[str] = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(SRC.parent).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            depth = _nesting_depth(node)
+            budget = _NESTING_ALLOWLIST.get((rel, node.name), _NESTING_BUDGET)
+            if depth > budget:
+                offenders.append(
+                    f"{rel}:{node.lineno} {node.name}() (nesting {depth} > {budget} budget)"
+                )
+    assert offenders == [], f"Functions past their nesting budget: {offenders}"
