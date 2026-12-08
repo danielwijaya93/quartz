@@ -9,7 +9,7 @@ import os
 import sqlite3
 import threading
 import weakref
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Literal, Self
 
@@ -180,7 +180,7 @@ class QuartzDB:
         return self._get_or_open_connection()
 
     @contextlib.contextmanager
-    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+    def write_transaction(self) -> Generator[sqlite3.Connection]:
         """Run an atomic write transaction using ``BEGIN IMMEDIATE`` (or nested savepoints)."""
         conn = self._get_or_open_connection()
         depth = int(getattr(self._local, "tx_depth", 0))

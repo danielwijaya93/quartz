@@ -711,7 +711,7 @@ _DEFAULT_ENV_TOOLS = (
     "python",
     "pytest",
     "ruff",
-    "pyright",
+    "ty",
     "node",
     "npm",
     "bun",

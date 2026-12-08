@@ -44,7 +44,7 @@ async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monk
     monkeypatch.setitem(ns, "_run_check", fake_run)
     result = await verify_fn("python")
     assert result.ok is True
-    assert set(result.results.keys()) == {"ruff", "pyright", "pytest"}
+    assert set(result.results.keys()) == {"ruff", "ty", "pytest"}
     summary = str(result)
     assert "PASS" in summary
     # Passing checks should not dump verbose stdout
@@ -62,21 +62,21 @@ async def test_verify_auto_scope_runs_the_python_checks(monkeypatch: pytest.Monk
     monkeypatch.setitem(ns, "_run_check", fake_run)
 
     res = await verify_fn("auto")
-    assert set(res.results.keys()) == {"ruff", "pyright", "pytest"}
+    assert set(res.results.keys()) == {"ruff", "ty", "pytest"}
 
 
 async def test_verify_failure_prints_only_failed_check_output(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
 
     async def fake_run(name: str, cmd: list[str], cwd: Path) -> Any:
-        if name == "pyright":
+        if name == "ty":
             return ns["CheckResult"](name=name, command=cmd, exit_code=1, output="src/foo.py:1: error: bad type", duration=0.2)
         return ns["CheckResult"](name=name, command=cmd, exit_code=0, output=f"{name} noisy passing output", duration=0.1)
 
     monkeypatch.setitem(ns, "_run_check", fake_run)
     res = await verify_fn("fast")
     assert res.ok is False
-    assert set(res.results.keys()) == {"ruff", "pyright"}
+    assert set(res.results.keys()) == {"ruff", "ty"}
     rendered = str(res)
     assert "FAIL" in rendered
     assert "src/foo.py:1: error: bad type" in rendered

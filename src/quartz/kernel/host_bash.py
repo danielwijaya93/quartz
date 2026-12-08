@@ -12,7 +12,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from quartz.kernel.bash_jobs import BashHandle, BashResult
 from quartz.kernel.helpers import _truncate
@@ -87,7 +87,7 @@ class HostBashManager:
         if headless is not None:
             self.headless = bool(headless)
         if inline_wait_s is not INLINE_WAIT_UNSET:
-            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
+            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(cast(float, inline_wait_s)))
 
     def begin_cell(self, cell_id: str) -> None:
         self._active_cell_ids.add(cell_id)

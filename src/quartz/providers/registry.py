@@ -515,19 +515,16 @@ def discover_model_efforts(
             if details_list is None:
                 from quartz.providers.openai import OpenAIProvider
 
-                client: Any = None
                 try:
-                    client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
-                    details_list = list(client.list_model_details())
+                    # `list_model_details` opens and closes its own sync httpx client,
+                    # so the provider holds no resource that needs releasing here.
+                    provider_client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
+                    details_list = list(provider_client.list_model_details())
                     if use_cache:
                         with _EFFORT_CACHE_LOCK:
                             _MODEL_DETAILS_CACHE[cache_key] = (time.monotonic(), details_list)
                 except Exception:
                     details_list = None
-                finally:
-                    if client is not None:
-                        with contextlib.suppress(Exception):
-                            client.close()
 
             if details_list is not None:
                 for details in details_list:

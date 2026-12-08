@@ -24,8 +24,8 @@ jobs:
       - name: Check symbol index is up to date
         run: uv run python scripts/gen_index.py --check
 
-      - name: Typecheck with pyright
-        run: uv run pyright
+      - name: Typecheck with ty
+        run: uv run ty check src/quartz
 
       - name: Run tests
         run: uv run pytest
