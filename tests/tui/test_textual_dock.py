@@ -303,3 +303,55 @@ def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.M
     TextualDock.run(dock)
     assert seen["inline"] is True
     assert seen["size"] == (91, 41)
+
+
+async def test_ctrl_shift_p_opens_the_command_palette(tmp_path: Path) -> None:
+    from textual.command import CommandPalette
+
+    dock = _dock(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        await pilot.press("ctrl+shift+p")
+        await pilot.pause()
+        assert isinstance(dock.screen, CommandPalette)
+
+
+async def test_ctrl_p_stays_history_in_the_input(tmp_path: Path) -> None:
+    dock = _dock(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert dock.focused is dock.input
+
+
+async def test_run_command_text_dispatches_immediately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dock = _dock(tmp_path)
+    calls: list[str] = []
+
+    async def fake(text: str) -> None:
+        calls.append(text)
+
+    monkeypatch.setattr(dock, "_run_slash_command_async", fake)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        dock.run_command_text("/theme")
+        await pilot.pause()
+    assert calls == ["/theme"]
+
+
+async def test_run_command_text_ignores_input_while_a_modal_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dock = _dock(tmp_path)
+    calls: list[str] = []
+
+    async def fake(text: str) -> None:
+        calls.append(text)
+
+    monkeypatch.setattr(dock, "_run_slash_command_async", fake)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        dock.push_screen(OptionPicker("Pick", [("a", "A")]))
+        await pilot.pause()
+        dock.run_command_text("/theme")
+        await pilot.pause()
+    assert calls == []

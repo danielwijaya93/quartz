@@ -32,6 +32,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from quartz.tui.banner import BannerState, format_banner_text
+from quartz.tui.command_palette import SlashCommandProvider
 from quartz.tui.completion import Completion, CompletionEngine
 from quartz.tui.dock_turn import (
     execute_dock_turn,
@@ -89,6 +90,10 @@ if TYPE_CHECKING:
 
 class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     """Inline Textual dock with scrollback output, completions, and modal screens."""
+
+    # Ctrl+P is history in the input, so the palette gets its own chord.
+    COMMAND_PALETTE_BINDING = "ctrl+shift+p"
+    COMMANDS = App.COMMANDS | {SlashCommandProvider}
 
     CSS = """
     Screen {
@@ -632,6 +637,12 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     async def _run_slash_command_async(self, text: str) -> None:
         await run_slash_command_async(cast("DockHost", self), text)
+
+    def run_command_text(self, text: str) -> None:
+        """Run a slash command chosen from the command palette."""
+        if self.modal_open:
+            return
+        self._launch_immediate(lambda: self._run_slash_command_async(text))
 
     def _announce_queued(self, name: str) -> None:
         with contextlib.suppress(Exception):

@@ -213,5 +213,6 @@ _CLI_KEYBINDINGS = [
     "  Ctrl+C           Clear draft / abort turn / exit",
     "  Ctrl+D           Exit when input is empty",
     "  Ctrl+Q           Toggle Enter: steer / queue",
+    "  Ctrl+Shift+P     Search every command (fuzzy match)",
     "  @path            Attach or mention a file",
 ]
