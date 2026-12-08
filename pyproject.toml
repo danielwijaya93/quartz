@@ -9,6 +9,7 @@ dependencies = [
     "prompt-toolkit>=3.0.53",
     "python-dotenv>=1.2.4",
     "rich>=15.0.0",
+    "textual>=8.2,<9",
 ]
 
 [project.scripts]

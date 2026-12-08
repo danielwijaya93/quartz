@@ -181,17 +181,42 @@ def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
     # service jobs that outlived their turn, which headless no longer creates.
 
 
+def _select_tui() -> str:
+    """Pick the interactive front end: `textual` (default), `prompt`, or `plain`.
+
+    Textual has no inline driver on Windows, so Windows keeps the prompt_toolkit dock.
+    """
+    tui = os.environ.get("QUARTZ_TUI", "textual").strip().lower()
+    if tui not in {"textual", "prompt", "plain"}:
+        tui = "textual"
+    if tui == "textual" and sys.platform == "win32":
+        tui = "prompt"
+    return tui
+
+
 def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
     if not rt.plain_output and sys.stdin.isatty() and sys.stdout.isatty():
-        from quartz.tui.dock import InteractiveDock
+        tui = _select_tui()
+        if tui == "textual":
+            from quartz.tui.textual_dock import TextualDock
 
-        InteractiveDock(
-            rt,
-            resumed=resumed,
-            show_thinking=getattr(rt, "show_thinking", False),
-            show_details=getattr(rt, "show_details", False),
-        ).run()
-        return
+            TextualDock(
+                rt,
+                resumed=resumed,
+                show_thinking=getattr(rt, "show_thinking", False),
+                show_details=getattr(rt, "show_details", False),
+            ).run()
+            return
+        if tui == "prompt":
+            from quartz.tui.dock import InteractiveDock
+
+            InteractiveDock(
+                rt,
+                resumed=resumed,
+                show_thinking=getattr(rt, "show_thinking", False),
+                show_details=getattr(rt, "show_details", False),
+            ).run()
+            return
 
     from rich.markup import escape
     from rich.text import Text
