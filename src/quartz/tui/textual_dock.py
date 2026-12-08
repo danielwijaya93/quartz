@@ -787,6 +787,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
                 columns, lines = terminal_size()
                 if loop is None or loop.is_closed():
                     return
+                app.erase_reflowed_region(columns)
                 event = events.Resize(Size(columns, lines), Size(columns, lines))
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(app.post_message, event)

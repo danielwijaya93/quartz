@@ -9,6 +9,7 @@ region, write the text, then let the compositor repaint the dock below it.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import threading
@@ -47,6 +48,7 @@ class ScrollbackOutput:
     _pending_lock: threading.Lock
     _app_thread: int | None
     _previous_cursor_position: Any
+    _painted_size: tuple[int, int] | None
     _driver: Any
     refresh: Any
     call_from_thread: Any
@@ -94,6 +96,26 @@ class ScrollbackOutput:
 
         self._previous_cursor_position = Offset(0, 0)
 
+    def _frame_matches_terminal(self, screen: Any) -> bool:
+        """Whether the composited frame is the width the pty actually has.
+
+        After SIGWINCH the app keeps painting at the old width until the resize
+        event is processed. A frame wider than the terminal wraps into extra
+        rows, and those rows are never erased again: they surface later as stale
+        copies of the dock, which is exactly what a shrunk (e.g. phone) terminal
+        showed. Dropping such a frame costs one repaint; painting it corrupts the
+        screen until the next resize.
+        """
+        driver = getattr(self, "_driver", None)
+        if driver is None or not getattr(driver, "is_inline", False):
+            return True
+        try:
+            columns, _ = terminal_size()
+            return screen.outer_size.width == columns
+        except Exception:
+            logger.debug("Could not compare frame width to terminal", exc_info=True)
+            return True
+
     def _display(self, screen: Any, renderable: Any) -> None:
         if (
             self._pending_output
@@ -102,7 +124,42 @@ class ScrollbackOutput:
             and getattr(self._driver, "is_inline", False)
         ):
             self._flush_pending_above()
+        if renderable is not None and not self._frame_matches_terminal(screen):
+            self._request_paint()
+            return
         cast(Any, super())._display(screen, renderable)
+        self._painted_size = (screen.outer_size.width, screen.outer_size.height)
+
+    def erase_reflowed_region(self, columns: int) -> None:
+        """Erase the rows the previous frame reflowed into when the width changed.
+
+        A shrink re-wraps the frame already on screen into more rows than it was
+        painted with, so the terminal keeps a copy of the dock above the live
+        region. The cursor sits at the live region's top, so stepping back over
+        the reflowed height and erasing downward removes the copy while leaving
+        the transcript above it untouched.
+        """
+        driver = getattr(self, "_driver", None)
+        painted = getattr(self, "_painted_size", None)
+        if driver is None or painted is None or not getattr(driver, "is_inline", False):
+            return
+        old_columns, rows = painted
+        if columns <= 0 or old_columns == columns:
+            return
+        wrapped = max(1, -(-old_columns // columns))
+        stale = rows * wrapped - 1
+        if stale <= 0:
+            return
+        try:
+            limit = terminal_size()[1]
+        except Exception:
+            limit = 0
+        stale = min(stale, max(0, limit - 1))
+        if stale <= 0:
+            return
+        with contextlib.suppress(Exception):
+            driver.write(f"\x1b[{stale}A\r\x1b[J")
+            driver.flush()
 
     def _print(self, text: str, stderr: bool = False) -> None:
         """Route captured stdout/stderr writes into scrollback, like patch_stdout did."""
