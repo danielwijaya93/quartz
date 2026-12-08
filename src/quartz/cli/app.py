@@ -167,7 +167,7 @@ async def _run_headless_async(
         return
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
     if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False) and not getattr(rt, "show_details", False):
-        _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # type: ignore[arg-type]
+        _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # ty: ignore[invalid-argument-type]
     else:
         _, rt.messages, _ = await _run_turn(rt)
     rt.persist()

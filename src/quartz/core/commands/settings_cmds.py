@@ -106,7 +106,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     )
     parts = (arg or "").split(None, 1)
     if parts:
-        parts[0] = _SETTING_ALIASES.get(parts[0], parts[0])
+        parts = [_SETTING_ALIASES.get(parts[0], parts[0]), *parts[1:]]
 
     if not parts:
         return CommandResult.text(

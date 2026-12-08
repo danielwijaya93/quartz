@@ -26,7 +26,7 @@ import time
 import warnings
 from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult, RemoteBashHandle
 from quartz.kernel.bash_jobs import spill_or_truncate as _spill_or_truncate
@@ -197,9 +197,10 @@ class KernelWorker:
             **self._loaded_helpers.functions,
         }
         for h in self._loaded_helpers.infos.values():
-            if h.source in ("global", "project") and hasattr(h.func, "__globals__"):
+            func_globals = getattr(h.func, "__globals__", None)
+            if h.source in ("global", "project") and isinstance(func_globals, dict):
                 for k, v in bindings.items():
-                    h.func.__globals__.setdefault(k, v)
+                    func_globals.setdefault(k, v)
         return {"__name__": "__main__", "__builtins__": __builtins__, **bindings}
 
     def _send(self, payload: dict[str, Any]) -> None:
@@ -266,7 +267,7 @@ class KernelWorker:
         if headless is not None:
             self.headless = bool(headless)
         if inline_wait_s is not INLINE_WAIT_UNSET:
-            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
+            self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(cast(float, inline_wait_s)))
         if mcp_servers is not None:
             self._mcp_servers_cache = list(mcp_servers)
             if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):

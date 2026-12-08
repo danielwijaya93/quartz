@@ -57,7 +57,7 @@ class CellExecutor(Protocol):
 class KernelIntrospector(Protocol):
     """Introspects helper functions available inside the execution environment."""
 
-    def list_helpers(self, timeout: float = 5.0) -> dict[str, Any]: ...
+    def list_helpers(self, timeout: float = 5.0) -> Mapping[str, Any]: ...
 
 
 @runtime_checkable
