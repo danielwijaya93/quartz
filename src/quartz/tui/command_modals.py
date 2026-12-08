@@ -9,7 +9,6 @@ from collections.abc import Awaitable
 from typing import Any
 
 from rich.markup import escape
-from rich.panel import Panel
 from rich.text import Text
 
 from quartz.core.commands import (
@@ -291,67 +290,18 @@ def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
             _render_settings(rt, result)
 
 
-def _handle_job_action(rt: AgentRuntime, picked_pid: str, command: str, action: str) -> None:
-    c = _cmds()
-    if action == "tail":
-        tail_fn = getattr(rt.kernel, "bash_tail", None)
-        tail_text: str | None = None
-        if callable(tail_fn) and picked_pid.isdigit():
-            raw_tail = tail_fn(int(picked_pid))
-            tail_text = str(raw_tail) if raw_tail is not None else None
-        body = f"$ {command}\n\n" if command else ""
-        body += "(output tail unavailable)" if tail_text is None else "(no output yet)" if not tail_text.strip() else tail_text
-        c.console_print(Panel(Text(body), title=f"Job pid {picked_pid}", border_style="dim"))
-        return
-    if action == "kill":
-        kill_fn = getattr(rt.kernel, "kill_bash", None)
-        killed = bool(kill_fn(int(picked_pid))) if callable(kill_fn) and picked_pid.isdigit() else False
-        msg = (
-            f"[green]Killed job pid {escape(picked_pid)}.[/green]"
-            if killed
-            else f"[yellow]Job pid {escape(picked_pid)} is no longer running.[/yellow]"
-        )
-        c.console_print(msg)
-
-
 def _terminal_jobs(rt: AgentRuntime, arg: str) -> None:
-    c = _cmds()
-    result = _run_core_handler("/jobs", cmd_jobs, rt, arg)
-    if getattr(rt, "headless", True) or result is None or not result.items:
+    """Open the live activity dashboard, or print the snapshot when there is no dock."""
+    dock = get_active_dock()
+    if dock is None or getattr(rt, "headless", True) or not getattr(dock, "is_running", False):
+        result = _run_core_handler("/jobs", cmd_jobs, rt, arg)
         if result is not None:
             _render_jobs(rt, result)
         return
+    from quartz.tui.activity_screen import ActivityScreen
 
-    from quartz.kernel.actions import describe_job_label
-    from quartz.tui.render import _fmt_stopwatch
-
-    while True:
-        result = _run_core_handler("/jobs", cmd_jobs, rt, arg)
-        if result is None or not result.items:
-            if result is not None:
-                _render_jobs(rt, result)
-            return
-
-        opts: list[tuple[str, str]] = []
-        jobs_by_pid: dict[str, dict[str, object]] = {}
-        for job in result.items:
-            pid_str = str(job.get("pid", "?"))
-            command = str(job.get("command", ""))
-            label = describe_job_label(command)
-            elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-            opts.append((pid_str, f"pid {pid_str} · {label} · {_fmt_stopwatch(elapsed_s)}"))
-            jobs_by_pid[pid_str] = job
-
-        picked_pid = c._pick_option("Background Jobs", opts)
-        if not picked_pid:
-            return
-        action = c._pick_option(
-            f"Job pid {picked_pid}",
-            [("tail", "View output tail"), ("kill", "Kill job"), ("back", "Back")],
-        )
-        if action in ("tail", "kill"):
-            command = str(jobs_by_pid.get(picked_pid, {}).get("command", ""))
-            _handle_job_action(rt, picked_pid, command, action)
+    dock.run_screen(ActivityScreen(rt))
+    dock._refresh_bg_count()
 
 
 def _prompt_add_mcp_server(rt: AgentRuntime, cfg_path: Any) -> None:

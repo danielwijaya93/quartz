@@ -706,7 +706,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     # Modal bridge (called from worker threads by slash commands)
     # ------------------------------------------------------------------
 
-    def run_screen(self, screen: ModalScreen[str | None]) -> str | None:
+    def run_screen(self, screen: ModalScreen[Any]) -> Any:
         """Push a modal screen in a Textual worker and block the calling thread.
 
         Slash-command handlers are synchronous, so the caller keeps its blocking
@@ -718,7 +718,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         loop = self._loop
         if loop is None or not loop.is_running() or not self.is_running:
             raise RuntimeError("the dock is not running")
-        result: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        result: concurrent.futures.Future[Any] = concurrent.futures.Future()
 
         async def _show() -> None:
             try:
