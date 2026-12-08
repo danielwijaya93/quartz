@@ -230,7 +230,7 @@ class HostRpcHandler:
                     and req_server is not None
                     and str(req_server) not in self.allowed_mcps
                 ):
-                    raise PermissionError(f"MCP server {req_server!r} is not allowed for this bot")
+                    raise PermissionError(f"MCP server {req_server!r} is not allowed for this session")
                 result = await mgr.list_tools(
                     server=req_server,
                     refresh=bool(params.get("refresh", False)),
@@ -246,7 +246,7 @@ class HostRpcHandler:
             elif method == "mcp.call_tool":
                 server_name = str(params.get("server", ""))
                 if self.allowed_mcps is not None and server_name not in self.allowed_mcps:
-                    raise PermissionError(f"MCP server {server_name!r} is not allowed for this bot")
+                    raise PermissionError(f"MCP server {server_name!r} is not allowed for this session")
                 result = await mgr.call_tool(
                     server_name,
                     str(params.get("tool", "")),
