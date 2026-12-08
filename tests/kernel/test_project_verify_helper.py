@@ -51,7 +51,7 @@ async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monk
     assert "verbose ruff ok" not in summary
 
 
-async def test_verify_auto_scope_detects_webapp_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_verify_auto_scope_runs_the_python_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
     ran: list[str] = []
 
@@ -61,14 +61,8 @@ async def test_verify_auto_scope_detects_webapp_changes(monkeypatch: pytest.Monk
 
     monkeypatch.setitem(ns, "_run_check", fake_run)
 
-    monkeypatch.setitem(ns, "_webapp_changed", lambda _root: False)
-    res_py = await verify_fn("auto")
-    assert "webapp" not in res_py.results
-
-    ran.clear()
-    monkeypatch.setitem(ns, "_webapp_changed", lambda _root: True)
-    res_both = await verify_fn("auto")
-    assert "webapp" in res_both.results
+    res = await verify_fn("auto")
+    assert set(res.results.keys()) == {"ruff", "pyright", "pytest"}
 
 
 async def test_verify_failure_prints_only_failed_check_output(monkeypatch: pytest.MonkeyPatch) -> None:

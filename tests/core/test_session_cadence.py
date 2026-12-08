@@ -11,8 +11,6 @@ import pytest
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.core.session import Session
 from quartz.settings import Settings, clear_settings_cache, save_settings
-from quartz.web.schemas import parse_client_frame
-from quartz.web.snapshot import build_session_snapshot
 
 
 def test_session_cadence_persists_loads_forks_and_clears(tmp_path: Path) -> None:
@@ -87,23 +85,4 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
         )
     )
     assert rt.progress_every == 2
-
-    snap = build_session_snapshot(
-        rt,
-        turn_running=False,
-        streaming_text="",
-        messages=[],
-        commands=[],
-        pending_permission=None,
-    )
-    assert snap["progressEvery"] == 2
-    assert snap["progressEveryOverride"] == 2
-    assert snap["globalProgressEvery"] == 7
     clear_settings_cache()
-
-
-def test_ws_cadence_frames_parse() -> None:
-    f1 = parse_client_frame({"type": "set_progress_every", "value": 3})
-    assert f1.type == "set_progress_every" and f1.value == 3
-    f2 = parse_client_frame({"type": "set_progress_every", "value": None})
-    assert f2.type == "set_progress_every" and f2.value is None

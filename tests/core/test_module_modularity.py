@@ -18,12 +18,6 @@ DECOMPOSED_MODULES = (
     "src/quartz/tui/command_modals.py",
     "src/quartz/core/loop.py",
     "src/quartz/core/loop_model.py",
-    "src/quartz/web/routes/settings.py",
-    "src/quartz/web/routes/settings_ops.py",
-    "src/quartz/web/session_manager.py",
-    "src/quartz/web/session_fanout.py",
-    "src/quartz/web/session_reaper.py",
-    "src/quartz/web/session_activity.py",
 )
 
 
@@ -62,7 +56,6 @@ def test_backward_compatible_reexports_preserved() -> None:
     import quartz.kernel.client as client_mod
     import quartz.providers.google as google_mod
     import quartz.tui.commands as tui_cmds_mod
-    import quartz.web.routes.settings as settings_mod
 
     for name in ("KernelClient", "_AsyncProcHandle", "_HOST_IMAGE_SINK", "_abort_bridge_proc", "_bridge_err"):
         assert hasattr(client_mod, name), f"quartz.kernel.client missing {name}"
@@ -103,14 +96,4 @@ def test_backward_compatible_reexports_preserved() -> None:
         "agent_loop",
     ):
         assert hasattr(loop_mod, name), f"quartz.core.loop missing {name}"
-
-    for name in (
-        "create_router",
-        "_settings_values",
-        "_mcp_snapshot",
-        "_build_mcp_spec",
-        "_collect_session_jobs",
-        "_load_provider_descriptor",
-    ):
-        assert hasattr(settings_mod, name), f"quartz.web.routes.settings missing {name}"
 

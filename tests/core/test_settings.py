@@ -94,17 +94,8 @@ def test_settings_as_dict() -> None:
         "keep_recent_tokens": 2_000,
         "progress_every": 7,
         "headless_inline_wait_s": 120,
-        "web_idle_hours": 2,
-        "web_max_live_sessions": 4,
         "notifications": True,
-        "notify_turn": True,
-        "notify_approval": True,
-        "notify_background": True,
-        "notify_error": True,
-        "rich_ui": False,
         "sandbox_env_passthrough": [],
-        "auto_rename_enabled": True,
-        "stt_model": "microsoft/mai-transcribe-2.5",
     }
 
 

@@ -36,18 +36,18 @@ def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path
         except BaseException as exc:  # pragma: no cover - surfaced by assert below
             errors.append(exc)
 
-    def writer_rich_ui() -> None:
+    def writer_progress() -> None:
         try:
             start_barrier.wait()
             for idx in range(total_appends):
-                session.set_rich_ui(idx % 2 == 0)
+                session.set_progress_every(idx)
         except BaseException as exc:  # pragma: no cover - surfaced by assert below
             errors.append(exc)
 
     threads = [
         threading.Thread(target=writer_messages),
         threading.Thread(target=writer_name),
-        threading.Thread(target=writer_rich_ui),
+        threading.Thread(target=writer_progress),
     ]
     for t in threads:
         t.start()
@@ -65,7 +65,7 @@ def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path
     assert loaded_msgs == messages
     assert len(loaded_msgs) == total_appends + 1
     assert loaded.name == f"Session {total_appends - 1}"
-    assert loaded.rich_ui is ((total_appends - 1) % 2 == 0)
+    assert loaded.progress_every == total_appends - 1
 
 
 def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_mutation(
@@ -113,15 +113,14 @@ def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None
     st_before = session.jsonl_path.stat()
     session.set_name("fast-patch")
     session.set_sandbox(False)
-    session.set_rich_ui(True)
+    session.set_progress_every(3)
     st_after = session.jsonl_path.stat()
 
     # Appending meta_patch preserves the file inode instead of rewriting via temp file.
     assert st_after.st_ino == st_before.st_ino
     assert st_after.st_size > st_before.st_size
     assert Session.recorded_sandbox(session.id, sessions_dir=sessions_dir) is False
-    assert Session.recorded_rich_ui(session.id, sessions_dir=sessions_dir) is True
     loaded, msgs = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded.name == "fast-patch"
-    assert loaded.rich_ui is True
+    assert loaded.progress_every == 3
     assert msgs == [{"role": "user", "content": "hello"}]
