@@ -17,23 +17,13 @@ from quartz.kernel.client import CellResult
 def isolated_quartz_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Keep every persisted-state path out of the developer's own `$HOME`.
 
-    Session-scoped and autouse because the paths are read lazily, per request: the
-    sidebar path is consulted inside `create_app`'s `store()` on the first request,
-    not when the app is built. A test that constructs `create_app` itself (several
-    in `tests/web` do) therefore wrote into the real `~/.quartz/web/sidebar.json`
-    unless it remembered three `monkeypatch.setenv` calls -- and one that forgot
-    was a test silently editing the sidebar the developer uses every day.
-
-    The per-test fixtures (`app_client`, `picker_app`) still redirect these to their
-    own `tmp_path`; this is the floor under them, not a replacement, so an override
-    is a narrowing rather than a fight.
+    Session-scoped and autouse because these paths are read lazily, inside the code
+    that needs them rather than when a runtime is built. A test that touched one
+    directly would otherwise write into the real `~/.quartz`.
     """
     root = tmp_path_factory.mktemp("quartz-home")
     overrides = {
         "QUARTZ_DB_PATH": root / "quartz.db",
-        "QUARTZ_WEB_SIDEBAR": root / "web" / "sidebar.json",
-        "QUARTZ_WEB_FILES": root / "web-files.json",
-        "QUARTZ_WEB_PUSH": root / "web" / "push.json",
         "QUARTZ_CONFIG_FILE": root / "config.json",
         "SESSION_DIR": root / "sessions",
     }

@@ -1,9 +1,8 @@
-"""Process-wide shared httpx2.AsyncClient pool for multi-session servers (`quartz web`).
+"""Process-wide shared ``httpx2.AsyncClient`` pool.
 
-Sharing one persistent ``httpx2.AsyncClient`` per event loop and timeout avoids
-duplicating SSL contexts, socket pools, and memory per session while ensuring
-that closing/hibernating one session never tears down another session's active
-LLM stream.
+Sharing one persistent client per event loop and timeout avoids duplicating SSL
+contexts, socket pools, and memory across sessions while ensuring that closing one
+session never tears down another session's active LLM stream.
 """
 
 from __future__ import annotations
