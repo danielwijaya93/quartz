@@ -70,9 +70,6 @@ class InProcessKernel(BaseKernel):
     def running_bash_jobs(self) -> list[dict[str, Any]]:
         return list(self._running_bash_jobs)
 
-    def set_permission_handler(self, handler: Any) -> None:
-        return None
-
     def start(self, timeout: float = 10.0) -> None:
         if self._loop is not None and self._loop.is_running() and self._worker is not None:
             return

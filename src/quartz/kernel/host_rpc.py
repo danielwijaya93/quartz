@@ -1,4 +1,4 @@
-"""Host-side MCP and permission-gated bridge RPC handler."""
+"""Host-side MCP and background bash RPC handler."""
 
 from __future__ import annotations
 
@@ -6,77 +6,32 @@ import asyncio
 import contextlib
 import contextvars
 import logging
-import subprocess
-import sys
 import threading
-import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from quartz.kernel.bridge import (
-    BRIDGED_TOOLS,
-    PermissionHandler,
-    PermissionPolicy,
-    PermissionRequest,
-    classify_bridge_scope,
-    find_real_binary,
-    format_command_display,
-    has_nested_git_dir,
-    validate_bridge_command,
-    validate_bridge_cwd,
-)
-from quartz.settings import resolve_bridge_timeout
-
 logger = logging.getLogger(__name__)
 
-__all__ = ["_HOST_IMAGE_SINK", "HostRpcHandler", "_abort_bridge_proc", "_bridge_err"]
+__all__ = ["_HOST_IMAGE_SINK", "HostRpcHandler"]
 
 _HOST_IMAGE_SINK: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
     "quartz_host_image_sink", default=None
 )
 
 
-def _abort_bridge_proc(
-    proc: subprocess.Popen[str], exit_code: int, suffix: str
-) -> dict[str, Any]:
-    """Terminate (or kill) a host-bridge subprocess and return a standardized error result."""
-    proc.terminate()
-    try:
-        stdout, stderr = proc.communicate(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        stdout, stderr = proc.communicate()
-    return {
-        "exit_code": exit_code,
-        "stdout": stdout or "",
-        "stderr": (stderr or "") + suffix,
-    }
-
-
-def _bridge_err(code: int, msg: str) -> dict[str, Any]:
-    return {"exit_code": code, "stdout": "", "stderr": msg}
-
-
 class HostRpcHandler:
-    """Handles host-side MCP tool calls and permission-gated bridge commands."""
+    """Handles host-side MCP tool calls and background bash commands."""
 
     def __init__(
         self,
         *,
         cwd: Path,
-        permission_handler: PermissionHandler | None = None,
-        preapproved_scopes: set[str] | None = None,
         shared_host_mcp: bool = False,
         bash_manager: Any | None = None,
         allowed_mcps: set[str] | None = None,
     ) -> None:
         self.cwd = cwd
-        self.permission_policy = PermissionPolicy(preapproved_scopes=preapproved_scopes)
-        self.permission_handler: PermissionHandler | None = permission_handler
-        self._permission_lock = threading.Lock()
-        self._permission_waiting_count = 0
-        self._permission_waiting_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._cancel_lock = threading.Lock()
         self.shared_host_mcp = shared_host_mcp
@@ -105,10 +60,6 @@ class HostRpcHandler:
                     cwd=self.cwd, on_image=self._dispatch_host_image
                 )
         return self._host_mcp
-
-    def is_waiting_permission(self) -> bool:
-        with self._permission_waiting_lock:
-            return self._permission_waiting_count > 0
 
     def cancel_request(self, req_id: str) -> None:
         if not req_id:
@@ -252,19 +203,6 @@ class HostRpcHandler:
                     str(params.get("tool", "")),
                     arguments=params.get("arguments"),
                 )
-            elif method == "bridge.exec":
-                cancel_ev = threading.Event()
-                if req_id:
-                    with self._cancel_lock:
-                        self._cancel_events[req_id] = cancel_ev
-                try:
-                    result = await asyncio.to_thread(
-                        self.exec_bridge_sync, params, cancel_event=cancel_ev
-                    )
-                finally:
-                    if req_id:
-                        with self._cancel_lock:
-                            self._cancel_events.pop(req_id, None)
             else:
                 raise ValueError(f"Unknown host RPC method: {method!r}")
 
@@ -291,108 +229,6 @@ class HostRpcHandler:
             )
         finally:
             _HOST_IMAGE_SINK.reset(token)
-
-    def exec_bridge_sync(
-        self,
-        params: dict[str, Any],
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> dict[str, Any]:
-        tool = str(params.get("tool", ""))
-        if tool not in BRIDGED_TOOLS:
-            return _bridge_err(126, f"Unsupported bridge tool: {tool!r}\n")
-        if cancel_event is not None and cancel_event.is_set():
-            return _bridge_err(126, "Host bridge request cancelled.\n")
-        raw_argv = params.get("argv")
-        argv = [str(a) for a in raw_argv] if isinstance(raw_argv, list) else []
-        validation_error = validate_bridge_command(tool, argv)
-        if validation_error is not None:
-            logger.warning("Host bridge rejected tool=%s argv=%s: %s", tool, argv[:20], validation_error)
-            return _bridge_err(126, f"{validation_error}\n")
-        target_cwd = validate_bridge_cwd(params.get("cwd"), self.cwd)
-        if tool == "git" and has_nested_git_dir(target_cwd, self.cwd):
-            logger.warning("Host bridge rejected git in nested .git subdir: %s", target_cwd)
-            return _bridge_err(
-                126,
-                "Host bridge rejected git command in subdirectory containing nested .git.\n",
-            )
-        scope = classify_bridge_scope(tool, argv)
-        req = PermissionRequest(
-            tool=tool,
-            argv=tuple(argv),
-            cwd=str(target_cwd),
-            scope=scope,
-            command_display=format_command_display(tool, argv),
-            cancel_event=cancel_event,
-        )
-
-        with self._permission_lock:
-            if cancel_event is not None and cancel_event.is_set():
-                return _bridge_err(126, "Host bridge request cancelled.\n")
-            allowed = self.permission_policy.is_allowed(scope)
-            if not allowed:
-                handler = self.permission_handler
-                if handler is None:
-                    return _bridge_err(
-                        126,
-                        f"Permission denied: '{req.command_display}' requires interactive user approval (none configured).\n",
-                    )
-                with self._permission_waiting_lock:
-                    self._permission_waiting_count += 1
-                try:
-                    decision = handler(req)
-                finally:
-                    with self._permission_waiting_lock:
-                        self._permission_waiting_count -= 1
-                if cancel_event is not None and cancel_event.is_set():
-                    return _bridge_err(126, "Host bridge request cancelled.\n")
-                allowed = self.permission_policy.record(scope, decision)
-
-        if not allowed:
-            logger.info("Host bridge denied by user: %s (scope=%s)", req.command_display, scope)
-            return _bridge_err(126, f"Permission rejected by user: '{req.command_display}'\n")
-        if cancel_event is not None and cancel_event.is_set():
-            return _bridge_err(126, "Host bridge request cancelled.\n")
-
-        real_bin = find_real_binary(tool)
-        if real_bin:
-            cmd = [real_bin, *argv]
-        elif tool == "quartz":
-            cmd = [sys.executable, "-m", "quartz", *argv]
-        else:
-            return _bridge_err(127, f"{tool}: command not found on host\n")
-
-        timeout_s = resolve_bridge_timeout(tool)
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(target_cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        deadline = time.monotonic() + timeout_s
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                return _abort_bridge_proc(proc, 126, "Host bridge request cancelled.\n")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return _abort_bridge_proc(
-                    proc, 124, f"Host bridge command timed out after {int(timeout_s)}s.\n"
-                )
-            try:
-                stdout, stderr = proc.communicate(timeout=min(0.1, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        exit_code = proc.returncode if proc.returncode is not None else 1
-        logger.info("Host bridge exec: %s (scope=%s, exit_code=%d)", req.command_display, scope, exit_code)
-        return {
-            "exit_code": exit_code,
-            "stdout": stdout or "",
-            "stderr": stderr or "",
-        }
 
     def _filter_mcp_servers(self, servers: Any) -> Any:
         if self.allowed_mcps is None or not isinstance(servers, list):
