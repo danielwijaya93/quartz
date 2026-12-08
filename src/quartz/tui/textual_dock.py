@@ -28,7 +28,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal
 from textual.geometry import Size
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Static
 
 from quartz.tui.banner import BannerState, format_banner_text
@@ -88,15 +88,17 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from quartz.tui.dock_turn import DockHost
 
-class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
-    """Inline Textual dock with scrollback output, completions, and modal screens."""
+class DockScreen(Screen[None]):
+    """The dock's own screen: as tall as its chrome, never as tall as the terminal.
 
-    # Ctrl+P is history in the input, so the palette gets its own chord.
-    COMMAND_PALETTE_BINDING = "ctrl+shift+p"
-    COMMANDS = App.COMMANDS | {SlashCommandProvider}
+    This has to be a screen *subclass* rather than a `Screen` rule in the app CSS:
+    app CSS outranks a pushed screen's own `DEFAULT_CSS` at equal specificity, so
+    `Screen { height: auto }` silently collapsed every full-height panel to zero
+    rows in inline mode.
+    """
 
-    CSS = """
-    Screen {
+    DEFAULT_CSS = """
+    DockScreen {
         height: auto;
         border: none;
         /* The transcript is scrollback written by Rich with the terminal's own
@@ -105,6 +107,23 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         background: ansi_default;
         color: ansi_default;
     }
+    /* Textual's base `Screen:inline` adds a themed border and `height: auto`.
+       Restate both at the same specificity so no theme paints a band. */
+    DockScreen:inline {
+        height: auto;
+        border: none;
+    }
+    """
+
+
+class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
+    """Inline Textual dock with scrollback output, completions, and modal screens."""
+
+    # Ctrl+P is history in the input, so the palette gets its own chord.
+    COMMAND_PALETTE_BINDING = "ctrl+shift+p"
+    COMMANDS = App.COMMANDS | {SlashCommandProvider}
+
+    CSS = """
     #progress {
         height: auto;
         max-height: 10;
@@ -194,6 +213,9 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     # ------------------------------------------------------------------
     # Composition & lifecycle
     # ------------------------------------------------------------------
+
+    def get_default_screen(self) -> Screen[None]:
+        return DockScreen()
 
     def compose(self) -> ComposeResult:
         yield ProgressPane(id="progress")

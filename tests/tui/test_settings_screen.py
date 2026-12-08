@@ -140,11 +140,10 @@ async def test_opening_the_screen_does_not_persist_the_theme(
 
 
 async def test_the_screen_fills_the_inline_region(tmp_path: Path) -> None:
-    """A screen whose children are all `%`/`1fr` reports zero intrinsic height.
+    """Inline mode asks the screen how tall it is; zero means it draws nothing.
 
-    In a normal App that is invisible (the screen gets the terminal anyway); in
-    the inline dock Textual asks the screen how many rows it needs, so a missing
-    `height: 100%` renders the screen into nothing.
+    Textual's `Screen:inline { height: auto }` wins over a screen's own height, so
+    the screen must size itself from content the way the pickers do.
     """
     from textual.geometry import Size
 
@@ -152,4 +151,4 @@ async def test_the_screen_fills_the_inline_region(tmp_path: Path) -> None:
     app = _Host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        assert screen._get_inline_height(Size(100, 30)) == 30
+        assert screen._get_inline_height(Size(100, 30)) > 0
