@@ -67,7 +67,9 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
         assert dock.focused is dock.input
         assert 3 <= dock._get_inline_height() <= 4
         banner = str(dock.banner_pane.render())
-        assert "quartz v0.1.0" in banner
+        from quartz import __version__
+
+        assert f"quartz v{__version__}" in banner
         assert "gpt-5 (high)" in banner
         divider = str(dock.divider_pane.render())
         assert "/help for commands" in divider
