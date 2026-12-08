@@ -20,9 +20,9 @@ import httpx2
 import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
+from quartz.asyncbridge import get_kernel_bridge
 from quartz.core.commands.mcp_cmds import cmd_mcp
 from quartz.kernel.client import KernelClient
-from quartz.kernel.io_loop import get_kernel_io_loop
 from quartz.mcp.client import (
     MCPManager,
     _build_retry_transport,
@@ -58,7 +58,7 @@ async def test_mcp_manager_close_bounds_hanging_stack(tmp_path: Path) -> None:
 
 
 def test_kernel_client_close_closes_mcp_on_io_loop(tmp_path: Path) -> None:
-    io_loop = get_kernel_io_loop()
+    io_loop = get_kernel_bridge().loop
     observed_loops: list[asyncio.AbstractEventLoop] = []
 
     class _FakeMCP:

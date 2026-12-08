@@ -3,7 +3,7 @@
 Instead of spawning a separate ``MCPManager``, separate MCP child processes
 (50–200 MB each), and a separate asyncio daemon thread per session, all sessions
 share:
-  * ONE background asyncio event loop thread.
+  * ONE background event loop thread.
   * ONE global ``MCPManager`` for every folder that has no project-local
     ``.quartz/mcp.json`` override.
   * ONE cached ``MCPManager`` per project folder that *does* define a
@@ -21,6 +21,8 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from quartz.asyncbridge import AsyncBridge
 
 __all__ = [
     "SharedHostMCPPool",
@@ -45,38 +47,18 @@ def _scope_key(cwd: Path | None) -> tuple[str, Path | None]:
 
 
 class SharedHostMCPPool:
-    """Thread-safe pool sharing one host asyncio loop and cached ``MCPManager`` instances."""
+    """Thread-safe pool sharing one host loop and cached ``MCPManager`` instances."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._managers: dict[str, Any] = {}
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
+        self._bridge: AsyncBridge | None = None
 
     def ensure_loop(self) -> asyncio.AbstractEventLoop:
         with self._lock:
-            if self._loop is not None and self._loop.is_running():
-                return self._loop
-            ready = threading.Event()
-            loop_holder: list[asyncio.AbstractEventLoop] = []
-
-            def _runner() -> None:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                loop_holder.append(loop)
-                ready.set()
-                try:
-                    loop.run_forever()
-                finally:
-                    loop.close()
-
-            self._thread = threading.Thread(
-                target=_runner, name="quartz-shared-host-mcp", daemon=True
-            )
-            self._thread.start()
-            ready.wait(timeout=5.0)
-            self._loop = loop_holder[0]
-            return self._loop
+            if self._bridge is None or not self._bridge.running:
+                self._bridge = AsyncBridge("quartz-shared-host-mcp")
+            return self._bridge.loop
 
     def get_manager(
         self,
@@ -102,22 +84,18 @@ class SharedHostMCPPool:
         with self._lock:
             managers = list(self._managers.values())
             self._managers.clear()
-            loop = self._loop
-            thread = self._thread
-            self._loop = None
-            self._thread = None
-
-        if loop is not None and loop.is_running():
-            async def _close_all() -> None:
-                for mgr in managers:
-                    with contextlib.suppress(Exception):
-                        await mgr.close()
-
+            bridge, self._bridge = self._bridge, None
+        if bridge is not None and bridge.running and not bridge.is_loop_thread():
             with contextlib.suppress(Exception):
-                asyncio.run_coroutine_threadsafe(_close_all(), loop).result(timeout=5.0)
-            loop.call_soon_threadsafe(loop.stop)
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2.0)
+                bridge.call(lambda: _close_all(managers), timeout=5.0)
+        if bridge is not None:
+            bridge.close()
+
+
+async def _close_all(managers: list[Any]) -> None:
+    for mgr in managers:
+        with contextlib.suppress(Exception):
+            await mgr.close()
 
 
 _GLOBAL_POOL_LOCK = threading.Lock()

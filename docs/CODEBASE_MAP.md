@@ -12,6 +12,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`google.py`, `openai.py`), registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
+| `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
 | `src/quartz/mcp/` | MCP client and connection pool |
 | `src/quartz/storage/` | Embedded SQLite WAL database engine and schema migrations |
 | `src/quartz/auth/` | OAuth and token storage |

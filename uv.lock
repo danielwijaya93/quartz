@@ -609,6 +609,7 @@ name = "quartz-agent"
 version = "0.63.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "httpx2" },
     { name = "mcp" },
     { name = "python-dotenv" },
@@ -627,6 +628,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.16" },
     { name = "httpx2", specifier = ">=2.16.2" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
