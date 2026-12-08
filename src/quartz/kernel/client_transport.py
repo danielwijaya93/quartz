@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.base import BaseKernel
-from quartz.kernel.bridge_server import HostBridgeServer
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
 from quartz.kernel.types import KernelRpcFrame
@@ -89,9 +88,7 @@ class KernelClientTransport(BaseKernel):
     _stderr_tail: deque[str]
     _closed: bool
     _host_mcp_override: bool | None
-    _host_bridge_override: bool | None
     _host_rpc: HostRpcHandler
-    _bridge_server: HostBridgeServer | None
     _interrupted_cells: set[str]
     _warm_pool: WarmWorkerPool
 
@@ -101,17 +98,6 @@ class KernelClientTransport(BaseKernel):
     def _host_mcp_enabled(self) -> bool:
         return True if self._host_mcp_override is None else self._host_mcp_override
 
-    def _host_bridge_enabled(self) -> bool:
-        return True if self._host_bridge_override is None else self._host_bridge_override
-
-    def _ensure_bridge_server(self) -> HostBridgeServer | None:
-        if not self._host_bridge_enabled():
-            return None
-        if self._bridge_server is None:
-            self._bridge_server = HostBridgeServer(self._host_rpc.exec_bridge_sync)
-            self._bridge_server.start()
-        return self._bridge_server
-
     def _build_env(self, *, for_worker: bool) -> dict[str, str]:
         env = os.environ.copy()
         if for_worker:
@@ -120,9 +106,6 @@ class KernelClientTransport(BaseKernel):
             env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
             if self._host_mcp_enabled():
                 env["QUARTZ_HOST_MCP"] = "1"
-        bridge = self._ensure_bridge_server()
-        if bridge is not None:
-            env.update(bridge.env_overrides(env.get("PATH", "")))
         return env
 
     def _build_spawn_cmd_and_env(self) -> tuple[list[str], dict[str, str]]:
@@ -214,7 +197,7 @@ class KernelClientTransport(BaseKernel):
         except Exception:
             logger.debug("One-shot cell stdout reader ended", exc_info=True)
 
-    async def _wait_with_permission_pause(
+    async def _wait_for_result(
         self,
         result_fut: asyncio.Future[KernelRpcFrame],
         proc: asyncio.subprocess.Process,
@@ -224,17 +207,15 @@ class KernelClientTransport(BaseKernel):
         while not result_fut.done():
             if proc.returncode is not None and result_fut.done():
                 break
-            if remaining is not None and remaining <= 0 and not self._host_rpc.is_waiting_permission():
+            if remaining is not None and remaining <= 0:
                 return None
-            was_waiting = self._host_rpc.is_waiting_permission()
             step = 0.05 if remaining is None else min(max(remaining, 0.01), 0.05)
             t0 = time.monotonic()
             try:
                 return await asyncio.wait_for(asyncio.shield(result_fut), timeout=step)
             except TimeoutError:
-                elapsed = time.monotonic() - t0
-                if remaining is not None and not (was_waiting or self._host_rpc.is_waiting_permission()):
-                    remaining -= elapsed
+                if remaining is not None:
+                    remaining -= time.monotonic() - t0
                 if proc.returncode is not None and not result_fut.done():
                     # Wait briefly for stdout reader to flush final frame.
                     with contextlib.suppress(TimeoutError):
@@ -317,7 +298,6 @@ class KernelClientTransport(BaseKernel):
         return (
             str(self.cwd),
             self._host_mcp_enabled(),
-            self._host_bridge_enabled(),
             tuple(sorted(env.items())),
         )
 
@@ -357,14 +337,10 @@ class KernelClientTransport(BaseKernel):
             )
             with contextlib.suppress(OSError, RuntimeError):
                 await proc.stdin.drain()
-            resp = await self._wait_with_permission_pause(result_fut, proc, timeout)
+            resp = await self._wait_for_result(result_fut, proc, timeout)
             if resp is not None:
                 return resp
             return self._format_incomplete_cell(cell_id, proc, timeout, stderr_tail)
         finally:
             await self._cleanup_oneshot_proc(cell_id, proc, rpc_tasks, stdout_task, stderr_task)
 
-    def _close_bridge_server(self) -> None:
-        if self._bridge_server is not None:
-            self._bridge_server.close()
-            self._bridge_server = None

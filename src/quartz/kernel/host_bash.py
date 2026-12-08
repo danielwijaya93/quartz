@@ -50,7 +50,6 @@ def build_launch_worker_command(
     cwd: str,
     session_id: str,
     *,
-    use_quartz_shim: bool,
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
@@ -62,11 +61,8 @@ def build_launch_worker_command(
     prompt_path = shlex.quote(str(prompt_file))
     cwd_path = shlex.quote(str(cwd))
     sid = shlex.quote(str(session_id))
-    if use_quartz_shim:
-        command = f'quartz -p "$(cat {prompt_path})" -r {sid} --fork --cwd {cwd_path}'
-    else:
-        py_exe = shlex.quote(sys.executable)
-        command = f'{py_exe} -m quartz -p "$(cat {prompt_path})" -r {sid} --fork --cwd {cwd_path}'
+    py_exe = shlex.quote(sys.executable)
+    command = f'{py_exe} -m quartz -p "$(cat {prompt_path})" -r {sid} --fork --cwd {cwd_path}'
     if provider:
         command += f" --provider {shlex.quote(str(provider))}"
     if model:
@@ -88,13 +84,11 @@ class HostBashManager:
         spawn_spec: Callable[[str], tuple[list[str] | None, dict[str, str]]],
         on_bg_update: Callable[[int, list[Any]], None],
         on_event: Callable[[dict[str, Any]], None],
-        bridge_enabled: Callable[[], bool],
     ) -> None:
         self._cwd = cwd
         self._spawn_spec = spawn_spec
         self._on_bg_update = on_bg_update
         self._on_event = on_event
-        self._bridge_enabled = bridge_enabled
         self._running: dict[int, BashHandle] = {}
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
@@ -276,13 +270,11 @@ class HostBashManager:
                 "worker needs an interactive session to report back to. Run the command "
                 "inline with bash() instead."
             )
-        use_shim = self._bridge_enabled()
         host_steer = _create_steer_file()
         command = build_launch_worker_command(
             prompt_file,
             cwd,
             session_id,
-            use_quartz_shim=use_shim,
             provider=provider,
             model=model,
             effort=effort,

@@ -101,7 +101,6 @@ class TestAsyncKernelClientNativeTransport:
             spawn_spec=lambda _cmd: (None, {}),
             on_bg_update=lambda *_args: None,
             on_event=events.append,
-            bridge_enabled=lambda: False,
         )
         try:
             started = bm.start_bash("trap '' TERM; sleep 30", timeout=30.0)
@@ -136,12 +135,6 @@ class TestAsyncKernelClientNativeTransport:
 
 
 class TestHostRpcHandler:
-    def test_rejects_unsupported_bridge_tool(self, tmp_path: Path) -> None:
-        handler = HostRpcHandler(cwd=tmp_path)
-        res = handler.exec_bridge_sync({"tool": "rm", "argv": ["-rf", "/"]})
-        assert res["exit_code"] == 126
-        assert "Unsupported bridge tool" in res["stderr"]
-
     async def test_bash_jobs_and_kill_rpc(self, tmp_path: Path) -> None:
         from quartz.kernel.host_bash import HostBashManager
 
@@ -150,7 +143,6 @@ class TestHostRpcHandler:
             spawn_spec=lambda _cmd: (None, {}),
             on_bg_update=lambda *_args: None,
             on_event=lambda _ev: None,
-            bridge_enabled=lambda: False,
         )
         handler = HostRpcHandler(cwd=tmp_path, bash_manager=bm)
         try:

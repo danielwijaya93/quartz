@@ -6,7 +6,6 @@ import contextlib
 import dataclasses
 import json
 import logging
-import math
 import os
 import re
 import stat
@@ -22,8 +21,6 @@ DEFAULT_COMPACT_RESERVE_TOKENS = 16_384
 DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 5
 DEFAULT_NOTIFICATIONS_ENABLED = True
-DEFAULT_BRIDGE_TIMEOUT_S = 290
-DEFAULT_BRIDGE_WORKER_TIMEOUT_S = 1800
 
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
@@ -40,7 +37,6 @@ _PERSISTED_FIELDS = (
     "headless_inline_wait_s",
     "notifications",
 )
-_OPTIONAL_FIELDS = ("bridge_timeout_s", "bridge_worker_timeout_s")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,8 +48,6 @@ class Settings:
     progress_every: int = DEFAULT_PROGRESS_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
-    bridge_timeout_s: int | None = None
-    bridge_worker_timeout_s: int | None = None
 
 
 def _config_path(path: Path | None = None) -> Path:
@@ -93,6 +87,8 @@ _REMOVED_SETTINGS_KEYS: frozenset[str] = frozenset(
     {
         "auto_rename_enabled",
         "background_check_every",
+        "bridge_timeout_s",
+        "bridge_worker_timeout_s",
         "bot_max_consecutive_errors",
         "bot_max_usd_per_day",
         "bot_webhook_rate_limit",
@@ -188,22 +184,6 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return default
 
 
-def _coerce_bridge_timeout(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if value > 0 else None
-    if isinstance(value, float):
-        return int(value) if math.isfinite(value) and value >= 1 else None
-    if isinstance(value, str) and value.strip():
-        try:
-            coerced = int(value.strip())
-        except ValueError:
-            return None
-        return coerced if coerced > 0 else None
-    return None
-
-
 def load_settings(path: Path | None = None) -> Settings:
     """Load settings from config.json with a stat-validated in-memory cache (never raises)."""
     cfg = _config_path(path).expanduser().resolve()
@@ -222,8 +202,6 @@ def load_settings(path: Path | None = None) -> Settings:
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
-        bridge_timeout_s=_coerce_bridge_timeout(raw.get("bridge_timeout_s")),
-        bridge_worker_timeout_s=_coerce_bridge_timeout(raw.get("bridge_worker_timeout_s")),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.
@@ -251,32 +229,6 @@ def validate_headless_inline_wait_s(value: int | None) -> bool:
     if value is None:
         return True
     return _valid_int_range(value, 0, _MAX_INLINE_WAIT_S)
-
-
-def validate_bridge_timeout(value: int | float) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
-
-
-def resolve_bridge_timeout(tool: str) -> float:
-    """Resolve host-bridge timeout in seconds for ``tool`` (env -> settings -> default)."""
-    if tool == "quartz":
-        env_name, default, attr = "QUARTZ_BRIDGE_WORKER_TIMEOUT", float(DEFAULT_BRIDGE_WORKER_TIMEOUT_S), "bridge_worker_timeout_s"
-    else:
-        env_name, default, attr = "QUARTZ_BRIDGE_TIMEOUT", float(DEFAULT_BRIDGE_TIMEOUT_S), "bridge_timeout_s"
-
-    raw_env = os.getenv(env_name)
-    if raw_env is not None and raw_env.strip():
-        try:
-            parsed = float(raw_env.strip())
-        except ValueError:
-            logger.debug("Ignoring invalid %s=%r; falling back to settings/default", env_name, raw_env)
-        else:
-            if validate_bridge_timeout(parsed):
-                return parsed
-            logger.debug("Ignoring non-positive/non-finite %s=%r; falling back to settings/default", env_name, raw_env)
-
-    setting_val = getattr(load_settings(), attr, None)
-    return float(setting_val) if setting_val is not None and validate_bridge_timeout(setting_val) else default
 
 
 def update_config_json(
@@ -396,10 +348,6 @@ def settings_as_dict(settings: Settings) -> dict[str, Any]:
     for k in _PERSISTED_FIELDS:
         val = getattr(settings, k)
         out[k] = list(val) if isinstance(val, tuple) else val
-    for key in _OPTIONAL_FIELDS:
-        val = getattr(settings, key)
-        if val is not None:
-            out[key] = val
     return out
 
 
@@ -409,8 +357,5 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
 
     def _apply(data: dict[str, Any]) -> None:
         data.update(serialized)
-        for key in _OPTIONAL_FIELDS:
-            if key not in serialized:
-                data.pop(key, None)
 
     return update_config_json(_apply, path=path)
