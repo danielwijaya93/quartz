@@ -49,7 +49,7 @@ def _handle_auth_cli(argv: list[str]) -> None:
     from quartz.tui.provider_setup import _login_provider, _logout_provider, show_auth_status
 
     if args.action == "login":
-        if not _login_provider(args.provider):
+        if not asyncio.run(_login_provider(args.provider)):
             sys.exit(1)
         return
 
@@ -58,7 +58,7 @@ def _handle_auth_cli(argv: list[str]) -> None:
         return
 
     if args.action == "logout":
-        _logout_provider(args.provider)
+        asyncio.run(_logout_provider(args.provider))
 
 
 

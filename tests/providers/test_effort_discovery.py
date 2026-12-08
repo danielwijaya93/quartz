@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
 import quartz.providers.registry as models
+import quartz.tui.command_modals as command_modals
 from quartz.providers.openai import ModelDetails, parse_model_detail, parse_model_details
 
 
@@ -230,7 +232,7 @@ def test_model_command_picker_uses_discovered_levels(
     )
     captured: dict[str, Any] = {}
 
-    def _fake_pick(title: str, options: list[tuple[str, str]], current: str | None = None) -> str:
+    async def _fake_pick(title: str, options: list[tuple[str, str]], current: str | None = None) -> str:
         if title == "Provider":
             return "openrouter"
         if title.startswith("Reasoning Effort"):
@@ -239,8 +241,11 @@ def test_model_command_picker_uses_discovered_levels(
             return options[0][0]
         return options[0][0]  # model
 
-    monkeypatch.setattr(commands, "_pick_option", _fake_pick)
-    monkeypatch.setattr(commands, "_pick_searchable_option", lambda t, o, **kw: o[0][0])
+    async def _fake_searchable(title: str, options: list[tuple[str, str]], **kw: object) -> str:
+        return options[0][0]
+
+    monkeypatch.setattr(command_modals, "_pick_option", _fake_pick)
+    monkeypatch.setattr(command_modals, "_pick_searchable_option", _fake_searchable)
     monkeypatch.setattr(
         commands,
         "build_provider",
@@ -268,7 +273,7 @@ def test_model_command_picker_uses_discovered_levels(
     )
     # The terminal handler draws the pickers itself and reports nothing to render;
     # the assertions that matter are the captured options below.
-    assert commands._terminal_model(rt, "") is None
+    assert asyncio.run(commands._terminal_model(rt, "")) is None
     assert captured["options"] == [("max", "max"), ("xhigh", "xhigh"), ("high", "high")]
     assert captured["current"] == "max"
 

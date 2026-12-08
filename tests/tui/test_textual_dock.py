@@ -219,17 +219,17 @@ def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyp
     assert theme_name() == "ansi-light"
 
 
-async def test_run_screen_uses_a_worker_and_push_screen_wait(tmp_path: Path) -> None:
+async def test_ask_pushes_a_screen_and_returns_the_choice(tmp_path: Path) -> None:
     dock = _dock(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                dock.pick_option,
-                "Pick",
-                [("alpha", "Alpha"), ("beta", "Beta")],
-                "beta",
+        results: dict[str, str | None] = {}
+
+        async def worker() -> None:
+            results["value"] = await dock.ask(
+                OptionPicker("Pick", [("alpha", "Alpha"), ("beta", "Beta")], "beta")
             )
-        )
+
+        dock.run_worker(worker)
         for _ in range(100):
             await pilot.pause()
             if isinstance(dock.screen, OptionPicker):
@@ -237,14 +237,11 @@ async def test_run_screen_uses_a_worker_and_push_screen_wait(tmp_path: Path) -> 
         assert isinstance(dock.screen, OptionPicker)
         assert dock.screen.query_one(OptionList).highlighted == 1
         await pilot.press("enter")
-        assert await asyncio.wait_for(task, 5) == "beta"
-
-
-async def test_run_screen_refuses_the_app_thread(tmp_path: Path) -> None:
-    dock = _dock(tmp_path)
-    async with dock.run_test():
-        with pytest.raises(RuntimeError, match="app thread"):
-            dock.run_screen(OptionPicker("Pick", [("a", "A")]))
+        for _ in range(100):
+            await pilot.pause()
+            if "value" in results:
+                break
+        assert results["value"] == "beta"
 
 
 async def test_turn_work_runs_in_a_textual_worker(tmp_path: Path) -> None:

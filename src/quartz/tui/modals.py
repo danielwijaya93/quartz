@@ -1,17 +1,24 @@
-"""Slash-command pickers: use the running dock, else a standalone Textual modal."""
+"""Screen pickers for slash commands: await the dock, else run a standalone app.
+
+The dock path is a plain ``await``: command handlers run inside a Textual worker,
+so ``push_screen_wait`` is legal and no thread has to be blocked. The standalone
+path is only for the line REPL, which has no app running.
+"""
 
 from __future__ import annotations
 
 from quartz.tui.render import get_active_dock
 
 
-def _pick_option(
+async def _pick_option(
     title: str, options: list[tuple[str, str]], current: str | None = None
 ) -> str | None:
-    """Generic inline arrow-key picker (Up/Down, Enter, Esc) returning the chosen value."""
+    """Generic arrow-key picker (Up/Down, Enter, Esc) returning the chosen value."""
     dock = get_active_dock()
     if dock is not None:
-        return dock.pick_option(title, options, current=current)
+        from quartz.tui.textual_modals import OptionPicker
+
+        return await dock.ask(OptionPicker(title, options, current))
     if not options:
         return None
     from quartz.tui.textual_modals import run_standalone_option_picker
@@ -19,7 +26,7 @@ def _pick_option(
     return run_standalone_option_picker(title, options, current)
 
 
-def _pick_searchable_option(
+async def _pick_searchable_option(
     title: str,
     options: list[tuple[str, str]],
     current: str | None = None,
@@ -27,42 +34,40 @@ def _pick_searchable_option(
     allow_custom: bool = True,
     max_visible: int = 15,
 ) -> str | None:
-    """Filterable inline picker for large option lists (type to filter, arrows, Enter, Esc)."""
+    """Filterable picker for large option lists (type to filter, arrows, Enter, Esc)."""
     dock = get_active_dock()
     if dock is not None:
-        return dock.pick_searchable_option(
-            title,
-            options,
-            current=current,
-            allow_custom=allow_custom,
-            max_visible=max_visible,
+        from quartz.tui.textual_modals import SearchablePicker
+
+        return await dock.ask(
+            SearchablePicker(title, options, current, allow_custom=allow_custom, max_visible=max_visible)
         )
     from quartz.tui.textual_modals import run_standalone_searchable_picker
 
     return run_standalone_searchable_picker(
-        title,
-        options,
-        current,
-        allow_custom=allow_custom,
-        max_visible=max_visible,
+        title, options, current, allow_custom=allow_custom, max_visible=max_visible
     )
 
 
-def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str | None:
+async def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str | None:
     """Prompt for a single line of text (optionally masked); returns None on cancel."""
     dock = get_active_dock()
     if dock is not None:
-        return dock.prompt_input(label, secret=secret, default=default)
+        from quartz.tui.textual_modals import TextPrompt
+
+        return await dock.ask(TextPrompt(label, secret=secret, default=default))
     from quartz.tui.textual_modals import run_standalone_text_prompt
 
     return run_standalone_text_prompt(label, secret=secret, default=default)
 
 
-def _pick_theme(current: str) -> str | None:
+async def _pick_theme(current: str) -> str | None:
     """Theme list with live preview; returns the chosen name, or None on cancel."""
     dock = get_active_dock()
     if dock is not None:
-        return dock.pick_theme(current)
+        from quartz.tui.textual_modals import ThemePicker
+
+        return await dock.ask(ThemePicker(current))
     from quartz.tui.textual_modals import run_standalone_theme_picker
 
     return run_standalone_theme_picker(current)
