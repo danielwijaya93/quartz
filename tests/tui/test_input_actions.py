@@ -75,21 +75,6 @@ def test_submit(text: str, running: bool, expected: SubmitAction) -> None:
     assert decide_submit(text, turn_running=running) is expected
 
 
-def test_dock_input_context_and_ctrl_c(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    from test_interactive import _make_dock
-
-    with _make_dock(tmp_path) as (dock, _):
-        assert dock._input_context() == InputContext()
-        dock.input_buffer.text = "draft"
-        assert dock._input_context().draft == "draft"
-        dock.handle_ctrl_c()
-        assert dock.input_buffer.text == ""
-
-        dock._turn_running = True
-        dock.submit_input("steer me")
-        assert dock._steering_queue.get_nowait() == "steer me"
-
-
 def test_decide_submit_queue_mode():
     assert decide_submit("follow up", turn_running=True, submit_mode="queue") is SubmitAction.QUEUE
     assert decide_submit("steer me", turn_running=True, submit_mode="steer") is SubmitAction.STEER
@@ -97,19 +82,17 @@ def test_decide_submit_queue_mode():
 
 
 def test_divider_shows_submit_mode_and_queued_count():
-    from quartz.tui.dock_layout import format_divider_fragments
+    from quartz.tui.textual_widgets import format_divider_text
 
-    steer_text = "".join(
-        t for _, t in format_divider_fragments(
-            width=120, running=True, aborting=False, submit_mode="steer", queued_count=0,
-        )
-    )
-    assert "Enter to steer (Ctrl+Q: queue)" in steer_text
+    steer_text = format_divider_text(
+        width=120, running=True, aborting=False, submit_mode="steer", queued_count=0,
+    ).plain
+    assert "Enter to steer" in steer_text
+    # The toggle key lives in /help; repeating it here only widened the rule.
+    assert "Ctrl+Q" not in steer_text
 
-    queue_text = "".join(
-        t for _, t in format_divider_fragments(
-            width=120, running=True, aborting=False, submit_mode="queue", queued_count=2,
-        )
-    )
-    assert "Enter to queue (Ctrl+Q: steer)" in queue_text
+    queue_text = format_divider_text(
+        width=120, running=True, aborting=False, submit_mode="queue", queued_count=2,
+    ).plain
+    assert "Enter to queue" in queue_text
     assert "2 queued" in queue_text

@@ -179,12 +179,12 @@ def format_divider_text(
     submit_mode: str = "steer",
     queued_count: int = 0,
 ) -> Text:
-    """Horizontal rule with the same contextual hint wording as the prompt_toolkit dock."""
+    """Horizontal rule with contextual key hints."""
     queue_hint = f" · {queued_count} queued" if queued_count > 0 else ""
     if aborting:
         hint = " Aborting..."
     elif running:
-        mode_hint = "Enter to queue (Ctrl+Q: steer)" if submit_mode == "queue" else "Enter to steer (Ctrl+Q: queue)"
+        mode_hint = "Enter to queue" if submit_mode == "queue" else "Enter to steer"
         hint = f" Esc to abort · {mode_hint}{queue_hint}"
     else:
         hint = f" /help for commands{queue_hint}"

@@ -55,4 +55,4 @@ uv tool install --editable .
 | `/model` / `/settings` | Change model, effort, or session settings |
 | `/new` / `/resume` | Start a new session or resume an existing one |
 
-The interactive dock is an inline Textual app that keeps your conversation in the terminal's scrollback. `QUARTZ_TUI=plain` runs the line REPL instead, `QUARTZ_TUI=prompt` selects the legacy prompt_toolkit dock (also used automatically on Windows), `QUARTZ_THEME` picks any Textual theme (default `ansi-dark`, which follows your terminal palette), and `QUARTZ_MOUSE=1` enables mouse tracking for clicking completions and modals.
+The interactive dock is an inline Textual app that keeps your conversation in the terminal's scrollback. `QUARTZ_TUI=plain` runs the line REPL instead, which is also what Windows uses (Textual has no inline driver there), `QUARTZ_THEME` picks any Textual theme (default `ansi-dark`, which follows your terminal palette), and `QUARTZ_MOUSE=1` enables mouse tracking for clicking completions and modals.

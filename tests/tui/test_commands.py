@@ -8,8 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from prompt_toolkit.completion import CompleteEvent
-from prompt_toolkit.document import Document
 
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.loop import TurnUsage
@@ -21,7 +19,7 @@ from quartz.tui.commands import (
     CommandRegistry,
     _handle_slash_command,
 )
-from quartz.tui.completer import AgentCompleter
+from quartz.tui.completion import CompletionEngine
 
 
 def test_command_registry_registration_and_dispatch() -> None:
@@ -107,13 +105,12 @@ def test_builtin_commands_in_global_registry(tmp_path: Path) -> None:
     assert _handle_slash_command(mock_rt, "/nonexistent_command") is None
 
 
-def test_agent_completer_reflects_registry(tmp_path: Path) -> None:
-    completer = AgentCompleter(tmp_path)
-    all_comps = list(completer.get_completions(Document("/"), CompleteEvent()))
-    comp_texts = [c.text for c in all_comps]
+def test_completion_engine_reflects_registry(tmp_path: Path) -> None:
+    engine = CompletionEngine(tmp_path)
+    offered = [c.value for c in engine.complete("/")]
 
     for expected in ["/login", "/logout", "/model", "/continue", "/image", "/paste", "/helpers", "/help", "/exit"]:
-        assert expected in comp_texts
+        assert expected in offered
 
 
 def _make_real_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentRuntime:

@@ -7,7 +7,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from prompt_toolkit.styles import Style
 from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.text import Text
@@ -32,43 +31,21 @@ def _spinner_frame(elapsed: float, interval: float = 0.08) -> str:
 _active_dock: Any | None = None
 _active_dock_lock = threading.RLock()
 
-DOCK_STYLE = Style.from_dict(
-    {
-        "banner.brand": "bold",
-        "banner.dim": "dim",
-        "banner.model": "bold ansicyan",
-        "banner.cwd": "",
-        "banner.metric": "",
-        "banner.bg": "bold ansiyellow",
-        "divider": "dim",
-        "hint": "dim",
-        "prompt": "bold ansicyan",
-        "comp.selected": "reverse bold ansicyan",
-        "comp.item": "",
-        "comp.meta": "dim",
-        "modal": "",
-        "modal.title": "bold ansicyan",
-        "modal.selected": "reverse bold ansicyan",
-        "modal.dim": "dim",
-    }
-)
-
-
 def set_active_dock(dock: Any | None) -> None:
-    """Register or clear the active InteractiveDock instance."""
+    """Register or clear the active dock instance."""
     global _active_dock
     with _active_dock_lock:
         _active_dock = dock
 
 
 def get_active_dock() -> Any | None:
-    """Return the active InteractiveDock instance, if any."""
+    """Return the active dock instance, if any."""
     with _active_dock_lock:
         return _active_dock
 
 
 class _DockStatus:
-    """Context manager routing status updates to the active InteractiveDock."""
+    """Context manager routing status updates to the active dock."""
 
     def __init__(self, dock: Any, status: Any) -> None:
         self._dock = dock
@@ -88,7 +65,7 @@ class _DockStatus:
 
 
 def console_print(*objects: Any, **kwargs: Any) -> None:
-    """Print to the active InteractiveDock scrollback if running, else `console.print`."""
+    """Print to the active dock scrollback if running, else `console.print`."""
     dock = get_active_dock()
     if dock is not None:
         dock.emit_renderable(*objects, **kwargs)
