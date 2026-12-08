@@ -56,3 +56,13 @@ def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str
     from quartz.tui.textual_modals import run_standalone_text_prompt
 
     return run_standalone_text_prompt(label, secret=secret, default=default)
+
+
+def _pick_theme(current: str) -> str | None:
+    """Theme list with live preview; returns the chosen name, or None on cancel."""
+    dock = get_active_dock()
+    if dock is not None:
+        return dock.pick_theme(current)
+    from quartz.tui.textual_modals import run_standalone_theme_picker
+
+    return run_standalone_theme_picker(current)

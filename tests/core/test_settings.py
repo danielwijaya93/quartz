@@ -92,6 +92,7 @@ def test_settings_as_dict() -> None:
         "progress_every": 7,
         "headless_inline_wait_s": 120,
         "notifications": True,
+        "theme": "quartz-ansi",
     }
 
 

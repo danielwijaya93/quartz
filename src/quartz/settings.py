@@ -21,6 +21,7 @@ DEFAULT_COMPACT_RESERVE_TOKENS = 16_384
 DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 5
 DEFAULT_NOTIFICATIONS_ENABLED = True
+DEFAULT_THEME = "quartz-ansi"
 
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
@@ -35,6 +36,7 @@ _PERSISTED_FIELDS = (
     "progress_every",
     "headless_inline_wait_s",
     "notifications",
+    "theme",
 )
 
 
@@ -47,6 +49,7 @@ class Settings:
     progress_every: int = DEFAULT_PROGRESS_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
+    theme: str = DEFAULT_THEME
 
 
 def _config_path(path: Path | None = None) -> Path:
@@ -172,6 +175,12 @@ def _coerce_int_range(value: Any, default: int, lo: int, hi: int) -> int:
     return value if isinstance(value, int) and lo <= value <= hi else default
 
 
+def _coerce_text(value: Any, default: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:64]
+    return default
+
+
 def _coerce_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
@@ -202,6 +211,7 @@ def load_settings(path: Path | None = None) -> Settings:
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
+        theme=_coerce_text(raw.get("theme"), DEFAULT_THEME),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.

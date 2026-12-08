@@ -11,6 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from quartz.tui.palette import register_themes, theme_names
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 
 
@@ -283,12 +284,76 @@ class TextPrompt(_ModalBase):
         self.dismiss(event.input.value.strip())
 
 
+class ThemePicker(_ModalBase):
+    """Theme picker that previews each theme live while the list is highlighted."""
+
+    DEFAULT_CSS = """
+    ThemePicker {
+        align: center middle;
+        background: $surface;
+    }
+    ThemePicker #dialog {
+        width: 90%;
+        max-width: 76;
+        height: auto;
+        max-height: 90%;
+        border: round $accent;
+        background: $surface;
+        padding: 0 1;
+    }
+    ThemePicker #dialog-title {
+        text-style: bold;
+        color: $accent;
+    }
+    ThemePicker #dialog-hint {
+        color: $text-muted;
+    }
+    ThemePicker OptionList {
+        height: auto;
+        max-height: 16;
+        background: $surface;
+    }
+    """
+
+    def __init__(self, current: str) -> None:
+        super().__init__()
+        self._current = current
+        self._original = current
+        self._names = theme_names()
+
+    def compose(self) -> ComposeResult:
+        yield self._dialog(
+            Static(" Theme", id="dialog-title"),
+            OptionList(*[Option(name, id=name) for name in self._names], id="dialog-options"),
+            Static(" ↑/↓ previews · Enter keeps · Esc reverts", id="dialog-hint"),
+        )
+
+    def on_mount(self) -> None:
+        option_list = self.query_one("#dialog-options", OptionList)
+        if self._current in self._names:
+            option_list.highlighted = self._names.index(self._current)
+        option_list.focus()
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option.id:
+            self.app.theme = event.option.id
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option.id)
+
+    def action_cancel(self) -> None:
+        self.app.theme = self._original
+        self.dismiss(None)
+
+
 class _ModalHost(StdoutInlineMixin, App[str | None]):
     """Throwaway inline app used when no dock is running (e.g. the provider login prompt)."""
 
     def __init__(self, screen: ModalScreen[str | None]) -> None:
         super().__init__()
         self._screen_obj = screen
+        register_themes(self)
         self.theme = theme_name()
 
     def on_mount(self) -> None:
@@ -327,3 +392,7 @@ def run_standalone_searchable_picker(
 
 def run_standalone_text_prompt(label: str, *, secret: bool = False, default: str = "") -> str | None:
     return run_standalone(TextPrompt(label, secret=secret, default=default))
+
+
+def run_standalone_theme_picker(current: str) -> str | None:
+    return run_standalone(ThemePicker(current))

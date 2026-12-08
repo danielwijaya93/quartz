@@ -29,7 +29,7 @@ from quartz.errors import CredentialError, EndpointConfigError
 from quartz.mcp.client import add_mcp_server, default_mcp_config_path, load_raw_mcp_config
 from quartz.providers.registry import PROVIDERS
 from quartz.tui.command_render import _render_jobs, _render_mcp, _render_settings
-from quartz.tui.render import _format_turn_footer, _short_path
+from quartz.tui.render import _format_turn_footer, _short_path, get_active_dock
 from quartz.tui.replay import _replay_session
 
 
@@ -154,6 +154,35 @@ def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         c.console.print("[dim]Cancelled.[/dim]")
         return
     _apply_picked_model(rt, picked_provider, picked_model, picked_effort)
+
+
+def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
+    c = _cmds()
+    from quartz.tui.palette import DEFAULT_THEME, THEME_NAMES
+
+    dock = get_active_dock()
+    requested = arg.strip()
+    if requested:
+        if requested not in THEME_NAMES:
+            c.console_print(
+                f"[red]Unknown theme '{escape(requested)}'.[/red] Run /theme to pick one."
+            )
+            return
+        if dock is not None and hasattr(dock, "apply_theme"):
+            dock.apply_theme(requested)
+        chosen = requested
+    else:
+        if dock is None:
+            c.console_print("[dim]The theme picker needs the interactive dock. Use /theme <name>.[/dim]")
+            return
+        chosen = c._pick_theme(getattr(dock, "theme", DEFAULT_THEME))
+        if not chosen:
+            c.console_print("[dim]Cancelled.[/dim]")
+            return
+
+    result = _resolve_command_result_sync(cmd_settings(rt, f"theme {chosen}"))
+    if result is not None:
+        _render_settings(rt, result)
 
 
 def _terminal_continue(rt: AgentRuntime, arg: str) -> None:

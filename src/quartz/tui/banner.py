@@ -11,15 +11,9 @@ from rich.text import Text
 from quartz import get_version
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
+from quartz.tui.palette import ANSI_PALETTE, Palette
 
 _SEP = " · "
-
-_STYLE_BRAND = "bold"
-_STYLE_DIM = "dim"
-_STYLE_MODEL = "bold cyan"
-_STYLE_CWD = ""
-_STYLE_METRIC = ""
-_STYLE_BG = "bold yellow"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,24 +68,26 @@ def _truncate_cwd(cwd: str, max_len: int) -> str:
     return "…" + cwd[-(max_len - 1) :]
 
 
-def _join_groups(groups: list[Text]) -> Text:
+def _join_groups(groups: list[Text], palette: Palette = ANSI_PALETTE) -> Text:
     """Join styled groups with the banner separator."""
     joined = Text()
     for index, group in enumerate(groups):
         if index:
-            joined.append(_SEP, style=_STYLE_DIM)
+            joined.append(_SEP, style=palette.muted)
         joined.append_text(group)
     return joined
 
 
-def _build_identity_groups(state: BannerState, cwd_text: str) -> list[Text]:
+def _build_identity_groups(
+    state: BannerState, cwd_text: str, palette: Palette = ANSI_PALETTE
+) -> list[Text]:
     brand = Text()
-    brand.append("quartz", style=_STYLE_BRAND)
-    brand.append(f" v{state.version}", style=_STYLE_DIM)
+    brand.append("quartz", style=palette.brand)
+    brand.append(f" v{state.version}", style=palette.muted)
     show_effort = bool(state.effort) and not state.model.lower().endswith(f"-{state.effort.lower()}")
     model_label = f"{state.model} ({state.effort})" if show_effort else state.model
-    model = Text(model_label, style=_STYLE_MODEL)
-    cwd = Text(cwd_text, style=_STYLE_CWD)
+    model = Text(model_label, style=palette.accent)
+    cwd = Text(cwd_text)
     return [brand, model, cwd]
 
 
@@ -113,19 +109,19 @@ def format_usage_metrics(usage: TurnUsage, max_context_tokens: int) -> tuple[str
     return ctx_value, cache_value
 
 
-def _build_metrics_groups(state: BannerState) -> list[Text]:
+def _build_metrics_groups(state: BannerState, palette: Palette = ANSI_PALETTE) -> list[Text]:
     ctx_value, cache_value = format_usage_metrics(state.usage, state.max_context_tokens)
 
     ctx = Text()
-    ctx.append("ctx ", style=_STYLE_DIM)
-    ctx.append(ctx_value, style=_STYLE_METRIC)
+    ctx.append("ctx ", style=palette.muted)
+    ctx.append(ctx_value)
     cache = Text()
-    cache.append("CH ", style=_STYLE_DIM)
-    cache.append(cache_value, style=_STYLE_METRIC)
-    cost = Text(format_cost_usd(state.usage.total_cost_usd), style=_STYLE_METRIC)
+    cache.append("CH ", style=palette.muted)
+    cache.append(cache_value)
+    cost = Text(format_cost_usd(state.usage.total_cost_usd))
     groups = [ctx, cache, cost]
     if state.bg_count > 0:
-        groups.append(Text(f"bg x{state.bg_count}", style=_STYLE_BG))
+        groups.append(Text(f"bg x{state.bg_count}", style=palette.warning))
     return groups
 
 
@@ -140,34 +136,34 @@ def _truncate_line(line: Text, max_width: int) -> Text:
     return truncated
 
 
-def _banner_lines(state: BannerState, width: int) -> list[Text]:
+def _banner_lines(state: BannerState, width: int, palette: Palette = ANSI_PALETTE) -> list[Text]:
     clamped_width = max(1, int(width))
     cwd_text = _short_path(state.cwd)
 
-    identity_groups = _build_identity_groups(state, cwd_text)
-    metrics_groups = _build_metrics_groups(state)
+    identity_groups = _build_identity_groups(state, cwd_text, palette)
+    metrics_groups = _build_metrics_groups(state, palette)
 
-    single_line = _join_groups(identity_groups + metrics_groups)
+    single_line = _join_groups(identity_groups + metrics_groups, palette)
     if single_line.cell_len <= clamped_width:
         return [single_line]
 
     # Narrow layout: wrap into 2 lines, truncating cwd first if line 1 overflows.
-    prefix_line = _join_groups(identity_groups[:2])
+    prefix_line = _join_groups(identity_groups[:2], palette)
     avail_for_cwd = clamped_width - prefix_line.cell_len - len(_SEP)
     if avail_for_cwd >= 1 and len(cwd_text) > avail_for_cwd:
         cwd_text = _truncate_cwd(cwd_text, avail_for_cwd)
-        identity_groups = _build_identity_groups(state, cwd_text)
+        identity_groups = _build_identity_groups(state, cwd_text, palette)
 
     return [
-        _truncate_line(_join_groups(identity_groups), clamped_width),
-        _truncate_line(_join_groups(metrics_groups), clamped_width),
+        _truncate_line(_join_groups(identity_groups, palette), clamped_width),
+        _truncate_line(_join_groups(metrics_groups, palette), clamped_width),
     ]
 
 
-def format_banner_text(state: BannerState, width: int) -> Text:
+def format_banner_text(state: BannerState, width: int, palette: Palette = ANSI_PALETTE) -> Text:
     """Render the banner as Rich Text for Textual widgets."""
     text = Text()
-    for index, line in enumerate(_banner_lines(state, width)):
+    for index, line in enumerate(_banner_lines(state, width, palette)):
         if index:
             text.append("\n")
         text.append_text(line)

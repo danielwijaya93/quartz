@@ -56,6 +56,7 @@ from quartz.tui.input_actions import (
     decide_escape,
     decide_submit,
 )
+from quartz.tui.palette import palette_for, register_themes
 from quartz.tui.render import (
     _active_printer,
     _fmt_stopwatch,
@@ -67,6 +68,7 @@ from quartz.tui.textual_modals import (
     OptionPicker,
     SearchablePicker,
     TextPrompt,
+    ThemePicker,
 )
 from quartz.tui.textual_output import ScrollbackOutput
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, terminal_size, theme_name
@@ -140,6 +142,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._history = FileHistory(self._history_path)
         self._history_index = -1
         self._history_draft = ""
+        register_themes(self)
         self.theme = theme_name()
 
         self._lock = threading.RLock()
@@ -299,7 +302,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             max_context_tokens=self.rt.max_context_tokens,
             bg_count=bg_count,
         )
-        return format_banner_text(state, self.terminal_width)
+        return format_banner_text(state, self.terminal_width, palette_for(self.current_theme))
 
     def _progress_renderable(self) -> Any | None:
         with self._lock:
@@ -767,6 +770,25 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     def prompt_input(self, label: str, *, secret: bool = False, default: str = "") -> str | None:
         return self.run_screen(TextPrompt(label, secret=secret, default=default))
+
+    def pick_theme(self, current: str) -> str | None:
+        """Preview themes live while the user moves through the list."""
+        return self.run_screen(ThemePicker(current))
+
+    def apply_theme(self, name: str) -> str:
+        """Set the theme on the app loop and repaint the palette-driven chrome."""
+
+        def _apply() -> None:
+            from quartz.tui.palette import apply_theme
+
+            apply_theme(self, name)
+            self._invalidate()
+
+        if self._on_app_thread():
+            _apply()
+        else:
+            self.call_from_thread(_apply)
+        return name
 
     # ------------------------------------------------------------------
     # Resize handling: Textual's inline driver clears the whole screen on

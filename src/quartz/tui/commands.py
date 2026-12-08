@@ -49,7 +49,7 @@ from quartz.tui.command_render import (
     render_command_result,
 )
 from quartz.tui.images import show_image_preview
-from quartz.tui.modals import _pick_option, _pick_searchable_option, _prompt_input
+from quartz.tui.modals import _pick_option, _pick_searchable_option, _pick_theme, _prompt_input
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import _active_printer, _short_path, console, console_print, dock_status
 
@@ -61,6 +61,7 @@ __all__ = [
     "_active_printer",
     "_pick_option",
     "_pick_searchable_option",
+    "_pick_theme",
     "_prompt_input",
     "_provider_ready",
     "_provider_status_label",
