@@ -313,21 +313,9 @@ def _pick_option(
         return dock.pick_option(title, options, current=current)
     if not options:
         return None
-    selected_idx = 0
-    if current:
-        for i, (val, _) in enumerate(options):
-            if val == current:
-                selected_idx = i
-                break
-    return _run_standalone_modal(
-        InlineModalState(
-            kind="option",
-            title=title,
-            buffer=Buffer(multiline=False),
-            options=options,
-            selected_idx=selected_idx,
-        )
-    )
+    from quartz.tui.textual_modals import run_standalone_option_picker
+
+    return run_standalone_option_picker(title, options, current)
 
 
 def _pick_searchable_option(
@@ -348,24 +336,15 @@ def _pick_searchable_option(
             allow_custom=allow_custom,
             max_visible=max_visible,
         )
-    selected_idx = 0
-    if current:
-        for i, (val, _) in enumerate(options):
-            if val == current:
-                selected_idx = i
-                break
-    modal_buf = Buffer(multiline=False)
-    state = InlineModalState(
-        kind="searchable",
-        title=title,
-        buffer=modal_buf,
-        options=options,
-        selected_idx=selected_idx,
+    from quartz.tui.textual_modals import run_standalone_searchable_picker
+
+    return run_standalone_searchable_picker(
+        title,
+        options,
+        current,
         allow_custom=allow_custom,
         max_visible=max_visible,
     )
-    modal_buf.on_text_changed += lambda _: setattr(state, "selected_idx", 0)
-    return _run_standalone_modal(state)
 
 
 def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str | None:
@@ -373,17 +352,8 @@ def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str
     dock = get_active_dock()
     if dock is not None:
         return dock.prompt_input(label, secret=secret, default=default)
-    modal_buf = Buffer(multiline=False)
-    if default:
-        modal_buf.text = default
-        modal_buf.cursor_position = len(default)
-    return _run_standalone_modal(
-        InlineModalState(
-            kind="input",
-            title=label.rstrip(),
-            buffer=modal_buf,
-            secret=secret,
-        )
-    )
+    from quartz.tui.textual_modals import run_standalone_text_prompt
+
+    return run_standalone_text_prompt(label, secret=secret, default=default)
 
 

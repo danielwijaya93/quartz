@@ -6,6 +6,8 @@ import dataclasses
 import os
 from pathlib import Path
 
+from rich.text import Text
+
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
 
@@ -185,6 +187,41 @@ def format_banner_lines(state: BannerState, width: int) -> list[FormattedLine]:
     line1 = _truncate_fragments(_join_groups(identity_groups), clamped_width)
     line2 = _truncate_fragments(_join_groups(metrics_groups), clamped_width)
     return [line1, line2]
+
+
+_RICH_STYLE_NAMES = {
+    "banner.brand": "bold",
+    "banner.dim": "dim",
+    "banner.model": "bold cyan",
+    "banner.cwd": "",
+    "banner.metric": "",
+    "banner.bg": "bold yellow",
+}
+
+
+def _rich_style(style: str) -> str:
+    parts: list[str] = []
+    for token in style.split():
+        if token.startswith("class:"):
+            mapped = _RICH_STYLE_NAMES.get(token[6:], "")
+            if mapped:
+                parts.append(mapped)
+        elif token.startswith("ansi"):
+            parts.append(token[4:])
+        else:
+            parts.append(token)
+    return " ".join(parts)
+
+
+def format_banner_text(state: BannerState, width: int) -> Text:
+    """Render the banner as a Rich Text for Textual widgets."""
+    text = Text()
+    for line_index, line in enumerate(format_banner_lines(state, width)):
+        if line_index:
+            text.append("\n")
+        for style, chunk in line:
+            text.append(chunk, style=_rich_style(style))
+    return text
 
 
 def format_banner_plain(state: BannerState, width: int) -> list[str]:
