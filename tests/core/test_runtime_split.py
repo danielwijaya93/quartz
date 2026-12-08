@@ -15,8 +15,6 @@ def test_view_config_defaults_and_mutation() -> None:
     cfg = ViewConfig()
     assert cfg.verbose is False
     assert cfg.plain_output is False
-    assert cfg.show_thinking is False
-    assert cfg.show_details is False
 
     cfg.verbose = True
     assert cfg.verbose is True
@@ -35,7 +33,7 @@ def test_agent_runtime_composes_view_config_and_session_state(tmp_path: Path) ->
     kernel = FakeKernel(tmp_path)
     client = MagicMock()
 
-    view_cfg = ViewConfig(verbose=True, show_thinking=True)
+    view_cfg = ViewConfig(verbose=True)
     session_st = SessionState(session=session, messages=[{"role": "user", "content": "test"}])
 
     rt = AgentRuntime(
@@ -60,7 +58,6 @@ def test_agent_runtime_composes_view_config_and_session_state(tmp_path: Path) ->
     assert rt.view_config is view_cfg
     assert rt.session_state is session_st
     assert rt.verbose is True
-    assert rt.show_thinking is True
     assert rt.messages == [{"role": "user", "content": "test"}]
     assert rt.active_session.id == session.id
 
@@ -89,7 +86,7 @@ def test_agent_runtime_from_configs_and_property_sync(tmp_path: Path) -> None:
         keep_recent_tokens=24_000,
     )
     session_st = SessionState(session=session, messages=[{"role": "user", "content": "hi"}])
-    view_cfg = ViewConfig(verbose=True, show_details=True)
+    view_cfg = ViewConfig(verbose=True)
     opts = RuntimeOptions(
         headless=True,
         progress_every=5,

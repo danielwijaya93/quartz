@@ -101,16 +101,14 @@ def test_divider_shows_submit_mode_and_queued_count():
 
     steer_text = "".join(
         t for _, t in format_divider_fragments(
-            width=120, running=True, aborting=False, show_thinking=False, show_details=False,
-            submit_mode="steer", queued_count=0,
+            width=120, running=True, aborting=False, submit_mode="steer", queued_count=0,
         )
     )
     assert "Enter to steer (Ctrl+Q: queue)" in steer_text
 
     queue_text = "".join(
         t for _, t in format_divider_fragments(
-            width=120, running=True, aborting=False, show_thinking=False, show_details=False,
-            submit_mode="queue", queued_count=2,
+            width=120, running=True, aborting=False, submit_mode="queue", queued_count=2,
         )
     )
     assert "Enter to queue (Ctrl+Q: steer)" in queue_text

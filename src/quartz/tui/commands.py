@@ -40,7 +40,6 @@ from quartz.tui.command_modals import (
 from quartz.tui.command_render import (
     _RENDERERS,
     _render_compact,
-    _render_expand,
     _render_help,
     _render_helpers,
     _render_jobs,
@@ -66,7 +65,6 @@ __all__ = [
     "_provider_ready",
     "_provider_status_label",
     "_render_compact",
-    "_render_expand",
     "_render_help",
     "_render_helpers",
     "_render_jobs",

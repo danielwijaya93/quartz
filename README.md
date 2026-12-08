@@ -51,7 +51,6 @@ uv tool install --editable .
 | `Esc` | Abort the running turn |
 | `Ctrl+C` | Abort the turn, clear the draft, or exit |
 | `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
-| `Ctrl+T` / `Ctrl+O` | Toggle thinking trace / full tool details |
 | `/login` | Authenticate or switch provider credentials |
 | `/model` / `/settings` | Change model, effort, or session settings |
 | `/new` / `/resume` | Start a new session or resume an existing one |

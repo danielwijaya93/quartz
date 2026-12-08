@@ -166,7 +166,7 @@ async def _run_headless_async(
         _print_error(str(exc))
         return
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
-    if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False) and not getattr(rt, "show_details", False):
+    if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False):
         _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # ty: ignore[invalid-argument-type]
     else:
         _, rt.messages, _ = await _run_turn(rt)
@@ -200,22 +200,12 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
         if tui == "textual":
             from quartz.tui.textual_dock import TextualDock
 
-            TextualDock(
-                rt,
-                resumed=resumed,
-                show_thinking=getattr(rt, "show_thinking", False),
-                show_details=getattr(rt, "show_details", False),
-            ).run()
+            TextualDock(rt, resumed=resumed).run()
             return
         if tui == "prompt":
             from quartz.tui.dock import InteractiveDock
 
-            InteractiveDock(
-                rt,
-                resumed=resumed,
-                show_thinking=getattr(rt, "show_thinking", False),
-                show_details=getattr(rt, "show_details", False),
-            ).run()
+            InteractiveDock(rt, resumed=resumed).run()
             return
 
     from rich.markup import escape
@@ -243,8 +233,6 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
             verbose=rt.verbose,
             cell_meta=getattr(rt.active_session, "cell_meta", None),
             steering_indices=getattr(rt.active_session, "steering_indices", None),
-            show_thinking=getattr(rt, "show_thinking", False),
-            show_details=getattr(rt, "show_details", False),
         )
         if rt.usage_stats.prompt_tokens > 0:
             _active_printer().block(
@@ -328,8 +316,6 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         cont=args.cont,
         verbose=args.verbose,
         plain_output=bool(args.prompt) or not sys.stdout.isatty(),
-        show_thinking=args.show_thinking,
-        show_details=args.show_details,
         progress_every=args.progress_every,
         trust_project=getattr(args, "trust_project", False),
     )
@@ -456,16 +442,6 @@ def main() -> None:
             "Ask the model to update the user every N ipython calls (0 disables). "
             "Default: on for interactive sessions, off for -p."
         ),
-    )
-    parser.add_argument(
-        "--show-thinking",
-        action="store_true",
-        help="Show reasoning trace (Ctrl+T).",
-    )
-    parser.add_argument(
-        "--show-details",
-        action="store_true",
-        help="Show full tool call details (Ctrl+O).",
     )
     parser.add_argument(
         "--trust-project",

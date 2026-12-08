@@ -13,15 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from quartz.core.commands import (
-    COMMAND_REGISTRY,
-    CommandResult,
-    parse_expand_range,
-)
+from quartz.core.commands import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
-from quartz.kernel.client import CellResult
 
 #: The commands that must tell a non-terminal caller to stay away.
 NEEDS_TERMINAL = {
@@ -114,7 +109,6 @@ def test_the_registry_lists_every_command_once() -> None:
         "/helpers",
         "/session",
         "/usage",
-        "/expand",
         "/compact",
         "/settings",
         "/mcp",
@@ -128,7 +122,6 @@ def test_the_registry_lists_every_command_once() -> None:
 
 def test_aliases_resolve_to_their_command() -> None:
     assert COMMAND_REGISTRY.get("/quit") is COMMAND_REGISTRY.get("/exit")
-    assert COMMAND_REGISTRY.get("/last") is COMMAND_REGISTRY.get("/expand")
     assert COMMAND_REGISTRY.get("/nope") is None
 
 
@@ -222,7 +215,7 @@ def test_session_sends_a_terminal_user_to_the_terminal(
 
 
 #: Keys the help must list; they are the whole reason the block lives in core.
-_TERMINAL_KEYS = ("Ctrl+T", "Ctrl+O", "Ctrl+D", "Ctrl+C", "Ctrl+J", "@path", "\\+Enter")
+_TERMINAL_KEYS = ("Ctrl+Q", "Ctrl+D", "Ctrl+C", "Ctrl+J", "@path", "\\+Enter")
 
 
 def test_help_lists_the_terminal_keybindings(
@@ -263,28 +256,6 @@ def test_jobs_returns_raw_rows_the_label_is_the_transport_s_job(
     busy = _run(rt, "/jobs")
     assert isinstance(busy, CommandResult)
     assert busy.items == [{"pid": 42, "command": "pytest -q", "elapsed_s": 3.5}]
-
-
-def test_expand_returns_cells_and_rejects_an_out_of_range_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rt = _make_rt(tmp_path, monkeypatch)
-    empty = _run(rt, "/expand")
-    assert isinstance(empty, CommandResult)
-    assert empty.kind == "text" and "No ipython cells" in empty.body
-
-    rt.cell_history = [("1 + 1", CellResult(ok=True, stdout="2", stderr="", result=None), 0.25)]
-    cells = _run(rt, "/expand")
-    assert isinstance(cells, CommandResult)
-    assert cells.kind == "list"
-    assert cells.items[0]["cell"] == 1
-    assert cells.items[0]["code"] == "1 + 1"
-    assert cells.items[0]["duration_s"] == 0.25
-
-    bad = _run(rt, "/expand", "99")
-    assert isinstance(bad, CommandResult)
-    assert bad.kind == "error"
-    assert "Choose 1..1" in bad.message
 
 
 def test_prompt_and_usage_are_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -420,12 +391,3 @@ def test_handle_ignores_anything_that_is_not_a_command(
     assert COMMAND_REGISTRY.handle(rt, "hello there") is None
     assert COMMAND_REGISTRY.handle(rt, "/nope") is None
     assert isinstance(COMMAND_REGISTRY.handle(rt, "/usage"), CommandResult)
-
-
-def test_parse_expand_range_is_shared_vocabulary() -> None:
-    assert parse_expand_range("", 5) == (5, 5)
-    assert parse_expand_range("3", 5) == (3, 3)
-    assert parse_expand_range("2..4", 5) == (2, 4)
-    for bad in ("4..2", "0..2", "6"):
-        with pytest.raises(ValueError):
-            parse_expand_range(bad, 5)

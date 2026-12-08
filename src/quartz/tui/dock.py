@@ -73,8 +73,6 @@ class InteractiveDock:
         history_path: Path | None = None,
         input_device: Any = None,
         output_device: Any = None,
-        show_thinking: bool = False,
-        show_details: bool = False,
     ) -> None:
         self.rt = rt
         self.resumed = resumed
@@ -91,8 +89,6 @@ class InteractiveDock:
         self._submit_mode: str = "steer"
         self._queued_prompts: list[str] = []
 
-        self._show_thinking = show_thinking
-        self._show_details = show_details
         self._turn_running = False
         self._aborting = False
         self._bg_count = 0
@@ -147,8 +143,6 @@ class InteractiveDock:
             abort_turn=self.abort_turn,
             handle_ctrl_c=self.handle_ctrl_c,
             exit_app=self.exit,
-            toggle_thinking=self.toggle_thinking,
-            toggle_details=self.toggle_details,
             toggle_submit_mode=self.toggle_submit_mode,
             get_modal=self._get_modal,
             close_modal=self._close_modal,
@@ -187,36 +181,6 @@ class InteractiveDock:
     def is_turn_running(self) -> bool:
         with self._lock:
             return self._turn_running
-
-    @property
-    def show_thinking(self) -> bool:
-        with self._lock:
-            return self._show_thinking
-
-    @property
-    def show_details(self) -> bool:
-        with self._lock:
-            return self._show_details
-
-    def _toggle_flag(self, attr: str, tracker_attr: str) -> bool:
-        with self._lock:
-            on = not bool(getattr(self, attr))
-            setattr(self, attr, on)
-            tracker = getattr(self, "_active_tracker", None)
-        if tracker is not None:
-            try:
-                setattr(tracker, tracker_attr, on)
-                tracker._render_current()
-            except Exception:
-                logger.debug("Failed to re-render tracker on %s", tracker_attr, exc_info=True)
-        self._invalidate()
-        return on
-
-    def toggle_thinking(self) -> bool:
-        return self._toggle_flag("_show_thinking", "show_thinking")
-
-    def toggle_details(self) -> bool:
-        return self._toggle_flag("_show_details", "show_details")
 
     def toggle_submit_mode(self) -> str:
         with self._lock:
@@ -336,16 +300,12 @@ class InteractiveDock:
         with self._lock:
             running = self._turn_running
             aborting = self._aborting
-            show_thinking = self._show_thinking
-            show_details = self._show_details
             submit_mode = getattr(self, "_submit_mode", "steer")
             queued_count = len(getattr(self, "_queued_prompts", ()))
         return format_divider_fragments(
             width=self.terminal_width,
             running=running,
             aborting=aborting,
-            show_thinking=show_thinking,
-            show_details=show_details,
             submit_mode=submit_mode,
             queued_count=queued_count,
         )
@@ -622,8 +582,6 @@ class InteractiveDock:
                 verbose=self.rt.verbose,
                 cell_meta=getattr(self.rt.active_session, "cell_meta", None),
                 steering_indices=getattr(self.rt.active_session, "steering_indices", None),
-                show_thinking=self._show_thinking,
-                show_details=self._show_details,
             )
             if self.rt.usage_stats.prompt_tokens > 0:
                 _active_printer().block(

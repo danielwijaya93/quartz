@@ -12,7 +12,7 @@ from quartz.core.session import Session
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-__all__ = ["cmd_compact", "cmd_jobs", "parse_expand_range"]
+__all__ = ["cmd_compact", "cmd_jobs"]
 
 
 @COMMAND_REGISTRY.register(
@@ -158,53 +158,6 @@ def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
         f"{rt.usage_stats.total_cached_tokens:,} cached ({total_cache:.1f}%)"
         + overflow_note
     )
-
-
-def parse_expand_range(arg: str, total: int) -> tuple[int, int]:
-    """Parse `/expand` argument (`""`, `"N"`, or `"A..B"`) into inclusive 1-based `(start, end)`."""
-    if not arg:
-        return total, total
-    if ".." in arg:
-        left, right = arg.split("..", 1)
-        start = int(left.strip())
-        end = int(right.strip())
-        if not (1 <= start <= end <= total):
-            raise ValueError
-        return start, end
-    idx = int(arg)
-    if not (1 <= idx <= total):
-        raise ValueError
-    return idx, idx
-
-
-@COMMAND_REGISTRY.register(
-    "/expand",
-    "Expand a collapsed ipython cell (default: latest)",
-    usage="[n|a..b]",
-    aliases=["/last"],
-)
-def _cmd_expand(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    if not rt.cell_history:
-        return CommandResult.text("No ipython cells executed in this session yet.")
-    try:
-        start_idx, end_idx = parse_expand_range(arg, len(rt.cell_history))
-    except ValueError:
-        return CommandResult.error(
-            f"Invalid cell index or range. Choose 1..{len(rt.cell_history)}."
-        )
-    items = []
-    for idx in range(start_idx, end_idx + 1):
-        code, res, duration = rt.cell_history[idx - 1]
-        items.append(
-            {
-                "cell": idx,
-                "duration_s": duration,
-                "ok": res.ok,
-                "code": code,
-                "output": res.format_for_model().strip(),
-            }
-        )
-    return CommandResult.listing(items)
 
 
 @COMMAND_REGISTRY.register(

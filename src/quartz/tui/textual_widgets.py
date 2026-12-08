@@ -30,8 +30,6 @@ class DockInput(TextArea):
         Binding("ctrl+n", "cursor_down_or_history", show=False),
         Binding("ctrl+c", "interrupt", show=False),
         Binding("ctrl+d", "maybe_exit", show=False),
-        Binding("ctrl+t", "toggle_thinking", show=False),
-        Binding("ctrl+o", "toggle_details", show=False),
         Binding("ctrl+q", "toggle_submit_mode", show=False),
         Binding("escape", "escape", show=False),
         *[
@@ -123,14 +121,6 @@ class DockInput(TextArea):
         if self.host is not None:
             self.host.handle_ctrl_d()
 
-    def action_toggle_thinking(self) -> None:
-        if self.host is not None:
-            self.host.toggle_thinking()
-
-    def action_toggle_details(self) -> None:
-        if self.host is not None:
-            self.host.toggle_details()
-
     def action_toggle_submit_mode(self) -> None:
         if self.host is not None:
             self.host.toggle_submit_mode()
@@ -186,26 +176,18 @@ def format_divider_text(
     width: int,
     running: bool,
     aborting: bool,
-    show_thinking: bool,
-    show_details: bool,
     submit_mode: str = "steer",
     queued_count: int = 0,
 ) -> Text:
     """Horizontal rule with the same contextual hint wording as the prompt_toolkit dock."""
-    toggles: list[str] = []
-    if show_thinking:
-        toggles.append("thinking")
-    if show_details:
-        toggles.append("details")
-    toggle_hint = f" · {'+'.join(toggles)} on" if toggles else ""
     queue_hint = f" · {queued_count} queued" if queued_count > 0 else ""
     if aborting:
-        hint = f" Aborting...{toggle_hint}"
+        hint = " Aborting..."
     elif running:
         mode_hint = "Enter to queue (Ctrl+Q: steer)" if submit_mode == "queue" else "Enter to steer (Ctrl+Q: queue)"
-        hint = f" Esc to abort · {mode_hint}{queue_hint}{toggle_hint}"
+        hint = f" Esc to abort · {mode_hint}{queue_hint}"
     else:
-        hint = f" /help for commands{queue_hint}{toggle_hint}"
+        hint = f" /help for commands{queue_hint}"
     text = Text()
     if len(hint) >= width:
         text.append(hint[:width], style="dim")

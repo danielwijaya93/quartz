@@ -164,27 +164,6 @@ def test_compact_renderer_handles_nothing_to_do(output: io.StringIO) -> None:
     assert "Nothing to compact yet." in output.getvalue()
 
 
-def test_expand_renderer_draws_the_cell_it_was_asked_for(
-    output: io.StringIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from quartz.kernel.client import CellResult
-
-    rt = _make_rt(tmp_path, monkeypatch)
-    rt.cell_history = [("1 + 1", CellResult(ok=True, stdout="2", stderr="", result=None), 0.25)]
-    commands._render_expand(
-        rt,
-        CommandResult.listing([{"cell": 1, "duration_s": 0.25, "ok": True, "code": "1 + 1"}]),
-    )
-    drawn = output.getvalue()
-    assert "Cell #1 (0.25s)" in drawn
-    assert "1 + 1" in drawn
-
-
-def test_expand_renderer_rejects_bad_ranges_in_red(output: io.StringIO) -> None:
-    commands._render_expand(SimpleNamespace(), CommandResult.error("Choose 1..3."))
-    assert "Choose 1..3." in output.getvalue()
-
-
 def test_jobs_renderer_labels_each_job(output: io.StringIO) -> None:
     commands._render_jobs(
         SimpleNamespace(),

@@ -133,8 +133,6 @@ class BootstrapOptions:
     # Whether output is plain text. The terminal derives this from `--prompt` and
     # TTY detection; headless runs set it directly.
     plain_output: bool = False
-    show_thinking: bool = False
-    show_details: bool = False
     progress_every: int | None = None
     # Recorded in the session's `meta` record. `core.session.ORIGIN_CLI` is the only
     # value written today; the field stays so sessions written by older versions
@@ -326,12 +324,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             messages=messages,
             usage=TurnUsage.from_dict(active_session.last_usage),
         )
-        view_config = ViewConfig(
-            verbose=options.verbose,
-            plain_output=options.plain_output,
-            show_thinking=options.show_thinking,
-            show_details=options.show_details,
-        )
+        view_config = ViewConfig(verbose=options.verbose, plain_output=options.plain_output)
         runtime_options = RuntimeOptions(
             headless=options.headless,
             progress_every=resolve_every(

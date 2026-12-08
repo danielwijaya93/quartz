@@ -134,19 +134,6 @@ async def test_ctrl_c_clears_draft_then_exits(tmp_path: Path) -> None:
         dock.exit()
 
 
-async def test_toggles_update_divider(tmp_path: Path) -> None:
-    dock = _dock(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press("ctrl+t")
-        await pilot.pause()
-        assert "thinking" in str(dock.divider_pane.render())
-        await pilot.press("ctrl+o")
-        await pilot.pause()
-        assert "details" in str(dock.divider_pane.render())
-        dock.exit()
-
-
 async def test_history_up_and_down_restore_draft(tmp_path: Path) -> None:
     dock = _dock(tmp_path)
     FileHistory(tmp_path / "history").append("older entry")
