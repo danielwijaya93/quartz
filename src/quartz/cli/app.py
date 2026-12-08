@@ -389,7 +389,6 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         show_details=args.show_details,
         progress_every=args.progress_every,
         trust_project=getattr(args, "trust_project", False),
-        sandbox=getattr(args, "sandbox", None),
     )
 
 
@@ -425,14 +424,13 @@ def _build_runtime(args: argparse.Namespace) -> tuple[AgentRuntime, bool]:
     the terminal keeps its old contract by reporting and exiting here.
     """
     from quartz.errors import CredentialError, EndpointConfigError, SessionNotFoundError
-    from quartz.kernel.sandbox import SandboxUnavailableError
 
     try:
         return _get_attr("build_runtime")(_bootstrap_options(args))
     except SessionNotFoundError as exc:
         _print_error(f"No previous session found for {_get_attr('_short_path')(exc.cwd)}.")
         sys.exit(1)
-    except (CredentialError, EndpointConfigError, FileNotFoundError, SandboxUnavailableError) as exc:
+    except (CredentialError, EndpointConfigError, FileNotFoundError) as exc:
         _print_error(str(exc))
         sys.exit(1)
 
@@ -536,20 +534,6 @@ def main() -> None:
         "--trust-project",
         action="store_true",
         help="Trust the project in --cwd (allows .quartz/helpers.py and .quartz/mcp.json) and persist to config.",
-    )
-    sb_group = parser.add_mutually_exclusive_group()
-    sb_group.add_argument(
-        "--sandbox",
-        dest="sandbox",
-        action="store_true",
-        default=None,
-        help="Run the kernel inside the OS sandbox (default).",
-    )
-    sb_group.add_argument(
-        "--sandbox-off",
-        dest="sandbox",
-        action="store_false",
-        help="Disable the OS sandbox for this session.",
     )
     args = parser.parse_args()
 

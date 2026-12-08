@@ -59,7 +59,6 @@ class _SessionFacts:
     cwd: str | None
     origin: str
     preview: str = ""
-    sandbox: bool | None = None
 
 
 _SESSION_FACTS_LOCK = threading.Lock()
@@ -249,10 +248,6 @@ class Session:
         self.origin = origin
         self._update_meta_field("origin", origin)
 
-    def set_sandbox(self, enabled: bool) -> None:
-        """Persist this session's sandbox toggle in pending meta and JSONL."""
-        self._update_meta_field("sandbox", bool(enabled))
-
     def set_progress_every(self, value: int | None) -> None:
         """Persist or clear this session's progress_every override in meta and JSONL."""
         if value is not None:
@@ -279,7 +274,6 @@ class Session:
         origin = ORIGIN_CLI
         seen_meta = False
         preview = ""
-        sandbox: bool | None = None
         try:
             with jsonl_path.open("r", encoding="utf-8") as fh:
                 for raw_line in fh:
@@ -297,8 +291,6 @@ class Session:
                         session_cwd = rec.get("cwd")
                         raw_origin = rec.get("origin")
                         origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-                        raw_sandbox = rec.get("sandbox")
-                        sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
                     elif rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
                         patch = rec["patch"]
                         if "cwd" in patch:
@@ -306,9 +298,6 @@ class Session:
                         if "origin" in patch:
                             raw_origin = patch.get("origin")
                             origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-                        if "sandbox" in patch:
-                            raw_sandbox = patch.get("sandbox")
-                            sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
                     elif rec_type == "message":
                         has_msgs = True
                         if not preview:
@@ -322,7 +311,7 @@ class Session:
                                     break
         except (OSError, json.JSONDecodeError):
             return _SessionFacts(False, None, ORIGIN_CLI, "")
-        return _SessionFacts(has_msgs, session_cwd, origin, preview, sandbox)
+        return _SessionFacts(has_msgs, session_cwd, origin, preview)
 
     @classmethod
     def _inspect_session(cls, jsonl_path: Path) -> _SessionFacts:
@@ -361,15 +350,6 @@ class Session:
         if not path.is_file():
             return None
         return cls._inspect_session(path).cwd
-
-    @classmethod
-    def recorded_sandbox(cls, session_id: str, sessions_dir: Path | None = None) -> bool | None:
-        """The ``sandbox`` boolean a session's own `meta` record names, or ``None``."""
-        root = (sessions_dir or default_sessions_dir()).resolve()
-        path = _resolve_session_jsonl(session_id, root)
-        if not path.is_file():
-            return None
-        return cls._inspect_session(path).sandbox
 
     @classmethod
     def resolve_resume_target(

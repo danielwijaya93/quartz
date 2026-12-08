@@ -6,7 +6,6 @@ import asyncio
 import codecs
 import contextlib
 import dataclasses
-import json
 import os
 import re
 import signal
@@ -19,28 +18,6 @@ from typing import Any
 from quartz.kernel.helpers import _truncate
 
 MAX_OUTPUT_CHARS = 24_000
-
-
-def _read_bwrap_child_pid(read_fd: int) -> int | None:
-    """Read bwrap's ``--info-fd`` JSON payload and return its ``child-pid`` (PID-ns init)."""
-    chunks: list[bytes] = []
-    try:
-        while True:
-            data = os.read(read_fd, 4096)
-            if not data:
-                break
-            chunks.append(data)
-    except OSError:
-        return None
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(read_fd)
-    try:
-        info = json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
-        pid = info.get("child-pid")
-        return int(pid) if isinstance(pid, int) and pid > 0 else None
-    except Exception:
-        return None
 
 
 def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
@@ -99,7 +76,6 @@ class BashHandle:
         argv: list[str] | None = None,
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
-        bwrap_info_fds: tuple[int, int] | None = None,
         is_worker: bool = False,
         steer_file: Path | None = None,
     ) -> None:
@@ -119,30 +95,20 @@ class BashHandle:
         self._awaited = False
         self._timed_out = False
 
-        self._sandbox_child_pid: int | None = None
         spawn_cmd: str | list[str] = argv if argv is not None else command
         use_shell = argv is None
-        pass_fds: tuple[int, ...] = (bwrap_info_fds[1],) if bwrap_info_fds is not None else ()
-        try:
-            import subprocess
+        import subprocess
 
-            self._proc = subprocess.Popen(
-                spawn_cmd,
-                shell=use_shell,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                cwd=str(cwd) if cwd is not None else os.getcwd(),
-                env=env if env is not None else os.environ.copy(),
-                pass_fds=pass_fds,
-            )
-        finally:
-            if bwrap_info_fds is not None:
-                with contextlib.suppress(OSError):
-                    os.close(bwrap_info_fds[1])
-        if bwrap_info_fds is not None:
-            self._sandbox_child_pid = _read_bwrap_child_pid(bwrap_info_fds[0])
+        self._proc = subprocess.Popen(
+            spawn_cmd,
+            shell=use_shell,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            cwd=str(cwd) if cwd is not None else os.getcwd(),
+            env=env if env is not None else os.environ.copy(),
+        )
         self.pid = self._proc.pid
         self._task = asyncio.create_task(self._monitor())
         self._escalate_task: asyncio.Task[None] | None = None
@@ -174,14 +140,11 @@ class BashHandle:
         return self._result
 
     def _signal_targets(self, sig: int) -> None:
-        if self._sandbox_child_pid is not None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.kill(self._sandbox_child_pid, sig)
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(self.pid, sig)
 
     def kill(self, sig: int = signal.SIGTERM, grace: float = 5.0) -> None:
-        """Send `sig` to the process group (and sandbox init if bwrap), escalating to SIGKILL."""
+        """Send `sig` to the process group, escalating to SIGKILL."""
         if not self.running:
             return
         self._signal_targets(sig)

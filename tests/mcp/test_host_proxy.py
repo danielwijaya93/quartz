@@ -81,7 +81,7 @@ async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pyt
     )
     monkeypatch.setenv("MCP_CONFIG", str(mcp_cfg))
 
-    kc = KernelClient(cwd=tmp_path, sandbox=False, host_mcp=True)
+    kc = KernelClient(cwd=tmp_path, host_mcp=True)
     kc.start(timeout=10.0)
     try:
         # Replace host MCPManager methods with deterministic async stubs to verify full JSONL RPC
@@ -117,28 +117,3 @@ async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pyt
         kc.close()
 
 
-async def test_sandboxed_kernel_uses_host_mcp_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from _bwrap_helpers import require_bwrap
-
-    require_bwrap()
-    mcp_cfg = tmp_path / "mcp.json"
-    mcp_cfg.write_text(
-        json.dumps({"mcpServers": {"web": {"url": "https://example.com/mcp"}}}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MCP_CONFIG", str(mcp_cfg))
-
-    kc = KernelClient(cwd=tmp_path, sandbox=True)
-    try:
-        kc.start(timeout=15.0)
-    except Exception as exc:  # pragma: no cover
-        from _bwrap_helpers import bwrap_unavailable
-
-        bwrap_unavailable(f"bwrap cannot start in this environment: {exc}")
-
-    try:
-        res = await kc.exec_cell("print(type(mcp.impl).__name__, mcp.list_servers())")
-        assert res.ok, res.stderr
-        assert "HostMCPProxy ['web']" in res.stdout
-    finally:
-        kc.close()

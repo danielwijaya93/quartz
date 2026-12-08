@@ -1,4 +1,4 @@
-"""Host-side MCP and permission-gated bridge RPC handler for sandboxed kernels."""
+"""Host-side MCP and permission-gated bridge RPC handler."""
 
 from __future__ import annotations
 
@@ -170,7 +170,6 @@ class HostRpcHandler:
                 provider=params.get("provider"),
                 model=params.get("model"),
                 effort=params.get("effort"),
-                sandbox_off=bool(params.get("sandbox_off", False)),
                 cell_id=params.get("cell_id"),
             )
         if method == "bash.wait":
