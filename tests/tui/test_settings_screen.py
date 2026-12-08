@@ -7,19 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from textual.app import App
+from conftest import screen_host
 from textual.widgets import Input, Select, Switch
 
 from quartz.tui.settings_screen import SettingsScreen
-
-
-class _Host(App[None]):
-    def __init__(self, screen: SettingsScreen) -> None:
-        super().__init__()
-        self._screen = screen
-
-    def on_mount(self) -> None:
-        self.push_screen(self._screen)
 
 
 def _rt() -> SimpleNamespace:
@@ -41,7 +32,7 @@ def _store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 async def test_fields_show_the_current_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _store(tmp_path, monkeypatch)
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert screen.query_one("#reserve", Input).value == "16384"
@@ -54,7 +45,7 @@ async def test_submitting_a_field_persists_it(tmp_path: Path, monkeypatch: pytes
     cfg = _store(tmp_path, monkeypatch)
     rt = _rt()
     screen = SettingsScreen(rt)  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         field = screen.query_one("#reserve", Input)
@@ -73,7 +64,7 @@ async def test_invalid_value_is_rejected_and_the_field_restored(
     _store(tmp_path, monkeypatch)
     rt = _rt()
     screen = SettingsScreen(rt)  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         field = screen.query_one("#reserve", Input)
@@ -92,7 +83,7 @@ async def test_the_notifications_switch_saves_immediately(
     cfg = _store(tmp_path, monkeypatch)
     rt = _rt()
     screen = SettingsScreen(rt)  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         screen.query_one("#notifications", Switch).value = False
@@ -106,7 +97,7 @@ async def test_choosing_a_theme_applies_and_persists_it(
 ) -> None:
     cfg = _store(tmp_path, monkeypatch)
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         screen.query_one("#theme", Select).value = "nord"
@@ -118,7 +109,7 @@ async def test_choosing_a_theme_applies_and_persists_it(
 async def test_escape_closes_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _store(tmp_path, monkeypatch)
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, SettingsScreen)
@@ -133,7 +124,7 @@ async def test_opening_the_screen_does_not_persist_the_theme(
     """Building the Select fires Changed with the app's theme; that is not a choice."""
     cfg = _store(tmp_path, monkeypatch)
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
     assert not cfg.exists()
@@ -148,7 +139,7 @@ async def test_the_screen_fills_the_inline_region(tmp_path: Path) -> None:
     from textual.geometry import Size
 
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         assert screen._get_inline_height(Size(100, 30)) > 0

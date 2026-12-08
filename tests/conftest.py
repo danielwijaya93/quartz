@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any
 
 import pytest
@@ -104,3 +105,46 @@ def reset_transcript_palette() -> Iterator[None]:
     set_active_palette(ANSI_PALETTE)
     yield
     set_active_palette(ANSI_PALETTE)
+
+
+class FakeStream:
+    """Scripted provider stream: yields ``events`` and records closure.
+
+    Every provider-level test needs one of these; the closure flag lets a test
+    assert the loop released the stream without a bespoke class per file.
+    """
+
+    def __init__(self, events: Sequence[Any], *, delay_s: float = 0.0) -> None:
+        self._events = events
+        self._delay_s = delay_s
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        for event in self._events:
+            if self.closed:
+                return
+            if self._delay_s > 0:
+                await asyncio.sleep(self._delay_s)
+            if self.closed:
+                return
+            yield event
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+    async def __aenter__(self) -> FakeStream:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
+
+
+def screen_host(screen: Any) -> Any:
+    """Minimal Textual app whose only job is to push ``screen`` on mount."""
+    from textual.app import App  # local: most tests never touch Textual
+
+    class _Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    return _Host()

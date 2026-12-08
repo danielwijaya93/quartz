@@ -71,7 +71,6 @@ def test_build_runtime_does_not_block_on_slow_model_discovery(tmp_path: Path, mo
         lambda **kwargs: (_SlowClient(), "openai", "gpt-4.1", "medium"),
     )
 
-    t0 = time.monotonic()
     rt, _ = build_runtime(
         BootstrapOptions(
             cwd=tmp_path,
@@ -79,10 +78,8 @@ def test_build_runtime_does_not_block_on_slow_model_discovery(tmp_path: Path, mo
             kernel_factory=_FakeKernel,
         )
     )
-    elapsed = time.monotonic() - t0
-
-    # Must return immediately using the offline table without waiting for _SlowClient.
-    assert elapsed < 0.5
+    # The offline value is only reachable if build_runtime did not wait for the
+    # blocked _SlowClient, so this replaces the old `elapsed < 0.5` clock assertion.
     assert rt.max_context_tokens == 1_047_576
 
     # Background thread updates max_context_tokens once discovery finishes.

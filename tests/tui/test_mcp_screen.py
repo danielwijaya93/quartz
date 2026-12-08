@@ -7,20 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from textual.app import App
+from conftest import screen_host
 from textual.widgets import Button, DataTable, Input
 
 from quartz.mcp.client import load_raw_mcp_config
 from quartz.tui.mcp_screen import McpAddScreen, McpScreen
-
-
-class _Host(App[None]):
-    def __init__(self, screen: McpScreen) -> None:
-        super().__init__()
-        self._screen = screen
-
-    def on_mount(self) -> None:
-        self.push_screen(self._screen)
 
 
 def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, servers: dict) -> Path:
@@ -48,7 +39,7 @@ async def test_servers_are_listed_with_their_state(tmp_path: Path, monkeypatch: 
         },
     )
     screen = McpScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         table = screen.query_one(DataTable)
@@ -63,7 +54,7 @@ async def test_toggle_disables_the_highlighted_server(
 ) -> None:
     cfg = _config(tmp_path, monkeypatch, {"alpha": {"command": "npx"}})
     screen = McpScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await pilot.press("t")
@@ -77,7 +68,7 @@ async def test_remove_deletes_the_highlighted_server(
 ) -> None:
     cfg = _config(tmp_path, monkeypatch, {"alpha": {"command": "npx"}})
     screen = McpScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await pilot.press("d")
@@ -89,7 +80,7 @@ async def test_remove_deletes_the_highlighted_server(
 async def test_add_pushes_a_form_and_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _config(tmp_path, monkeypatch, {})
     screen = McpScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await pilot.press("a")
@@ -111,7 +102,7 @@ async def test_the_form_requires_a_name_and_a_target(
 ) -> None:
     _config(tmp_path, monkeypatch, {})
     screen = McpScreen(_rt())  # type: ignore[arg-type]
-    app = _Host(screen)
+    app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await pilot.press("a")

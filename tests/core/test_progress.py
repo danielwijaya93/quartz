@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from conftest import FakeStream
 
 from quartz.core.loop import agent_loop
 from quartz.core.progress import (
@@ -31,24 +32,6 @@ from quartz.settings import (
     save_settings,
     settings_as_dict,
 )
-
-
-class _ScriptedStream:
-    def __init__(self, events: list[Any]) -> None:
-        self._events = events
-
-    async def __aiter__(self):
-        for ev in self._events:
-            yield ev
-
-    async def aclose(self) -> None:
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        pass
 
 
 class _ToolLoopClient:
@@ -100,8 +83,8 @@ class _ToolLoopClient:
                 )
             )
             events.append(UsageEvent(usage=usage))
-            return _ScriptedStream(events)
-        return _ScriptedStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
+            return FakeStream(events)
+        return FakeStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
 
 
 class _StubKernel:
@@ -293,7 +276,7 @@ async def test_reasoning_is_not_an_update() -> None:
             usage = Usage(input_tokens=100, output_tokens=20)
             index = len(self.seen_messages) - 1
             if index < self._calls:
-                return _ScriptedStream(
+                return FakeStream(
                     [
                         ThinkingDelta(text="I should tell the user..."),
                         ToolCallDelta(
@@ -305,7 +288,7 @@ async def test_reasoning_is_not_an_update() -> None:
                         UsageEvent(usage=usage),
                     ]
                 )
-            return _ScriptedStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
+            return FakeStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
 
     kernel = _StubKernel()
     messages: list[dict[str, Any]] = [{"role": "user", "content": "find it"}]
@@ -346,10 +329,10 @@ async def test_a_silent_response_with_no_tool_call_is_also_refused() -> None:
             index = len(self.seen_messages) - 1
             if index < self._calls:
                 if index == 5:
-                    return _ScriptedStream([UsageEvent(usage=usage)])
+                    return FakeStream([UsageEvent(usage=usage)])
                 # After being told off, it does what it was asked.
                 said = [TextDelta(text="Reading the logs now.")] if index > 5 else []
-                return _ScriptedStream(
+                return FakeStream(
                     [
                         *said,
                         ToolCallDelta(
@@ -361,7 +344,7 @@ async def test_a_silent_response_with_no_tool_call_is_also_refused() -> None:
                         UsageEvent(usage=usage),
                     ]
                 )
-            return _ScriptedStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
+            return FakeStream([TextDelta(text="All done."), UsageEvent(usage=usage)])
 
     kernel = _StubKernel()
     messages: list[dict[str, Any]] = [{"role": "user", "content": "find it"}]
