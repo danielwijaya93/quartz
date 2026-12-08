@@ -19,7 +19,7 @@ from textual.widgets import Button, Input, Select, Static, Switch, TabbedContent
 
 from quartz.core.commands import CommandResult
 from quartz.core.commands.settings_cmds import cmd_settings
-from quartz.tui.palette import theme_names
+from quartz.tui.palette import follows_terminal, theme_names
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -40,6 +40,7 @@ class SettingsScreen(ModalScreen[None]):
 
     DEFAULT_CSS = """
     SettingsScreen {
+        height: 100%;
         background: $background;
     }
     SettingsScreen #settings {
@@ -108,7 +109,10 @@ class SettingsScreen(ModalScreen[None]):
                 with TabPane("Appearance", id="appearance"):
                     yield Static(" Theme (applies immediately)", classes="field-label")
                     yield Select(
-                        [(name, name) for name in theme_names()],
+                        [
+                            (f"{name}  · follows terminal" if follows_terminal(name) else name, name)
+                            for name in theme_names()
+                        ],
                         value=self.app.theme,
                         allow_blank=False,
                         id="theme",
