@@ -452,7 +452,6 @@ class KernelClientTransport(BaseKernel):
                     "id": cell_id,
                     "code": code,
                     "headless": self._headless,
-                    "background_check_every": self._background_check_every,
                     "mcp_servers": mcp_servers,
                 },
             )

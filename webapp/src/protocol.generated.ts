@@ -66,11 +66,6 @@ export interface SetProgressEveryFrame {
   value?: number | null;
 }
 
-export interface SetBackgroundCheckEveryFrame {
-  type: "set_background_check_every";
-  value?: number | null;
-}
-
 export interface PermissionResponseFrame {
   type: "permission_response";
   requestId?: string;
@@ -120,7 +115,6 @@ export type GeneratedClientFrame =
   | SetSandboxFrame
   | SetRichUiFrame
   | SetProgressEveryFrame
-  | SetBackgroundCheckEveryFrame
   | PermissionResponseFrame
   | ActiveSessionDismissFrame
   | ActiveSessionsClearReadFrame

@@ -1,12 +1,8 @@
-"""A running background job reaches the session as a `[bash-status]` notice.
-
-The clock lives in the worker (see ``tests/kernel/test_background_clock.py``); what
-matters here is that the notice lands in ``messages`` the model reads, and that a
-replayed session renders it as a harness notice instead of a user bubble.
-"""
+"""A finished background job reaches the session as a `[bash-done]` notice."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -15,63 +11,33 @@ from quartz.core.loop import drain_bash_events
 from quartz.kernel.client import KernelClient
 
 
-async def test_drain_appends_a_status_notice(tmp_path: Path) -> None:
+async def test_drain_reports_done(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        kernel.configure(background_check_every=0.4)
-        assert (await kernel.exec_cell("bg = bash('echo alive; sleep 2')")).ok
-
-        messages: list[dict] = []
-        notice = None
-        for _ in range(120):
-            notice = drain_bash_events(kernel, messages)
-            if notice and "[bash-status" in notice:
-                break
-            import time
-
-            time.sleep(0.05)
-
-        assert notice is not None and "[bash-status" in notice
-        # Injected through the only role the harness may use, with the tag the
-        # system prompt documents ("messages starting with [<kind>] come from the harness").
-        assert messages[-1]["role"] == "user"
-        assert messages[-1]["content"].startswith("[bash-status pid:")
-        assert "command: echo alive; sleep 2" in messages[-1]["content"]
-        assert "alive" in messages[-1]["content"]
-    finally:
-        kernel.close()
-
-
-async def test_drain_reports_done_after_status(tmp_path: Path) -> None:
-    kernel = KernelClient(cwd=tmp_path)
-    kernel.start()
-    try:
-        kernel.configure(background_check_every=0.4)
         assert (await kernel.exec_cell("bg = bash('sleep 1')")).ok
         messages: list[dict] = []
-        kinds: list[str] = []
-        import time
-
+        notice = None
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             notice = drain_bash_events(kernel, messages)
             if notice:
-                kinds.append("done" if "[bash-done" in notice else "status")
-            if kinds and kinds[-1] == "done":
                 break
             time.sleep(0.05)
-        # Status first, then the completion: a status is never the last word.
-        assert "status" in kinds
-        assert kinds[-1] == "done"
+        assert notice is not None and "[bash-done" in notice
+        # Injected through the only role the harness may use, with the tag the
+        # system prompt documents ("messages starting with [<kind>] come from the harness").
+        assert messages[-1]["role"] == "user"
+        assert messages[-1]["content"].startswith("[bash-done pid:")
+        assert "command: sleep 1" in messages[-1]["content"]
     finally:
         kernel.close()
 
 
-def test_replay_renders_a_status_notice_as_a_notice(
+def test_replay_renders_a_historical_status_notice_as_a_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A resumed session must not attribute the harness's words to the user."""
+    """Sessions written before the background clock was removed still replay cleanly."""
     from quartz.tui import replay as replay_mod
 
     rendered: list[str] = []
@@ -104,10 +70,9 @@ def test_replay_renders_a_status_notice_as_a_notice(
     assert not any(r.startswith("USER:") for r in rendered)
 
 
-def test_replay_still_renders_done_and_progress_notices(
+def test_replay_renders_done_and_progress_notices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Adding a notice kind must not drop the ones that were already handled."""
     from quartz.tui import replay as replay_mod
 
     rendered: list[str] = []

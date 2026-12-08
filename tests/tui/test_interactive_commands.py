@@ -49,7 +49,6 @@ def _make_interactive_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Age
         compact_reserve_tokens=16_384,
         keep_recent_tokens=32_000,
         progress_every=5,
-        background_check_every=30,
         verbose=False,
         plain_output=True,
         headless=False,
@@ -62,7 +61,7 @@ def test_settings_interactive_updates_and_exits_on_esc(
     del captured_output
     rt = _make_interactive_rt(tmp_path, monkeypatch)
 
-    picks = iter(["bg", None])
+    picks = iter(["progress", None])
     prompts = iter(["45"])
     seen_titles: list[str] = []
 
@@ -76,9 +75,9 @@ def test_settings_interactive_updates_and_exits_on_esc(
 
     assert _handle_slash_command(rt, "/settings") is False
     assert seen_titles == ["Settings", "Settings"]
-    assert rt.background_check_every == 45
+    assert rt.progress_every == 45
     data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert data["background_check_every"] == 45
+    assert data["progress_every"] == 45
 
 
 def test_settings_interactive_cancel_input_returns_to_menu(
@@ -107,8 +106,8 @@ def test_settings_direct_arg_skips_modal_in_interactive_mode(
         raise AssertionError("_pick_option should not be called when args are provided")
 
     monkeypatch.setattr(commands, "_pick_option", fail_pick)
-    assert _handle_slash_command(rt, "/settings bg 15") is False
-    assert rt.background_check_every == 15
+    assert _handle_slash_command(rt, "/settings progress 15") is False
+    assert rt.progress_every == 15
 
 
 def test_jobs_no_running_jobs_prints_message_without_modal(

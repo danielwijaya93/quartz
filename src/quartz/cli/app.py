@@ -388,7 +388,6 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         show_thinking=args.show_thinking,
         show_details=args.show_details,
         progress_every=args.progress_every,
-        background_check_every=args.background_check_every,
         trust_project=getattr(args, "trust_project", False),
         sandbox=getattr(args, "sandbox", None),
     )
@@ -504,16 +503,6 @@ def main() -> None:
         type=Path,
         default=None,
         help="Optional JSONL inbox file polled for mid-run steering messages in -p mode.",
-    )
-    parser.add_argument(
-        "--background-check-every",
-        type=int,
-        metavar="SECONDS",
-        default=None,
-        help=(
-            "Report on a running background job every N seconds (0 disables). "
-            "Default: on in interactive sessions, off for -p."
-        ),
     )
     parser.add_argument(
         "--provider",

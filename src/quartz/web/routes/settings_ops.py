@@ -23,7 +23,6 @@ def _settings_values(loaded: Any, rt: Any | None = None) -> SettingsValuesPayloa
         "reserve": src.compact_reserve_tokens,
         "keep": src.keep_recent_tokens,
         "progress": src.progress_every,
-        "bg": src.background_check_every,
         "idle": loaded.web_idle_hours,
         "notifications": loaded.notifications,
         "notifyTurn": loaded.notify_turn,
@@ -47,7 +46,6 @@ def _settings_values(loaded: Any, rt: Any | None = None) -> SettingsValuesPayloa
 def _settings_defaults() -> SettingsValuesPayload:
     from quartz.settings import (
         DEFAULT_AUTO_RENAME_ENABLED,
-        DEFAULT_BACKGROUND_CHECK_EVERY,
         DEFAULT_COMPACT_RESERVE_TOKENS,
         DEFAULT_KEEP_RECENT_TOKENS,
         DEFAULT_NOTIFICATIONS_ENABLED,
@@ -72,7 +70,6 @@ def _settings_defaults() -> SettingsValuesPayload:
         "reserve": DEFAULT_COMPACT_RESERVE_TOKENS,
         "keep": DEFAULT_KEEP_RECENT_TOKENS,
         "progress": DEFAULT_PROGRESS_EVERY,
-        "bg": DEFAULT_BACKGROUND_CHECK_EVERY,
         "idle": DEFAULT_WEB_IDLE_HOURS,
         "notifications": DEFAULT_NOTIFICATIONS_ENABLED,
         "notifyTurn": DEFAULT_NOTIFY_TURN,
@@ -118,7 +115,6 @@ def _apply_settings_without_session(arg: str) -> Any:
         compact_reserve_tokens=cur.compact_reserve_tokens,
         keep_recent_tokens=cur.keep_recent_tokens,
         progress_every=cur.progress_every,
-        background_check_every=cur.background_check_every,
         notifications=cur.notifications,
         kernel=SimpleNamespace(configure=lambda **_kw: None),
     )

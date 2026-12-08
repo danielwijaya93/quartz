@@ -95,8 +95,6 @@ class BashHandle:
         timeout: float | None,
         started_cell_id: str | None,
         on_done_callback: Callable[[BashHandle], None],
-        check_every: float | None = None,
-        on_status_callback: Callable[[BashHandle], None] | None = None,
         *,
         argv: list[str] | None = None,
         cwd: str | Path | None = None,
@@ -112,8 +110,6 @@ class BashHandle:
         self._timeout = timeout
         self._started_cell_id = started_cell_id
         self._on_done_callback = on_done_callback
-        self._check_every = check_every
-        self._on_status_callback = on_status_callback
         self._lines: deque[str] = deque(maxlen=self.MAX_LINES)
         self.dropped_lines = 0
         self._partial = ""
@@ -150,9 +146,6 @@ class BashHandle:
         self.pid = self._proc.pid
         self._task = asyncio.create_task(self._monitor())
         self._escalate_task: asyncio.Task[None] | None = None
-        self._status_task: asyncio.Task[None] | None = None
-        if check_every and check_every > 0 and on_status_callback is not None:
-            self._status_task = asyncio.create_task(self._status_loop())
 
     @property
     def running(self) -> bool:
@@ -240,35 +233,6 @@ class BashHandle:
             await asyncio.sleep(0.01)
         return code
 
-    @property
-    def elapsed_s(self) -> float:
-        """Seconds this command has been running (frozen once it finishes)."""
-        if self._result is not None:
-            return self._result.duration
-        return time.monotonic() - self._start_time
-
-    async def _status_loop(self) -> None:
-        """Ask the harness to report this job every ``check_every`` seconds.
-
-        The clock is the *harness's*, not the model's: a job that outlives the
-        period would otherwise stay silent until it finished, which is precisely
-        when a waiting user starts typing "how is it going?". A sleep-then-check
-        loop (rather than a fixed deadline) means a job that ends mid-sleep is
-        never reported as still running.
-        """
-        assert self._check_every is not None
-        assert self._on_status_callback is not None
-        while True:
-            await asyncio.sleep(self._check_every)
-            if not self.running:
-                return
-            try:
-                self._on_status_callback(self)
-            except Exception:
-                import logging
-
-                logging.getLogger(__name__).debug("Bash status callback failed", exc_info=True)
-
     async def _monitor(self) -> BashResult:
         exit_code = -1
         waiter = asyncio.create_task(self._drain_output())
@@ -287,8 +251,6 @@ class BashHandle:
                 waiter.cancel()
             if self._escalate_task is not None and not self._escalate_task.done():
                 self._escalate_task.cancel()
-            if self._status_task is not None and not self._status_task.done():
-                self._status_task.cancel()
             self._flush_partial()
             self._result = BashResult(
                 exit_code=exit_code,

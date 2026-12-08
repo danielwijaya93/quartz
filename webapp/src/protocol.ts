@@ -155,7 +155,6 @@ export type ClientMessage =
   | { type: "set_sandbox"; enabled: boolean }
   | { type: "set_rich_ui"; enabled: boolean; systemPromptAppend?: string }
   | { type: "set_progress_every"; value: number | null }
-  | { type: "set_background_check_every"; value: number | null }
   | { type: "permission_response"; requestId: string; decision: PermissionDecision }
   | { type: "active_session_dismiss"; sessionId: string }
   | { type: "active_sessions_clear_read" }
@@ -208,11 +207,8 @@ export interface SessionStateMessage {
   sandboxed?: boolean;
   richUi?: boolean;
   progressEvery?: number;
-  backgroundCheckEvery?: number;
   progressEveryOverride?: number | null;
-  backgroundCheckEveryOverride?: number | null;
   globalProgressEvery?: number;
-  globalBackgroundCheckEvery?: number;
   pendingPermission?: PendingPermission | null;
   watcher?: WatcherState | null;
   settings?: {

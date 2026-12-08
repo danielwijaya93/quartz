@@ -39,7 +39,6 @@ from quartz.web.schemas import (
     PermissionResponseFrame,
     PingFrame,
     PromptFrame,
-    SetBackgroundCheckEveryFrame,
     SetProgressEveryFrame,
     SetRichUiFrame,
     SetSandboxFrame,
@@ -361,18 +360,6 @@ async def _handle_set_progress_every(ctx: _DispatchContext, frame: SetProgressEv
     session.emit(await session.asnapshot())
 
 
-async def _handle_set_background_check_every(
-    ctx: _DispatchContext, frame: SetBackgroundCheckEveryFrame
-) -> None:
-    session = await _ensure_conn_session(ctx)
-    try:
-        await session.aset_background_check_every(frame.value)
-    except ValueError as exc:
-        _err(ctx.push, str(exc))
-        return
-    session.emit(await session.asnapshot())
-
-
 async def _handle_permission_response(
     ctx: _DispatchContext, frame: PermissionResponseFrame
 ) -> None:
@@ -461,7 +448,6 @@ _FRAME_HANDLERS: dict[type[Any], _FrameHandler] = {
     SetSandboxFrame: _handle_set_sandbox,
     SetRichUiFrame: _handle_set_rich_ui,
     SetProgressEveryFrame: _handle_set_progress_every,
-    SetBackgroundCheckEveryFrame: _handle_set_background_check_every,
     PermissionResponseFrame: _handle_permission_response,
     ActiveSessionDismissFrame: _handle_active_session_dismiss,
     ActiveSessionsClearReadFrame: _handle_active_sessions_clear_read,

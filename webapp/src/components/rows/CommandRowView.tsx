@@ -98,7 +98,6 @@ const SETTING_META: Record<string, { argName: string; label: string }> = {
   reserve_tokens: { argName: "reserve", label: "Reserve tokens" },
   keep_recent_tokens: { argName: "keep", label: "Keep recent tokens" },
   progress_every: { argName: "progress", label: "Progress update interval (turns)" },
-  background_check_every: { argName: "bg", label: "Background check interval (seconds)" },
 };
 
 function parseSettingsBody(body: string): { settings: ParsedSetting[]; storedIn: string | null } | null {

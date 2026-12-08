@@ -19,9 +19,6 @@ describe("SessionConfigControl", () => {
         progressEvery={5}
         progressEveryOverride={null}
         globalProgressEvery={5}
-        backgroundCheckEvery={300}
-        backgroundCheckEveryOverride={null}
-        globalBackgroundCheckEvery={300}
       />,
     );
 
@@ -51,9 +48,6 @@ describe("SessionConfigControl", () => {
         progressEvery={5}
         progressEveryOverride={null}
         globalProgressEvery={5}
-        backgroundCheckEvery={300}
-        backgroundCheckEveryOverride={null}
-        globalBackgroundCheckEvery={300}
       />,
     );
 
@@ -73,9 +67,6 @@ describe("SessionConfigControl", () => {
         progressEvery={5}
         progressEveryOverride={null}
         globalProgressEvery={5}
-        backgroundCheckEvery={300}
-        backgroundCheckEveryOverride={null}
-        globalBackgroundCheckEvery={300}
       />,
     );
 

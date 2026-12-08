@@ -27,7 +27,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   onRichUiModeChange,
   onToggleSandbox,
   onSetProgressEvery,
-  onSetBackgroundCheckEvery,
   turnRunning = false,
   sidebarOpen,
   onToggleSidebar,
@@ -46,8 +45,6 @@ export const HeaderBar = React.memo(function HeaderBar({
   onToggleSandbox?: () => void;
   /** Set or clear per-session progress_every (null inherits global). */
   onSetProgressEvery?: (value: number | null) => void;
-  /** Set or clear per-session background_check_every (null inherits global). */
-  onSetBackgroundCheckEvery?: (value: number | null) => void;
   /** Whether a turn is currently running (disables sandbox toggling). */
   turnRunning?: boolean;
   sidebarOpen: boolean;
@@ -159,10 +156,6 @@ export const HeaderBar = React.memo(function HeaderBar({
               progressEveryOverride={session.progressEveryOverride ?? null}
               globalProgressEvery={session.globalProgressEvery ?? 5}
               onSetProgressEvery={onSetProgressEvery}
-              backgroundCheckEvery={session.backgroundCheckEvery ?? session.globalBackgroundCheckEvery ?? 300}
-              backgroundCheckEveryOverride={session.backgroundCheckEveryOverride ?? null}
-              globalBackgroundCheckEvery={session.globalBackgroundCheckEvery ?? 300}
-              onSetBackgroundCheckEvery={onSetBackgroundCheckEvery}
               watcher={watcher}
               onConfigureWatcher={onConfigureWatcher}
               onWatcherAction={onWatcherAction}

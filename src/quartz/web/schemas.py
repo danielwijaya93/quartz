@@ -128,11 +128,6 @@ class SetProgressEveryFrame(_WireModel):
     value: StrictInt | None = None
 
 
-class SetBackgroundCheckEveryFrame(_WireModel):
-    type: Literal["set_background_check_every"]
-    value: StrictInt | None = None
-
-
 class PermissionResponseFrame(_WireModel):
     type: Literal["permission_response"]
     request_id: str = Field(default="", alias="requestId")
@@ -182,7 +177,6 @@ ClientFrame = Annotated[
     | SetSandboxFrame
     | SetRichUiFrame
     | SetProgressEveryFrame
-    | SetBackgroundCheckEveryFrame
     | PermissionResponseFrame
     | ActiveSessionDismissFrame
     | ActiveSessionsClearReadFrame
@@ -206,7 +200,6 @@ CLIENT_FRAME_TYPES: frozenset[str] = frozenset(
         "set_sandbox",
         "set_rich_ui",
         "set_progress_every",
-        "set_background_check_every",
         "permission_response",
         "active_session_dismiss",
         "active_sessions_clear_read",

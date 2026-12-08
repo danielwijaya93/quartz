@@ -64,7 +64,6 @@ class RuntimeOptions:
 
     headless: bool = False
     progress_every: int = 0
-    background_check_every: int = 0
     notifications: bool = True
     transport: str = "cli"
 
@@ -114,7 +113,6 @@ class AgentRuntime:
 
     headless: _Delegate[bool] = _Delegate("options", "headless")
     progress_every: _Delegate[int] = _Delegate("options", "progress_every")
-    background_check_every: _Delegate[int] = _Delegate("options", "background_check_every")
     notifications: _Delegate[bool] = _Delegate("options", "notifications")
     transport: _Delegate[str] = _Delegate("options", "transport")
 
@@ -151,7 +149,6 @@ class AgentRuntime:
         show_thinking: bool = False,
         show_details: bool = False,
         progress_every: int = 0,
-        background_check_every: int = 0,
         notifications: bool = True,
         transport: str = "cli",
         session_state: SessionState | None = None,
@@ -195,7 +192,6 @@ class AgentRuntime:
             options=RuntimeOptions(
                 headless=headless,
                 progress_every=progress_every,
-                background_check_every=background_check_every,
                 notifications=notifications,
                 transport=transport,
             ),

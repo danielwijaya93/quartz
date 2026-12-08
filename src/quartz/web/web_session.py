@@ -268,20 +268,6 @@ class WebSession:
         self.bind_loop(asyncio.get_running_loop())
         await asyncio.to_thread(self.set_progress_every, value)
 
-    def set_background_check_every(self, value: int | None) -> None:
-        """Persist or clear per-session background_check_every and reconfigure the kernel."""
-        from quartz.settings import load_settings
-
-        self.runtime.active_session.set_background_check_every(value)
-        effective = value if value is not None else load_settings().background_check_every
-        effective = 0 if self.runtime.headless else effective
-        self.runtime.background_check_every = effective
-        self.runtime.kernel.configure(background_check_every=effective)
-
-    async def aset_background_check_every(self, value: int | None) -> None:
-        self.bind_loop(asyncio.get_running_loop())
-        await asyncio.to_thread(self.set_background_check_every, value)
-
     def _resume_cwd(self, session_id: str) -> Path:
         recorded = Session.recorded_cwd(session_id)
         return self._cwd if recorded is None else resolve_cwd(recorded, self._cwd)

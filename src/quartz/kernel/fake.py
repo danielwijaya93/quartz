@@ -34,13 +34,10 @@ class FakeKernel:
         self,
         *,
         headless: bool | None = None,
-        background_check_every: float | None = None,
         **kwargs: Any,
     ) -> None:
         if headless is not None:
             self.configured["headless"] = headless
-        if background_check_every is not None:
-            self.configured["background_check_every"] = background_check_every
         self.configured.update(kwargs)
 
     async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult:

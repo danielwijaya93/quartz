@@ -74,7 +74,6 @@ class KernelRpcFrame(TypedDict, total=False):
     code: str
     cwd: str
     headless: bool
-    background_check_every: float
     mcp_servers: list[str]
     host_bash: bool
     stdout: str

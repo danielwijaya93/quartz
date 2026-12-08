@@ -1,8 +1,8 @@
-"""The dock's idle wake: a status notice must start a turn, not just print.
+"""The dock's idle wake: a finished background job must start a turn, not just print.
 
 This is the behaviour a waiting user described -- "I got impatient and asked how it
-is going" -- automated: while the session sits idle, a running job crossing the
-check period wakes the model so the answer is written rather than waited for.
+is going" -- automated: while the session sits idle, a background job finishing
+wakes the model so the answer is written rather than waited for.
 
 The watcher loop is driven by hand here (``_bg_watcher_loop`` blocks forever), so
 what is asserted is the decision: with an event pending and no turn running, drain
@@ -79,33 +79,31 @@ async def _run_watcher(dock: InteractiveDock, turns: list[str], *, seconds: floa
     assert task.done(), "watcher loop did not stop"
 
 
-async def test_idle_session_wakes_on_a_status_notice(tmp_path: Path) -> None:
+async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        kernel.configure(background_check_every=0.4)
         rt = _runtime(kernel, tmp_path)
-        assert (await kernel.exec_cell("bg = bash('sleep 3')")).ok
+        assert (await kernel.exec_cell("bg = bash('echo alive')")).ok
 
         dock = _dock(rt)
         turns: list[str] = []
         await _run_watcher(dock, turns)
 
-        assert turns == ["turn"], "a status event did not wake the session"
+        assert turns == ["turn"], "a done event did not wake the session"
         assert rt.messages, "the notice never reached the conversation"
-        assert "[bash-status" in rt.messages[-1]["content"]
+        assert "[bash-done" in rt.messages[-1]["content"]
     finally:
         kernel.close()
 
 
-async def test_a_running_turn_is_not_interrupted_by_a_status(tmp_path: Path) -> None:
+async def test_a_running_turn_is_not_interrupted_by_a_done_notice(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        kernel.configure(background_check_every=0.4)
         rt = _runtime(kernel, tmp_path)
-        assert (await kernel.exec_cell("bg = bash('sleep 3')")).ok
-        # Let a status event actually arrive before checking the busy path.
+        assert (await kernel.exec_cell("bg = bash('echo alive')")).ok
+        # Let the done event actually arrive before checking the busy path.
         import time
 
         deadline = time.monotonic() + 6.0

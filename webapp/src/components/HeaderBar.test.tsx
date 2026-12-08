@@ -117,11 +117,10 @@ describe("HeaderBar", () => {
     expect(sandboxSwitch).toBeDisabled();
   });
 
-  it("supports Rich UI, progress_every, and background_check_every presets and reset inside session popover", async () => {
+  it("supports Rich UI and progress_every presets and reset inside session popover", async () => {
     const user = userEvent.setup();
     const onRichUiModeChange = vi.fn();
     const onSetProgressEvery = vi.fn();
-    const onSetBackgroundCheckEvery = vi.fn();
     renderHeader({
       session: {
         ...SESSION,
@@ -129,14 +128,10 @@ describe("HeaderBar", () => {
         progressEvery: 3,
         progressEveryOverride: 3,
         globalProgressEvery: 5,
-        backgroundCheckEvery: 300,
-        backgroundCheckEveryOverride: null,
-        globalBackgroundCheckEvery: 300,
       },
       richUiMode: "markdown",
       onRichUiModeChange,
       onSetProgressEvery,
-      onSetBackgroundCheckEvery,
     });
 
     await user.click(screen.getByRole("button", { name: "Session configuration" }));
@@ -146,14 +141,9 @@ describe("HeaderBar", () => {
     expect(onRichUiModeChange).toHaveBeenCalledWith("rich");
 
     expect(screen.getByText("Custom (3)")).toBeInTheDocument();
-    expect(screen.getByText("Global (5m)")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Reset Progress updates to global default" }));
     expect(onSetProgressEvery).toHaveBeenCalledWith(null);
-
-    const bgGroup = screen.getByRole("group", { name: "Background check" });
-    await user.click(bgGroup.querySelectorAll("button")[1]!);
-    expect(onSetBackgroundCheckEvery).toHaveBeenCalledWith(60);
   });
 
   it("renders simplified watcher pill without 'Watch' or Pause button and portals settings dialog", async () => {

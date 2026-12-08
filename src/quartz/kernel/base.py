@@ -13,16 +13,12 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 __all__ = [
-    "STATUS_TAIL_LINES",
     "BaseKernel",
     "CellExecutor",
     "CellResult",
     "Kernel",
     "KernelIntrospector",
 ]
-
-STATUS_TAIL_LINES = 10
-
 
 @dataclasses.dataclass
 class CellResult:
@@ -73,9 +69,7 @@ class Kernel(CellExecutor, KernelIntrospector, Protocol):
     def start(self, timeout: float = 10.0) -> None: ...
     def close(self) -> None: ...
     def restart(self) -> None: ...
-    def configure(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
-    ) -> None: ...
+    def configure(self, *, headless: bool | None = None) -> None: ...
 
 
 class BaseKernel:
@@ -90,7 +84,6 @@ class BaseKernel:
         self._running_bash_jobs: list[dict[str, Any]] = []
         self._on_bg_count: Callable[[int], None] | None = None
         self._headless = False
-        self._background_check_every = 0.0
         self._configured = False
         self._restart_notice: str | None = None
         self._atexit_registered = False
@@ -128,13 +121,9 @@ class BaseKernel:
             atexit.unregister(self.close)
             self._atexit_registered = False
 
-    def _apply_config_values(
-        self, *, headless: bool | None = None, background_check_every: float | None = None
-    ) -> None:
+    def _apply_config_values(self, *, headless: bool | None = None) -> None:
         if headless is not None:
             self._headless = bool(headless)
-        if background_check_every is not None:
-            self._background_check_every = max(0.0, float(background_check_every))
         self._configured = True
 
     def _update_bg_count(self, count: int) -> None:
