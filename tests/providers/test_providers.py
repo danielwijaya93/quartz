@@ -150,7 +150,10 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     rt = _make_runtime(tmp_path)
 
     # /login openrouter prompts for API key and discovers models
-    monkeypatch.setattr("quartz.tui.provider_setup._prompt_input", lambda *a, **kw: "sk-or-live-123")
+    async def _prompt_key(*args: object, **kwargs: object) -> str:
+        return "sk-or-live-123"
+
+    monkeypatch.setattr("quartz.tui.provider_setup._prompt_input", _prompt_key)
     monkeypatch.setattr(
         "quartz.tui.provider_setup.discover_models",
         lambda prov, **kw: (["anthropic/claude-sonnet-4", "qwen/qwen3-coder"], None),
@@ -166,14 +169,16 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     assert creds.api_key == "sk-or-live-123"
 
     # /model picks openrouter, picks discovered model, and saves config
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_option",
-        lambda title, opts, current=None: "openrouter" if title == "Provider" else "high",
-    )
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_searchable_option",
-        lambda title, opts, current=None, allow_custom=True: "qwen/qwen3-coder",
-    )
+    async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
+        return "openrouter" if title == "Provider" else "high"
+
+    async def _pick_searchable(
+        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
+    ) -> str:
+        return "qwen/qwen3-coder"
+
+    monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
 
     assert _handle_slash_command(rt, "/model") is False
     assert rt.provider_name == "openrouter"

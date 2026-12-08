@@ -38,11 +38,11 @@ from quartz.tui.render import (
 __all__ = ["_login_provider", "_logout_provider", "show_auth_status"]
 
 
-def _login_provider(target_provider: str | None = None) -> str | None:
+async def _login_provider(target_provider: str | None = None) -> str | None:
     """Interactive login flow differentiating OAuth vs API-key providers."""
     if target_provider is None:
         opts = [(pname, f"{pspec.label} ({_provider_status_label(pname)})") for pname, pspec in PROVIDERS.items()]
-        target_provider = _pick_option("Log in to Provider", opts)
+        target_provider = await _pick_option("Log in to Provider", opts)
         if not target_provider:
             console.print("[dim]Cancelled.[/dim]")
             return None
@@ -81,14 +81,14 @@ def _login_provider(target_provider: str | None = None) -> str | None:
         )
         return target_provider
 
-    api_key = _prompt_input(f"{target_provider} API key: ", secret=True)
+    api_key = await _prompt_input(f"{target_provider} API key: ", secret=True)
     if not api_key:
         console.print("[dim]Cancelled.[/dim]")
         return None
 
     base_url: str | None = spec.base_url or None
     if target_provider == "custom":
-        entered_url = _prompt_input("Base URL (e.g. https://api.example.com/v1): ")
+        entered_url = await _prompt_input("Base URL (e.g. https://api.example.com/v1): ")
         if not entered_url:
             console.print("[dim]Cancelled.[/dim]")
             return None
@@ -110,7 +110,7 @@ def _login_provider(target_provider: str | None = None) -> str | None:
     return target_provider
 
 
-def _logout_provider(target_provider: str | None = None) -> bool:
+async def _logout_provider(target_provider: str | None = None) -> bool:
     """Remove stored credentials for a provider from ~/.quartz/auth.json."""
     logged_in = list_logged_in_providers()
     if target_provider is None:
@@ -121,7 +121,7 @@ def _logout_provider(target_provider: str | None = None) -> bool:
             (pname, f"{PROVIDERS[pname].label if pname in PROVIDERS else pname} ({atype})")
             for pname, atype in logged_in.items()
         ]
-        target_provider = _pick_option("Log out from Provider", opts)
+        target_provider = await _pick_option("Log out from Provider", opts)
         if not target_provider:
             console.print("[dim]Cancelled.[/dim]")
             return False

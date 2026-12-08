@@ -1,4 +1,4 @@
-"""Tests for interactive /settings and /jobs terminal UI handlers."""
+"""Terminal slash-command flows: screens, pickers, and printed fallbacks."""
 
 from __future__ import annotations
 
@@ -11,13 +11,14 @@ from unittest.mock import MagicMock
 import pytest
 from rich.console import Console
 
-import quartz.tui.commands as commands
+import quartz.tui.command_modals as command_modals
+import quartz.tui.modals as modals
 import quartz.tui.render as render
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 from quartz.settings import DEFAULT_COMPACT_RESERVE_TOKENS
-from quartz.tui.commands import _handle_slash_command
+from quartz.tui.commands import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
 
@@ -55,213 +56,183 @@ def _make_interactive_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Age
     )
 
 
-def test_settings_interactive_updates_and_exits_on_esc(
+class _FakeDock:
+    """The slice of TextualDock a command handler touches."""
+
+    is_running = True
+    theme = "quartz-ansi"
+
+    def __init__(self, answers: list[object] | None = None) -> None:
+        self.asked: list[object] = []
+        self.answers = list(answers or [])
+        self.applied: list[str] = []
+
+    async def ask(self, screen: object) -> object:
+        self.asked.append(screen)
+        return self.answers.pop(0) if self.answers else None
+
+    def apply_theme(self, name: str) -> str:
+        self.theme = name
+        self.applied.append(name)
+        return name
+
+    def _refresh_bg_count(self) -> None:
+        return None
+
+
+def _use_dock(monkeypatch: pytest.MonkeyPatch, dock: object | None) -> None:
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+    monkeypatch.setattr(modals, "get_active_dock", lambda: dock)
+
+
+async def test_settings_opens_the_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    del captured_output
+    from quartz.tui.settings_screen import SettingsScreen
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
+
+    assert await _handle_slash_command_async(rt, "/settings") is False
+    assert len(dock.asked) == 1
+    assert isinstance(dock.asked[0], SettingsScreen)
+
+
+async def test_settings_prints_the_overview_without_a_dock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    _use_dock(monkeypatch, None)
+
+    assert await _handle_slash_command_async(rt, "/settings") is False
+    out = captured_output.getvalue()
+    assert "reserve_tokens" in out
+    assert f"{DEFAULT_COMPACT_RESERVE_TOKENS:,}" in out
+
+
+async def test_settings_with_an_argument_never_opens_a_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
     del captured_output
     rt = _make_interactive_rt(tmp_path, monkeypatch)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
 
-    picks = iter(["progress", None])
-    prompts = iter(["45"])
-    seen_titles: list[str] = []
-
-    def fake_pick(title: str, options: list[tuple[str, str]], current: str | None = None) -> str | None:
-        del options, current
-        seen_titles.append(title)
-        return next(picks)
-
-    monkeypatch.setattr(commands, "_pick_option", fake_pick)
-    monkeypatch.setattr(commands, "_prompt_input", lambda label, **kw: next(prompts))
-
-    assert _handle_slash_command(rt, "/settings") is False
-    assert seen_titles == ["Settings", "Settings"]
-    assert rt.progress_every == 45
-    data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert data["progress_every"] == 45
-
-
-def test_settings_interactive_cancel_input_returns_to_menu(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
-) -> None:
-    del captured_output
-    rt = _make_interactive_rt(tmp_path, monkeypatch)
-
-    picks = iter(["reserve", "reset", None])
-    prompts = iter([None])
-
-    monkeypatch.setattr(commands, "_pick_option", lambda title, options, current=None: next(picks))
-    monkeypatch.setattr(commands, "_prompt_input", lambda label, **kw: next(prompts))
-
-    assert _handle_slash_command(rt, "/settings") is False
-    assert rt.compact_reserve_tokens == DEFAULT_COMPACT_RESERVE_TOKENS
-
-
-def test_settings_direct_arg_skips_modal_in_interactive_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
-) -> None:
-    del captured_output
-    rt = _make_interactive_rt(tmp_path, monkeypatch)
-
-    def fail_pick(*args: object, **kwargs: object) -> None:
-        raise AssertionError("_pick_option should not be called when args are provided")
-
-    monkeypatch.setattr(commands, "_pick_option", fail_pick)
-    assert _handle_slash_command(rt, "/settings progress 15") is False
+    assert await _handle_slash_command_async(rt, "/settings progress 15") is False
+    assert dock.asked == []
     assert rt.progress_every == 15
 
 
-def test_jobs_no_running_jobs_prints_message_without_modal(
+async def test_jobs_opens_the_activity_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.tui.activity_screen import ActivityScreen
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
+
+    assert await _handle_slash_command_async(rt, "/jobs") is False
+    assert isinstance(dock.asked[0], ActivityScreen)
+
+
+async def test_jobs_without_a_dock_prints_the_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
     rt = _make_interactive_rt(tmp_path, monkeypatch)
     rt.kernel.running_bash_jobs.return_value = []  # type: ignore[attr-defined]
+    _use_dock(monkeypatch, None)
 
-    def fail_pick(*args: object, **kwargs: object) -> None:
-        raise AssertionError("_pick_option should not be called when no jobs are running")
-
-    monkeypatch.setattr(commands, "_pick_option", fail_pick)
-    assert _handle_slash_command(rt, "/jobs") is False
+    assert await _handle_slash_command_async(rt, "/jobs") is False
     assert "No background jobs running." in captured_output.getvalue()
 
 
-def test_settings_opens_the_screen_when_the_dock_is_running(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from quartz.tui import command_modals
-    from quartz.tui.settings_screen import SettingsScreen
-
-    rt = _make_interactive_rt(tmp_path, monkeypatch)
-    shown: list[SettingsScreen] = []
-    dock = SimpleNamespace(is_running=True, run_screen=shown.append)
-    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
-
-    assert _handle_slash_command(rt, "/settings") is False
-    assert len(shown) == 1
-    assert isinstance(shown[0], SettingsScreen)
-
-
-def test_the_theme_command_is_routed_to_the_terminal_handler() -> None:
-    assert "/theme" in commands._TERMINAL_HANDLERS
-
-
-def test_theme_opens_the_preview_picker_and_persists_the_choice(
+async def test_theme_opens_the_preview_picker_and_persists_the_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
-    from quartz.tui import command_modals
-
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    seen: list[str] = []
+    dock = _FakeDock(answers=["nord"])
+    _use_dock(monkeypatch, dock)
 
-    def pick(current: str) -> str:
-        seen.append(current)
-        return "nord"
-
-    dock = SimpleNamespace(theme="quartz-ansi", pick_theme=pick, apply_theme=lambda name: name)
-    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
-
-    assert _handle_slash_command(rt, "/theme") is False
-    assert seen == ["quartz-ansi"]
+    assert await _handle_slash_command_async(rt, "/theme") is False
+    assert dock.applied == ["nord"]
     data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert data["theme"] == "nord"
     assert "nord" in captured_output.getvalue()
 
 
-def test_theme_without_an_argument_does_nothing_when_the_picker_is_cancelled(
+async def test_theme_cancelled_saves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
     del captured_output
-    from quartz.tui import command_modals
-
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    dock = SimpleNamespace(theme="quartz-ansi", pick_theme=lambda current: None)
-    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+    _use_dock(monkeypatch, _FakeDock(answers=[None]))
 
-    assert _handle_slash_command(rt, "/theme") is False
+    assert await _handle_slash_command_async(rt, "/theme") is False
     assert not (tmp_path / "config.json").exists()
 
 
-def test_theme_list_names_every_selectable_theme(
+async def test_theme_list_names_every_selectable_theme(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
-    from quartz.tui.palette import theme_names
-
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    assert _handle_slash_command(rt, "/theme list") is False
+    _use_dock(monkeypatch, None)
+
+    assert await _handle_slash_command_async(rt, "/theme list") is False
     out = captured_output.getvalue()
     for name in ("quartz-ansi", "nord", "gruvbox"):
         assert name in out
-    assert out.count("quartz-ansi") >= 1
-    assert "textual-dark" in theme_names()
 
 
-def test_an_unknown_theme_is_rejected_with_the_available_names(
+async def test_an_unknown_theme_is_rejected_with_the_available_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    assert _handle_slash_command(rt, "/theme nosuchtheme") is False
+    _use_dock(monkeypatch, None)
+
+    assert await _handle_slash_command_async(rt, "/theme nosuchtheme") is False
     out = captured_output.getvalue()
     assert "Unknown theme" in out
     assert "quartz-ansi" in out
     assert not (tmp_path / "config.json").exists()
 
 
-def test_a_named_theme_applies_live_and_persists(
+async def test_a_named_theme_applies_live_and_persists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
-    del captured_output
-    from quartz.tui import command_modals
-
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    applied: list[str] = []
-    dock = SimpleNamespace(theme="quartz-ansi", apply_theme=applied.append)
-    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
 
-    assert _handle_slash_command(rt, "/theme gruvbox") is False
-    assert applied == ["gruvbox"]
+    assert await _handle_slash_command_async(rt, "/theme gruvbox") is False
+    assert dock.applied == ["gruvbox"]
     data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert data["theme"] == "gruvbox"
+    assert "brings its own accents" in captured_output.getvalue()
 
 
-def test_jobs_opens_the_activity_screen_when_the_dock_is_running(
+async def test_mcp_opens_the_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.tui import command_modals
-    from quartz.tui.activity_screen import ActivityScreen
+    from quartz.tui.mcp_screen import McpScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
-    rt.kernel.running_bash_jobs.return_value = [  # type: ignore[attr-defined]
-        {"pid": 1234, "command": "uv run pytest", "elapsed_s": 12.0, "kind": "bash"}
-    ]
-    shown: list[ActivityScreen] = []
-    dock = SimpleNamespace(
-        is_running=True,
-        run_screen=shown.append,
-        _refresh_bg_count=lambda: None,
-    )
-    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
 
-    assert _handle_slash_command(rt, "/jobs") is False
-    assert len(shown) == 1
-    assert isinstance(shown[0], ActivityScreen)
+    assert await _handle_slash_command_async(rt, "/mcp") is False
+    assert isinstance(dock.asked[0], McpScreen)
 
 
-def test_interactive_mcp_adds_and_toggles_server(
+async def test_mcp_with_an_argument_prints_instead_of_opening_a_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
-    cfg = tmp_path / "mcp.json"
-    monkeypatch.setenv("MCP_CONFIG", str(cfg))
     rt = _make_interactive_rt(tmp_path, monkeypatch)
+    dock = _FakeDock()
+    _use_dock(monkeypatch, dock)
 
-    picks = iter(["__add__", "http", "srv:exa", "toggle", None])
-    prompts = iter(["exa", "https://mcp.exa.ai/mcp", ""])
-
-    monkeypatch.setattr(commands, "_pick_option", lambda *a, **kw: next(picks))
-    monkeypatch.setattr(commands, "_prompt_input", lambda *a, **kw: next(prompts))
-
-    assert _handle_slash_command(rt, "/mcp") is False
-    out = captured_output.getvalue()
-    assert "Saved MCP server 'exa'" in out
-    assert "Disabled MCP server(s): exa" in out
-    saved = json.loads(cfg.read_text(encoding="utf-8"))
-    assert saved["mcpServers"]["exa"]["url"] == "https://mcp.exa.ai/mcp"
-    assert saved["mcpServers"]["exa"]["enabled"] is False
+    assert await _handle_slash_command_async(rt, "/mcp list") is False
+    assert dock.asked == []
+    assert captured_output.getvalue().strip() != ""

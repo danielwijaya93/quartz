@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +29,6 @@ from quartz.providers.selection import (
     build_provider,
 )
 from quartz.tui.command_modals import (
-    _resolve_command_result_sync,
-    _run_core_handler,
     _terminal_continue,
     _terminal_jobs,
     _terminal_mcp,
@@ -50,7 +48,6 @@ from quartz.tui.command_render import (
     render_command_result,
 )
 from quartz.tui.images import show_image_preview
-from quartz.tui.modals import _pick_option, _pick_searchable_option, _pick_theme, _prompt_input
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import _active_printer, _short_path, console, console_print, dock_status
 
@@ -60,10 +57,6 @@ __all__ = [
     "CommandResult",
     "SlashCommand",
     "_active_printer",
-    "_pick_option",
-    "_pick_searchable_option",
-    "_pick_theme",
-    "_prompt_input",
     "_provider_ready",
     "_provider_status_label",
     "_render_compact",
@@ -73,8 +66,6 @@ __all__ = [
     "_render_mcp",
     "_render_reset",
     "_render_settings",
-    "_resolve_command_result_sync",
-    "_run_core_handler",
     "_terminal_continue",
     "_terminal_jobs",
     "_terminal_mcp",
@@ -88,19 +79,19 @@ __all__ = [
     "save_model_config",
 ]
 
-TerminalHandler = Callable[[AgentRuntime, str], None]
+TerminalHandler = Callable[[AgentRuntime, str], Awaitable[None]]
 
 
-def _terminal_login(rt: AgentRuntime, arg: str) -> None:
+async def _terminal_login(rt: AgentRuntime, arg: str) -> None:
     del rt
-    logged = _login_provider(arg or None)
+    logged = await _login_provider(arg or None)
     if logged:
         console.print(f"[dim]Run /model to select a model from {escape(logged)}.[/dim]")
 
 
-def _terminal_logout(rt: AgentRuntime, arg: str) -> None:
+async def _terminal_logout(rt: AgentRuntime, arg: str) -> None:
     del rt
-    _logout_provider(arg or None)
+    await _logout_provider(arg or None)
 
 
 def _queue_image(rt: AgentRuntime, img: Any, label: str) -> None:
@@ -111,7 +102,7 @@ def _queue_image(rt: AgentRuntime, img: Any, label: str) -> None:
     show_image_preview(img)
 
 
-def _terminal_image(rt: AgentRuntime, arg: str) -> None:
+async def _terminal_image(rt: AgentRuntime, arg: str) -> None:
     if not arg:
         if not rt.pending_images:
             console.print("[dim]No images queued. Use /image <path> or @image_path.[/dim]")
@@ -134,7 +125,7 @@ def _terminal_image(rt: AgentRuntime, arg: str) -> None:
     _queue_image(rt, img, f"[bold]{escape(img.label)}[/bold] ([cyan]{escape(img.mime_type)}[/cyan])")
 
 
-def _terminal_session(rt: AgentRuntime, arg: str) -> None:
+async def _terminal_session(rt: AgentRuntime, arg: str) -> None:
     del arg
     session_name = getattr(rt.active_session, "name", None)
     name_line = f"Name:       [bold]{escape(session_name)}[/bold]\n" if session_name else ""
@@ -186,7 +177,7 @@ def _handle_slash_command(rt: AgentRuntime, user_input: str) -> bool | None:
         return None
     cmd, arg = parsed
     if (terminal := _TERMINAL_HANDLERS.get(cmd.name)) is not None:
-        terminal(rt, arg)
+        asyncio.run(terminal(rt, arg))
         return bool(cmd.exits)
     raw = cmd.handler(rt, arg)
     _draw_result(rt, cmd.name, asyncio.run(raw) if inspect.isawaitable(raw) else raw)
@@ -200,7 +191,7 @@ async def _handle_slash_command_async(rt: AgentRuntime, user_input: str) -> bool
         return None
     cmd, arg = parsed
     if (terminal := _TERMINAL_HANDLERS.get(cmd.name)) is not None:
-        await asyncio.to_thread(terminal, rt, arg)
+        await terminal(rt, arg)
         return bool(cmd.exits)
     raw = cmd.handler(rt, arg)
     _draw_result(rt, cmd.name, await raw if inspect.isawaitable(raw) else raw)

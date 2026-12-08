@@ -11,7 +11,6 @@ selection keeps working.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import inspect
 import logging
@@ -65,12 +64,6 @@ from quartz.tui.render import (
     set_active_dock,
 )
 from quartz.tui.replay import _replay_session
-from quartz.tui.textual_modals import (
-    OptionPicker,
-    SearchablePicker,
-    TextPrompt,
-    ThemePicker,
-)
 from quartz.tui.textual_output import ScrollbackOutput
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, terminal_size, theme_name
 from quartz.tui.textual_widgets import (
@@ -745,81 +738,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         )
         self._invalidate()
 
-    # ------------------------------------------------------------------
-    # Modal bridge (called from worker threads by slash commands)
-    # ------------------------------------------------------------------
-
-    def run_screen(self, screen: ModalScreen[Any]) -> Any:
-        """Push a modal screen in a Textual worker and block the calling thread.
-
-        Slash-command handlers are synchronous, so the caller keeps its blocking
-        API. The screen itself runs in a worker via ``push_screen_wait``, which
-        keeps the app loop free and lets Textual own the screen lifecycle.
-        """
-        if self._on_app_thread():
-            raise RuntimeError("modal screens must not block the app thread")
-        loop = self._loop
-        if loop is None or not loop.is_running() or not self.is_running:
-            raise RuntimeError("the dock is not running")
-        result: concurrent.futures.Future[Any] = concurrent.futures.Future()
-
-        async def _show() -> None:
-            try:
-                value = await self.push_screen_wait(screen)
-            except BaseException as exc:
-                if not result.done():
-                    result.set_exception(exc)
-                raise
-            if not result.done():
-                result.set_result(value)
-
-        def _start() -> None:
-            try:
-                self.run_worker(_show(), group="modal", exclusive=False, exit_on_error=False)
-            except BaseException as exc:
-                if not result.done():
-                    result.set_exception(exc)
-
-        loop.call_soon_threadsafe(_start)
-        value = result.result()
-        self._invalidate()
-        return value
-
-    def pick_option(
-        self, title: str, options: list[tuple[str, str]], current: str | None = None
-    ) -> str | None:
-        if not options:
-            return None
-        return self.run_screen(OptionPicker(title, options, current))
-
-    def pick_searchable_option(
-        self,
-        title: str,
-        options: list[tuple[str, str]],
-        current: str | None = None,
-        *,
-        allow_custom: bool = True,
-        max_visible: int = 15,
-    ) -> str | None:
-        return self.run_screen(
-            SearchablePicker(
-                title,
-                options,
-                current,
-                allow_custom=allow_custom,
-                max_visible=max_visible,
-            )
-        )
-
-    def prompt_input(self, label: str, *, secret: bool = False, default: str = "") -> str | None:
-        return self.run_screen(TextPrompt(label, secret=secret, default=default))
-
-    def pick_theme(self, current: str) -> str | None:
-        """Preview themes live while the user moves through the list."""
-        return self.run_screen(ThemePicker(current))
-
     def apply_theme(self, name: str) -> str:
-        """Set the theme on the app loop and repaint the palette-driven chrome."""
+        """Set the theme and repaint the palette-driven chrome."""
 
         def _apply() -> None:
             from quartz.tui.palette import apply_theme
@@ -833,6 +753,18 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         else:
             self.call_from_thread(_apply)
         return name
+
+    # ------------------------------------------------------------------
+    # Screens (awaited from command workers)
+    # ------------------------------------------------------------------
+
+    async def ask(self, screen: ModalScreen[Any]) -> Any:
+        """Push a screen and wait for it, from inside a command worker.
+
+        Slash commands run as Textual workers, so ``push_screen_wait`` is the
+        supported path: the app loop stays free and Textual owns the lifecycle.
+        """
+        return await self.push_screen_wait(screen)
 
     # ------------------------------------------------------------------
     # Resize handling: Textual's inline driver clears the whole screen on

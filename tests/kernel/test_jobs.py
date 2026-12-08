@@ -17,7 +17,7 @@ from quartz.core.runtime import AgentRuntime
 from quartz.kernel.actions import describe_job_label
 from quartz.kernel.client import KernelClient
 from quartz.tui.banner import BannerState, format_banner_plain
-from quartz.tui.commands import _handle_slash_command
+from quartz.tui.commands import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
 
@@ -254,7 +254,7 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
     )
     try:
         rt.kernel.start()
-        assert _handle_slash_command(rt, "/jobs") is False
+        assert await _handle_slash_command_async(rt, "/jobs") is False
         assert "No background jobs" in buf.getvalue()
         await rt.kernel.exec_cell("bg = bash('sleep 0.4')")
         jobs: list[dict] = []
@@ -268,7 +268,7 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         assert len(jobs) == 1
         buf.seek(0)
         buf.truncate(0)
-        assert _handle_slash_command(rt, "/jobs") is False
+        assert await _handle_slash_command_async(rt, "/jobs") is False
         out = buf.getvalue()
         assert "pid" in out
         assert "sleep 0.4" in out

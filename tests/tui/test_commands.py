@@ -222,14 +222,16 @@ def test_real_runtime_cmd_model_handles_credential_error(
     rt = _make_real_runtime(tmp_path, monkeypatch)
     monkeypatch.setattr("quartz.tui.commands._provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.commands.discover_models", lambda p: (["deepseek-chat"], None))
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_option",
-        lambda title, opts, current=None: "deepseek" if title == "Provider" else "high",
-    )
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_searchable_option",
-        lambda title, opts, current=None, allow_custom=True: "deepseek-chat",
-    )
+    async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
+        return "deepseek" if title == "Provider" else "high"
+
+    async def _pick_searchable(
+        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
+    ) -> str:
+        return "deepseek-chat"
+
+    monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
 
     def _raise_cred(*args, **kwargs):
         raise CredentialError("Missing key")
@@ -250,14 +252,16 @@ def test_real_runtime_cmd_model_switch_updates_max_context_tokens(
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     monkeypatch.setattr("quartz.tui.commands._provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.commands.discover_models", lambda p: (["meta/muse-ember"], None))
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_option",
-        lambda title, opts, current=None: "openrouter" if title == "Provider" else "high",
-    )
-    monkeypatch.setattr(
-        "quartz.tui.commands._pick_searchable_option",
-        lambda title, opts, current=None, allow_custom=True: "meta/muse-ember",
-    )
+    async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
+        return "openrouter" if title == "Provider" else "high"
+
+    async def _pick_searchable(
+        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
+    ) -> str:
+        return "meta/muse-ember"
+
+    monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
     monkeypatch.setattr("quartz.providers.registry.policy_efforts", lambda p, m: ["high"])
 
     new_client = SimpleNamespace()
