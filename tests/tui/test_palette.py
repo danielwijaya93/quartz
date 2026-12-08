@@ -16,6 +16,7 @@ from quartz.tui.palette import (
     ANSI_PALETTE,
     _rich_color,
     apply_theme,
+    follows_terminal,
     palette_for,
     register_themes,
     resolve_theme_name,
@@ -121,3 +122,32 @@ async def test_theme_picker_enter_keeps_the_preview() -> None:
         await pilot.press("enter")
         await pilot.pause()
     assert app.theme == theme_names()[1]
+
+
+def test_only_ansi_themes_follow_the_terminal() -> None:
+    assert follows_terminal("quartz-ansi")
+    assert follows_terminal("quartz-ansi-light")
+    assert follows_terminal("ansi-dark")
+    assert not follows_terminal("nord")
+    assert not follows_terminal("textual-dark")
+    assert not follows_terminal("nope")
+
+
+async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            register_themes(self)
+            self.theme = DEFAULT_THEME
+            self.push_screen(ThemePicker(DEFAULT_THEME))
+
+    app = Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        options = app.screen.query_one(OptionList)
+        labels = {
+            str(options.get_option_at_index(i).id): str(options.get_option_at_index(i).prompt)
+            for i in range(len(theme_names()))
+        }
+    assert "follows terminal" in labels["quartz-ansi"]
+    assert "follows terminal" in labels["ansi-dark"]
+    assert "follows terminal" not in labels["nord"]

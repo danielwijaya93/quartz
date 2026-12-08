@@ -27,6 +27,7 @@ __all__ = [
     "QUARTZ_THEMES",
     "Palette",
     "apply_theme",
+    "follows_terminal",
     "palette_for",
     "register_themes",
     "resolve_theme_name",
@@ -118,6 +119,19 @@ def resolve_theme_name() -> str:
         return env_name if env_name in THEME_NAMES else DEFAULT_THEME
     stored = load_settings().theme
     return stored if stored in THEME_NAMES else DEFAULT_THEME
+
+
+def follows_terminal(name: str) -> bool:
+    """True when a theme leaves the background and foreground to the terminal.
+
+    Only ANSI themes do: Textual composites its region, so a theme with real
+    colours always paints the dock, and the scrollback above it keeps the
+    terminal's palette. That is a visible seam, so the UI says which is which.
+    """
+    theme = BUILTIN_THEMES.get(name)
+    if theme is None:
+        theme = next((t for t in QUARTZ_THEMES if t.name == name), None)
+    return bool(theme is not None and theme.ansi)
 
 
 def theme_names() -> list[str]:

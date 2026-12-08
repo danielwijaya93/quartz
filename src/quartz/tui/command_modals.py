@@ -157,7 +157,7 @@ def _terminal_model(rt: AgentRuntime, arg: str) -> None:
 
 def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
     c = _cmds()
-    from quartz.tui.palette import THEME_NAMES, theme_names
+    from quartz.tui.palette import THEME_NAMES, follows_terminal, theme_names
     from quartz.tui.textual_support import theme_name
 
     dock = get_active_dock()
@@ -187,6 +187,12 @@ def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
     result = _resolve_command_result_sync(cmd_settings(rt, f"theme {chosen}"))
     if result is not None:
         _render_settings(rt, result)
+    note = (
+        "follows your terminal"
+        if follows_terminal(chosen)
+        else "paints Quartz's dock; the transcript keeps your terminal colours"
+    )
+    c.console_print(f"[dim]Theme {escape(chosen)} {note}.[/dim]")
 
 
 def _terminal_continue(rt: AgentRuntime, arg: str) -> None:

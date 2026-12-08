@@ -47,6 +47,7 @@ class ActivityScreen(ModalScreen[None]):
 
     DEFAULT_CSS = """
     ActivityScreen {
+        height: 100%;
         background: $background;
     }
     ActivityScreen #activity {

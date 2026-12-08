@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -116,3 +117,19 @@ async def test_the_title_counts_in_english() -> None:
         screen.query_one(Tabs).active = "workers"
         await pilot.pause()
         assert "1 worker" in str(screen.query_one("#activity-title", Static).render())
+
+
+async def test_the_screen_fills_the_inline_region(tmp_path: Path) -> None:
+    """A screen whose children are all `%`/`1fr` reports zero intrinsic height.
+
+    In a normal App that is invisible (the screen gets the terminal anyway); in
+    the inline dock Textual asks the screen how many rows it needs, so a missing
+    `height: 100%` renders the screen into nothing.
+    """
+    from textual.geometry import Size
+
+    screen, _kernel = _screen(_jobs())
+    app = _Host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert screen._get_inline_height(Size(100, 30)) == 30
