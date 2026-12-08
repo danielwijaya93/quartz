@@ -232,21 +232,6 @@ def test_decomposed_modules_exist_and_stay_under_500_lines() -> None:
     assert oversized == [], f"Modules exceeding 500 LOC budget: {oversized}"
 
 
-def test_decomposed_module_functions_stay_under_80_lines() -> None:
-    offenders: list[str] = []
-    for rel in DECOMPOSED_MODULES:
-        path = ROOT / rel
-        if not path.is_file():
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                span = (node.end_lineno or node.lineno) - node.lineno + 1
-                if span > 80:
-                    offenders.append(f"{rel}:{node.lineno} {node.name}() ({span} LOC)")
-    assert offenders == [], f"Functions exceeding 80 LOC budget: {offenders}"
-
-
 def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
@@ -598,6 +583,19 @@ _FILE_BUDGET: dict[str, int] = {
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100
+# Modules that were decomposed under a stricter 80-line function rule keep it:
+# the global 100-line budget above is the default, these are pinned tighter.
+_FUNCTION_MODULE_BUDGET: dict[str, int] = {
+    "src/quartz/kernel/client.py": 80,
+    "src/quartz/kernel/client_transport.py": 80,
+    "src/quartz/providers/google.py": 80,
+    "src/quartz/providers/google_catalog.py": 80,
+    "src/quartz/providers/google_codec.py": 80,
+    "src/quartz/tui/command_render.py": 80,
+    "src/quartz/tui/command_modals.py": 80,
+    "src/quartz/core/loop.py": 80,
+    "src/quartz/core/loop_model.py": 80,
+}
 _FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
     ("src/quartz/bootstrap.py", "build_runtime"): 189,
     ("src/quartz/cli/subcommands.py", "_handle_mcp_cli"): 143,
@@ -642,7 +640,7 @@ def test_no_module_outgrows_its_line_budget() -> None:
 
 
 def test_no_function_outgrows_its_line_budget() -> None:
-    """Functions stay under 100 lines; pre-existing giants are pinned, not grown."""
+    """Functions stay under 100 lines (80 in decomposed modules); pre-existing giants are pinned, not grown."""
     offenders: list[str] = []
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(SRC.parent).as_posix()
@@ -650,7 +648,9 @@ def test_no_function_outgrows_its_line_budget() -> None:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             span = (node.end_lineno or node.lineno) - node.lineno + 1
-            budget = _FUNCTION_ALLOWLIST.get((rel, node.name), _FUNCTION_BUDGET)
+            budget = _FUNCTION_ALLOWLIST.get(
+                (rel, node.name), _FUNCTION_MODULE_BUDGET.get(rel, _FUNCTION_BUDGET)
+            )
             if span > budget:
                 offenders.append(f"{rel}:{node.lineno} {node.name}() ({span} LOC > {budget} budget)")
     assert offenders == [], f"Functions past their line budget: {offenders}"
