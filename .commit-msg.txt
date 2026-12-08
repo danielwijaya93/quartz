@@ -1,5 +1,15 @@
-fix(android): fire notifications even when the active session is in foreground
+settings: load project .quartz/ config without a trust gate
 
-- Skip shouldNotifyInBackground() suppression when running inside Capacitor so Android WebView visibility quirks never swallow turn-end or permission alerts.
-- Update SettingsView status copy for Android.
-- Add unit test in useNotifications.test.ts and bump unified version to 0.1.3.
+`--trust-project` and the interactive trust modal gated two files behind a
+per-folder allow-list stored in config.json. Neither is needed: the project
+helpers and MCP servers a checkout ships with are part of that checkout, and
+`launch_worker` never forwarded the flag, so subagents silently ran without
+the parent's `verify()` helper.
+
+`.quartz/helpers.py` and `.quartz/mcp.json` now load whenever they exist, and
+the gate's API (`is_project_trusted`, `trust_project`, `project_trust_*`) is
+gone from settings, the loaders, the shared MCP pool, and the system prompt.
+`trusted_projects` joins `_REMOVED_SETTINGS_KEYS` so the next settings read
+drops it from existing config files.
+
+Bumps to 0.62.0: the `--trust-project` flag is removed, so passing it errors.

@@ -10,7 +10,6 @@ import re
 import shutil
 import stat
 import sys
-import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -895,10 +894,9 @@ def load_helpers(
     *,
     global_helpers_path: Path | None = None,
     project_helpers_path: Path | None = None,
-    trusted: bool | None = None,
     include_builtin_metadata: bool = True,
 ) -> LoadedHelpers:
-    """Load built-in helpers, then merge global ~/.quartz/helpers.py and trusted project .quartz/helpers.py."""
+    """Load built-in helpers, then merge global ~/.quartz/helpers.py and project .quartz/helpers.py."""
     functions: dict[str, Callable[..., Any]] = {}
     infos: dict[str, HelperInfo] = {}
     loaded = LoadedHelpers(functions=functions, infos=infos, warnings=[])
@@ -924,25 +922,11 @@ def load_helpers(
         g_path = Path(env_g).expanduser() if env_g else Path.home() / ".quartz" / "helpers.py"
     _load_helper_file(g_path, "global", loaded)
 
-    # 3. Project-local helpers (.quartz/helpers.py) -- only when project is trusted
+    # 3. Project-local helpers (.quartz/helpers.py)
     base_dir = (cwd or Path.cwd()).resolve()
     p_path = project_helpers_path if project_helpers_path is not None else base_dir / ".quartz" / "helpers.py"
     if p_path.is_file():
-        if trusted is None:
-            from quartz.settings import is_project_trusted
-
-            is_trusted = is_project_trusted(base_dir)
-        else:
-            is_trusted = trusted
-        if is_trusted:
-            _load_helper_file(p_path, "project", loaded)
-        else:
-            msg = (
-                f"Skipped untrusted project helpers at {p_path}. "
-                "Pass --trust-project or set QUARTZ_TRUST_PROJECT=1 to enable."
-            )
-            loaded.warnings.append(msg)
-            warnings.warn(msg, UserWarning, stacklevel=2)
+        _load_helper_file(p_path, "project", loaded)
 
     return loaded
 

@@ -29,8 +29,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "resolve_context_tokens": ("quartz.providers.registry", "resolve_context_tokens"),
     "build_provider": ("quartz.providers.selection", "build_provider"),
     "load_settings": ("quartz.settings", "load_settings"),
-    "project_trust_status": ("quartz.settings", "project_trust_status"),
-    "trust_project": ("quartz.settings", "trust_project"),
     "_active_printer": ("quartz.tui.render", "_active_printer"),
     "_format_turn_footer": ("quartz.tui.render", "_format_turn_footer"),
     "_format_turn_timing": ("quartz.tui.render", "_format_turn_timing"),
@@ -316,33 +314,7 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         verbose=args.verbose,
         plain_output=bool(args.prompt) or not sys.stdout.isatty(),
         progress_every=args.progress_every,
-        trust_project=getattr(args, "trust_project", False),
     )
-
-
-def _maybe_prompt_project_trust(args: argparse.Namespace) -> None:
-    """Prompt once in interactive TTY mode when an untrusted folder has `.quartz/` config."""
-    if args.prompt or getattr(args, "trust_project", False):
-        return
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return
-    cwd = args.cwd.expanduser().resolve()
-    status = _get_attr("project_trust_status")(cwd)
-    if not status["needsTrust"]:
-        return
-
-    from quartz.tui.modals import _pick_option
-
-    found = ", ".join(status["files"])
-    choice = _pick_option(
-        f"Trust {_get_attr('_short_path')(cwd)}? Found {found}",
-        [
-            ("trust", "Yes, trust this folder (remember and load .quartz/ config)"),
-            ("skip", "No, keep untrusted for now (skip .quartz/ config)"),
-        ],
-    )
-    if choice == "trust":
-        _get_attr("trust_project")(cwd)
 
 
 def _build_runtime(args: argparse.Namespace) -> tuple[AgentRuntime, bool]:
@@ -442,11 +414,6 @@ def main() -> None:
             "Default: on for interactive sessions, off for -p."
         ),
     )
-    parser.add_argument(
-        "--trust-project",
-        action="store_true",
-        help="Trust the project in --cwd (allows .quartz/helpers.py and .quartz/mcp.json) and persist to config.",
-    )
     args = parser.parse_args()
 
     if args.fork and not args.resume and not args.cont:
@@ -455,7 +422,6 @@ def main() -> None:
     from quartz.logging_config import configure_logging
 
     configure_logging()
-    _maybe_prompt_project_trust(args)
     rt, resumed = _build_runtime(args)
     try:
         if args.prompt:

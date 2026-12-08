@@ -10,13 +10,10 @@ import logging
 import os
 import re
 import tempfile
-import warnings
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, cast
-
-from quartz.settings import is_project_trusted
 
 logger = logging.getLogger(__name__)
 
@@ -189,32 +186,18 @@ def project_mcp_config_path(cwd: Path) -> Path:
     return (cwd / ".quartz" / "mcp.json").resolve()
 
 
-def load_mcp_servers(
-    cwd: Path | None = None,
-    *,
-    trusted: bool | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Discover enabled MCP servers: global config (or MCP_CONFIG) plus trusted `<cwd>/.quartz/mcp.json`.
+def load_mcp_servers(cwd: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Discover enabled MCP servers: global config (or MCP_CONFIG) plus `<cwd>/.quartz/mcp.json`.
 
-    Trusted project `.quartz/mcp.json` entries override global entries of the same name
-    (matching `.quartz/helpers.py`). Untrusted projects' `.quartz/mcp.json` files are
-    skipped with a warning.
+    Project `.quartz/mcp.json` entries override global entries of the same name
+    (matching `.quartz/helpers.py`).
     """
     global_raw = load_raw_mcp_config()
     merged = dict(global_raw)
     if cwd is not None:
         project_path = project_mcp_config_path(cwd)
         if project_path != default_mcp_config_path() and project_path.is_file():
-            is_trusted = is_project_trusted(cwd) if trusted is None else trusted
-            if is_trusted:
-                merged.update(load_raw_mcp_config(project_path))
-            else:
-                warnings.warn(
-                    f"Skipped untrusted project MCP config at {project_path}. "
-                    "Pass --trust-project or set QUARTZ_TRUST_PROJECT=1 to enable.",
-                    UserWarning,
-                    stacklevel=2,
-                )
+            merged.update(load_raw_mcp_config(project_path))
     return {name: spec for name, spec in merged.items() if spec.get("enabled", True) is not False}
 
 

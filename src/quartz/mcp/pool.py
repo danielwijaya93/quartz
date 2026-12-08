@@ -4,9 +4,9 @@ Instead of spawning a separate ``MCPManager``, separate MCP child processes
 (50–200 MB each), and a separate asyncio daemon thread per session, all sessions
 share:
   * ONE background asyncio event loop thread.
-  * ONE global ``MCPManager`` for every folder that has no trusted project-local
+  * ONE global ``MCPManager`` for every folder that has no project-local
     ``.quartz/mcp.json`` override.
-  * ONE cached ``MCPManager`` per trusted project folder that *does* define a
+  * ONE cached ``MCPManager`` per project folder that *does* define a
     project-local ``.quartz/mcp.json``.
 
 Closing an individual ``KernelClient`` leaves the pool warm for other sessions;
@@ -22,8 +22,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from quartz.settings import is_project_trusted
-
 __all__ = [
     "SharedHostMCPPool",
     "close_shared_host_mcp_pool",
@@ -34,14 +32,14 @@ __all__ = [
 def _scope_key(cwd: Path | None) -> tuple[str, Path | None]:
     """Return ``(cache_key, effective_cwd)`` for MCP config scoping.
 
-    Folders without a trusted project ``.quartz/mcp.json`` all collapse to the
+    Folders without a project ``.quartz/mcp.json`` all collapse to the
     single ``"__global__"`` key so they share one ``MCPManager`` and one set of
     MCP server subprocesses.
     """
     if cwd is not None:
         resolved = cwd.resolve()
         proj_cfg = resolved / ".quartz" / "mcp.json"
-        if proj_cfg.is_file() and is_project_trusted(resolved):
+        if proj_cfg.is_file():
             return (f"project:{resolved}", resolved)
     return ("__global__", None)
 
