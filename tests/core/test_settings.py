@@ -88,13 +88,11 @@ def test_settings_as_dict() -> None:
             compact_reserve_tokens=1_000,
             keep_recent_tokens=2_000,
             progress_every=7,
-            background_check_every=45,
         )
     ) == {
         "compact_reserve_tokens": 1_000,
         "keep_recent_tokens": 2_000,
         "progress_every": 7,
-        "background_check_every": 45,
         "headless_inline_wait_s": 120,
         "web_idle_hours": 2,
         "web_max_live_sessions": 4,

@@ -1,4 +1,4 @@
-"""Tests for per-session progress_every and background_check_every overrides."""
+"""Tests for per-session progress_every overrides."""
 
 from __future__ import annotations
 
@@ -22,23 +22,18 @@ def test_session_cadence_persists_loads_forks_and_clears(tmp_path: Path) -> None
 
     s = Session.create(cwd, sessions_dir=sessions_dir)
     s.set_progress_every(10)
-    s.set_background_check_every(60)
     s.save_messages([{"role": "user", "content": "hi"}])
 
     loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
     assert loaded.progress_every == 10
-    assert loaded.background_check_every == 60
 
     forked, _ = Session.fork(s.id, cwd, sessions_dir=sessions_dir)
     forked_loaded, _ = Session.load(forked.id, sessions_dir=sessions_dir)
     assert forked_loaded.progress_every == 10
-    assert forked_loaded.background_check_every == 60
 
     loaded.set_progress_every(None)
-    loaded.set_background_check_every(None)
     reloaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
     assert reloaded.progress_every is None
-    assert reloaded.background_check_every is None
 
 
 def test_session_cadence_rejects_invalid_values(tmp_path: Path) -> None:
@@ -47,8 +42,6 @@ def test_session_cadence_rejects_invalid_values(tmp_path: Path) -> None:
         s.set_progress_every(-1)
     with pytest.raises(ValueError):
         s.set_progress_every(True)
-    with pytest.raises(ValueError):
-        s.set_background_check_every(90_000)
 
 
 def test_bootstrap_resolves_session_cadence_with_global_fallback(
@@ -58,7 +51,7 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
     monkeypatch.setattr("quartz.providers.registry.config_file_path", lambda: cfg_path)
     monkeypatch.setattr("quartz.core.session.default_sessions_dir", lambda: tmp_path / "sessions")
     clear_settings_cache()
-    save_settings(Settings(progress_every=7, background_check_every=120), path=cfg_path)
+    save_settings(Settings(progress_every=7), path=cfg_path)
 
     cwd = tmp_path / "work"
     cwd.mkdir()
@@ -94,7 +87,6 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
         )
     )
     assert rt.progress_every == 2
-    assert rt.background_check_every == 120
 
     snap = build_session_snapshot(
         rt,
@@ -107,9 +99,6 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
     assert snap["progressEvery"] == 2
     assert snap["progressEveryOverride"] == 2
     assert snap["globalProgressEvery"] == 7
-    assert snap["backgroundCheckEvery"] == 120
-    assert snap["backgroundCheckEveryOverride"] is None
-    assert snap["globalBackgroundCheckEvery"] == 120
     clear_settings_cache()
 
 
@@ -118,5 +107,3 @@ def test_ws_cadence_frames_parse() -> None:
     assert f1.type == "set_progress_every" and f1.value == 3
     f2 = parse_client_frame({"type": "set_progress_every", "value": None})
     assert f2.type == "set_progress_every" and f2.value is None
-    f3 = parse_client_frame({"type": "set_background_check_every", "value": 60})
-    assert f3.type == "set_background_check_every" and f3.value == 60

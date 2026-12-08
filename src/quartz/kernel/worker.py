@@ -28,7 +28,6 @@ from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
-from quartz.kernel.base import STATUS_TAIL_LINES
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult, RemoteBashHandle
 from quartz.kernel.bash_jobs import spill_or_truncate as _spill_or_truncate
 from quartz.kernel.helpers import (
@@ -140,7 +139,6 @@ class KernelWorker:
         self._exec_lock = asyncio.Lock()
         self._handles: list[BashHandle] = []
         self.headless = False
-        self.background_check_every = 0.0
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
         self._send_lock = threading.Lock()
         self._host_pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -262,14 +260,11 @@ class KernelWorker:
         self,
         *,
         headless: bool | None = None,
-        background_check_every: float | None = None,
         mcp_servers: list[str] | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
-        if background_check_every is not None:
-            self.background_check_every = max(0.0, float(background_check_every))
         if inline_wait_s is not INLINE_WAIT_UNSET:
             self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(inline_wait_s))  # type: ignore[arg-type]
         if mcp_servers is not None:
@@ -300,8 +295,6 @@ class KernelWorker:
             timeout=timeout,
             started_cell_id=_CELL_ID_VAR.get(),
             on_done_callback=self._on_bash_done,
-            check_every=self.background_check_every,
-            on_status_callback=self._on_bash_status,
             cwd=self._base_cwd,
         )
         self._handles.append(handle)
@@ -478,20 +471,6 @@ class KernelWorker:
     def _should_emit_bash_event(self, handle: BashHandle) -> bool:
         return not handle._awaited and (
             handle._started_cell_id is None or handle._started_cell_id not in self._active_cell_ids
-        )
-
-    def _on_bash_status(self, handle: BashHandle) -> None:
-        if not self._should_emit_bash_event(handle):
-            return
-        self._send(
-            {
-                "type": "event",
-                "event": "bash_status",
-                "pid": handle.pid,
-                "command": handle.command,
-                "elapsed_s": round(handle.elapsed_s, 1),
-                "tail": _truncate(handle.tail(STATUS_TAIL_LINES), 2000),
-            }
         )
 
     def _on_bash_done(self, handle: BashHandle) -> None:
@@ -759,7 +738,6 @@ async def _main_oneshot() -> None:
         return
     worker.configure(
         headless=msg.get("headless"),
-        background_check_every=msg.get("background_check_every"),
         mcp_servers=msg.get("mcp_servers"),
     )
     cell_id = str(msg.get("id") or "cell")

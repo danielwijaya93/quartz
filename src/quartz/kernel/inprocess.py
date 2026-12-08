@@ -102,7 +102,6 @@ class InProcessKernel(BaseKernel):
                 )
                 if self._configured:
                     self._worker.headless = self._headless
-                    self._worker.background_check_every = self._background_check_every
             except BaseException as exc:
                 err_box.append(exc)
                 ready.set()
@@ -143,15 +142,13 @@ class InProcessKernel(BaseKernel):
         self,
         *,
         headless: bool | None = None,
-        background_check_every: float | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
     ) -> None:
-        self._apply_config_values(headless=headless, background_check_every=background_check_every)
+        self._apply_config_values(headless=headless)
         if self._worker is not None and self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(
                 lambda: self._worker.configure(
                     headless=headless,
-                    background_check_every=background_check_every,
                     inline_wait_s=inline_wait_s,
                 )
             )

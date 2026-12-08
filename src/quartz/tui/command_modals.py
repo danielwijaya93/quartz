@@ -227,7 +227,6 @@ def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
         return
 
     from quartz.settings import (
-        DEFAULT_BACKGROUND_CHECK_EVERY,
         DEFAULT_COMPACT_RESERVE_TOKENS,
         DEFAULT_KEEP_RECENT_TOKENS,
         DEFAULT_PROGRESS_EVERY,
@@ -238,7 +237,6 @@ def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
             ("reserve", f"Reserve tokens: {rt.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})"),
             ("keep", f"Keep recent tokens: {rt.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})"),
             ("progress", f"Progress update interval: {rt.progress_every} turns (default {DEFAULT_PROGRESS_EVERY}, 0 disables)"),
-            ("bg", f"Background check interval: {rt.background_check_every}s (default {DEFAULT_BACKGROUND_CHECK_EVERY}s, 0 disables)"),
             ("notifications", f"Desktop notifications: {'on' if getattr(rt, 'notifications', True) else 'off'} (default on)"),
             ("reset", "Reset all settings to defaults"),
         ]
@@ -254,7 +252,6 @@ def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
                 "reserve": ("Reserve tokens", str(rt.compact_reserve_tokens)),
                 "keep": ("Keep recent tokens", str(rt.keep_recent_tokens)),
                 "progress": ("Progress update interval (turns, 0 disables)", str(rt.progress_every)),
-                "bg": ("Background check interval (seconds, 0 disables)", str(rt.background_check_every)),
             }
             label, current_val = prompts[picked]
             entered = c._prompt_input(f"{label} (current: {current_val}): ")

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { cn } from "@heroui/react";
-import { Activity, ChevronDown, ChevronUp, Clock, Eye, Shield, ShieldOff, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronUp, Eye, Shield, ShieldOff, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { WatcherConfigForm, watcherPillSummary, type WatcherConfigUpdate } from "./WatcherControl";
 import type { RichUiMode } from "@/lib/richUi";
 import type { WatcherAction, WatcherState } from "@/protocol";
@@ -11,19 +11,6 @@ const PROGRESS_PRESETS: readonly { label: string; value: number }[] = [
   { label: "5", value: 5 },
   { label: "10", value: 10 },
 ];
-
-const BG_PRESETS: readonly { label: string; value: number }[] = [
-  { label: "Off", value: 0 },
-  { label: "1m", value: 60 },
-  { label: "5m", value: 300 },
-  { label: "15m", value: 900 },
-];
-
-function formatBgValue(seconds: number): string {
-  if (seconds === 0) return "Off";
-  if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60}m`;
-  return `${seconds}s`;
-}
 
 function formatProgressValue(calls: number): string {
   return calls === 0 ? "Off" : `${calls}`;
@@ -202,10 +189,6 @@ export interface SessionConfigControlProps {
   progressEveryOverride: number | null;
   globalProgressEvery: number;
   onSetProgressEvery?: (value: number | null) => void;
-  backgroundCheckEvery: number;
-  backgroundCheckEveryOverride: number | null;
-  globalBackgroundCheckEvery: number;
-  onSetBackgroundCheckEvery?: (value: number | null) => void;
   watcher?: WatcherState | null;
   onConfigureWatcher?: (config: WatcherConfigUpdate) => void;
   onWatcherAction?: (action: WatcherAction) => void;
@@ -222,10 +205,6 @@ export function SessionConfigControl({
   progressEveryOverride,
   globalProgressEvery,
   onSetProgressEvery,
-  backgroundCheckEvery,
-  backgroundCheckEveryOverride,
-  globalBackgroundCheckEvery,
-  onSetBackgroundCheckEvery,
   watcher,
   onConfigureWatcher,
   onWatcherAction,
@@ -265,8 +244,7 @@ export function SessionConfigControl({
   const isRich = richUiMode === "rich";
   const hasOverride =
     isRich ||
-    progressEveryOverride !== null ||
-    backgroundCheckEveryOverride !== null;
+    progressEveryOverride !== null;
 
   return (
     <div ref={containerRef} className="relative flex shrink-0 items-center">
@@ -411,21 +389,6 @@ export function SessionConfigControl({
                   max={1000}
                   unitHint="ipython calls (0 = off)"
                   onChange={onSetProgressEvery}
-                />
-
-                <CadenceRow
-                  id="session-bg-check-every"
-                  icon={<Clock aria-hidden="true" className="size-3.5 text-muted" />}
-                  label="Background check"
-                  effectiveValue={backgroundCheckEvery}
-                  overrideValue={backgroundCheckEveryOverride}
-                  globalValue={globalBackgroundCheckEvery}
-                  presets={BG_PRESETS}
-                  formatValue={formatBgValue}
-                  min={0}
-                  max={86400}
-                  unitHint="seconds (0 = off)"
-                  onChange={onSetBackgroundCheckEvery}
                 />
               </div>
 
