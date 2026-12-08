@@ -1,11 +1,19 @@
-"""Tests for MCP OAuth token storage, ${VAR} expansion, HTTP retries, and login/logout."""
+"""MCP failure modes: connect/close timeouts and OAuth reliability.
+
+Merged from `test_mcp_close_timeout.py`, `test_mcp_connect_timeout.py`, `test_mcp_oauth_reliability.py`.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import stat
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx2
@@ -13,7 +21,10 @@ import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 from quartz.core.commands.mcp_cmds import cmd_mcp
+from quartz.kernel.client import KernelClient
+from quartz.kernel.io_loop import get_kernel_io_loop
 from quartz.mcp.client import (
+    MCPManager,
     _build_retry_transport,
     expand_env_vars,
     invalidate_mcp_tool_cache,
@@ -29,6 +40,156 @@ from quartz.mcp.oauth import (
 )
 
 
+# --- from test_mcp_close_timeout.py ---
+class _HangingStack:
+    async def aclose(self) -> None:
+        await asyncio.Future()
+@pytest.mark.asyncio
+async def test_mcp_manager_close_bounds_hanging_stack(tmp_path: Path) -> None:
+    mgr = MCPManager(tmp_path)
+    mgr._stacks["hanging"] = _HangingStack()  # type: ignore[assignment]
+    mgr._sessions["hanging"] = object()  # type: ignore[assignment]
+
+    await asyncio.wait_for(mgr.close(timeout=0.05), timeout=1.0)
+    assert mgr._stacks == {}
+    assert mgr._sessions == {}
+def test_kernel_client_close_closes_mcp_on_io_loop(tmp_path: Path) -> None:
+    io_loop = get_kernel_io_loop()
+    observed_loops: list[asyncio.AbstractEventLoop] = []
+
+    class _FakeMCP:
+        async def close(self) -> None:
+            observed_loops.append(asyncio.get_running_loop())
+
+    client = KernelClient(cwd=tmp_path)
+    client._io_loop = io_loop
+    client._host_rpc._host_mcp = _FakeMCP()  # type: ignore[assignment]
+
+    client.close()
+    assert observed_loops == [io_loop]
+
+# --- from test_mcp_connect_timeout.py ---
+@pytest.mark.asyncio
+async def test_mcp_connect_session_times_out_on_hung_initialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = {"stdio": False, "session": False}
+
+    @contextlib.asynccontextmanager
+    async def fake_stdio_client(params: Any, errlog: Any = None):
+        del params, errlog
+        try:
+            yield object(), object()
+        finally:
+            closed["stdio"] = True
+
+    class HangingClientSession:
+        def __init__(self, read_stream: Any, write_stream: Any, **_kwargs: Any) -> None:
+            del read_stream, write_stream
+
+        async def __aenter__(self) -> HangingClientSession:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            del exc_type, exc, tb
+            closed["session"] = True
+
+        async def initialize(self) -> None:
+            await asyncio.sleep(60)
+
+    fake_mcp = types.ModuleType("mcp")
+    fake_mcp.ClientSession = HangingClientSession  # type: ignore[attr-defined]
+    fake_mcp_client = types.ModuleType("mcp.client")
+    fake_mcp_stdio = types.ModuleType("mcp.client.stdio")
+    fake_mcp_stdio.StdioServerParameters = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_mcp_stdio.stdio_client = fake_stdio_client  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "mcp", fake_mcp)
+    monkeypatch.setitem(sys.modules, "mcp.client", fake_mcp_client)
+    monkeypatch.setitem(sys.modules, "mcp.client.stdio", fake_mcp_stdio)
+
+    mgr = MCPManager(cwd=tmp_path)
+    monkeypatch.setattr(
+        mgr,
+        "_servers",
+        lambda: {"slow": {"command": "fake-bin", "args": [], "connect_timeout": 0.05}},
+    )
+
+    with pytest.raises(TimeoutError, match=r"slow.*timed out"):
+        await mgr._get_session("slow")
+
+    assert closed["session"] is True
+    assert closed["stdio"] is True
+    assert "slow" not in mgr._sessions
+@pytest.mark.asyncio
+async def test_mcp_captures_stderr_on_timeout_and_closes_on_same_owner_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enter_tasks: list[asyncio.Task[Any] | None] = []
+    exit_tasks: list[asyncio.Task[Any] | None] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_stdio_client(params: Any, errlog: Any = None):
+        del params
+        enter_tasks.append(asyncio.current_task())
+        if errlog is not None:
+            errlog.write("fatal: missing API key in MCP child\n")
+            errlog.flush()
+        try:
+            yield object(), object()
+        finally:
+            exit_tasks.append(asyncio.current_task())
+
+    class _OkSession:
+        def __init__(self, read_stream: Any, write_stream: Any, **_kwargs: Any) -> None:
+            del read_stream, write_stream
+
+        async def __aenter__(self) -> _OkSession:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            del exc_type, exc, tb
+
+        async def initialize(self) -> None:
+            return None
+
+    class _SlowSession(_OkSession):
+        async def initialize(self) -> None:
+            await asyncio.sleep(60)
+
+    fake_mcp = types.ModuleType("mcp")
+    fake_mcp.ClientSession = _SlowSession  # type: ignore[attr-defined]
+    fake_mcp_client = types.ModuleType("mcp.client")
+    fake_mcp_stdio = types.ModuleType("mcp.client.stdio")
+    fake_mcp_stdio.StdioServerParameters = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_mcp_stdio.stdio_client = fake_stdio_client  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "mcp", fake_mcp)
+    monkeypatch.setitem(sys.modules, "mcp.client", fake_mcp_client)
+    monkeypatch.setitem(sys.modules, "mcp.client.stdio", fake_mcp_stdio)
+
+    mgr = MCPManager(cwd=tmp_path)
+    monkeypatch.setattr(
+        mgr,
+        "_servers",
+        lambda: {"diag": {"command": "fake-bin", "args": [], "connect_timeout": 0.05}},
+    )
+
+    with pytest.raises(TimeoutError, match=r"missing API key in MCP child"):
+        await mgr._get_session("diag")
+
+    # Now verify normal connect + close() from a DIFFERENT task still exits on the SAME owner task.
+    enter_tasks.clear()
+    exit_tasks.clear()
+    fake_mcp.ClientSession = _OkSession  # type: ignore[attr-defined]
+    await mgr._get_session("diag")
+    closer_task = asyncio.create_task(mgr.close())
+    await closer_task
+    assert len(enter_tasks) == 1 and len(exit_tasks) == 1
+    assert enter_tasks[0] is exit_tasks[0]
+    assert enter_tasks[0] is not closer_task
+
+# --- from test_mcp_oauth_reliability.py ---
 @pytest.mark.asyncio
 async def test_file_token_storage_roundtrip_and_permissions(tmp_path: Path) -> None:
     auth_path = tmp_path / "mcp-auth.json"
@@ -60,16 +221,12 @@ async def test_file_token_storage_roundtrip_and_permissions(tmp_path: Path) -> N
     assert delete_mcp_auth("sentry", path=auth_path) is True
     assert delete_mcp_auth("sentry", path=auth_path) is False
     assert not has_mcp_tokens("sentry", path=auth_path)
-
-
 def test_server_uses_static_auth() -> None:
     assert server_uses_static_auth({"url": "https://x.com", "x-api-key": "k"}) is True
     assert server_uses_static_auth({"url": "https://x.com", "headers": {"Authorization": "Bearer a"}}) is True
     assert server_uses_static_auth({"url": "https://x.com", "headers": {"authorization": "Bearer a"}}) is True
     assert server_uses_static_auth({"url": "https://x.com", "headers": {"X-Custom": "1"}}) is False
     assert server_uses_static_auth({"url": "https://x.com"}) is False
-
-
 @pytest.mark.asyncio
 async def test_non_interactive_oauth_provider_gives_actionable_error(tmp_path: Path) -> None:
     auth_path = tmp_path / "mcp-auth.json"
@@ -77,14 +234,10 @@ async def test_non_interactive_oauth_provider_gives_actionable_error(tmp_path: P
     assert provider.context.redirect_handler is not None
     with pytest.raises(RuntimeError, match="quartz mcp login sentry"):
         await provider.context.redirect_handler("https://auth.example.com")
-
-
 def test_expand_env_vars() -> None:
     env = {"API_KEY": "secret-1", "HOST": "example.com"}
     assert expand_env_vars("Bearer ${API_KEY}", env) == "Bearer secret-1"
     assert expand_env_vars("https://${HOST}/${MISSING}", env) == "https://example.com/${MISSING}"
-
-
 @pytest.mark.asyncio
 async def test_retry_transport_retries_transient_status() -> None:
     calls = 0
@@ -106,8 +259,6 @@ async def test_retry_transport_retries_transient_status() -> None:
     resp = await transport.handle_async_request(req)
     assert resp.status_code == 200
     assert calls == 3
-
-
 def test_invalidate_mcp_tool_cache_removes_only_target_server(tmp_path: Path) -> None:
     cache_path = tmp_path / "mcp_cache.json"
     save_mcp_tool_cache(
@@ -121,8 +272,6 @@ def test_invalidate_mcp_tool_cache_removes_only_target_server(tmp_path: Path) ->
     cache = load_mcp_tool_cache(cache_path=cache_path)
     assert "a" not in cache
     assert "b" in cache
-
-
 @pytest.mark.asyncio
 async def test_cmd_mcp_login_and_logout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_path = tmp_path / "mcp.json"
@@ -148,8 +297,6 @@ async def test_cmd_mcp_login_and_logout(tmp_path: Path, monkeypatch: pytest.Monk
     res_out = await cmd_mcp(rt, "logout remote")  # type: ignore[arg-type]
     assert res_out is not None and res_out.kind == "text" and "Logged out" in res_out.body
     assert not has_mcp_tokens("remote", path=auth_path)
-
-
 def test_importing_oauth_and_controller_does_not_eagerly_import_mcp_sdk() -> None:
     import subprocess
     import sys

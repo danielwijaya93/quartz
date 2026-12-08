@@ -30,7 +30,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 
 ## Architecture Rules
 
-- **Import DAG**: `core/` must not import `tui/` or `cli/`. Enforced by `tests/core/test_import_boundaries.py`.
+- **Import DAG**: `core/` must not import `tui/` or `cli/`. Enforced by `tests/core/test_architecture.py`.
 - **Focused modules**: Keep files under ~500 lines and functions under ~80 lines.
 
 ## Fast Verification Commands

@@ -1,10 +1,6 @@
-"""`quartz.bootstrap` builds a live runtime without a command line.
+"""Runtime bootstrap: wiring, kernel selection, discovery, startup cost.
 
-The point of the module is that any caller can construct the same `AgentRuntime`
-the terminal does: same kernel, same provider, same session resolution. So these
-tests assert the *composition* -- which options land on the runtime, how resume
-behaves, and that a failed build never leaks a kernel subprocess -- rather than
-re-testing provider or session internals.
+Merged from `test_bootstrap.py`, `test_bootstrap_perf.py`.
 """
 
 from __future__ import annotations
@@ -12,7 +8,10 @@ from __future__ import annotations
 import argparse
 import ast
 import io
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -20,11 +19,16 @@ from rich.console import Console
 
 import quartz.bootstrap as bootstrap
 import quartz.cli.app as cli
+from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.core.session import Session
 from quartz.errors import CredentialError, SessionNotFoundError
+from quartz.kernel.client import KernelClient
+from quartz.kernel.fake import FakeKernel
+from quartz.kernel.inprocess import InProcessKernel
 from quartz.settings import DEFAULT_PROGRESS_EVERY
 
 
+# --- from test_bootstrap.py ---
 class _FakeKernel:
     """Stand-in for `KernelClient` that records start/close without a subprocess."""
 
@@ -48,8 +52,6 @@ class _FakeKernel:
 
     def configure(self, **kwargs: Any) -> None:
         self.configured = dict(kwargs)
-
-
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolate HOME and the session store, and swap in the fake kernel."""
@@ -62,27 +64,19 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _FakeKernel.instances.clear()
     monkeypatch.setattr(bootstrap, "KernelClient", _FakeKernel)
     return tmp_path
-
-
 def _stub_provider(
     *, provider: str | None = None, model_override: str | None = None, effort_override: str | None = None
 ) -> tuple[Any, str, str, str]:
     return object(), "stub", "stub-model", "medium"
-
-
 def _options(tmp_path: Path, **overrides: Any) -> bootstrap.BootstrapOptions:
     workdir = overrides.pop("cwd", tmp_path / "proj")
     Path(workdir).mkdir(parents=True, exist_ok=True)
     fields: dict[str, Any] = {"cwd": Path(workdir)}
     fields.update(overrides)
     return bootstrap.BootstrapOptions(**fields)
-
-
 def _last_kernel() -> _FakeKernel:
     assert _FakeKernel.instances, "no kernel was constructed"
     return _FakeKernel.instances[-1]
-
-
 def test_options_land_on_the_runtime(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
 
@@ -109,8 +103,6 @@ def test_options_land_on_the_runtime(env: Path, monkeypatch: pytest.MonkeyPatch)
     kernel = _last_kernel()
     assert kernel.started is True
     assert kernel.closed is False
-
-
 def test_progress_defaults_to_settings_when_not_overridden(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -119,22 +111,16 @@ def test_progress_defaults_to_settings_when_not_overridden(
     runtime, _ = bootstrap.build_runtime(_options(env, headless=False))
 
     assert runtime.progress_every == DEFAULT_PROGRESS_EVERY
-
-
 def test_headless_defaults_progress_to_off(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
 
     runtime, _ = bootstrap.build_runtime(_options(env, headless=True))
 
     assert runtime.progress_every == 0
-
-
 def _saved_session(cwd: Path) -> str:
     session = Session.create(cwd)
     session.save_messages([{"role": "user", "content": "earlier turn"}])
     return session.id
-
-
 def test_resume_loads_the_named_session(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
     cwd = env / "proj"
@@ -145,8 +131,6 @@ def test_resume_loads_the_named_session(env: Path, monkeypatch: pytest.MonkeyPat
     assert resumed is True
     assert runtime.active_session.id == session_id
     assert runtime.messages == [{"role": "user", "content": "earlier turn"}]
-
-
 def test_fork_yields_a_new_session_id(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
     cwd = env / "proj"
@@ -157,8 +141,6 @@ def test_fork_yields_a_new_session_id(env: Path, monkeypatch: pytest.MonkeyPatch
     assert resumed is True
     assert runtime.active_session.id != session_id
     assert runtime.messages == [{"role": "user", "content": "earlier turn"}]
-
-
 def test_continue_picks_the_latest_session(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
     cwd = env / "proj"
@@ -170,8 +152,6 @@ def test_continue_picks_the_latest_session(env: Path, monkeypatch: pytest.Monkey
 
     assert resumed is True
     assert runtime.active_session.id == session_id
-
-
 def test_continue_with_no_session_raises_and_closes_the_kernel(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -182,8 +162,6 @@ def test_continue_with_no_session_raises_and_closes_the_kernel(
 
     assert excinfo.value.cwd == (env / "proj").resolve()
     assert _last_kernel().closed is True
-
-
 def test_missing_resume_id_raises_and_closes_the_kernel(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -193,8 +171,6 @@ def test_missing_resume_id_raises_and_closes_the_kernel(
         bootstrap.build_runtime(_options(env, resume_id="does-not-exist"))
 
     assert _last_kernel().closed is True
-
-
 def test_credential_failure_propagates_and_closes_the_kernel(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,8 +185,6 @@ def test_credential_failure_propagates_and_closes_the_kernel(
     kernel = _last_kernel()
     assert kernel.started is True
     assert kernel.closed is True
-
-
 def _recording_provider() -> tuple[Any, dict[str, Any]]:
     """A `build_provider` stand-in that records what `build_runtime` asked for.
 
@@ -233,8 +207,6 @@ def _recording_provider() -> tuple[Any, dict[str, Any]]:
         return object(), "stub", "stub-model", "medium"
 
     return _provider, seen
-
-
 def test_an_unset_provider_reaches_build_provider_as_auto(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,8 +221,6 @@ def test_an_unset_provider_reaches_build_provider_as_auto(
     bootstrap.build_runtime(_options(env))
 
     assert seen["provider"] == "auto"
-
-
 def test_an_explicit_provider_is_forwarded_unchanged(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,8 +230,6 @@ def test_an_explicit_provider_is_forwarded_unchanged(
     bootstrap.build_runtime(_options(env, provider="deepseek"))
 
     assert seen["provider"] == "deepseek"
-
-
 def test_an_empty_provider_also_means_auto(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Falsy means unset: an empty string from a config default resolves like `None`."""
     provider, seen = _recording_provider()
@@ -270,8 +238,6 @@ def test_an_empty_provider_also_means_auto(env: Path, monkeypatch: pytest.Monkey
     bootstrap.build_runtime(_options(env, provider=""))
 
     assert seen["provider"] == "auto"
-
-
 def test_none_and_auto_compose_the_same_runtime(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -287,8 +253,6 @@ def test_none_and_auto_compose_the_same_runtime(
         from_auto.effort,
     )
     assert from_none.cwd == from_auto.cwd
-
-
 def test_bootstrap_imports_neither_tui_nor_cli() -> None:
     source = Path(bootstrap.__file__).read_text(encoding="utf-8")
     imported: set[str] = set()
@@ -303,8 +267,6 @@ def test_bootstrap_imports_neither_tui_nor_cli() -> None:
         if module == "quartz.tui" or module.startswith(("quartz.tui.", "quartz.cli.")) or module == "quartz.cli"
     )
     assert offenders == []
-
-
 def _namespace(**overrides: Any) -> argparse.Namespace:
     base: dict[str, Any] = {
         "cwd": Path("/tmp"),
@@ -321,8 +283,6 @@ def _namespace(**overrides: Any) -> argparse.Namespace:
     }
     base.update(overrides)
     return argparse.Namespace(**base)
-
-
 def test_adapter_maps_prompt_to_headless_and_plain_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -335,8 +295,6 @@ def test_adapter_maps_prompt_to_headless_and_plain_output(
     assert interactive.plain_output is False
     assert headless.headless is True
     assert headless.plain_output is True
-
-
 def test_adapter_exits_one_with_a_red_message_on_credential_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -359,8 +317,6 @@ def test_adapter_exits_one_with_a_red_message_on_credential_error(
     assert excinfo.value.code == 1
     out = buf.getvalue()
     assert "Error: No credentials for stub: run /login stub" in out
-
-
 def test_adapter_keeps_the_short_path_in_the_missing_session_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,8 +337,6 @@ def test_adapter_keeps_the_short_path_in_the_missing_session_message(
     assert excinfo.value.code == 1
     assert "Error: No previous session found for ~/proj." in buf.getvalue()
     assert _last_kernel().closed is True
-
-
 def test_resuming_session_replays_messages_without_snapshots(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -397,3 +351,76 @@ def test_resuming_session_replays_messages_without_snapshots(
     assert resumed is True
     assert rt.active_session.id == sess.id
     assert rt.messages == [{"role": "user", "content": "hi"}]
+
+# --- from test_bootstrap_perf.py ---
+async def test_bootstrap_selects_inprocess_kernel_when_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fake_client():
+        return object(), "stub", "stub-model", "high", 128_000
+
+    monkeypatch.setenv("QUARTZ_IN_PROCESS_KERNEL", "1")
+    rt_inproc, _ = build_runtime(
+        BootstrapOptions(
+            cwd=tmp_path,
+            headless=True,
+            client_factory=_fake_client,
+        )
+    )
+    try:
+        assert isinstance(rt_inproc.kernel, InProcessKernel)
+        res = await rt_inproc.kernel.exec_cell("2 + 2")
+        assert res.ok and res.result == "4"
+    finally:
+        rt_inproc.kernel.close()
+
+    monkeypatch.delenv("QUARTZ_IN_PROCESS_KERNEL", raising=False)
+    rt_interactive, _ = build_runtime(
+        BootstrapOptions(
+            cwd=tmp_path,
+            headless=False,
+            client_factory=_fake_client,
+        )
+    )
+    try:
+        assert isinstance(rt_interactive.kernel, KernelClient)
+    finally:
+        rt_interactive.kernel.close()
+def test_build_runtime_does_not_block_on_slow_model_discovery(tmp_path: Path, monkeypatch: Any) -> None:
+    started_discovery = threading.Event()
+    finish_discovery = threading.Event()
+
+    class _SlowClient:
+        def list_model_details(self) -> list[Any]:
+            started_discovery.set()
+            finish_discovery.wait(timeout=2.0)
+            return [SimpleNamespace(id="gpt-4.1", context_length=555_555)]
+
+        def close(self) -> None:
+            pass
+
+    _FakeKernel = FakeKernel
+
+    monkeypatch.setattr(
+        "quartz.bootstrap.build_provider",
+        lambda **kwargs: (_SlowClient(), "openai", "gpt-4.1", "medium"),
+    )
+
+    rt, _ = build_runtime(
+        BootstrapOptions(
+            cwd=tmp_path,
+            headless=True,
+            kernel_factory=_FakeKernel,
+        )
+    )
+    # The offline value is only reachable if build_runtime did not wait for the
+    # blocked _SlowClient, so this replaces the old `elapsed < 0.5` clock assertion.
+    assert rt.max_context_tokens == 1_047_576
+
+    # Background thread updates max_context_tokens once discovery finishes.
+    finish_discovery.set()
+    assert started_discovery.wait(timeout=1.0)
+    deadline = time.monotonic() + 1.0
+    while rt.max_context_tokens != 555_555 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert rt.max_context_tokens == 555_555

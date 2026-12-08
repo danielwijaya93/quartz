@@ -1,16 +1,24 @@
-"""Tests for in-kernel MCP discovery, search_tools, and call_tool."""
+"""MCP client: connection, tool listing, ranked search, shared pool, host proxy.
+
+Merged from `test_mcp.py`, `test_mcp_ranked_search.py`, `test_pool.py`, `test_host_proxy.py`.
+"""
 
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from quartz.cli.subcommands import _handle_mcp_cli
 from quartz.core.prompt import build_system_prompt
 from quartz.kernel.client import KernelClient
-from quartz.mcp.client import add_mcp_server, load_mcp_servers, remove_mcp_server
+from quartz.mcp.client import HostMCPProxy, MCPManager, add_mcp_server, load_mcp_servers, remove_mcp_server
+from quartz.mcp.pool import SharedHostMCPPool
 
+# --- from test_mcp.py ---
 DEMO_MCP_SERVER = '''
 from mcp.server.mcpserver import MCPServer
 
@@ -29,8 +37,6 @@ def greet(name: str) -> dict:
 if __name__ == "__main__":
     mcp.run(transport="stdio")
 '''
-
-
 def _setup_demo_mcp(tmp_path: Path) -> Path:
     server_script = tmp_path / "demo_mcp_server.py"
     server_script.write_text(DEMO_MCP_SERVER, encoding="utf-8")
@@ -45,8 +51,6 @@ def _setup_demo_mcp(tmp_path: Path) -> Path:
     cfg_path = tmp_path / "mcp.json"
     cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
     return cfg_path
-
-
 async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
     cfg_path = _setup_demo_mcp(tmp_path)
     monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
@@ -79,8 +83,6 @@ async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
         assert "hello, world" in (r4.result or "")
     finally:
         kernel.close()
-
-
 def test_mcp_cli_add_list_remove_and_disabled(tmp_path: Path, monkeypatch) -> None:
     cfg_path = tmp_path / "mcp.json"
     monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
@@ -103,8 +105,6 @@ def test_mcp_cli_add_list_remove_and_disabled(tmp_path: Path, monkeypatch) -> No
     assert remove_mcp_server("http_srv", cfg_path) is True
     assert remove_mcp_server("missing", cfg_path) is False
     assert set(load_mcp_servers().keys()) == set()
-
-
 def test_add_mcp_server_writes_0600_mode(tmp_path: Path) -> None:
     import stat
 
@@ -114,8 +114,6 @@ def test_add_mcp_server_writes_0600_mode(tmp_path: Path) -> None:
         config_path=tmp_path / "mcp.json",
     )
     assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
-
-
 def test_mcp_http_auth_uses_read_timeout_300(tmp_path: Path, monkeypatch) -> None:
     import asyncio
     from contextlib import asynccontextmanager
@@ -174,15 +172,11 @@ def test_mcp_http_auth_uses_read_timeout_300(tmp_path: Path, monkeypatch) -> Non
     assert isinstance(timeout, httpx2.Timeout)
     assert timeout.read == 300.0
     assert captured["initialized"] is True
-
-
 def _write_cfg(path: Path, servers: dict) -> None:
     import json
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
-
-
 def test_project_mcp_config_merges_over_global(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
 
@@ -202,8 +196,6 @@ def test_project_mcp_config_merges_over_global(tmp_path: Path, monkeypatch) -> N
     assert set(servers) == {"a", "c", "d"}
     assert set(load_mcp_servers()) == {"a", "b", "c"}
     assert set(load_mcp_servers(tmp_path / "empty")) == {"a", "b", "c"}
-
-
 def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     import stat
 
@@ -215,8 +207,6 @@ def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     assert set(load_mcp_tool_cache(cache)) == {"s", "s2"}
     assert stat.S_IMODE(cache.stat().st_mode) == 0o600
     assert [p.name for p in cache.parent.iterdir()] == ["cache.json"]
-
-
 class _FakeSession:
     def __init__(self, exc: BaseException | None = None, delay: float = 0.0) -> None:
         self.exc, self.delay = exc, delay
@@ -229,8 +219,6 @@ class _FakeSession:
         if self.exc is not None:
             raise self.exc
         return SimpleNamespace(isError=False, structuredContent={"ok": tool}, content=[])
-
-
 def _manager_with(session: _FakeSession, tmp_path: Path, timeout: float | None = None):
     from quartz.mcp.client import MCPManager
 
@@ -241,8 +229,6 @@ def _manager_with(session: _FakeSession, tmp_path: Path, timeout: float | None =
     mgr._servers = lambda: {"s": spec}  # type: ignore[method-assign]
     mgr._sessions["s"] = session
     return mgr
-
-
 def test_call_tool_keeps_session_on_application_error(tmp_path: Path) -> None:
     import asyncio
 
@@ -265,8 +251,6 @@ def test_call_tool_keeps_session_on_application_error(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         asyncio.run(mgr.call_tool("s", "t", {}))
     assert "s" not in mgr._sessions
-
-
 def test_call_tool_timeout_drops_session(tmp_path: Path) -> None:
     import asyncio
 
@@ -281,8 +265,6 @@ def test_call_tool_timeout_drops_session(tmp_path: Path) -> None:
     assert asyncio.run(ok.call_tool("s", "fast", {})) == {"ok": "fast"}
     assert ok._call_timeout("s") == 5.0
     assert ok._call_timeout("missing") == 60.0
-
-
 def test_search_tools_uses_cache_without_connecting(tmp_path: Path, monkeypatch) -> None:
     import asyncio
 
@@ -316,8 +298,6 @@ def test_search_tools_uses_cache_without_connecting(tmp_path: Path, monkeypatch)
     # limit= slices results instead of raising TypeError
     limited = asyncio.run(mgr.search_tools("", limit=1))
     assert len(limited) == 1
-
-
 def test_mcp_manager_list_tools_refresh_and_proxy_dict_arg(tmp_path: Path) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -343,3 +323,181 @@ def test_mcp_manager_list_tools_refresh_and_proxy_dict_arg(tmp_path: Path) -> No
     assert asyncio.run(proxy({"a": 1})) == "ok"
     assert asyncio.run(proxy({"a": 1}, b=2)) == "ok"
     assert seen == [{"a": 1}, {"a": 1, "b": 2}]
+
+# --- from test_mcp_ranked_search.py ---
+@pytest.mark.asyncio
+async def test_search_tools_ranks_partial_multi_word_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = MCPManager(tmp_path)
+    monkeypatch.setattr(mgr, "list_servers", lambda: ["obscura", "exa"])
+    fake_cache: dict[str, list[dict[str, Any]]] = {
+        "obscura": [
+            {"name": "browser_navigate", "description": "Navigate to a URL", "args": ["url"]},
+            {"name": "browser_tab_new", "description": "Open a new tab", "args": []},
+            {"name": "browser_click", "description": "Click an element", "args": ["selector"]},
+        ],
+        "exa": [
+            {"name": "web_search_exa", "description": "Search the web", "args": ["query"]},
+        ],
+    }
+    monkeypatch.setattr("quartz.mcp.client.load_mcp_tool_cache", lambda: fake_cache)
+
+    # Multi-word query where no single tool contains all 3 words
+    results = await mgr.search_tools("browser open navigate", limit=5)
+    names = [r["name"] for r in results]
+    assert "browser_navigate" in names
+    assert "browser_tab_new" in names
+    # browser_navigate matches 'browser' + 'navigate' in name (higher score than click)
+    assert names.index("browser_navigate") < names.index("browser_click")
+    assert "web_search_exa" not in names
+@pytest.mark.asyncio
+async def test_search_tools_returns_empty_when_no_terms_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = MCPManager(tmp_path)
+    monkeypatch.setattr(mgr, "list_servers", lambda: ["exa"])
+    monkeypatch.setattr(
+        "quartz.mcp.client.load_mcp_tool_cache",
+        lambda: {"exa": [{"name": "web_search_exa", "description": "Search", "args": ["query"]}]},
+    )
+
+    assert await mgr.search_tools("nonexistent_xyz") == []
+
+# --- from test_pool.py ---
+def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
+    dir_a = tmp_path / "proj_a"
+    dir_b = tmp_path / "proj_b"
+    dir_custom = tmp_path / "proj_custom"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_custom / ".quartz").mkdir(parents=True)
+    (dir_custom / ".quartz" / "mcp.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+
+    pool = SharedHostMCPPool()
+    try:
+        m_a = pool.get_manager(dir_a)
+        m_b = pool.get_manager(dir_b)
+        # Neither folder has a .quartz/mcp.json -> same global MCPManager!
+        assert m_a is m_b
+        assert pool.manager_count() == 1
+
+        # proj_custom defines a project config, so it gets its own cached manager
+        # reused across sessions there.
+        m_custom1 = pool.get_manager(dir_custom)
+        m_custom2 = pool.get_manager(dir_custom)
+        assert m_custom1 is not m_a
+        assert m_custom1 is m_custom2
+        assert pool.manager_count() == 2
+
+        loop1 = pool.ensure_loop()
+        loop2 = pool.ensure_loop()
+        assert loop1 is loop2
+        assert loop1.is_running()
+    finally:
+        pool.close()
+        assert pool.manager_count() == 0
+
+# --- from test_host_proxy.py ---
+@pytest.mark.anyio
+async def test_host_mcp_proxy_methods_and_images() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    images: list[dict[str, str]] = []
+
+    async def fake_rpc(method: str, params: dict[str, Any], timeout: float | None) -> dict[str, Any]:
+        calls.append((method, params))
+        if method == "mcp.list_tools":
+            return {"ok": True, "result": [{"server": "demo", "name": "ping", "args": ["x"]}], "servers": ["demo"]}
+        if method == "mcp.search_tools":
+            return {"ok": True, "result": [{"server": "demo", "name": "ping"}], "servers": ["demo"]}
+        if method == "mcp.call_tool":
+            return {
+                "ok": True,
+                "result": f"pong:{params['arguments'].get('x')}",
+                "servers": ["demo"],
+                "images": [{"mimeType": "image/png", "data": "AAAA"}],
+            }
+        raise AssertionError(f"Unexpected method {method}")
+
+    proxy = HostMCPProxy(fake_rpc, initial_servers=["alpha"], on_image=images.append)
+    assert proxy.list_servers() == ["alpha"]
+
+    tools = await proxy.list_tools("demo")
+    assert tools == [{"server": "demo", "name": "ping", "args": ["x"]}]
+    assert proxy.list_servers() == ["demo"]
+
+    found = await proxy.search_tools("ping", limit=5)
+    assert found == [{"server": "demo", "name": "ping"}]
+
+    res1 = await proxy.demo.ping(x=42)
+    assert res1 == "pong:42"
+    assert len(images) == 1
+    assert images[0]["data"] == "AAAA"
+
+    res2 = await proxy["demo"]["ping"](x=99)
+    assert res2 == "pong:99"
+    assert len(images) == 2
+
+    await proxy.close()
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error_type", "expected_exc"),
+    [
+        ("KeyError", KeyError),
+        ("TimeoutError", TimeoutError),
+        ("ValueError", ValueError),
+        ("RuntimeError", RuntimeError),
+    ],
+)
+async def test_host_mcp_proxy_error_mapping(error_type: str, expected_exc: type[Exception]) -> None:
+    async def failing_rpc(_method: str, _params: dict[str, Any], _timeout: float | None) -> dict[str, Any]:
+        return {"ok": False, "error_type": error_type, "error": "boom"}
+
+    proxy = HostMCPProxy(failing_rpc)
+    with pytest.raises(expected_exc, match="boom"):
+        await proxy.call_tool("missing", "tool")
+async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mcp_cfg = tmp_path / "mcp.json"
+    mcp_cfg.write_text(
+        json.dumps({"mcpServers": {"echo": {"command": "echo", "args": ["hi"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MCP_CONFIG", str(mcp_cfg))
+
+    kc = KernelClient(cwd=tmp_path, host_mcp=True)
+    kc.start(timeout=10.0)
+    try:
+        # Replace host MCPManager methods with deterministic async stubs to verify full JSONL RPC
+        mgr = kc._get_host_mcp()
+
+        async def stub_list_tools(server: str | None = None, *, refresh: bool = False) -> list[dict[str, Any]]:
+            return [{"server": "echo", "name": "say", "description": "say hi", "args": ["msg"]}]
+
+        async def stub_call_tool(
+            server: str, tool: str, arguments: dict[str, Any] | None = None
+        ) -> Any:
+            from quartz.kernel.client import _HOST_IMAGE_SINK
+
+            sink = _HOST_IMAGE_SINK.get()
+            if sink is not None:
+                sink.append({"mimeType": "image/png", "data": "iVBORw0KGgo="})
+            return {"server": server, "tool": tool, "msg": (arguments or {}).get("msg")}
+
+        monkeypatch.setattr(mgr, "list_tools", stub_list_tools)
+        monkeypatch.setattr(mgr, "call_tool", stub_call_tool)
+
+        res = await kc.exec_cell(
+            "servers = mcp.list_servers()\n"
+            "tools = await mcp.list_tools('echo')\n"
+            "out = await mcp.echo.say(msg='hello')\n"
+            "print(type(mcp.impl).__name__, servers, len(tools), out['msg'])"
+        )
+        assert res.ok, res.stderr
+        assert "HostMCPProxy ['echo'] 1 hello" in res.stdout
+        assert len(res.images) == 1
+        assert res.images[0]["data"] == "iVBORw0KGgo="
+    finally:
+        kc.close()

@@ -1,11 +1,12 @@
-"""Regression: `quartz auth` / `mcp` / `web` must see ~/.quartz/.env.
+"""CLI entry point: environment handling and lazy imports.
 
-The subcommands are dispatched before the argument parser runs, so .env loading
-used to happen too late for `quartz auth login google` to see its credentials.
+Merged from `test_cli_env.py`, `test_lazy_imports.py`.
 """
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 import quartz.cli.app as cli
 
 
+# --- from test_cli_env.py ---
 def _prepare_home(tmp_path: Path, monkeypatch: Any) -> Path:
     home = tmp_path / "home"
     (home / ".quartz").mkdir(parents=True)
@@ -25,8 +27,6 @@ def _prepare_home(tmp_path: Path, monkeypatch: Any) -> Path:
     # Avoid picking up a real project .env while load_dotenv() searches upward.
     monkeypatch.chdir(tmp_path)
     return home
-
-
 @pytest.mark.parametrize("subcommand", ["auth", "mcp"])
 def test_subcommands_load_env_before_dispatch(
     tmp_path: Path, monkeypatch: Any, subcommand: str
@@ -47,8 +47,6 @@ def test_subcommands_load_env_before_dispatch(
     cli.main()
 
     assert seen["marker"] == "loaded"
-
-
 def test_real_environment_wins_over_env_file(tmp_path: Path, monkeypatch: Any) -> None:
     import os
 
@@ -58,3 +56,19 @@ def test_real_environment_wins_over_env_file(tmp_path: Path, monkeypatch: Any) -
     cli._load_env_files()
 
     assert os.environ["QUARTZ_TEST_MARKER_FROM_HOME_ENV"] == "from-shell"
+
+# --- from test_lazy_imports.py ---
+def test_cli_app_import_stays_lazy_without_rich_or_tui() -> None:
+    code = """
+import sys
+import quartz.cli.app
+loaded = [m for m in sys.modules if m == 'rich' or m.startswith(('rich.', 'quartz.tui', 'quartz.bootstrap'))]
+print(loaded)
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.stdout.strip() == "[]"
