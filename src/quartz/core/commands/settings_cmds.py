@@ -153,7 +153,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         if not name:
             return CommandResult.error("Theme name cannot be empty.", body="Usage: /theme [name]")
         save_settings(dataclasses.replace(current, theme=name))
-        return CommandResult.text(f"Saved. theme = {name} (applies to the next Quartz start).")
+        return CommandResult.text(f"Saved. theme = {name}.")
 
     if len(parts) == 2 and parts[0] in _BOOL_SETTINGS:
         field_name, rt_attr = _BOOL_SETTINGS[parts[0]]

@@ -124,6 +124,22 @@ def test_jobs_no_running_jobs_prints_message_without_modal(
     assert "No background jobs running." in captured_output.getvalue()
 
 
+def test_settings_opens_the_screen_when_the_dock_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.tui import command_modals
+    from quartz.tui.settings_screen import SettingsScreen
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    shown: list[SettingsScreen] = []
+    dock = SimpleNamespace(is_running=True, run_screen=shown.append)
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+
+    assert _handle_slash_command(rt, "/settings") is False
+    assert len(shown) == 1
+    assert isinstance(shown[0], SettingsScreen)
+
+
 def test_jobs_opens_the_activity_screen_when_the_dock_is_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

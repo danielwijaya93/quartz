@@ -249,6 +249,17 @@ def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
 def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
     c = _cmds()
     trimmed = arg.strip()
+    dock = get_active_dock()
+    if (
+        not trimmed
+        and not getattr(rt, "headless", True)
+        and dock is not None
+        and getattr(dock, "is_running", False)
+    ):
+        from quartz.tui.settings_screen import SettingsScreen
+
+        dock.run_screen(SettingsScreen(rt))
+        return
     if trimmed or getattr(rt, "headless", True):
         if (result := _run_core_handler("/settings", cmd_settings, rt, trimmed)) is not None:
             _render_settings(rt, result)
