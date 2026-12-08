@@ -46,8 +46,14 @@ uv tool install --editable .
 | Input | Action |
 | --- | --- |
 | `Enter` | Submit prompt or steer a running turn |
+| `Ctrl+J` | Insert a newline (a trailing `\` + Enter also continues the line) |
+| `Tab` / `Shift+Tab` | Cycle `/command` and `@file` completions |
 | `Esc` | Abort the running turn |
+| `Ctrl+C` | Abort the turn, clear the draft, or exit |
+| `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
 | `Ctrl+T` / `Ctrl+O` | Toggle thinking trace / full tool details |
 | `/login` | Authenticate or switch provider credentials |
 | `/model` / `/settings` | Change model, effort, or session settings |
 | `/new` / `/resume` | Start a new session or resume an existing one |
+
+The interactive dock is an inline Textual app that keeps your conversation in the terminal's scrollback. `QUARTZ_TUI=plain` runs the line REPL instead, `QUARTZ_TUI=prompt` selects the legacy prompt_toolkit dock (also used automatically on Windows), `QUARTZ_THEME` picks any Textual theme (default `ansi-dark`, which follows your terminal palette), and `QUARTZ_MOUSE=1` enables mouse tracking for clicking completions and modals.
