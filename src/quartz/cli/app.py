@@ -465,11 +465,6 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "auth":
         _get_attr("_handle_auth_cli")(sys.argv[2:])
         return
-    if len(sys.argv) > 1 and sys.argv[1] == "web":
-        from quartz.cli.subcommands import _handle_web_cli
-
-        _handle_web_cli(sys.argv[2:])
-        return
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
         raise SystemExit(0)
 

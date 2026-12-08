@@ -15,8 +15,6 @@ from quartz.core.session import Session
 from quartz.core.turn import TurnOutcome, TurnStatus, TurnView
 from quartz.kernel.fake import FakeKernel
 from quartz.media import ImageAttachment
-from quartz.web import session as web_session_compat
-from quartz.web import web_session
 
 
 class _StubClient:
@@ -42,13 +40,6 @@ def _make_runtime(tmp_path: Path) -> AgentRuntime:
         messages=[],
         usage_stats=TurnUsage(),
     )
-
-
-def test_error_classes_are_canonical_across_core_and_web() -> None:
-    assert web_session.TurnBusyError is TurnBusyError
-    assert web_session.NoActiveTurnError is NoActiveTurnError
-    assert web_session_compat.TurnBusyError is TurnBusyError
-    assert web_session_compat.NoActiveTurnError is NoActiveTurnError
 
 
 async def test_turn_lifecycle(tmp_path: Path) -> None:
