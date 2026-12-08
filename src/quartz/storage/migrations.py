@@ -402,6 +402,17 @@ def _apply_v9_drop_bot_columns(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V10_DROP_PUSH_TABLES_STATEMENTS: tuple[str, ...] = (
+    "DROP TABLE IF EXISTS push_subscriptions",
+    "DROP TABLE IF EXISTS push_config",
+)
+
+
+def _apply_v10_remove_push_tables(conn: sqlite3.Connection) -> None:
+    for stmt in _V10_DROP_PUSH_TABLES_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
@@ -412,6 +423,7 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=7, name="bot_groups_and_messages", up=_apply_v7_bot_groups),
     Migration(version=8, name="remove_bots", up=_apply_v8_remove_bots),
     Migration(version=9, name="remove_bot_columns", up=_apply_v9_drop_bot_columns),
+    Migration(version=10, name="remove_push_tables", up=_apply_v10_remove_push_tables),
 )
 
 
