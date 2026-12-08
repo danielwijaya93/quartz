@@ -217,7 +217,11 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
     _render_bash_notice = _get_attr("_render_bash_notice")
     make_turn_view = _get_attr("make_turn_view")
 
-    console.print(Text.assemble(("quartz", "bold"), (" v0.1.0 · Run /help for commands", "dim")))
+    from quartz import __version__
+
+    console.print(
+        Text.assemble(("quartz", "bold"), (f" v{__version__} · Run /help for commands", "dim"))
+    )
 
     if resumed:
         from quartz.tui.replay import _replay_session
