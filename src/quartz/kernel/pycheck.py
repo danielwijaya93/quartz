@@ -75,16 +75,14 @@ def _has_star_import(tree: ast.AST) -> bool:
     )
 
 
-def _allowed_names(path: Path) -> frozenset[str]:
-    if path.name == "helpers.py" and path.parent.name == ".quartz":
-        from quartz.kernel.helpers import BUILTIN_HELPERS, PROTECTED_NAMES
+def check_python_source(
+    path: Path, content: str, *, allowed: frozenset[str] = frozenset()
+) -> list[str]:
+    """Return up to 10 warnings (syntax errors / undefined names) for `.py` source.
 
-        return BUILTIN_NAMES | frozenset(BUILTIN_HELPERS) | PROTECTED_NAMES
-    return BUILTIN_NAMES
-
-
-def check_python_source(path: Path, content: str) -> list[str]:
-    """Return up to 10 warnings (syntax errors / undefined names) for `.py` source."""
+    `allowed` names are treated as bound: the caller knows what it injects into the
+    namespace being checked, and this module deliberately does not.
+    """
     if path.suffix != ".py":
         return []
     try:
@@ -94,7 +92,7 @@ def check_python_source(path: Path, content: str) -> list[str]:
         return [f"SyntaxError at line {exc.lineno}: {exc.msg}"]
     if _has_star_import(tree):
         return []
-    missing = unresolved_global_names(table, _allowed_names(path))
+    missing = unresolved_global_names(table, BUILTIN_NAMES | allowed)
     lines = _first_load_lines(tree, missing)
     # Names without a source-level load are compiler-synthesized (e.g. __conditional_annotations__).
     ordered = sorted((lines[n], n) for n in missing if n in lines)

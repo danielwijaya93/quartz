@@ -781,7 +781,11 @@ def _check_python_source(path: Path, content: str) -> list[str]:
     """Run a fast stdlib-symtable check on `.py` source, returning up to 10 warnings."""
     from quartz.kernel.pycheck import check_python_source
 
-    return check_python_source(path, content)
+    # The project helpers file is evaluated with the builtins injected, so bare
+    # references to them are legal there and nowhere else.
+    is_project_helpers = path.name == "helpers.py" and path.parent.name == ".quartz"
+    allowed = (frozenset(BUILTIN_HELPERS) | PROTECTED_NAMES) if is_project_helpers else frozenset()
+    return check_python_source(path, content, allowed=allowed)
 
 
 @dataclasses.dataclass

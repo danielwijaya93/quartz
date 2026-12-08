@@ -46,7 +46,7 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg_path = tmp_path / "config.json"
-    monkeypatch.setattr("quartz.providers.registry.config_file_path", lambda: cfg_path)
+    monkeypatch.setattr("quartz.settings.config_file_path", lambda: cfg_path)
     monkeypatch.setattr("quartz.core.session.default_sessions_dir", lambda: tmp_path / "sessions")
     clear_settings_cache()
     save_settings(Settings(progress_every=7), path=cfg_path)

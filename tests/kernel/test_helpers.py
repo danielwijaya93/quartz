@@ -563,11 +563,16 @@ def test_pycheck_symtable_scoping_cases() -> None:
 
 
 def test_pycheck_quartz_helpers_allows_builtins(tmp_path: Path) -> None:
+    """Only the project helpers file is checked against the injected namespace."""
+    from quartz.kernel.helpers import _check_python_source
     from quartz.kernel.pycheck import check_python_source
 
-    p = tmp_path / ".quartz" / "helpers.py"
-    assert check_python_source(p, "def h():\n    return read('x') + str(Path('.'))\n") == []
-    assert check_python_source(tmp_path / "other.py", "def h():\n    return read('x')\n")
+    src = "def h():\n    return read('x') + str(Path('.'))\n"
+    # The checker itself injects nothing; the caller declares what it injects.
+    assert check_python_source(tmp_path / ".quartz" / "helpers.py", src)
+    # helpers._check_python_source is the caller that knows the rule.
+    assert _check_python_source(tmp_path / ".quartz" / "helpers.py", src) == []
+    assert _check_python_source(tmp_path / "other.py", "def h():\n    return read('x')\n")
 
 
 def test_atomic_write_never_touches_process_umask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

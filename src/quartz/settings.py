@@ -52,12 +52,16 @@ class Settings:
     theme: str = DEFAULT_THEME
 
 
-def _config_path(path: Path | None = None) -> Path:
-    if path is not None:
-        return path
-    from quartz.providers.registry import config_file_path
+def config_file_path() -> Path:
+    """Where the JSON config lives, honouring `QUARTZ_CONFIG_FILE`."""
+    override = os.getenv("QUARTZ_CONFIG_FILE")
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".quartz" / "config.json").resolve()
 
-    return config_file_path()
+
+def _config_path(path: Path | None = None) -> Path:
+    return path if path is not None else config_file_path()
 
 
 _SETTINGS_CACHE_LOCK = threading.Lock()
