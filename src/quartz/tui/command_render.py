@@ -13,11 +13,7 @@ from rich.text import Text
 from quartz.core.commands import CommandResult
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.runtime import AgentRuntime
-from quartz.tui.render import (
-    _render_compaction,
-    _render_tool_call,
-    _render_tool_result,
-)
+from quartz.tui.render import _render_compaction
 
 
 def _printer() -> Any:
@@ -34,7 +30,6 @@ def _print(*args: object, **kwargs: object) -> None:
 __all__ = [
     "_RENDERERS",
     "_render_compact",
-    "_render_expand",
     "_render_help",
     "_render_helpers",
     "_render_jobs",
@@ -110,21 +105,6 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
         _printer().block(Text(command, style="dim"))
 
 
-def _render_expand(rt: AgentRuntime, result: CommandResult) -> None:
-    if result.kind == "error":
-        _printer().block(Text(result.message, style="red"))
-        return
-    if not result.items:
-        _printer().block(Text(result.body, style="dim"))
-        return
-    for item in result.items:
-        idx = int(item["cell"])
-        code, res, duration = rt.cell_history[idx - 1]
-        _printer().block(Text(f"Cell #{idx} ({duration:.2f}s)", style="dim"))
-        _render_tool_call(code)
-        _render_tool_result(res)
-
-
 def _render_compact(rt: AgentRuntime, result: CommandResult) -> None:
     del rt
     if result.items:
@@ -174,7 +154,6 @@ def _render_mcp(rt: AgentRuntime, result: CommandResult) -> None:
 _RENDERERS: dict[str, Callable[[AgentRuntime, CommandResult], None]] = {
     "/helpers": _render_helpers,
     "/jobs": _render_jobs,
-    "/expand": _render_expand,
     "/compact": _render_compact,
     "/settings": _render_settings,
     "/reset": _render_reset,

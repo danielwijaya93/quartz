@@ -382,7 +382,7 @@ def test_grouped_cell_summary_single_and_multi() -> None:
         "  ✓ #1 · Run Python · 0.10s",
         "  ✓ #2 · Run Python · 0.25s",
         "  ✓ #3 · Run Python · 0.15s",
-        "  3 cells · 0.50s · /expand 1..3",
+        "  3 cells · 0.50s",
     ]
     assert all(r.style == "dim" for r in multi.renderables)
 
@@ -400,17 +400,16 @@ def test_grouped_cell_summary_with_failure() -> None:
         "  ✓ #1 · Run Python · 0.10s",
         "  ✗ #2 · Run Python · 0.05s · ZeroDivisionError: division by zero",
         "  ✓ #3 · Run Python · 0.05s",
-        "  2 ok · 1 failed · 0.20s · /expand 2",
+        "  2 ok · 1 failed · 0.20s",
     ]
     # Only the failed line is red; ok lines and count stay dim.
     assert grouped.renderables[0].style == "dim"
     assert grouped.renderables[1].style == "red"
     assert grouped.renderables[2].style == "dim"
     assert grouped.renderables[3].style == "dim"
-    assert "/expand 2" in plains[-1]
 
 
-def test_grouped_cell_summary_two_failures_expand_first() -> None:
+def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None:
     grouped = ui.format_grouped_cell_summary(
         [
             (1, "a = 1", CellResult(True, "", "", None), 0.10),
@@ -427,7 +426,7 @@ def test_grouped_cell_summary_two_failures_expand_first() -> None:
         "  ✓ #3 · Run Python · 0.05s",
         "  ✗ #4 · Run Python · 0.04s · ValueError: bad",
         "  ✓ #5 · Run Python · 0.06s",
-        "  3 ok · 2 failed · 0.30s · /expand 2",
+        "  3 ok · 2 failed · 0.30s",
     ]
     assert [r.style for r in grouped.renderables] == ["dim", "red", "dim", "red", "dim", "dim"]
 
@@ -449,7 +448,7 @@ def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch)
         "  ✓ #3 · Run Python · 0.10s",
         "  ✓ #4 · Run Python · 0.10s",
         "  ✓ #5 · Run Python · 0.10s",
-        "  5 cells · 0.50s · /expand 1..5",
+        "  5 cells · 0.50s",
         "",
         "Done.",
     ]
@@ -472,31 +471,19 @@ def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) 
         "  ✓ #3 · Run Python · 0.10s",
         "  ✓ #4 · Run Python · 0.10s",
         "  ✓ #5 · Run Python · 0.10s",
-        "  5 cells · 0.50s · /expand 1..5",
+        "  5 cells · 0.50s",
         "",
         "  ✓ #6 · Run Python · 0.10s",
         "  ✓ #7 · Run Python · 0.10s",
         "  ✓ #8 · Run Python · 0.10s",
         "  ✓ #9 · Run Python · 0.10s",
         "  ✓ #10 · Run Python · 0.10s",
-        "  5 cells · 0.50s · /expand 6..10",
+        "  5 cells · 0.50s",
         "",
         "  ✓ #11 · Run Python · 0.10s",
         "  ✓ #12 · Run Python · 0.10s",
-        "  2 cells · 0.20s · /expand 11..12",
+        "  2 cells · 0.20s",
     ]
-
-
-def test_parse_expand_range() -> None:
-    assert ui._parse_expand_range("", 5) == (5, 5)
-    assert ui._parse_expand_range("3", 5) == (3, 3)
-    assert ui._parse_expand_range("2..4", 5) == (2, 4)
-    with pytest.raises(ValueError):
-        ui._parse_expand_range("4..2", 5)
-    with pytest.raises(ValueError):
-        ui._parse_expand_range("0..2", 5)
-    with pytest.raises(ValueError):
-        ui._parse_expand_range("6", 5)
 
 
 def test_action_classifier_single_and_combined() -> None:
@@ -712,7 +699,7 @@ async def test_run_turn_thought_line_separate_from_grouped_cells(
     assert lines[0].startswith("Thought for ")
     assert lines[1].startswith("✓ #1 · Run Python · ")
     assert lines[2].startswith("✓ #2 · Run Python · ")
-    assert lines[3].endswith("· /expand 1..2")
+    assert lines[3] == "2 cells · 0.00s" or lines[3].startswith("2 cells · ")
     assert lines[4] == "All done."
 
 
@@ -811,7 +798,7 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert raw_lines[0].startswith("Thought for ")
     assert raw_lines[1] == "  ✓ #1 · Read files · 0.05s"
     assert raw_lines[2] == "  ✓ #2 · Edit files · 0.04s"
-    assert raw_lines[3] == "  2 cells · 0.09s · /expand 1..2"
+    assert raw_lines[3] == "  2 cells · 0.09s"
     assert raw_lines[4] == ""
     assert raw_lines[5].startswith("Final answer text.")
 
@@ -871,14 +858,14 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
         elif i == 5:
             # Chunk 1 (#1..#5) must have auto-flushed
             assert len(tracker.tool_entries) == 0
-            assert "  5 cells · 0.25s · /expand 1..5" in buf.getvalue()
+            assert "  5 cells · 0.25s" in buf.getvalue()
             assert "  ✓ #1 · Run Python" in buf.getvalue()
         elif 6 <= i < 10:
             assert len(tracker.tool_entries) == i - 5
         elif i == 10:
             # Chunk 2 (#6..#10) must have auto-flushed
             assert len(tracker.tool_entries) == 0
-            assert "  5 cells · 0.25s · /expand 6..10" in buf.getvalue()
+            assert "  5 cells · 0.25s" in buf.getvalue()
         elif i > 10:
             assert len(tracker.tool_entries) == i - 10
 
@@ -889,7 +876,7 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     # Flush remaining chunk at end of turn
     tracker.flush()
     assert len(tracker.tool_entries) == 0
-    assert "  2 cells · 0.10s · /expand 11..12" in buf.getvalue()
+    assert "  2 cells · 0.10s" in buf.getvalue()
 
     # Repeated flush should do nothing (no duplicate blocks)
     curr_len = len(buf.getvalue())
@@ -900,15 +887,15 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
     thought_lines = [ln for ln in lines if ln.startswith("Thought for ")]
     cell_lines = [ln for ln in lines if ln.strip().startswith("✓ #")]
-    count_lines = [ln for ln in lines if "/expand" in ln]
+    count_lines = [ln for ln in lines if ln.strip().startswith(("5 cells", "2 cells"))]
     assert len(thought_lines) == 3
     assert len(cell_lines) == 12
     assert len(count_lines) == 3
     assert cell_lines[0].endswith("#1 · Run Python · 0.05s")
     assert cell_lines[-1].endswith("#12 · Run Python · 0.05s")
-    assert count_lines[0].endswith("/expand 1..5")
-    assert count_lines[1].endswith("/expand 6..10")
-    assert count_lines[2].endswith("/expand 11..12")
+    assert count_lines[0].strip().startswith("5 cells · ")
+    assert count_lines[1].strip().startswith("5 cells · ")
+    assert count_lines[2].strip().startswith("2 cells · ")
 
 
 def test_turn_progress_tracker_interactive_steering() -> None:

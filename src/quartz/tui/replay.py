@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from rich.console import Group
 from rich.text import Text
 
 from quartz.core.images import content_to_text
@@ -27,8 +26,6 @@ def _replay_session(
     verbose: bool = False,
     cell_meta: dict[str, dict[str, Any]] | None = None,
     steering_indices: set[int] | None = None,
-    show_thinking: bool = False,
-    show_details: bool = False,
 ) -> None:
     """Replay a resumed session's full conversation and tool cells into the terminal."""
     p = _active_printer()
@@ -57,17 +54,6 @@ def _replay_session(
             else:
                 p.block(render_user_prompt(text))
         elif role == "assistant":
-            reasoning = msg.get("reasoning") or ""
-            if show_thinking and isinstance(reasoning, str) and reasoning.strip():
-                cell_group.flush()
-                clamped = reasoning[:2000]
-                suffix = "… (truncated)" if len(reasoning) > 2000 else ""
-                p.block(
-                    Group(
-                        Text("Thought:", style="dim"),
-                        Text(clamped + suffix, style="dim"),
-                    )
-                )
             if content:
                 cell_group.flush()
                 p.markdown(str(content))
@@ -98,7 +84,7 @@ def _replay_session(
                     result=None,
                 )
                 cell_history.append((code, cell_res, duration))
-                if verbose or show_details:
+                if verbose:
                     cell_group.flush()
                     _render_tool_call(code)
                     _render_tool_result(cell_res)

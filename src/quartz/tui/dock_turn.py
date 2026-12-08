@@ -43,8 +43,6 @@ class DockHost(Protocol):
     _turn_running: bool
     _aborting: bool
     _queued_prompts: list[str]
-    _show_thinking: bool
-    _show_details: bool
     _bg_count: int
     _bg_jobs: list[dict[str, Any]]
     _transient_status: Any | None
@@ -106,8 +104,6 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         verbose=dock.rt.verbose,
         plain_output=dock.rt.plain_output,
         live_renderer=dock.set_live_renderable,
-        show_thinking=dock._show_thinking,
-        show_details=dock._show_details,
     )
     with dock._lock:
         dock._turn_running = True

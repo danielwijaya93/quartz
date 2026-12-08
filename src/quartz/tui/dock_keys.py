@@ -30,8 +30,6 @@ def build_dock_key_bindings(
     abort_turn: Callable[[], None],
     handle_ctrl_c: Callable[[], None],
     exit_app: Callable[[], None],
-    toggle_thinking: Callable[[], Any],
-    toggle_details: Callable[[], Any],
     toggle_submit_mode: Callable[[], Any] | None = None,
 ) -> KeyBindings:
     """Build keybindings active when the main dock input is focused (not inside a modal)."""
@@ -78,16 +76,6 @@ def build_dock_key_bindings(
         if decide_ctrl_d(get_input_context()) is CtrlDAction.EXIT:
             exit_app()
 
-    @kb.add("c-t", filter=not_modal)
-    def _(event: Any) -> None:
-        del event
-        toggle_thinking()
-
-    @kb.add("c-o", filter=not_modal)
-    def _(event: Any) -> None:
-        del event
-        toggle_details()
-
     if toggle_submit_mode is not None:
 
         @kb.add("c-q", filter=not_modal)
@@ -108,8 +96,6 @@ def build_combined_key_bindings(
     abort_turn: Callable[[], None],
     handle_ctrl_c: Callable[[], None],
     exit_app: Callable[[], None],
-    toggle_thinking: Callable[[], Any],
-    toggle_details: Callable[[], Any],
     toggle_submit_mode: Callable[[], Any] | None = None,
     get_modal: Callable[[], InlineModalState | None],
     close_modal: Callable[[str | None], None],
@@ -123,8 +109,6 @@ def build_combined_key_bindings(
         abort_turn=abort_turn,
         handle_ctrl_c=handle_ctrl_c,
         exit_app=exit_app,
-        toggle_thinking=toggle_thinking,
-        toggle_details=toggle_details,
         toggle_submit_mode=toggle_submit_mode,
     )
     modal_kb = build_modal_key_bindings(get_modal, close_modal, in_modal)

@@ -73,8 +73,6 @@ class ViewConfig:
 
     verbose: bool = False
     plain_output: bool = False
-    show_thinking: bool = False
-    show_details: bool = False
 
 
 @dataclasses.dataclass
@@ -122,8 +120,6 @@ class AgentRuntime:
 
     verbose: _Delegate[bool] = _Delegate("view_config", "verbose")
     plain_output: _Delegate[bool] = _Delegate("view_config", "plain_output")
-    show_thinking: _Delegate[bool] = _Delegate("view_config", "show_thinking")
-    show_details: _Delegate[bool] = _Delegate("view_config", "show_details")
 
     def __init__(
         self,
@@ -143,8 +139,6 @@ class AgentRuntime:
         verbose: bool = False,
         plain_output: bool = False,
         headless: bool = False,
-        show_thinking: bool = False,
-        show_details: bool = False,
         progress_every: int = 0,
         notifications: bool = True,
         session_state: SessionState | None = None,
@@ -179,12 +173,7 @@ class AgentRuntime:
             ),
             view_config=view_config
             if view_config is not None
-            else ViewConfig(
-                verbose=verbose,
-                plain_output=plain_output,
-                show_thinking=show_thinking,
-                show_details=show_details,
-            ),
+            else ViewConfig(verbose=verbose, plain_output=plain_output),
             options=RuntimeOptions(
                 headless=headless,
                 progress_every=progress_every,

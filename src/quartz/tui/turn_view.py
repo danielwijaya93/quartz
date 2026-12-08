@@ -49,7 +49,6 @@ class TuiTurnView(TurnView):
         *,
         owns_tracker: bool = False,
         turn_stop: threading.Event | None = None,
-        on_thinking_delta: Callable[[str], None] | None = None,
         on_steering: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__()
@@ -60,11 +59,9 @@ class TuiTurnView(TurnView):
         # carries the dock's live renderer and the dock closes it.
         self._owns_tracker = owns_tracker
         self._turn_stop = turn_stop if turn_stop is not None else threading.Event()
-        self._thinking_sink = on_thinking_delta
         self._steering_sink = on_steering
         self.pending_cells: dict[str, tuple[str, float]] = {}
-        # Collector: reasoning text is persisted in assistant_dict (see
-        # agent_loop); forwarding to the tracker drives the Ctrl+T trace.
+        # Collector: reasoning text is persisted in assistant_dict (see agent_loop).
         self.turn_reasoning: list[str] = []
 
     def on_status(self, label: str | None) -> None:
@@ -77,9 +74,6 @@ class TuiTurnView(TurnView):
 
     def on_thinking_delta(self, text: str) -> None:
         self.turn_reasoning.append(text)
-        self._tracker.add_thinking_delta(text)
-        if self._thinking_sink is not None:
-            self._thinking_sink(text)
 
     def on_text_delta(self, text: str) -> None:
         self._tracker.flush()
@@ -100,7 +94,7 @@ class TuiTurnView(TurnView):
                 self._md_streamer.flush()
             self.streamed_any[0] = False
         self.pending_cells[tool_call_id] = (code, time.monotonic())
-        if rt.verbose or getattr(tracker, "show_details", False) or getattr(rt, "show_details", False):
+        if rt.verbose:
             tracker.flush()
             _render_tool_call(code)
         else:
@@ -111,7 +105,7 @@ class TuiTurnView(TurnView):
         code, started = self.pending_cells.pop(tool_call_id, ("", time.monotonic()))
         duration = time.monotonic() - started
         rt.cell_history.append((code, cell, duration))
-        if rt.verbose or getattr(tracker, "show_details", False) or getattr(rt, "show_details", False):
+        if rt.verbose:
             _render_tool_result(cell)
         else:
             tracker.add_tool_result(len(rt.cell_history), code, cell, duration)
@@ -157,7 +151,6 @@ def make_turn_view(
     rt: AgentRuntime,
     *,
     tracker: TurnProgressTracker | None = None,
-    on_thinking_delta: Callable[[str], None] | None = None,
     on_steering: Callable[[str], None] | None = None,
 ) -> TuiTurnView:
     """Build the view (and, unless one is handed in, its tracker) for one turn.
@@ -175,8 +168,6 @@ def make_turn_view(
             printer,
             verbose=rt.verbose,
             plain_output=rt.plain_output,
-            show_thinking=getattr(rt, "show_thinking", False),
-            show_details=getattr(rt, "show_details", False),
         )
     turn_stop = threading.Event()
 
@@ -193,6 +184,5 @@ def make_turn_view(
         md_streamer,
         owns_tracker=owns_tracker,
         turn_stop=turn_stop,
-        on_thinking_delta=on_thinking_delta,
         on_steering=on_steering,
     )

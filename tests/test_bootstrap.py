@@ -92,8 +92,6 @@ def test_options_land_on_the_runtime(env: Path, monkeypatch: pytest.MonkeyPatch)
             headless=True,
             verbose=True,
             plain_output=True,
-            show_thinking=True,
-            show_details=True,
             progress_every=0,
         )
     )
@@ -103,8 +101,6 @@ def test_options_land_on_the_runtime(env: Path, monkeypatch: pytest.MonkeyPatch)
     assert runtime.headless is True
     assert runtime.verbose is True
     assert runtime.plain_output is True
-    assert runtime.show_thinking is True
-    assert runtime.show_details is True
     assert runtime.progress_every == 0
     assert runtime.provider_name == "stub"
     assert runtime.model == "stub-model"
@@ -320,8 +316,6 @@ def _namespace(**overrides: Any) -> argparse.Namespace:
         "fork": False,
         "cont": False,
         "verbose": False,
-        "show_thinking": False,
-        "show_details": False,
         "progress_every": None,
         "background_check_every": None,
     }

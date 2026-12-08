@@ -136,8 +136,6 @@ class TextualDock(ScrollbackOutput, App[None]):
         *,
         resumed: bool = False,
         history_path: Path | None = None,
-        show_thinking: bool = False,
-        show_details: bool = False,
     ) -> None:
         super().__init__()
         self.rt = rt
@@ -158,8 +156,6 @@ class TextualDock(ScrollbackOutput, App[None]):
         self._submit_mode: str = "steer"
         self._queued_prompts: list[str] = []
 
-        self._show_thinking = show_thinking
-        self._show_details = show_details
         self._turn_running = False
         self._aborting = False
         self._bg_count = 0
@@ -244,8 +240,6 @@ class TextualDock(ScrollbackOutput, App[None]):
                 verbose=self.rt.verbose,
                 cell_meta=getattr(self.rt.active_session, "cell_meta", None),
                 steering_indices=getattr(self.rt.active_session, "steering_indices", None),
-                show_thinking=self._show_thinking,
-                show_details=self._show_details,
             )
 
         self._bg_task = asyncio.create_task(self._bg_watcher_loop())
@@ -294,16 +288,6 @@ class TextualDock(ScrollbackOutput, App[None]):
         with self._lock:
             return self._turn_running
 
-    @property
-    def show_thinking(self) -> bool:
-        with self._lock:
-            return self._show_thinking
-
-    @property
-    def show_details(self) -> bool:
-        with self._lock:
-            return self._show_details
-
     def _banner_text(self) -> Text:
         with self._lock:
             bg_count = self._bg_count
@@ -350,16 +334,12 @@ class TextualDock(ScrollbackOutput, App[None]):
         with self._lock:
             running = self._turn_running
             aborting = self._aborting
-            show_thinking = self._show_thinking
-            show_details = self._show_details
             submit_mode = self._submit_mode
             queued_count = len(self._queued_prompts)
         return format_divider_text(
             width=self.terminal_width,
             running=running,
             aborting=aborting,
-            show_thinking=show_thinking,
-            show_details=show_details,
             submit_mode=submit_mode,
             queued_count=queued_count,
         )
@@ -425,26 +405,6 @@ class TextualDock(ScrollbackOutput, App[None]):
                 self.call_from_thread(_do)
             except Exception:
                 logger.debug("Transient status update dropped", exc_info=True)
-
-    def _toggle_flag(self, attr: str, tracker_attr: str) -> bool:
-        with self._lock:
-            on = not bool(getattr(self, attr))
-            setattr(self, attr, on)
-            tracker = self._active_tracker
-        if tracker is not None:
-            try:
-                setattr(tracker, tracker_attr, on)
-                tracker._render_current()
-            except Exception:
-                logger.debug("Failed to re-render tracker on %s", tracker_attr, exc_info=True)
-        self._invalidate()
-        return on
-
-    def toggle_thinking(self) -> bool:
-        return self._toggle_flag("_show_thinking", "show_thinking")
-
-    def toggle_details(self) -> bool:
-        return self._toggle_flag("_show_details", "show_details")
 
     def toggle_submit_mode(self) -> str:
         with self._lock:
