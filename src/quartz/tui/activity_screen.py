@@ -164,9 +164,12 @@ class ActivityScreen(ModalScreen[None]):
         return self._pids[row]
 
     def _update_title(self) -> None:
-        kind = "workers" if self._kind() == "subagent" else "jobs"
+        noun = "worker" if self._kind() == "subagent" else "job"
         count = len(self._pids)
-        label = f" Activity · {count} {kind}" if count else " Activity · nothing running"
+        if not count:
+            label = " Activity · nothing running"
+        else:
+            label = f" Activity · {count} {noun if count == 1 else noun + 's'}"
         self.query_one("#activity-title", Static).update(label)
 
     def _refresh_tail(self) -> None:
