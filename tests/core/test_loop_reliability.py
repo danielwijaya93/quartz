@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import RecordingObserver
+from conftest import FakeStream, RecordingObserver
 
 from quartz.core.loop import TurnAborted, agent_loop
 from quartz.errors import ContextOverflowError
@@ -15,31 +15,13 @@ from quartz.kernel.client import KernelClient
 from quartz.providers.base import CompletionResult, TextDelta, Usage, UsageEvent
 
 
-class _FakeStream:
-    def __init__(self, events: list[Any]) -> None:
-        self._events = events
-
-    async def __aiter__(self):
-        for ev in self._events:
-            yield ev
-
-    async def aclose(self) -> None:
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        pass
-
-
-def _make_events(content: str | None = None, prompt_tokens: int = 0) -> _FakeStream:
+def _make_events(content: str | None = None, prompt_tokens: int = 0) -> FakeStream:
     events: list[Any] = []
     if content is not None:
         events.append(TextDelta(text=content))
     if prompt_tokens:
         events.append(UsageEvent(usage=Usage(input_tokens=prompt_tokens, output_tokens=10)))
-    return _FakeStream(events)
+    return FakeStream(events)
 
 
 async def test_steering_preemption_swallows_close_error_and_omits_empty_assistant(tmp_path: Path) -> None:
@@ -297,7 +279,7 @@ async def test_agent_loop_retries_transient_503_before_output_and_succeeds(
             attempts += 1
             if attempts <= 2:
                 raise ProviderError("service unavailable", status_code=503)
-            return _FakeStream([TextDelta(text="recovered"), UsageEvent(Usage(input_tokens=10, output_tokens=5))])
+            return FakeStream([TextDelta(text="recovered"), UsageEvent(Usage(input_tokens=10, output_tokens=5))])
 
     obs = RecordingObserver()
     messages: list[dict] = [{"role": "user", "content": "hello"}]
@@ -342,7 +324,7 @@ async def test_agent_loop_retries_429_respects_capped_retry_after(
                 raise RateLimitError("too many requests", status_code=429, retry_after=120.0)
             if attempts == 2:
                 raise RateLimitError("too many requests", status_code=429, retry_after=2.5)
-            return _FakeStream([TextDelta(text="ok")])
+            return FakeStream([TextDelta(text="ok")])
 
     messages: list[dict] = [{"role": "user", "content": "hello"}]
     answer, _, _ = await agent_loop(
@@ -546,7 +528,7 @@ async def test_agent_loop_steering_preempts_retry_backoff_immediately() -> None:
             if attempts == 1:
                 asyncio.get_running_loop().call_later(0.05, sq.put_nowait, "change plan")
                 raise RateLimitError("slow down", status_code=429, retry_after=30.0)
-            return _FakeStream([TextDelta(text="steered answer")])
+            return FakeStream([TextDelta(text="steered answer")])
 
     messages: list[dict] = [{"role": "user", "content": "hello"}]
     t0 = asyncio.get_running_loop().time()
@@ -588,7 +570,7 @@ async def test_agent_loop_retries_pre_token_network_error_and_stops_after_output
             attempts += 1
             if attempts == 1:
                 raise httpx2.ConnectError("connection reset")
-            return _FakeStream([TextDelta(text="back online")])
+            return FakeStream([TextDelta(text="back online")])
 
     messages: list[dict] = [{"role": "user", "content": "ping"}]
     answer, _, _ = await agent_loop(

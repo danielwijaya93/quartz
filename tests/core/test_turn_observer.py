@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from conftest import RecordingObserver
+from conftest import FakeStream, RecordingObserver
 
 from quartz.core import loop as loop_mod
 from quartz.core import loop_model
@@ -30,24 +30,6 @@ HOOKS = (
 )
 
 
-class _ScriptedStream:
-    def __init__(self, events: list[Any]) -> None:
-        self._events = events
-
-    async def __aiter__(self):
-        for ev in self._events:
-            yield ev
-
-    async def aclose(self) -> None:
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        pass
-
-
 class _ScriptedClient:
     """Streams a text chunk plus one ``ipython`` call, then a final text answer."""
 
@@ -59,14 +41,14 @@ class _ScriptedClient:
         self.call_count += 1
         usage = Usage(input_tokens=120, output_tokens=30)
         if self.call_count == 1:
-            return _ScriptedStream(
+            return FakeStream(
                 [
                     TextDelta(text="Checking..."),
                     ToolCallDelta(index=0, id="tc-1", name="ipython", arguments_delta='{"code": "6 * 7"}'),
                     UsageEvent(usage=usage),
                 ]
             )
-        return _ScriptedStream([TextDelta(text="The answer is 42."), UsageEvent(usage=usage)])
+        return FakeStream([TextDelta(text="The answer is 42."), UsageEvent(usage=usage)])
 
 
 class _StubKernel:

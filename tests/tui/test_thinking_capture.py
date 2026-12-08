@@ -4,31 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from conftest import RecordingObserver
+from conftest import FakeStream, RecordingObserver
 
 from quartz.core.compact import compact_messages, strip_reasoning
 from quartz.core.loop import TurnUsage, agent_loop
 from quartz.core.session import Session
 from quartz.kernel.client import KernelClient
 from quartz.providers.base import TextDelta, ThinkingDelta, ToolCallDelta, Usage, UsageEvent
-
-
-class _FakeStream:
-    def __init__(self, events):
-        self._events = events
-
-    async def __aiter__(self):
-        for ev in self._events:
-            yield ev
-
-    async def aclose(self):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        pass
 
 
 class _FakeClient:
@@ -41,8 +23,8 @@ class _FakeClient:
         self.call_idx += 1
         usage = Usage(input_tokens=10, output_tokens=5)
         if self.call_idx == 1:
-            return _FakeStream([*self._first, UsageEvent(usage=usage)])
-        return _FakeStream([TextDelta(text="done"), UsageEvent(usage=usage)])
+            return FakeStream([*self._first, UsageEvent(usage=usage)])
+        return FakeStream([TextDelta(text="done"), UsageEvent(usage=usage)])
 
 
 async def test_streaming_thinking_captured_and_callback_fired(tmp_path: Path) -> None:

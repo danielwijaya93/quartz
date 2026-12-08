@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import RecordingObserver
+from conftest import FakeStream, RecordingObserver
 
 from quartz.core.commands import cmd_compact
 from quartz.core.compact import _serialize_for_summary, clear_old_tool_results
@@ -21,30 +21,12 @@ from quartz.providers.base import CompletionResult, TextDelta, Usage, UsageEvent
 from quartz.providers.registry import resolve_provider_credentials
 
 
-class _FakeStream:
-    def __init__(self, events) -> None:
-        self._events = events
-
-    async def __aiter__(self):
-        for ev in self._events:
-            yield ev
-
-    async def aclose(self) -> None:
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args) -> None:
-        pass
-
-
-def _make_events(text: str | None = None, prompt_tokens: int = 100) -> _FakeStream:
+def _make_events(text: str | None = None, prompt_tokens: int = 100) -> FakeStream:
     events = []
     if text is not None:
         events.append(TextDelta(text=text))
     events.append(UsageEvent(usage=Usage(input_tokens=prompt_tokens, output_tokens=10)))
-    return _FakeStream(events)
+    return FakeStream(events)
 
 
 async def test_running_bash_count_push_does_not_kill_sync_cell(tmp_path: Path) -> None:

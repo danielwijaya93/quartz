@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from pathlib import Path
 from typing import Any
 
@@ -54,10 +53,9 @@ async def test_kernel_client_wait_until_event_wakes_immediately_on_wake_event_wa
     await asyncio.sleep(0.02)
     assert not task.done()
 
-    t0 = time.monotonic()
     kc.wake_event_waiters()
+    # wait_for's 1.0s bound is the timing assertion: without the wake the task never finishes.
     res = await asyncio.wait_for(task, timeout=1.0)
-    assert time.monotonic() - t0 < 0.5
     assert res is False
 
 

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import FakeStream, RecordingObserver
 
-from quartz.core.compact import CompactionReason, CompactionResult, compact_messages
-from quartz.core.events import TurnObserver
+from quartz.core.compact import CompactionReason, compact_messages
 from quartz.core.loop import TurnAborted, TurnUsage, agent_loop
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
@@ -19,7 +18,6 @@ from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
 from quartz.kernel.base import CellResult
 from quartz.providers.base import (
     CompletionResult,
-    StreamEvent,
     TextDelta,
     ThinkingDelta,
     ToolCallDelta,
@@ -28,68 +26,10 @@ from quartz.providers.base import (
 )
 
 
-class _RecordingObserver(TurnObserver):
-    def __init__(self) -> None:
-        self.statuses: list[str | None] = []
-        self.thinking: list[str] = []
-        self.text: list[str] = []
-        self.tool_calls: list[tuple[str, str]] = []
-        self.tool_results: list[tuple[str, CellResult]] = []
-        self.compactions: list[CompactionResult] = []
-        self.steerings: list[str] = []
-
-    def on_status(self, label: str | None) -> None:
-        self.statuses.append(label)
-
-    def on_thinking_delta(self, text: str) -> None:
-        self.thinking.append(text)
-
-    def on_text_delta(self, text: str) -> None:
-        self.text.append(text)
-
-    def on_tool_call(self, tool_call_id: str, code: str) -> None:
-        self.tool_calls.append((tool_call_id, code))
-
-    def on_tool_result(self, tool_call_id: str, result: CellResult) -> None:
-        self.tool_results.append((tool_call_id, result))
-
-    def on_compaction(self, result: CompactionResult) -> None:
-        self.compactions.append(result)
-
-    def on_steering(self, text: str) -> None:
-        self.steerings.append(text)
-
-
-class _FakeAsyncStreamHandle:
-    def __init__(self, events: list[StreamEvent], *, delay_s: float = 0.0) -> None:
-        self._events = events
-        self._delay_s = delay_s
-        self.closed = False
-
-    async def __aenter__(self) -> _FakeAsyncStreamHandle:
-        return self
-
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-    async def __aiter__(self) -> AsyncIterator[StreamEvent]:
-        for event in self._events:
-            if self.closed:
-                return
-            if self._delay_s > 0:
-                await asyncio.sleep(self._delay_s)
-            if self.closed:
-                return
-            yield event
-
-
 class _FakeAsyncProvider:
     def __init__(
         self,
-        streams: list[_FakeAsyncStreamHandle] | None = None,
+        streams: list[FakeStream] | None = None,
         completions: list[CompletionResult] | None = None,
     ) -> None:
         self._streams = list(streams or [])
@@ -104,7 +44,7 @@ class _FakeAsyncProvider:
         tools: list[dict[str, Any]] | None = None,
         *,
         effort: str | None = None,
-    ) -> _FakeAsyncStreamHandle:
+    ) -> FakeStream:
         del model, tools, effort
         self.stream_calls.append([dict(m) for m in messages])
         return self._streams.pop(0)
@@ -163,14 +103,14 @@ class _FakeKernel:
 
 
 async def test_agent_loop_streaming_and_tool_calls() -> None:
-    stream1 = _FakeAsyncStreamHandle(
+    stream1 = FakeStream(
         [
             ThinkingDelta("Planning"),
             ToolCallDelta(index=0, id="tc_1", name="ipython", arguments_delta=json.dumps({"code": "print(42)"})),
             UsageEvent(Usage(input_tokens=100, output_tokens=20, cached_tokens=50)),
         ]
     )
-    stream2 = _FakeAsyncStreamHandle(
+    stream2 = FakeStream(
         [
             TextDelta("Done: "),
             TextDelta("42"),
@@ -179,7 +119,7 @@ async def test_agent_loop_streaming_and_tool_calls() -> None:
     )
     provider = _FakeAsyncProvider(streams=[stream1, stream2])
     kernel = _FakeKernel()
-    obs = _RecordingObserver()
+    obs = RecordingObserver()
     usage_stats = TurnUsage()
     messages: list[dict[str, Any]] = [{"role": "user", "content": "compute"}]
 
@@ -196,8 +136,8 @@ async def test_agent_loop_streaming_and_tool_calls() -> None:
     assert answer == "Done: 42"
     assert tokens == 150
     assert kernel.executed == ["print(42)"]
-    assert obs.thinking == ["Planning"]
-    assert obs.text == ["Done: ", "42"]
+    assert obs.thinking_deltas == ["Planning"]
+    assert obs.text_deltas == ["Done: ", "42"]
     assert obs.tool_calls == [("tc_1", "print(42)")]
     assert len(obs.tool_results) == 1
     assert usage_stats.prompt_tokens == 150
@@ -228,12 +168,12 @@ async def test_compact_messages_and_loop_compaction() -> None:
     assert "[python-state]" in res.messages[0]["content"]
     assert "sh()" in res.messages[0]["content"]
 
-    stream = _FakeAsyncStreamHandle([TextDelta("All good")])
+    stream = FakeStream([TextDelta("All good")])
     provider2 = _FakeAsyncProvider(
         streams=[stream],
         completions=[CompletionResult(text="Loop summary.", tool_calls=[], usage=Usage())],
     )
-    obs = _RecordingObserver()
+    obs = RecordingObserver()
     loop_msgs = [dict(m) for m in msgs]
     answer, _, _ = await agent_loop(
         provider2,  # type: ignore[arg-type]
@@ -252,7 +192,7 @@ async def test_compact_messages_and_loop_compaction() -> None:
 
 
 async def test_agent_loop_abort_via_asyncio_event() -> None:
-    stream = _FakeAsyncStreamHandle(
+    stream = FakeStream(
         [TextDelta("part1"), TextDelta("part2"), TextDelta("part3")],
         delay_s=0.05,
     )
@@ -279,14 +219,14 @@ async def test_agent_loop_abort_via_asyncio_event() -> None:
 
 
 async def test_agent_loop_mid_turn_steering() -> None:
-    stream1 = _FakeAsyncStreamHandle(
+    stream1 = FakeStream(
         [TextDelta("initial "), TextDelta("slow1"), TextDelta("slow2")],
         delay_s=0.04,
     )
-    stream2 = _FakeAsyncStreamHandle([TextDelta("steered answer")])
+    stream2 = FakeStream([TextDelta("steered answer")])
     provider = _FakeAsyncProvider(streams=[stream1, stream2])
     kernel = _FakeKernel()
-    obs = _RecordingObserver()
+    obs = RecordingObserver()
     steering: asyncio.Queue[str] = asyncio.Queue()
 
     async def _send_steer() -> None:
@@ -306,7 +246,7 @@ async def test_agent_loop_mid_turn_steering() -> None:
     )
     await steer_task
     assert answer == "steered answer"
-    assert obs.steerings == ["change direction"]
+    assert obs.steering == ["change direction"]
     assert any(m.get("role") == "user" and m.get("content") == "change direction" for m in updated)
 
 
@@ -340,13 +280,13 @@ async def test_run_interactive_turn_outcomes(tmp_path: Path) -> None:
         )
 
     # OK
-    rt_ok = _make_rt(_FakeAsyncProvider(streams=[_FakeAsyncStreamHandle([TextDelta("ok")])]))
+    rt_ok = _make_rt(_FakeAsyncProvider(streams=[FakeStream([TextDelta("ok")])]))
     outcome_ok = await run_interactive_turn(rt_ok, _View())
     assert outcome_ok.status is TurnStatus.OK
     assert rt_ok.turn_count == 1
 
     # ABORTED
-    rt_abort = _make_rt(_FakeAsyncProvider(streams=[_FakeAsyncStreamHandle([TextDelta("x")], delay_s=0.1)]))
+    rt_abort = _make_rt(_FakeAsyncProvider(streams=[FakeStream([TextDelta("x")], delay_s=0.1)]))
     abort_ev = asyncio.Event()
     abort_ev.set()
     outcome_abort = await run_interactive_turn(rt_abort, _View(), abort_event=abort_ev)
