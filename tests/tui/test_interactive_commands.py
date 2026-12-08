@@ -140,6 +140,88 @@ def test_settings_opens_the_screen_when_the_dock_is_running(
     assert isinstance(shown[0], SettingsScreen)
 
 
+def test_the_theme_command_is_routed_to_the_terminal_handler() -> None:
+    assert "/theme" in commands._TERMINAL_HANDLERS
+
+
+def test_theme_opens_the_preview_picker_and_persists_the_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    from quartz.tui import command_modals
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    seen: list[str] = []
+
+    def pick(current: str) -> str:
+        seen.append(current)
+        return "nord"
+
+    dock = SimpleNamespace(theme="quartz-ansi", pick_theme=pick, apply_theme=lambda name: name)
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+
+    assert _handle_slash_command(rt, "/theme") is False
+    assert seen == ["quartz-ansi"]
+    data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert data["theme"] == "nord"
+    assert "nord" in captured_output.getvalue()
+
+
+def test_theme_without_an_argument_does_nothing_when_the_picker_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    del captured_output
+    from quartz.tui import command_modals
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    dock = SimpleNamespace(theme="quartz-ansi", pick_theme=lambda current: None)
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+
+    assert _handle_slash_command(rt, "/theme") is False
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_theme_list_names_every_selectable_theme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    from quartz.tui.palette import theme_names
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    assert _handle_slash_command(rt, "/theme list") is False
+    out = captured_output.getvalue()
+    for name in ("quartz-ansi", "nord", "gruvbox"):
+        assert name in out
+    assert out.count("quartz-ansi") >= 1
+    assert "textual-dark" in theme_names()
+
+
+def test_an_unknown_theme_is_rejected_with_the_available_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    assert _handle_slash_command(rt, "/theme nosuchtheme") is False
+    out = captured_output.getvalue()
+    assert "Unknown theme" in out
+    assert "quartz-ansi" in out
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_a_named_theme_applies_live_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
+) -> None:
+    del captured_output
+    from quartz.tui import command_modals
+
+    rt = _make_interactive_rt(tmp_path, monkeypatch)
+    applied: list[str] = []
+    dock = SimpleNamespace(theme="quartz-ansi", apply_theme=applied.append)
+    monkeypatch.setattr(command_modals, "get_active_dock", lambda: dock)
+
+    assert _handle_slash_command(rt, "/theme gruvbox") is False
+    assert applied == ["gruvbox"]
+    data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert data["theme"] == "gruvbox"
+
+
 def test_jobs_opens_the_activity_screen_when_the_dock_is_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

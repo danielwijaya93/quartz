@@ -125,3 +125,15 @@ async def test_escape_closes_the_screen(tmp_path: Path, monkeypatch: pytest.Monk
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, SettingsScreen)
+
+
+async def test_opening_the_screen_does_not_persist_the_theme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building the Select fires Changed with the app's theme; that is not a choice."""
+    cfg = _store(tmp_path, monkeypatch)
+    screen = SettingsScreen(_rt())  # type: ignore[arg-type]
+    app = _Host(screen)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+    assert not cfg.exists()

@@ -36,6 +36,7 @@ from quartz.tui.command_modals import (
     _terminal_mcp,
     _terminal_model,
     _terminal_settings,
+    _terminal_theme,
 )
 from quartz.tui.command_render import (
     _RENDERERS,
@@ -148,6 +149,7 @@ _TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
     "/login": _terminal_login,
     "/logout": _terminal_logout,
     "/model": _terminal_model,
+    "/theme": _terminal_theme,
     "/settings": _terminal_settings,
     "/mcp": _terminal_mcp,
     "/jobs": _terminal_jobs,

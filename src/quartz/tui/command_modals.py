@@ -157,24 +157,29 @@ def _terminal_model(rt: AgentRuntime, arg: str) -> None:
 
 def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
     c = _cmds()
-    from quartz.tui.palette import DEFAULT_THEME, THEME_NAMES
+    from quartz.tui.palette import THEME_NAMES, theme_names
+    from quartz.tui.textual_support import theme_name
 
     dock = get_active_dock()
     requested = arg.strip()
+    if requested == "list":
+        c.console_print(f"[bold]Themes[/bold] {', '.join(theme_names())}")
+        return
     if requested:
         if requested not in THEME_NAMES:
             c.console_print(
-                f"[red]Unknown theme '{escape(requested)}'.[/red] Run /theme to pick one."
+                f"[red]Unknown theme '{escape(requested)}'.[/red] "
+                f"Available: {escape(', '.join(theme_names()))}"
             )
             return
         if dock is not None and hasattr(dock, "apply_theme"):
             dock.apply_theme(requested)
         chosen = requested
     else:
-        if dock is None:
-            c.console_print("[dim]The theme picker needs the interactive dock. Use /theme <name>.[/dim]")
-            return
-        chosen = c._pick_theme(getattr(dock, "theme", DEFAULT_THEME))
+        # No argument means "show me": the picker previews as it moves.
+        current = getattr(dock, "theme", None) or theme_name()
+        pick = getattr(dock, "pick_theme", None)
+        chosen = pick(current) if callable(pick) else c._pick_theme(current)
         if not chosen:
             c.console_print("[dim]Cancelled.[/dim]")
             return
