@@ -16,6 +16,17 @@ from pathlib import Path
 from typing import Any
 
 from quartz.core.images import content_to_text
+from quartz.kernel.records import (
+    COMPACTION,
+    MESSAGE,
+    META,
+    META_PATCH,
+    UI_META,
+    USAGE,
+    decode_line,
+    meta_fields,
+    type_of,
+)
 
 
 def default_sessions_dir() -> Path:
@@ -106,6 +117,81 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.progress_every = None
 
 
+def _absorb_ui_meta(
+    session: Session,
+    ui_meta: Any,
+    *,
+    replace_steering: bool,
+    clear_first: bool,
+) -> None:
+    """Fold a record's `ui_meta` into the loaded session's cell/steering state."""
+    if not isinstance(ui_meta, dict):
+        return
+    if clear_first:
+        session.steering_indices.clear()
+    cell_meta = ui_meta.get("cell_meta")
+    if isinstance(cell_meta, dict):
+        session.cell_meta.update(cell_meta)
+    steering = ui_meta.get("steering_indices")
+    if isinstance(steering, list):
+        if replace_steering:
+            session.steering_indices = {int(i) for i in steering}
+        else:
+            session.steering_indices.update(int(i) for i in steering)
+
+
+def _absorb_meta_fields(facts: _Facts, fields: dict[str, Any]) -> None:
+    """Apply a `meta`/`meta_patch` payload to the facts being gathered."""
+    if "cwd" in fields:
+        facts.cwd = fields.get("cwd")
+    if "origin" in fields:
+        raw_origin = fields.get("origin")
+        facts.origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
+
+
+def _absorb_record(facts: _Facts, rec: dict[str, Any]) -> None:
+    rec_type = type_of(rec)
+    if rec_type == META:
+        if not facts.seen_meta:
+            facts.seen_meta = True
+            fields = meta_fields(rec)
+            if fields is not None:
+                _absorb_meta_fields(facts, fields)
+        return
+    if rec_type == META_PATCH:
+        fields = meta_fields(rec)
+        if fields is not None:
+            _absorb_meta_fields(facts, fields)
+        return
+    if rec_type == MESSAGE:
+        facts.has_messages = True
+        if not facts.preview:
+            facts.preview = _preview_from_message(rec.get("message"))
+        return
+    if rec_type == COMPACTION:
+        facts.has_messages = True
+        if not facts.preview:
+            for msg in rec.get("messages") or ():
+                facts.preview = _preview_from_message(msg)
+                if facts.preview:
+                    break
+
+
+@dataclasses.dataclass
+class _Facts:
+    """Mutable accumulator for the single-pass listing scan."""
+
+    has_messages: bool = False
+    cwd: str | None = None
+    origin: str = ORIGIN_CLI
+    seen_meta: bool = False
+    preview: str = ""
+
+    def to_facts(self) -> _SessionFacts:
+        return _SessionFacts(self.has_messages, self.cwd, self.origin, self.preview)
+
+
+
 def _preview_from_message(msg: Any) -> str:
     """Extract a one-line preview from a user message dict, or `""`."""
     if not isinstance(msg, dict) or msg.get("role") != "user":
@@ -179,6 +265,48 @@ def repair_dangling_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str,
         i = j
     return repaired
 
+
+
+
+def _absorb_load_record(
+    session: Session, messages: list[dict[str, Any]], record: dict[str, Any]
+) -> None:
+    """Fold one record into a session being loaded, in log order."""
+    rec_type = type_of(record)
+    if rec_type == META:
+        _apply_session_meta_dict(session, record)
+        return
+    if rec_type == META_PATCH:
+        fields = meta_fields(record)
+        if fields is not None:
+            _apply_session_meta_dict(session, fields)
+        return
+    if rec_type == MESSAGE:
+        if isinstance(record.get("message"), dict):
+            messages.append(record["message"])
+            ui_meta = record.get("ui_meta")
+            if isinstance(ui_meta, dict) and ui_meta.get("is_steering"):
+                session.steering_indices.add(len(messages) - 1)
+        return
+    if rec_type == COMPACTION:
+        if isinstance(record.get("messages"), list):
+            messages[:] = record["messages"]
+            ui_meta = record.get("ui_meta")
+            if isinstance(ui_meta, dict):
+                if isinstance(ui_meta.get("cell_meta"), dict):
+                    session.cell_meta.update(ui_meta["cell_meta"])
+                if isinstance(ui_meta.get("steering_indices"), list):
+                    session.steering_indices = {int(i) for i in ui_meta["steering_indices"]}
+                else:
+                    session.steering_indices.clear()
+            else:
+                session.steering_indices.clear()
+        return
+    if rec_type == UI_META:
+        _absorb_ui_meta(session, record, replace_steering=False, clear_first=False)
+        return
+    if rec_type == USAGE and isinstance(record.get("usage"), dict):
+        session.last_usage = {k: int(v) for k, v in record["usage"].items()}
 
 class Session:
     """Append-only JSONL conversation log for a Quartz session."""
@@ -259,49 +387,24 @@ class Session:
     @classmethod
     def _read_session_facts(cls, jsonl_path: Path) -> _SessionFacts:
         """Parse session metadata and preview from *jsonl_path* in a single pass."""
-        has_msgs = False
-        session_cwd: str | None = None
-        origin = ORIGIN_CLI
-        seen_meta = False
-        preview = ""
+        facts = _Facts()
         try:
-            with jsonl_path.open("r", encoding="utf-8") as fh:
-                for raw_line in fh:
+            with jsonl_path.open("r", encoding="utf-8") as handle:
+                for raw_line in handle:
                     # Skip JSON parsing on large message/tool lines once base facts are found,
                     # while still catching appended meta_patch lines at the tail of the log.
-                    if seen_meta and has_msgs and preview and '"meta_patch"' not in raw_line:
+                    if facts.seen_meta and facts.has_messages and '"meta_patch"' not in raw_line:
                         continue
                     line = raw_line.strip()
                     if not line:
                         continue
                     rec = json.loads(line)
-                    rec_type = rec.get("type")
-                    if rec_type == "meta" and not seen_meta:
-                        seen_meta = True
-                        session_cwd = rec.get("cwd")
-                        raw_origin = rec.get("origin")
-                        origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-                    elif rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
-                        patch = rec["patch"]
-                        if "cwd" in patch:
-                            session_cwd = patch.get("cwd")
-                        if "origin" in patch:
-                            raw_origin = patch.get("origin")
-                            origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-                    elif rec_type == "message":
-                        has_msgs = True
-                        if not preview:
-                            preview = _preview_from_message(rec.get("message"))
-                    elif rec_type == "compaction":
-                        has_msgs = True
-                        if not preview:
-                            for msg in rec.get("messages") or ():
-                                preview = _preview_from_message(msg)
-                                if preview:
-                                    break
+                    if not isinstance(rec, dict):
+                        raise json.JSONDecodeError("session line is not a JSON object", line, 0)
+                    _absorb_record(facts, rec)
         except (OSError, json.JSONDecodeError):
             return _SessionFacts(False, None, ORIGIN_CLI, "")
-        return _SessionFacts(has_msgs, session_cwd, origin, preview)
+        return facts.to_facts()
 
     @classmethod
     def _inspect_session(cls, jsonl_path: Path) -> _SessionFacts:
@@ -450,42 +553,16 @@ class Session:
 
         messages: list[dict[str, Any]] = []
         for raw_line in session.jsonl_path.read_text(encoding="utf-8").splitlines():
-            raw_line = raw_line.strip()
-            if not raw_line:
+            if not raw_line.strip():
                 continue
-            try:
-                record = json.loads(raw_line)
-            except json.JSONDecodeError as exc:
-                warnings.warn(f"Skipping corrupt JSONL line in {session.jsonl_path}: {exc}", stacklevel=2)
+            record = decode_line(raw_line)
+            if record is None:
+                warnings.warn(
+                    f"Skipping corrupt JSONL line in {session.jsonl_path}: {raw_line.strip()!r}",
+                    stacklevel=2,
+                )
                 continue
-            if not isinstance(record, dict):
-                continue
-            rec_type = record.get("type")
-            if rec_type == "meta":
-                _apply_session_meta_dict(session, record)
-            elif rec_type == "meta_patch" and isinstance(record.get("patch"), dict):
-                _apply_session_meta_dict(session, record["patch"])
-            elif rec_type == "message" and isinstance(record.get("message"), dict):
-                messages.append(record["message"])
-                ui_meta = record.get("ui_meta")
-                if isinstance(ui_meta, dict) and ui_meta.get("is_steering"):
-                    session.steering_indices.add(len(messages) - 1)
-            elif rec_type == "compaction" and isinstance(record.get("messages"), list):
-                messages = list(record["messages"])
-                session.steering_indices.clear()
-                ui_meta = record.get("ui_meta")
-                if isinstance(ui_meta, dict):
-                    if isinstance(ui_meta.get("cell_meta"), dict):
-                        session.cell_meta.update(ui_meta["cell_meta"])
-                    if isinstance(ui_meta.get("steering_indices"), list):
-                        session.steering_indices = {int(i) for i in ui_meta["steering_indices"]}
-            elif rec_type == "ui_meta":
-                if isinstance(record.get("cell_meta"), dict):
-                    session.cell_meta.update(record["cell_meta"])
-                if isinstance(record.get("steering_indices"), list):
-                    session.steering_indices.update(int(i) for i in record["steering_indices"])
-            elif rec_type == "usage" and isinstance(record.get("usage"), dict):
-                session.last_usage = {k: int(v) for k, v in record["usage"].items()}
+            _absorb_load_record(session, messages, record)
 
         session._persisted_count = len(messages)
         session._persisted_hashes = [_message_fingerprint(m) for m in messages]

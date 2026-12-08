@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 import os
 import re
@@ -16,6 +15,16 @@ from typing import Any
 from cachetools import TTLCache
 
 from quartz.core.images import content_to_text
+from quartz.kernel.records import (
+    COMPACTION,
+    MESSAGE,
+    META,
+    META_PATCH,
+    decode_lines,
+    meta_fields,
+    read_tail_bytes,
+    type_of,
+)
 from quartz.storage import QuartzDB, default_db_path, get_shared_db
 
 logger = logging.getLogger(__name__)
@@ -114,117 +123,142 @@ def _extract_searchable_text(msg: Any) -> str:
     return text
 
 
-def _apply_meta_fields(
-    patch: dict[str, Any],
-    *,
-    cwd: str | None,
-    origin: str,
-    name: str,
+def _normalize_meta(
+    fields: dict[str, Any], *, cwd: str | None, origin: str, name: str
 ) -> tuple[str | None, str, str]:
-    if "cwd" in patch:
-        raw_cwd = patch.get("cwd")
+    """Session fields after applying a `meta`/`meta_patch` payload.
+
+    Blank strings read as "no value": `cwd` falls back to `None`, `name` to `""`,
+    and an unknown origin to the CLI origin.
+    """
+    if "cwd" in fields:
+        raw_cwd = fields.get("cwd")
         cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
-    if "origin" in patch:
-        raw_origin = patch.get("origin")
+    if "origin" in fields:
+        raw_origin = fields.get("origin")
         origin = raw_origin if raw_origin in _ORIGINS else _ORIGIN_CLI
-    if "name" in patch:
-        raw_name = patch.get("name")
+    if "name" in fields:
+        raw_name = fields.get("name")
         name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else ""
     return cwd, origin, name
 
 
-def _parse_jsonl_for_index(jsonl_path: Path, st: os.stat_result) -> _ParsedSession:
-    session_id = jsonl_path.stem
-    cwd: str | None = None
-    origin = _ORIGIN_CLI
-    name = ""
-    seen_meta = False
-    message_count = 0
-    title = ""
-    last_user_preview = ""
-    chunks: list[str] = []
-    total_chars = 0
+class _Scanner:
+    """One-pass session record accumulator shared by the full and tail parses.
 
-    try:
-        with jsonl_path.open("r", encoding="utf-8") as fh:
-            for raw_line in fh:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                rec_type = rec.get("type")
-                if rec_type == "meta" and not seen_meta:
-                    seen_meta = True
-                    cwd, origin, name = _apply_meta_fields(rec, cwd=cwd, origin=origin, name=name)
-                elif rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
-                    cwd, origin, name = _apply_meta_fields(
-                        rec["patch"], cwd=cwd, origin=origin, name=name
-                    )
-                elif rec_type == "message":
-                    message_count += 1
-                    msg = rec.get("message")
-                    preview = _extract_preview(msg)
-                    if preview:
-                        if not title:
-                            title = preview
-                        last_user_preview = preview
-                    if total_chars < _MAX_FTS_CONTENT_CHARS:
-                        piece = _extract_searchable_text(msg)
-                        if piece:
-                            remaining = _MAX_FTS_CONTENT_CHARS - total_chars
-                            chunks.append(piece[:remaining])
-                            total_chars += min(len(piece), remaining)
-                elif rec_type == "compaction":
-                    compacted = rec.get("messages") or ()
-                    message_count = len(compacted)
-                    last_user_preview = ""
-                    for msg in compacted:
-                        preview = _extract_preview(msg)
-                        if preview:
-                            if not title:
-                                title = preview
-                            last_user_preview = preview
-                    if total_chars < _MAX_FTS_CONTENT_CHARS:
-                        for msg in compacted:
-                            if total_chars >= _MAX_FTS_CONTENT_CHARS:
-                                break
-                            piece = _extract_searchable_text(msg)
-                            if piece:
-                                remaining = _MAX_FTS_CONTENT_CHARS - total_chars
-                                chunks.append(piece[:remaining])
-                                total_chars += min(len(piece), remaining)
-    except OSError:
-        return _ParsedSession(
-            session_id=session_id,
-            cwd=None,
-            origin=_ORIGIN_CLI,
-            name="",
-            title="",
-            last_user_preview="",
-            message_count=0,
-            has_messages=False,
-            content="",
-            mtime_ns=st.st_mtime_ns,
-            file_size=st.st_size,
-            inode=st.st_ino,
-            updated_at=st.st_mtime,
-        )
+    Both paths walk the same records with the same field semantics. The tail
+    parse additionally bails (returns `None`) on `meta`/`compaction`, i.e. when
+    the prefix changed underneath it and only a full re-parse is correct.
+    """
 
+    def __init__(self, *, tail: bool) -> None:
+        self.tail = tail
+        self.cwd: str | None = None
+        self.origin = _ORIGIN_CLI
+        self.name = ""
+        self.seen_meta = False
+        self.message_count = 0
+        self.title = ""
+        self.last_user_preview = ""
+        self.chunks: list[str] = []
+        self.total_chars = 0
+        self.meta_patches: dict[str, Any] = {}
+        self.tail_viable = True
+
+    def absorb_preview(self, msg: Any) -> None:
+        preview = _extract_preview(msg)
+        if not preview:
+            return
+        if not self.title:
+            self.title = preview
+        self.last_user_preview = preview
+
+    def absorb_content(self, msg: Any) -> None:
+        if self.total_chars >= _MAX_FTS_CONTENT_CHARS:
+            return
+        piece = _extract_searchable_text(msg)
+        if not piece:
+            return
+        remaining = _MAX_FTS_CONTENT_CHARS - self.total_chars
+        self.chunks.append(piece[:remaining])
+        self.total_chars += min(len(piece), remaining)
+
+    def absorb_meta(self, record: dict[str, Any]) -> None:
+        if self.seen_meta:
+            return
+        self.seen_meta = True
+        fields = meta_fields(record)
+        if fields is not None:
+            self.cwd, self.origin, self.name = _normalize_meta(
+                fields, cwd=self.cwd, origin=self.origin, name=self.name
+            )
+
+    def absorb_patch(self, record: dict[str, Any]) -> None:
+        if self.tail:
+            self.meta_patches.update(record.get("patch") or ())
+            return
+        fields = meta_fields(record)
+        if fields is not None:
+            self.cwd, self.origin, self.name = _normalize_meta(
+                fields, cwd=self.cwd, origin=self.origin, name=self.name
+            )
+
+    def absorb_message(self, record: dict[str, Any]) -> None:
+        self.message_count += 1
+        msg = record.get("message")
+        self.absorb_preview(msg)
+        self.absorb_content(msg)
+
+    def absorb_compaction(self, record: dict[str, Any]) -> None:
+        # `messages` is typed as a list in the codec; a non-list rides along as a
+        # single message, which happens to match the generic `or ()` fallback the
+        # old inline parse used when the field was absent.
+        raw = record.get("messages")
+        compacted = raw if isinstance(raw, list) else (raw if raw is not None else ())
+        self.message_count = len(compacted)
+        self.last_user_preview = ""
+        for msg in compacted:
+            self.absorb_preview(msg)
+        for msg in compacted:
+            self.absorb_content(msg)
+
+    def absorb(self, record: dict[str, Any]) -> None:
+        """Fold one record into the scan. Sets `tail_viable=False` to force a re-parse."""
+        fields = meta_fields(record)
+        if fields is not None and self.tail and type_of(record) == META:
+            self.tail_viable = False
+            return
+        if type_of(record) == META:
+            self.absorb_meta(record)
+        elif type_of(record) == META_PATCH:
+            self.absorb_patch(record)
+        elif type_of(record) == MESSAGE:
+            self.absorb_message(record)
+        elif type_of(record) == COMPACTION:
+            if self.tail:
+                self.tail_viable = False
+                return
+            self.absorb_compaction(record)
+
+    def scan(self, records: Any) -> _Scanner:
+        for record in records:
+            self.absorb(record)
+            if not self.tail_viable:
+                break
+        return self
+
+
+def _empty_parsed(session_id: str, st: os.stat_result) -> _ParsedSession:
     return _ParsedSession(
         session_id=session_id,
-        cwd=cwd,
-        origin=origin,
-        name=name,
-        title=title,
-        last_user_preview=last_user_preview,
-        message_count=message_count,
-        has_messages=message_count > 0,
-        content="\n".join(chunks),
+        cwd=None,
+        origin=_ORIGIN_CLI,
+        name="",
+        title="",
+        last_user_preview="",
+        message_count=0,
+        has_messages=False,
+        content="",
         mtime_ns=st.st_mtime_ns,
         file_size=st.st_size,
         inode=st.st_ino,
@@ -232,63 +266,54 @@ def _parse_jsonl_for_index(jsonl_path: Path, st: os.stat_result) -> _ParsedSessi
     )
 
 
+def _parsed_from(scanner: _Scanner, session_id: str, st: os.stat_result) -> _ParsedSession:
+    return _ParsedSession(
+        session_id=session_id,
+        cwd=scanner.cwd,
+        origin=scanner.origin,
+        name=scanner.name,
+        title=scanner.title,
+        last_user_preview=scanner.last_user_preview,
+        message_count=scanner.message_count,
+        has_messages=scanner.message_count > 0,
+        content="\n".join(scanner.chunks),
+        mtime_ns=st.st_mtime_ns,
+        file_size=st.st_size,
+        inode=st.st_ino,
+        updated_at=st.st_mtime,
+    )
+
+
+def _parse_jsonl_for_index(jsonl_path: Path, st: os.stat_result) -> _ParsedSession:
+    """Full scan of one session log into index fields. Empty (not raised) on read failure."""
+    try:
+        with jsonl_path.open("r", encoding="utf-8") as handle:
+            scanner = _Scanner(tail=False).scan(decode_lines(handle))
+    except OSError:
+        return _empty_parsed(jsonl_path.stem, st)
+    return _parsed_from(scanner, jsonl_path.stem, st)
+
+
 def _parse_jsonl_tail(jsonl_path: Path, prev_size: int, st: os.stat_result) -> _TailDelta | None:
     """Parse only appended JSONL bytes past ``prev_size``; return None if full re-parse is needed."""
-    try:
-        with jsonl_path.open("rb") as fh:
-            fh.seek(prev_size)
-            raw_tail = fh.read()
-    except OSError:
+    raw_tail = read_tail_bytes(jsonl_path, prev_size)
+    if raw_tail is None:
         return None
     try:
         text = raw_tail.decode("utf-8")
     except UnicodeDecodeError:
         return None
 
-    meta_patches: dict[str, Any] = {}
-    added_messages = 0
-    first_title = ""
-    last_user_preview = ""
-    added_chunks: list[str] = []
-    added_chars = 0
-
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        rec_type = rec.get("type")
-        if rec_type in ("meta", "compaction"):
-            return None
-        if rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
-            meta_patches.update(rec["patch"])
-        elif rec_type == "message":
-            added_messages += 1
-            msg = rec.get("message")
-            preview = _extract_preview(msg)
-            if preview:
-                if not first_title:
-                    first_title = preview
-                last_user_preview = preview
-            if added_chars < _MAX_FTS_CONTENT_CHARS:
-                piece = _extract_searchable_text(msg)
-                if piece:
-                    remaining = _MAX_FTS_CONTENT_CHARS - added_chars
-                    added_chunks.append(piece[:remaining])
-                    added_chars += min(len(piece), remaining)
-
+    scanner = _Scanner(tail=True).scan(decode_lines(text.splitlines()))
+    if not scanner.tail_viable:
+        return None
     return _TailDelta(
         session_id=jsonl_path.stem,
-        meta_patches=meta_patches,
-        added_messages=added_messages,
-        first_title=first_title,
-        last_user_preview=last_user_preview,
-        added_chunks=tuple(added_chunks),
+        meta_patches=scanner.meta_patches,
+        added_messages=scanner.message_count,
+        first_title=scanner.title,
+        last_user_preview=scanner.last_user_preview,
+        added_chunks=tuple(scanner.chunks),
         mtime_ns=st.st_mtime_ns,
         file_size=st.st_size,
         inode=st.st_ino,
@@ -387,7 +412,7 @@ class SessionIndex:
         origin = str(row["origin"])
         name = str(row["name"] or "")
         if delta.meta_patches:
-            cwd, origin, name = _apply_meta_fields(
+            cwd, origin, name = _normalize_meta(
                 delta.meta_patches, cwd=cwd, origin=origin, name=name
             )
 

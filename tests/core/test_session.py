@@ -25,6 +25,15 @@ from quartz.core.session import ORIGIN_CLI, Session
 from quartz.core.session_index import SessionIndex, get_session_index
 from quartz.core.turn import TurnOutcome, TurnStatus, TurnView
 from quartz.kernel.fake import FakeKernel
+from quartz.kernel.records import (
+    decode_line,
+    decode_lines,
+    encode_record,
+    iter_file_records,
+    meta_fields,
+    read_tail_bytes,
+    type_of,
+)
 from quartz.media import ImageAttachment
 from quartz.settings import Settings, clear_settings_cache, save_settings
 from quartz.storage import QuartzDB
@@ -1017,3 +1026,73 @@ def test_rename_slash_command(tmp_path: Path) -> None:
     res_clear = cmd.handler(rt, "clear")
     assert res_clear is not None
     assert s.name is None
+
+
+
+def test_decode_line_skips_blank_garbled_and_non_object_lines() -> None:
+    assert decode_line("") is None
+    assert decode_line("   ") is None
+    assert decode_line("not json") is None
+    assert decode_line('["a", "b"]') is None
+    assert decode_line("42") is None
+
+
+def test_decode_line_round_trips_a_record() -> None:
+    line = encode_record({"type": "meta", "cwd": "/tmp", "origin": "cli"})
+    record = decode_line(line)
+    assert record == {"type": "meta", "cwd": "/tmp", "origin": "cli"}
+    assert type_of(record) == "meta"
+
+
+def test_decode_lines_keeps_only_valid_records() -> None:
+    lines = [
+        '{"type": "meta", "cwd": "/a"}',
+        "",
+        "garbage",
+        '{"type": "message"}',
+        "[1, 2]",
+    ]
+    assert list(decode_lines(lines)) == [
+        {"type": "meta", "cwd": "/a"},
+        {"type": "message"},
+    ]
+
+
+def test_meta_fields_only_for_meta_and_meta_patch() -> None:
+    assert meta_fields({"type": "meta", "cwd": "/a"}) == {"type": "meta", "cwd": "/a"}
+    assert meta_fields({"type": "meta_patch", "patch": {"name": "n"}}) == {"name": "n"}
+    assert meta_fields({"type": "meta_patch"}) is None
+    assert meta_fields({"type": "meta_patch", "patch": "nope"}) is None
+    assert meta_fields({"type": "message"}) is None
+    assert meta_fields({}) is None
+
+
+def test_type_of_defaults_to_empty_for_missing_or_non_string() -> None:
+    assert type_of({"type": "meta"}) == "meta"
+    assert type_of({}) == ""
+    assert type_of({"type": 3}) == ""
+
+
+def test_iter_file_records_yields_valid_records_only(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        '{"type": "meta", "cwd": "/a"}\nnot json\n{"type": "message"}\n',
+        encoding="utf-8",
+    )
+    assert list(iter_file_records(path)) == [
+        {"type": "meta", "cwd": "/a"},
+        {"type": "message"},
+    ]
+
+
+def test_iter_file_records_missing_file_yields_nothing(tmp_path: Path) -> None:
+    assert list(iter_file_records(tmp_path / "gone.jsonl")) == []
+
+
+def test_read_tail_bytes_empty_tail_is_not_a_failure(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text("abc", encoding="utf-8")
+    assert read_tail_bytes(path, 0) == b"abc"
+    assert read_tail_bytes(path, 3) == b""
+    assert read_tail_bytes(path, 99) == b""
+    assert read_tail_bytes(tmp_path / "gone.jsonl", 0) is None
