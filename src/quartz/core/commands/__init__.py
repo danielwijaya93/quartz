@@ -21,7 +21,7 @@ from quartz.core.commands.registry import (
     CommandResult,
     SlashCommand,
 )
-from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs, parse_expand_range
+from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs
 from quartz.core.commands.settings_cmds import cmd_settings
 
 # Keep submodules referenced so registration decorators are guaranteed to execute.
@@ -40,7 +40,6 @@ __all__ = [
     "cmd_mcp",
     "cmd_settings",
     "format_mcp_detail",
-    "parse_expand_range",
     "reload_runtime_mcp",
     "resolve_model_arg",
 ]

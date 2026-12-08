@@ -12,10 +12,6 @@ from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.text import Text
 
-from quartz.core.commands import parse_expand_range
-
-# `/expand` parses in core so the ranges are not tied to the terminal; the name
-# stays here because this is where callers (and tests) look for it.
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
@@ -24,14 +20,9 @@ from quartz.kernel.client import CellResult
 from quartz.tui.banner import _fmt_k, format_usage_metrics
 from quartz.tui.banner import _short_path as _short_path
 
-_parse_expand_range = parse_expand_range
-
 console = Console()
 
 _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-
-# Minimum seconds between live repaints triggered by streaming thinking deltas.
-THINKING_RENDER_INTERVAL = 0.05
 
 
 def _spinner_frame(elapsed: float, interval: float = 0.08) -> str:
@@ -374,8 +365,6 @@ def format_grouped_cell_summary(
             )
         )
 
-    start_idx = entries[0][0]
-    end_idx = entries[-1][0]
     total_dur = sum(d for _, _, _, d in entries)
     failed = [(idx, res) for idx, _, res, _ in entries if not res.ok]
     lines: list[Text] = []
@@ -391,20 +380,11 @@ def format_grouped_cell_summary(
                 Text(f"  ✗ #{idx} · {action} · {duration:.2f}s · {err_preview}", style="red")
             )
     if not failed:
-        lines.append(
-            Text(
-                f"  {len(entries)} cells · {total_dur:.2f}s · /expand {start_idx}..{end_idx}",
-                style="dim",
-            )
-        )
+        lines.append(Text(f"  {len(entries)} cells · {total_dur:.2f}s", style="dim"))
     else:
-        first_failed_idx = failed[0][0]
         ok_count = len(entries) - len(failed)
         lines.append(
-            Text(
-                f"  {ok_count} ok · {len(failed)} failed · {total_dur:.2f}s · /expand {first_failed_idx}",
-                style="dim",
-            )
+            Text(f"  {ok_count} ok · {len(failed)} failed · {total_dur:.2f}s", style="dim")
         )
     return Group(*lines)
 
@@ -441,17 +421,12 @@ class TurnProgressTracker:
         verbose: bool = False,
         plain_output: bool = False,
         live_renderer: Callable[[Group | None], None] | None = None,
-        show_thinking: bool = False,
-        show_details: bool = False,
     ) -> None:
         self.console = target_console
         self.printer = target_printer
         self.chunk_size = chunk_size
         self.verbose = verbose
         self.plain_output = plain_output
-        self.show_thinking = show_thinking
-        self.show_details = show_details
-        self.thinking_text: str = ""
         self.lock = threading.RLock()
 
         if live_renderer is None:
@@ -467,7 +442,6 @@ class TurnProgressTracker:
         self.tool_entries: list[tuple[int, str, CellResult, float]] = []
         self.steering_messages: list[str] = []
         self._flushed = False
-        self._last_render_at: float = 0.0
 
         if not self.plain_output and not self.verbose:
             self.printer.before_print = self._before_print
@@ -493,7 +467,6 @@ class TurnProgressTracker:
     def _render_current(self) -> None:
         if self.plain_output or self.verbose or self._live_renderer is None:
             return
-        self._last_render_at = time.monotonic()
         group = self._render_group()
         self._live_renderer(group if group.renderables else None)
 
@@ -504,14 +477,9 @@ class TurnProgressTracker:
                 dur: float = val
                 items.append(Text(f"Thought for {_fmt_thought_duration(dur)}", style="dim"))
             elif kind == "tool":
-                if self.show_details:
-                    continue
                 idx, code, res, dur = val
                 summary = format_compact_cell_summary(idx, code, res, dur)
                 items.append(Text(summary, style="dim" if res.ok else "red"))
-        if self.show_thinking and self.thinking_text:
-            tail = self.thinking_text[-500:]
-            items.append(Text(tail, style="dim"))
 
         if self.active_thinking_start is not None:
             elapsed = time.monotonic() - self.active_thinking_start
@@ -535,23 +503,8 @@ class TurnProgressTracker:
                 self.active_thinking_start is not None
                 or self.active_tool_code is not None
                 or self.steering_messages
-                or (self.show_thinking and self.thinking_text)
             ):
                 self._render_current()
-
-    def add_thinking_delta(self, text: str) -> None:
-        if self.plain_output or self.verbose:
-            return
-        if not text:
-            return
-        with self.lock:
-            self.thinking_text += text
-            self._flushed = False
-            # Streaming deltas arrive far faster than the dock can repaint;
-            # coalesce them. tick() (every 0.1s) and flush() pick up the rest.
-            if time.monotonic() - self._last_render_at < THINKING_RENDER_INTERVAL:
-                return
-            self._render_current()
 
     def add_steering_message(self, text: str) -> None:
         if self.plain_output or self.verbose:
@@ -642,30 +595,19 @@ class TurnProgressTracker:
 
         total_thought = sum(self.thinking_intervals)
         entries = list(self.tool_entries)
-        thinking_text = self.thinking_text
         self.thinking_intervals.clear()
         self.step_history.clear()
         self.tool_entries.clear()
-        self.thinking_text = ""
         self._flushed = True
 
-        thought_block: Group | Text | None = None
+        thought_block: Text | None = None
         if total_thought > 0:
-            if self.show_thinking and thinking_text:
-                clamped = thinking_text[:2000]
-                suffix = "… (truncated)" if len(thinking_text) > 2000 else ""
-                thought_block = Group(
-                    Text(f"Thought for {_fmt_thought_duration(total_thought)}:", style="dim"),
-                    Text(clamped + suffix, style="dim"),
-                )
-            else:
-                thought_block = Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim")
-        if thought_block is not None and entries and not self.show_details:
-            header = Group(thought_block, format_grouped_cell_summary(entries))
-            self.printer.block(header)
+            thought_block = Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim")
+        if thought_block is not None and entries:
+            self.printer.block(Group(thought_block, format_grouped_cell_summary(entries)))
         elif thought_block is not None:
             self.printer.block(thought_block)
-        elif entries and not self.show_details:
+        elif entries:
             self.printer.block(format_grouped_cell_summary(entries))
 
         if self.steering_messages and not self.plain_output and not self.verbose:
