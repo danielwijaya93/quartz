@@ -25,7 +25,7 @@ from quartz.providers.registry import (
     save_provider_auth,
 )
 from quartz.providers.selection import build_provider as _build_client
-from quartz.tui.commands import _handle_slash_command
+from quartz.tui.command_modals import _handle_slash_command
 
 
 def test_provider_auth_crud_and_auth_types(tmp_path: Path, monkeypatch) -> None:
@@ -159,7 +159,7 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
         lambda prov, **kw: (["anthropic/claude-sonnet-4", "qwen/qwen3-coder"], None),
     )
     monkeypatch.setattr(
-        "quartz.tui.commands.discover_models",
+        "quartz.tui.command_modals.discover_models",
         lambda prov, **kw: (["anthropic/claude-sonnet-4", "qwen/qwen3-coder"], None),
     )
 

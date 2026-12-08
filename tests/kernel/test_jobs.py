@@ -17,7 +17,7 @@ from quartz.core.runtime import AgentRuntime
 from quartz.kernel.actions import describe_job_label
 from quartz.kernel.client import KernelClient
 from quartz.tui.banner import BannerState, format_banner_plain
-from quartz.tui.commands import _handle_slash_command_async
+from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
 
@@ -345,7 +345,7 @@ def test_immediate_command_runs_while_a_turn_is_running(tmp_path: Path, monkeypa
     which blocks on `_worker_lock` -- held for the whole turn -- so the command and
     its output both arrived only after the turn ended.
     """
-    import quartz.tui.commands as commands
+    import quartz.tui.command_modals as commands
 
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     dock = _bare_dock(turn_running=True)
@@ -380,7 +380,6 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     thing it is for: seeing the work happening *now*. The handler reads the cached
     `bg_jobs` snapshot the worker pushes, so it never blocks.
     """
-    import quartz.tui.commands as commands
 
     dock = _bare_dock(turn_running=True)
     dock.rt = SimpleNamespace(
@@ -393,8 +392,7 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
 
     printed: list[str] = []
     monkeypatch.setattr(
-        commands,
-        "_active_printer",
+        "quartz.tui.command_render._active_printer",
         lambda: SimpleNamespace(block=lambda r: printed.append(r.plain)),
     )
 
@@ -412,7 +410,7 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
 
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
     """A kernel-reading command waits for the turn, and no longer waits silently."""
-    import quartz.tui.commands as commands
+    import quartz.tui.command_modals as commands
     import quartz.tui.textual_dock as dock_mod
 
     dock = _bare_dock(turn_running=True)

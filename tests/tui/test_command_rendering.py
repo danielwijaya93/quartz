@@ -14,13 +14,13 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-import quartz.tui.commands as commands
+import quartz.tui.command_render as commands
 import quartz.tui.render as render
 from quartz.core.commands import CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
-from quartz.tui.commands import render_command_result
+from quartz.tui.command_render import render_command_result
 from quartz.tui.render import BlockPrinter
 
 
@@ -101,12 +101,6 @@ def test_error_does_not_render_user_input_as_markup(output: io.StringIO) -> None
     render_command_result(CommandResult.error("Unknown settings argument '[red]bogus'."))
     drawn = output.getvalue()
     assert "[red]bogus" in drawn
-
-
-def test_needs_terminal_says_where_to_run_it(output: io.StringIO) -> None:
-    render_command_result(CommandResult.needs_terminal("Run /model in the terminal."))
-    drawn = output.getvalue()
-    assert "Run /model in the terminal." in drawn
 
 
 def test_settings_renderer_frames_the_show_and_styles_the_save(output: io.StringIO) -> None:

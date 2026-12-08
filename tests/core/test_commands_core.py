@@ -7,6 +7,7 @@ run it too.
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,18 +19,10 @@ from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 
-#: The commands that must tell a non-terminal caller to stay away.
-NEEDS_TERMINAL = {
-    "/login",
-    "/logout",
-    "/model",
-    "/session",
-    "/continue",
-    "/image",
-    "/theme",
-}
+#: Commands with no core handler: the terminal front end owns their execution.
+TERMINAL_ONLY = {"/login", "/logout", "/session", "/continue", "/image"}
 
-KINDS = {"text", "list", "error", "needs_terminal"}
+KINDS = {"text", "list", "error"}
 
 
 class _FakeKernel:
@@ -87,12 +80,15 @@ def _make_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentRuntime:
 def _run(rt: AgentRuntime, name: str, arg: str = "") -> CommandResult | None:
     cmd = COMMAND_REGISTRY.get(name)
     assert cmd is not None, f"{name} is not registered"
+    assert cmd.handler is not None, f"{name} only runs in the terminal"
     return cmd.handler(rt, arg)
 
 
 async def _run_async(rt: AgentRuntime, name: str, arg: str = "") -> CommandResult | None:
-    raw = f"{name} {arg}".strip() if arg else name
-    return await COMMAND_REGISTRY.handle_async(rt, raw)
+    cmd = COMMAND_REGISTRY.get(name)
+    assert cmd is not None and cmd.handler is not None, f"{name} has no core handler"
+    raw = cmd.handler(rt, arg)
+    return await raw if inspect.isawaitable(raw) else raw
 
 
 def test_the_registry_lists_every_command_once() -> None:
@@ -132,25 +128,14 @@ async def test_every_command_returns_a_documented_kind(
     rt = _make_rt(tmp_path, monkeypatch)
     for cmd in COMMAND_REGISTRY.list_commands():
         if cmd.exits:
-            assert await COMMAND_REGISTRY.handle_async(rt, cmd.name) is None, "/exit leaves; it has nothing to render"
+            assert await _run_async(rt, cmd.name) is None, "/exit leaves; it has nothing to render"
             continue
-        result = await COMMAND_REGISTRY.handle_async(rt, cmd.name)
+        if cmd.handler is None:
+            assert cmd.name in TERMINAL_ONLY, f"{cmd.name} has no handler but is not terminal-only"
+            continue
+        result = await _run_async(rt, cmd.name)
         assert isinstance(result, CommandResult), f"{cmd.name} returned {result!r}"
         assert result.kind in KINDS, f"{cmd.name} returned kind={result.kind!r}"
-
-
-async def test_only_the_terminal_commands_ask_for_a_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rt = _make_rt(tmp_path, monkeypatch)
-    asking: set[str] = set()
-    for cmd in COMMAND_REGISTRY.list_commands():
-        if cmd.exits:
-            continue
-        result = await COMMAND_REGISTRY.handle_async(rt, cmd.name)
-        if isinstance(result, CommandResult) and result.kind == "needs_terminal":
-            asking.add(cmd.name)
-    assert asking == NEEDS_TERMINAL
 
 
 #: Commands that must answer while a turn is running. They either touch only local
@@ -170,24 +155,10 @@ def test_the_immediate_commands_are_exactly_the_ones_that_never_wait() -> None:
         assert cmd is not None and cmd.immediate is False, f"{name} asks the kernel; it must queue"
 
 
-def test_the_needs_terminal_flag_agrees_with_the_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The flag lets a client grey a command out without calling it; it cannot drift."""
-    _make_rt(tmp_path, monkeypatch)
-    flagged = {cmd.name for cmd in COMMAND_REGISTRY.list_commands() if cmd.needs_terminal}
-    assert flagged == NEEDS_TERMINAL
-
-
-def test_a_needs_terminal_result_tells_the_user_what_to_do(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rt = _make_rt(tmp_path, monkeypatch)
-    for name in sorted(NEEDS_TERMINAL):
-        result = _run(rt, name)
-        assert isinstance(result, CommandResult)
-        assert result.kind == "needs_terminal"
-        assert "terminal" in result.message, f"{name} must say where to run it"
+def test_terminal_only_commands_are_exactly_the_handlerless_ones() -> None:
+    """A missing handler *is* the declaration; the set must not drift silently."""
+    handlerless = {cmd.name for cmd in COMMAND_REGISTRY.list_commands() if cmd.handler is None}
+    assert handlerless == TERMINAL_ONLY
 
 
 def test_help_lists_every_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,16 +173,12 @@ def test_help_lists_every_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "Keybindings:" in result.body
 
 
-def test_session_sends_a_terminal_user_to_the_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The terminal's own `/session` draws the paths; core's answer stays a redirect."""
-    rt = _make_rt(tmp_path, monkeypatch)
+def test_session_is_declared_terminal_only() -> None:
+    """The terminal's own `/session` draws the paths, so core carries no handler."""
+    cmd = COMMAND_REGISTRY.get("/session")
 
-    result = _run(rt, "/session")
-
-    assert isinstance(result, CommandResult)
-    assert result.kind == "needs_terminal"
+    assert cmd is not None
+    assert cmd.handler is None
 
 
 #: Keys the help must list; they are the whole reason the block lives in core.
@@ -384,10 +351,7 @@ def test_reset_starts_a_new_session_on_the_same_runtime(
     assert rt.kernel.restarts == 1  # type: ignore[attr-defined]
 
 
-def test_handle_ignores_anything_that_is_not_a_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rt = _make_rt(tmp_path, monkeypatch)
-    assert COMMAND_REGISTRY.handle(rt, "hello there") is None
-    assert COMMAND_REGISTRY.handle(rt, "/nope") is None
-    assert isinstance(COMMAND_REGISTRY.handle(rt, "/usage"), CommandResult)
+def test_lookup_ignores_anything_that_is_not_a_command() -> None:
+    assert COMMAND_REGISTRY.lookup("hello there") is None
+    assert COMMAND_REGISTRY.lookup("/nope") is None
+    assert COMMAND_REGISTRY.lookup("/usage") is not None

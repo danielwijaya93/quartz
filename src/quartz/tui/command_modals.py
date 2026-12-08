@@ -8,9 +8,11 @@ dispatch in `asyncio.run` once, at the boundary.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
-from typing import Any
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from rich.markup import escape
 from rich.text import Text
@@ -19,25 +21,42 @@ from quartz.core.commands import (
     COMMAND_REGISTRY,
     CommandHandler,
     CommandResult,
+    SlashCommand,
     cmd_jobs,
     cmd_mcp,
     cmd_settings,
 )
+from quartz.core.images import load_image_file
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 from quartz.errors import CredentialError, EndpointConfigError
-from quartz.providers.registry import PROVIDERS
-from quartz.tui.command_render import _render_jobs, _render_settings
+from quartz.providers.registry import (
+    PROVIDERS,
+    discover_models,
+    resolve_context_tokens,
+    save_model_config,
+)
+from quartz.providers.selection import _provider_ready, _provider_status_label, build_provider
+from quartz.tui.command_render import (
+    _RENDERERS,
+    _render_jobs,
+    _render_settings,
+    render_command_result,
+)
+from quartz.tui.images import show_image_preview
 from quartz.tui.modals import _pick_option, _pick_searchable_option, _pick_theme
-from quartz.tui.render import _format_turn_footer, _short_path, get_active_dock
+from quartz.tui.provider_setup import _login_provider, _logout_provider
+from quartz.tui.render import (
+    _active_printer,
+    _format_turn_footer,
+    _short_path,
+    console,
+    console_print,
+    dock_status,
+    get_active_dock,
+)
 from quartz.tui.replay import _replay_session
-
-
-def _cmds() -> Any:
-    import quartz.tui.commands as cmds
-
-    return cmds
 
 
 async def _run_core_handler(
@@ -47,7 +66,7 @@ async def _run_core_handler(
     arg: str,
 ) -> CommandResult | None:
     cmd = COMMAND_REGISTRY.get(name)
-    handler = cmd.handler if cmd is not None else fallback
+    handler = (cmd.handler if cmd is not None else None) or fallback
     result = handler(rt, arg)
     if inspect.isawaitable(result):
         result = await result
@@ -55,17 +74,16 @@ async def _run_core_handler(
 
 
 async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> str | None:
-    c = _cmds()
     pspec = PROVIDERS[picked_provider]
     if pspec.backend == "openai":
-        with c.dock_status(f"[dim]Discovering models from {picked_provider}...[/dim]"):
-            models, err = c.discover_models(picked_provider)
+        with dock_status(f"[dim]Discovering models from {picked_provider}...[/dim]"):
+            models, err = discover_models(picked_provider)
         if err:
-            c.console_print(
+            console_print(
                 f"[yellow]Model discovery warning ({escape(err)}); showing fallback/custom options.[/yellow]"
             )
     else:
-        models, _ = c.discover_models(picked_provider)
+        models, _ = discover_models(picked_provider)
 
     if pspec.backend == "openai" or len(models) > 10:
         return await _pick_searchable_option(
@@ -82,51 +100,49 @@ async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> st
 def _apply_picked_model(
     rt: AgentRuntime, picked_provider: str, picked_model: str, picked_effort: str
 ) -> None:
-    c = _cmds()
     old_client = rt.client
     try:
-        rt.client, rt.provider_name, rt.model, rt.effort = c.build_provider(
+        rt.client, rt.provider_name, rt.model, rt.effort = build_provider(
             provider=picked_provider,
             model_override=picked_model,
             effort_override=picked_effort,
         )
     except (CredentialError, EndpointConfigError) as exc:
-        c.console_print(f"[red]Error: {escape(str(exc))}[/red]")
+        console_print(f"[red]Error: {escape(str(exc))}[/red]")
         return
     if old_client is not None and old_client is not rt.client:
         close_fn = getattr(old_client, "close", None)
         if callable(close_fn):
             with contextlib.suppress(Exception):
                 close_fn()
-    c.save_model_config(rt.provider_name, rt.model, rt.effort)
-    rt.max_context_tokens = c.resolve_context_tokens(rt.provider_name, rt.model, rt.client)
-    c.console_print(
+    save_model_config(rt.provider_name, rt.model, rt.effort)
+    rt.max_context_tokens = resolve_context_tokens(rt.provider_name, rt.model, rt.client)
+    console_print(
         f"[green]Switched to [bold]{rt.provider_name}[/bold] / [bold]{rt.model}[/bold] "
         f"(effort: [bold]{rt.effort}[/bold])[/green]"
     )
 
 
 async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
-    c = _cmds()
     trimmed = arg.strip()
     if trimmed:
         from quartz.core.commands import apply_model_switch, resolve_model_arg
 
         provider, model, effort = resolve_model_arg(trimmed, rt.provider_name)
         ok, msg = apply_model_switch(rt, provider, model, effort)
-        c.console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
+        console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
         return
 
     provider_opts = [
-        (pname, f"{pspec.label} ({c._provider_status_label(pname)})")
+        (pname, f"{pspec.label} ({_provider_status_label(pname)})")
         for pname, pspec in PROVIDERS.items()
     ]
     picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
     if not picked_provider:
-        c.console_print("[dim]Cancelled.[/dim]")
+        console_print("[dim]Cancelled.[/dim]")
         return
-    if not c._provider_ready(picked_provider):
-        c.console_print(
+    if not _provider_ready(picked_provider):
+        console_print(
             f"[yellow]Provider '{escape(picked_provider)}' is not configured yet. "
             f"Run /login {escape(picked_provider)} first.[/yellow]"
         )
@@ -134,7 +150,7 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
 
     picked_model = await _pick_model_for_provider(rt, picked_provider)
     if not picked_model:
-        c.console_print("[dim]Cancelled.[/dim]")
+        console_print("[dim]Cancelled.[/dim]")
         return
 
     from quartz.providers.registry import policy_efforts, resolve_effort
@@ -148,24 +164,23 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         f"Reasoning Effort ({picked_model})", [(e, e) for e in effort_choices], current=default_effort
     )
     if not picked_effort:
-        c.console_print("[dim]Cancelled.[/dim]")
+        console_print("[dim]Cancelled.[/dim]")
         return
     _apply_picked_model(rt, picked_provider, picked_model, picked_effort)
 
 
 async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
-    c = _cmds()
     from quartz.tui.palette import THEME_NAMES, theme_names, uses_terminal_palette
     from quartz.tui.textual_support import theme_name
 
     dock = get_active_dock()
     requested = arg.strip()
     if requested == "list":
-        c.console_print(f"[bold]Themes[/bold] {', '.join(theme_names())}")
+        console_print(f"[bold]Themes[/bold] {', '.join(theme_names())}")
         return
     if requested:
         if requested not in THEME_NAMES:
-            c.console_print(
+            console_print(
                 f"[red]Unknown theme '{escape(requested)}'.[/red] "
                 f"Available: {escape(', '.join(theme_names()))}"
             )
@@ -177,7 +192,7 @@ async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
         # No argument means "show me": the picker previews as it moves.
         chosen = await _pick_theme(getattr(dock, "theme", None) or theme_name())
         if not chosen:
-            c.console_print("[dim]Cancelled.[/dim]")
+            console_print("[dim]Cancelled.[/dim]")
             return
         if dock is not None and hasattr(dock, "apply_theme"):
             dock.apply_theme(chosen)
@@ -190,15 +205,14 @@ async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
         if uses_terminal_palette(chosen)
         else "brings its own accents; the background stays your terminal's"
     )
-    c.console_print(f"[dim]Theme {escape(chosen)} {note}.[/dim]")
+    console_print(f"[dim]Theme {escape(chosen)} {note}.[/dim]")
 
 
 async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
-    c = _cmds()
     if arg:
         resolved = Session.resolve_resume_target(arg, rt.cwd)
         if not resolved:
-            c.console.print(
+            console.print(
                 f"[red]No session found matching '{escape(arg)}' in {escape(_short_path(rt.cwd))}.[/red]"
             )
             return
@@ -206,7 +220,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     else:
         sessions_list = Session.list_for_cwd(rt.cwd)
         if not sessions_list:
-            c.console.print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
+            console.print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
             return
         session_opts = [
             (
@@ -222,16 +236,16 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             "Select a session", session_opts, current=rt.active_session.id, allow_custom=False
         )
         if not chosen_id:
-            c.console.print("[dim]Cancelled.[/dim]")
+            console.print("[dim]Cancelled.[/dim]")
             return
 
     if chosen_id == rt.active_session.id:
-        c.console.print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
+        console.print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
         return
     try:
         new_session, new_messages = Session.load(chosen_id)
     except FileNotFoundError as exc:
-        c.console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        console.print(f"[red]Error: {escape(str(exc))}[/red]")
         return
 
     rt.active_session = new_session
@@ -241,7 +255,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     rt.turn_count = 0
     rt.kernel.restart()
     rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
-    c.console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
+    console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
     _replay_session(
         rt.messages,
         rt.cell_history,
@@ -250,7 +264,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         steering_indices=getattr(rt.active_session, "steering_indices", None),
     )
     if rt.usage_stats.prompt_tokens > 0:
-        c._active_printer().block(
+        _active_printer().block(
             Text(_format_turn_footer(rt.usage_stats, rt.max_context_tokens), style="dim")
         )
 
@@ -295,3 +309,114 @@ async def _terminal_mcp(rt: AgentRuntime, arg: str) -> None:
         from quartz.tui.command_render import _render_mcp
 
         _render_mcp(rt, result)
+
+
+async def _terminal_login(rt: AgentRuntime, arg: str) -> None:
+    del rt
+    logged = await _login_provider(arg or None)
+    if logged:
+        console_print(f"[dim]Run /model to select a model from {escape(logged)}.[/dim]")
+
+
+async def _terminal_logout(rt: AgentRuntime, arg: str) -> None:
+    del rt
+    await _logout_provider(arg or None)
+
+
+async def _terminal_image(rt: AgentRuntime, arg: str) -> None:
+    if not arg:
+        if not rt.pending_images:
+            console_print("[dim]No images queued. Use /image <path> or @image_path.[/dim]")
+            return
+        names = ", ".join(img.label for img in rt.pending_images)
+        console_print(f"[cyan]Queued ({len(rt.pending_images)}):[/cyan] {escape(names)}")
+        return
+    if arg == "clear":
+        rt.pending_images.clear()
+        console_print("[dim]Cleared queued images.[/dim]")
+        return
+    img_path = Path(arg).expanduser()
+    if not img_path.is_absolute():
+        img_path = rt.cwd / img_path
+    try:
+        img = load_image_file(img_path)
+    except (FileNotFoundError, ValueError) as exc:
+        console_print(f"[red]Error: {escape(str(exc))}[/red]")
+        return
+    rt.pending_images.append(img)
+    console_print(
+        f"[green]Attached [bold]{escape(img.label)}[/bold] "
+        f"([cyan]{escape(img.mime_type)}[/cyan]); "
+        f"{len(rt.pending_images)} image(s) queued for next message.[/green]"
+    )
+    show_image_preview(img)
+
+
+async def _terminal_session(rt: AgentRuntime, arg: str) -> None:
+    del arg
+    session_name = getattr(rt.active_session, "name", None)
+    name_line = f"Name:       [bold]{escape(session_name)}[/bold]\n" if session_name else ""
+    console_print(
+        f"Session ID: [bold]{escape(rt.active_session.id)}[/bold]\n"
+        f"{name_line}"
+        f"Log:        {escape(_short_path(rt.active_session.jsonl_path))}"
+    )
+
+
+TerminalHandler = Callable[[AgentRuntime, str], Awaitable[None]]
+
+#: Commands the terminal runs itself. The registry only carries their metadata.
+_TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
+    "/login": _terminal_login,
+    "/logout": _terminal_logout,
+    "/model": _terminal_model,
+    "/theme": _terminal_theme,
+    "/settings": _terminal_settings,
+    "/mcp": _terminal_mcp,
+    "/jobs": _terminal_jobs,
+    "/continue": _terminal_continue,
+    "/image": _terminal_image,
+    "/session": _terminal_session,
+}
+
+
+def _parse_slash_command(user_input: str) -> tuple[SlashCommand, str] | None:
+    trimmed = user_input.strip()
+    if not trimmed.startswith("/"):
+        return None
+    cmd = COMMAND_REGISTRY.lookup(trimmed)
+    if cmd is None:
+        return None
+    parts = trimmed.split(maxsplit=1)
+    return cmd, (parts[1].strip() if len(parts) > 1 else "")
+
+
+def _draw_result(rt: AgentRuntime, cmd_name: str, result: object) -> None:
+    if isinstance(result, CommandResult):
+        renderer = _RENDERERS.get(cmd_name)
+        if renderer is not None:
+            renderer(rt, result)
+        else:
+            render_command_result(result)
+
+
+async def _handle_slash_command_async(rt: AgentRuntime, user_input: str) -> bool | None:
+    """Run the slash command a line invokes. ``None`` means "not a command"."""
+    parsed = _parse_slash_command(user_input)
+    if parsed is None:
+        return None
+    cmd, arg = parsed
+    if (terminal := _TERMINAL_HANDLERS.get(cmd.name)) is not None:
+        await terminal(rt, arg)
+        return bool(cmd.exits)
+    if cmd.handler is None:
+        console_print(f"[yellow]{cmd.name} only runs in the terminal.[/yellow]")
+        return bool(cmd.exits)
+    raw = cmd.handler(rt, arg)
+    _draw_result(rt, cmd.name, await raw if inspect.isawaitable(raw) else raw)
+    return bool(cmd.exits)
+
+
+def _handle_slash_command(rt: AgentRuntime, user_input: str) -> bool | None:
+    """Blocking front end: one `asyncio.run` at the boundary, for callers with no loop."""
+    return asyncio.run(_handle_slash_command_async(rt, user_input))

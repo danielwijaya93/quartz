@@ -15,30 +15,16 @@ logger = logging.getLogger(__name__)
 __all__ = ["apply_model_switch", "resolve_model_arg"]
 
 
-@COMMAND_REGISTRY.register(
+COMMAND_REGISTRY.register_terminal_only(
     "/login",
     "Log in to a provider (OAuth or API key)",
     usage="[prov]",
-    needs_terminal=True,
 )
-def _cmd_login(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /login in the terminal: it needs an interactive OAuth flow or a hidden API-key prompt."
-    )
-
-
-@COMMAND_REGISTRY.register(
+COMMAND_REGISTRY.register_terminal_only(
     "/logout",
     "Log out and remove stored provider credentials",
     usage="[prov]",
-    needs_terminal=True,
 )
-def _cmd_logout(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /logout in the terminal: it edits the credential store you are logged in from."
-    )
 
 
 def resolve_model_arg(arg: str, current_provider: str) -> tuple[str, str | None, str | None]:
@@ -167,7 +153,6 @@ def apply_model_switch(
     "/model",
     "Choose provider, model, and reasoning effort",
     usage="[model] [effort]",
-    needs_terminal=True,
 )
 def _cmd_model(rt: AgentRuntime, arg: str) -> CommandResult | None:
     trimmed = arg.strip()
@@ -178,6 +163,6 @@ def _cmd_model(rt: AgentRuntime, arg: str) -> CommandResult | None:
             return CommandResult.error(f"Failed to switch model: {msg}")
         return CommandResult.text(msg, title="/model")
 
-    return CommandResult.needs_terminal(
+    return CommandResult.text(
         "Run /model in the terminal to pick provider, model, and reasoning effort."
     )

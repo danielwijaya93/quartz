@@ -172,36 +172,3 @@ def test_append_user_message(tmp_path: Path) -> None:
     assert isinstance(last["content"], list)
     assert any(p.get("type") == "text" and p.get("text") == "look at this" for p in last["content"])
     assert any(p.get("type") == "image_url" for p in last["content"])
-
-
-def test_run_command_known_unknown_and_web_filtered(tmp_path: Path) -> None:
-    rt = _make_runtime(tmp_path)
-    ctrl = SessionController(rt)
-
-    # Known command
-    ok, res = ctrl.run_command("help")
-    assert ok is True
-    assert res.kind == "text"
-    assert "/helpers" in res.body
-
-    # Unknown command
-    ok_unk, res_unk = ctrl.run_command("does_not_exist")
-    assert ok_unk is False
-    assert res_unk.kind == "error"
-    assert "Unknown command: /does_not_exist" in res_unk.message
-
-    # /exit returns None from its handler; the controller still reports success.
-    ok_exit, res_exit = ctrl.run_command("exit")
-    assert ok_exit is True
-    assert res_exit.kind == "text"
-    assert res_exit.body == ""
-
-    ok_image, res_image = ctrl.run_command("image")
-    assert ok_image is True
-    assert res_image.kind == "needs_terminal"
-
-    # Non-immediate command blocked while turn is running
-    ok_helpers, res_helpers = ctrl.run_command("helpers", turn_running=True)
-    assert ok_helpers is False
-    assert res_helpers.kind == "error"
-    assert "needs the kernel" in res_helpers.message

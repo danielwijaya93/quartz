@@ -651,7 +651,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     def _handle_local_command(self, text: str) -> None:
         """Handle a slash command typed while a turn is running."""
-        from quartz.tui.commands import COMMAND_REGISTRY
+        from quartz.core.commands import COMMAND_REGISTRY
 
         cmd = COMMAND_REGISTRY.lookup(text)
         if cmd is not None and cmd.immediate:

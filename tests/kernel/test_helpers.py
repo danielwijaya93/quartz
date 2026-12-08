@@ -17,7 +17,7 @@ from quartz.kernel.helpers import (
     format_helpers_for_prompt,
     load_helpers,
 )
-from quartz.tui.commands import _handle_slash_command
+from quartz.tui.command_modals import _handle_slash_command
 
 
 def test_builtin_helpers_loaded_by_default() -> None:

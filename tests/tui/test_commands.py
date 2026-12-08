@@ -9,16 +9,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from quartz.core.commands import CommandRegistry
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 from quartz.errors import CredentialError
 from quartz.kernel.client import CellResult
-from quartz.tui.commands import (
-    CommandRegistry,
-    _handle_slash_command,
-)
+from quartz.tui.command_modals import _handle_slash_command
 from quartz.tui.completion import CompletionEngine
 
 
@@ -36,20 +34,10 @@ def test_command_registry_registration_and_dispatch() -> None:
     assert reg.get("/f").name == "/foo"
     assert reg.get("/unknown") is None
 
-    mock_rt = MagicMock()
-    # Test dispatch
-    assert reg.handle(mock_rt, "/foo bar") is False
-    assert calls == ["foo:bar"]
-
-    # Test alias dispatch
-    assert reg.handle(mock_rt, "/f baz") is False
-    assert calls == ["foo:bar", "foo:baz"]
-
-    # Test non-slash input
-    assert reg.handle(mock_rt, "hello world") is None
-
-    # Test unknown command
-    assert reg.handle(mock_rt, "/unknown arg") is None
+    # An alias resolves to the command that owns it
+    assert reg.lookup("/f baz") is reg.get("/foo")
+    assert reg.lookup("/unknown arg") is None
+    assert reg.lookup("hello world") is None
 
 
 def test_command_registry_completion_dict_and_help() -> None:
@@ -220,8 +208,8 @@ def test_real_runtime_cmd_model_handles_credential_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rt = _make_real_runtime(tmp_path, monkeypatch)
-    monkeypatch.setattr("quartz.tui.commands._provider_ready", lambda p: True)
-    monkeypatch.setattr("quartz.tui.commands.discover_models", lambda p: (["deepseek-chat"], None))
+    monkeypatch.setattr("quartz.tui.command_modals._provider_ready", lambda p: True)
+    monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["deepseek-chat"], None))
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
         return "deepseek" if title == "Provider" else "high"
 
@@ -236,7 +224,7 @@ def test_real_runtime_cmd_model_handles_credential_error(
     def _raise_cred(*args, **kwargs):
         raise CredentialError("Missing key")
 
-    monkeypatch.setattr("quartz.tui.commands.build_provider", _raise_cred)
+    monkeypatch.setattr("quartz.tui.command_modals.build_provider", _raise_cred)
 
     # Should catch CredentialError cleanly and return False without crashing
     assert _handle_slash_command(rt, "/model") is False
@@ -250,8 +238,8 @@ def test_real_runtime_cmd_model_switch_updates_max_context_tokens(
     rt = _make_real_runtime(tmp_path, monkeypatch)
     rt.max_context_tokens = 64_000  # stale DeepSeek window at startup
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
-    monkeypatch.setattr("quartz.tui.commands._provider_ready", lambda p: True)
-    monkeypatch.setattr("quartz.tui.commands.discover_models", lambda p: (["meta/muse-ember"], None))
+    monkeypatch.setattr("quartz.tui.command_modals._provider_ready", lambda p: True)
+    monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["meta/muse-ember"], None))
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
         return "openrouter" if title == "Provider" else "high"
 
@@ -271,7 +259,7 @@ def test_real_runtime_cmd_model_switch_updates_max_context_tokens(
         assert model_override == "meta/muse-ember"
         return new_client, "openrouter", "meta/muse-ember", "high"
 
-    monkeypatch.setattr("quartz.tui.commands.build_provider", _build)
+    monkeypatch.setattr("quartz.tui.command_modals.build_provider", _build)
 
     assert _handle_slash_command(rt, "/model") is False
     assert rt.provider_name == "openrouter"

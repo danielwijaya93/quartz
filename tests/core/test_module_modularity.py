@@ -13,7 +13,6 @@ DECOMPOSED_MODULES = (
     "src/quartz/providers/google.py",
     "src/quartz/providers/google_catalog.py",
     "src/quartz/providers/google_codec.py",
-    "src/quartz/tui/commands.py",
     "src/quartz/tui/command_render.py",
     "src/quartz/tui/command_modals.py",
     "src/quartz/core/loop.py",
@@ -55,7 +54,7 @@ def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
     import quartz.providers.google as google_mod
-    import quartz.tui.commands as tui_cmds_mod
+    import quartz.tui.command_modals as tui_cmds_mod
 
     for name in ("KernelClient", "_AsyncProcHandle", "_HOST_IMAGE_SINK"):
         assert hasattr(client_mod, name), f"quartz.kernel.client missing {name}"
@@ -83,7 +82,7 @@ def test_backward_compatible_reexports_preserved() -> None:
         "_terminal_jobs",
         "_terminal_mcp",
     ):
-        assert hasattr(tui_cmds_mod, name), f"quartz.tui.commands missing {name}"
+        assert hasattr(tui_cmds_mod, name), f"quartz.tui.command_modals missing {name}"
 
     for name in (
         "TurnAborted",

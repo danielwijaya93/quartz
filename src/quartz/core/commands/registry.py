@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
-import inspect
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -20,7 +18,7 @@ __all__ = [
     "SlashCommand",
 ]
 
-CommandKind = Literal["text", "list", "error", "needs_terminal"]
+CommandKind = Literal["text", "list", "error"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -36,7 +34,6 @@ class CommandResult:
       invents the values.
     - ``error``: something the user asked for could not be done. ``message`` is the
       failure, ``body`` an optional hint on how to do it right.
-    - ``needs_terminal``: the command exists but only the terminal can run it.
     """
 
     kind: CommandKind
@@ -56,11 +53,6 @@ class CommandResult:
     @classmethod
     def error(cls, message: str, body: str = "") -> CommandResult:
         return cls(kind="error", message=message, body=body)
-
-    @classmethod
-    def needs_terminal(cls, message: str) -> CommandResult:
-        return cls(kind="needs_terminal", message=message)
-
 
 CommandHandler = Callable[
     ["AgentRuntime", str],
@@ -85,19 +77,18 @@ class SlashCommand:
     ``exits`` is separate from the handler's result because leaving is a transport
     action, not something a command has to say.
 
-    ``needs_terminal`` is metadata, not the source of truth: the handler's result
-    says the same thing. It is here so a client can grey a command out before
-    calling it.
+    A ``handler`` of ``None`` means the command only exists in the terminal. The
+    terminal front end owns its execution; the registry carries just the name,
+    description and usage so ``/help`` and completion can see it.
     """
 
     name: str
     description: str
-    handler: CommandHandler
+    handler: CommandHandler | None
     usage: str = ""
     aliases: list[str] = dataclasses.field(default_factory=list)
     immediate: bool = False
     exits: bool = False
-    needs_terminal: bool = False
 
 
 class CommandRegistry:
@@ -115,7 +106,6 @@ class CommandRegistry:
         aliases: list[str] | None = None,
         immediate: bool = False,
         exits: bool = False,
-        needs_terminal: bool = False,
     ) -> Callable[[CommandHandler], CommandHandler]:
         def decorator(fn: CommandHandler) -> CommandHandler:
             cmd = SlashCommand(
@@ -126,14 +116,36 @@ class CommandRegistry:
                 aliases=aliases or [],
                 immediate=immediate,
                 exits=exits,
-                needs_terminal=needs_terminal,
             )
-            self._commands[name] = cmd
-            for alias in cmd.aliases:
-                self._aliases[alias] = name
+            self._add(cmd)
             return fn
 
         return decorator
+
+    def register_terminal_only(
+        self,
+        name: str,
+        description: str,
+        usage: str = "",
+        aliases: list[str] | None = None,
+        exits: bool = False,
+    ) -> SlashCommand:
+        """Register a command the terminal front end executes itself (`/login`, `/image`)."""
+        cmd = SlashCommand(
+            name=name,
+            description=description,
+            handler=None,
+            usage=usage,
+            aliases=aliases or [],
+            exits=exits,
+        )
+        self._add(cmd)
+        return cmd
+
+    def _add(self, cmd: SlashCommand) -> None:
+        self._commands[cmd.name] = cmd
+        for alias in cmd.aliases:
+            self._aliases[alias] = cmd.name
 
     def get(self, name: str) -> SlashCommand | None:
         canonical = self._aliases.get(name, name)
@@ -168,38 +180,6 @@ class CommandRegistry:
             lines.append(f"{cmd_str:<17}{cmd.description}")
         lines.extend(["", "Keybindings:", *_CLI_KEYBINDINGS])
         return "\n".join(lines)
-
-    async def handle_async(self, rt: AgentRuntime, user_input: str) -> CommandResult | None:
-        """Run the command a line invokes asynchronously, if any."""
-        trimmed = user_input.strip()
-        if not trimmed.startswith("/"):
-            return None
-        parts = trimmed.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-
-        cmd = self.lookup(trimmed)
-        if cmd is None:
-            return None
-        res = cmd.handler(rt, arg)
-        if inspect.isawaitable(res):
-            return await res
-        return res
-
-    def handle(self, rt: AgentRuntime, user_input: str) -> CommandResult | None:
-        """Run the command a line invokes, if any. ``None`` means "not a command"."""
-        trimmed = user_input.strip()
-        if not trimmed.startswith("/"):
-            return None
-        parts = trimmed.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-
-        cmd = self.lookup(trimmed)
-        if cmd is None:
-            return None
-        res = cmd.handler(rt, arg)
-        if inspect.isawaitable(res):
-            return asyncio.run(res)
-        return res
 
 
 COMMAND_REGISTRY = CommandRegistry()

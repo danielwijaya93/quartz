@@ -61,7 +61,7 @@ class CompletionEngine:
         """Return completions for the text left of the cursor, in display order."""
         commands = self.commands
         if commands is None:
-            from quartz.tui.commands import COMMAND_REGISTRY
+            from quartz.core.commands import COMMAND_REGISTRY
 
             commands = COMMAND_REGISTRY.to_completion_dict()
         if text_before_cursor.startswith("/") and " " not in text_before_cursor:

@@ -38,30 +38,16 @@ def _cmd_rename(rt: AgentRuntime, arg: str) -> CommandResult | None:
     return CommandResult.text(f"Session renamed to: {cleaned}")
 
 
-@COMMAND_REGISTRY.register(
+COMMAND_REGISTRY.register_terminal_only(
     "/continue",
     "Pick and resume a previous session in this directory",
     usage="[id | name]",
-    needs_terminal=True,
 )
-def _cmd_continue(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /continue in the terminal to pick and resume a previous session."
-    )
-
-
-@COMMAND_REGISTRY.register(
+COMMAND_REGISTRY.register_terminal_only(
     "/image",
     "Attach an image file (or /image clear)",
     usage="[path]",
-    needs_terminal=True,
 )
-def _cmd_image(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /image in the terminal to attach a file from the local filesystem."
-    )
 
 
 @COMMAND_REGISTRY.register(
@@ -107,16 +93,10 @@ def _cmd_helpers(rt: AgentRuntime, arg: str) -> CommandResult | None:
     return CommandResult.listing(items, body=body)
 
 
-@COMMAND_REGISTRY.register(
+COMMAND_REGISTRY.register_terminal_only(
     "/session",
     "Show active session ID and file paths",
-    needs_terminal=True,
 )
-def _cmd_session(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del rt, arg
-    return CommandResult.needs_terminal(
-        "Run /session in the terminal to print the session ID and log path."
-    )
 
 
 @COMMAND_REGISTRY.register(
