@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any, cast
 
 from quartz.core.background import format_bash_events
@@ -28,13 +28,12 @@ from quartz.core.loop_model import (
     _wait_preempt,
 )
 from quartz.core.loop_model import _call_model as _model_call
-from quartz.core.loop_model import _call_model_once as _model_call_once
 from quartz.core.pricing import TurnUsage
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
 from quartz.core.session import repair_dangling_tool_calls
 from quartz.errors import ContextOverflowError
 from quartz.kernel.base import CellExecutor, CellResult, Kernel
-from quartz.providers.base import LLMProvider, Usage
+from quartz.providers.base import LLMProvider
 from quartz.providers.types import ChatMessage, ToolCallDict, ToolDef
 
 __all__ = [
@@ -42,8 +41,6 @@ __all__ = [
     "AbortSignal",
     "TurnAborted",
     "TurnUsage",
-    "_call_model",
-    "_call_model_once",
     "_completion_to_dict",
     "_is_transient_provider_error",
     "_retry_delay_seconds",
@@ -76,56 +73,6 @@ TOOLS: list[ToolDef] = [
         },
     }
 ]
-
-
-async def _call_model(
-    client: LLMProvider,
-    model: str,
-    full_messages: Sequence[Mapping[str, Any]],
-    *,
-    stream: bool,
-    observer: TurnObserver = NO_OBSERVER,
-    effort: str | None = None,
-    abort_event: asyncio.Event | None = None,
-    steering_queue: asyncio.Queue[str] | None = None,
-) -> tuple[ChatMessage, Usage | None]:
-    return await _model_call(
-        client,
-        model,
-        full_messages,
-        tools=TOOLS,
-        stream=stream,
-        observer=observer,
-        effort=effort,
-        abort_event=abort_event,
-        steering_queue=steering_queue,
-    )
-
-
-async def _call_model_once(
-    client: LLMProvider,
-    model: str,
-    full_messages: Sequence[Mapping[str, Any]],
-    *,
-    stream: bool,
-    observer: TurnObserver = NO_OBSERVER,
-    effort: str | None = None,
-    abort_event: asyncio.Event | None = None,
-    steering_queue: asyncio.Queue[str] | None = None,
-    emitted: list[bool] | None = None,
-) -> tuple[ChatMessage, Usage | None]:
-    return await _model_call_once(
-        client,
-        model,
-        full_messages,
-        tools=TOOLS,
-        stream=stream,
-        observer=observer,
-        effort=effort,
-        abort_event=abort_event,
-        steering_queue=steering_queue,
-        emitted=emitted,
-    )
 
 
 type _MessageList = list[dict[str, Any]]
@@ -366,8 +313,8 @@ async def agent_loop(
 
         full_messages = [{"role": "system", "content": system_prompt}, *prune_old_images(messages)]
         try:
-            assistant_dict, usage = await _call_model(
-                client, model, full_messages, stream=stream, observer=observer,
+            assistant_dict, usage = await _model_call(
+                client, model, full_messages, tools=TOOLS, stream=stream, observer=observer,
                 effort=effort, abort_event=abort_event, steering_queue=steering_queue,
             )
         except ContextOverflowError:

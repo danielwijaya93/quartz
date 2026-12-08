@@ -90,8 +90,6 @@ def test_backward_compatible_reexports_preserved() -> None:
         "TOOLS",
         "drain_bash_events",
         "_completion_to_dict",
-        "_call_model",
-        "_call_model_once",
         "agent_loop",
     ):
         assert hasattr(loop_mod, name), f"quartz.core.loop missing {name}"

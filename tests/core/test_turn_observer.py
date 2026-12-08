@@ -11,6 +11,7 @@ from typing import Any
 from conftest import RecordingObserver
 
 from quartz.core import loop as loop_mod
+from quartz.core import loop_model
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.core.loop import TurnUsage, agent_loop
@@ -210,8 +211,8 @@ async def test_events_arrive_in_the_order_the_old_callbacks_did() -> None:
     assert observer.tool_results[0][1].result == "42"
 
 
-def _loop_ast() -> ast.Module:
-    path = loop_mod.__file__
+def _loop_ast(module: Any = loop_mod) -> ast.Module:
+    path = module.__file__
     assert path is not None
     return ast.parse(Path(path).read_text(encoding="utf-8"))
 
@@ -231,15 +232,17 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # The budgets are a tripwire on turn configuration accumulating, not a target.
     # They count plain knob parameters too (`progress_every` was the last raise),
     # which is the point: adding one is a decision to make deliberately.
-    tree = _loop_ast()
-    for name, limit in (("agent_loop", 16), ("_call_model", 8)):
-        params = _params(_function(tree, name))
+    for module, name, limit in (
+        (loop_mod, "agent_loop", 16),
+        (loop_model, "_call_model", 9),
+    ):
+        params = _params(_function(_loop_ast(module), name))
         assert len(params) <= limit, [p.arg for p in params]
         for param in params:
             annotation = ast.unparse(param.annotation) if param.annotation is not None else ""
             assert "Callable" not in annotation, f"{name}({param.arg}: {annotation})"
 
-    agent_loop_params = [p.arg for p in _params(_function(tree, "agent_loop"))]
+    agent_loop_params = [p.arg for p in _params(_function(_loop_ast(), "agent_loop"))]
     assert "observer" in agent_loop_params
     assert not [name for name in agent_loop_params if name.startswith("on_")]
 
