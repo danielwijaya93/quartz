@@ -7,9 +7,11 @@ import contextlib
 import inspect
 import json
 import logging
+import operator
 import os
 import re
 import tempfile
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -420,8 +422,8 @@ class _ServerHandle:
                 headers.update(
                     {str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()}
                 )
-            if spec.get("x-api-key"):
-                headers.setdefault("x-api-key", expand_env_vars(str(spec["x-api-key"])))
+            if spec.get("x-api-key") and "x-api-key" not in headers:
+                headers["x-api-key"] = expand_env_vars(str(spec["x-api-key"]))
 
             url = str(spec["url"])
             auth = None
@@ -499,7 +501,7 @@ class MCPManager:
         self._cwd = (cwd or Path.cwd()).resolve()
         self._stacks: dict[str, Any] = {}
         self._sessions: dict[str, Any] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._on_image = on_image
 
     def __getattr__(self, server: str) -> _MCPServerProxy:
@@ -521,7 +523,7 @@ class MCPManager:
         if server in self._sessions:
             return self._sessions[server]
 
-        lock = self._locks.setdefault(server, asyncio.Lock())
+        lock = self._locks[server]
         async with lock:
             if server in self._sessions:
                 return self._sessions[server]
@@ -661,13 +663,13 @@ class MCPManager:
                     score += term_score
             if hits > 0:
                 scored.append((-hits, -score, idx, tool))
-        scored.sort(key=lambda row: (row[0], row[1], row[2]))
+        scored.sort(key=operator.itemgetter(0, 1, 2))
         matched = [row[3] for row in scored]
         return matched[:limit] if limit is not None else matched
 
     async def _drop_session(self, server: str, session: Any | None = None) -> None:
         """Tear down a server session under its lock (skipped if already replaced by `session`'s successor)."""
-        lock = self._locks.setdefault(server, asyncio.Lock())
+        lock = self._locks[server]
         async with lock:
             if session is not None and self._sessions.get(server) is not session:
                 return

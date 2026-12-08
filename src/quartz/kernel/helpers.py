@@ -417,7 +417,9 @@ def _find_unique_rstrip_span(text: str, old: str) -> str | None:
     stripped_lines = [line.rstrip("\r\n").rstrip() for line in raw_lines]
     n = len(old_lines)
     matches: list[int] = [
-        i for i in range(len(stripped_lines) - n + 1) if stripped_lines[i : i + n] == old_lines
+        i
+        for i in range(len(stripped_lines) - n + 1)
+        if stripped_lines[i] == old_lines[0] and stripped_lines[i : i + n] == old_lines
     ]
     if len(matches) != 1:
         return None

@@ -8,10 +8,11 @@ import json
 import os
 import sys
 import threading
-import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from cachetools import TTLCache
 
 if TYPE_CHECKING:
     from quartz.providers.base import LLMProvider
@@ -332,9 +333,13 @@ def resolve_provider_credentials(
 
 
 _MODELS_CACHE_TTL_S = 300.0
-_MODELS_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_MODELS_CACHE: TTLCache[tuple[str, str], list[str]] = TTLCache(
+    maxsize=64, ttl=_MODELS_CACHE_TTL_S
+)
 _MODELS_CACHE_LOCK = threading.Lock()
-_MODEL_DETAILS_CACHE: dict[tuple[str, str], tuple[float, list[Any]]] = {}
+_MODEL_DETAILS_CACHE: TTLCache[tuple[str, str], list[Any]] = TTLCache(
+    maxsize=64, ttl=_MODELS_CACHE_TTL_S
+)
 
 
 def clear_models_cache() -> None:
@@ -384,11 +389,10 @@ def discover_models(
             return fallback, "No API key configured"
         cache_key = (provider, base_url or "")
         if use_cache:
-            now = time.monotonic()
             with _MODELS_CACHE_LOCK:
-                entry = _MODELS_CACHE.get(cache_key)
-                if entry is not None and (now - entry[0]) < _MODELS_CACHE_TTL_S:
-                    return list(entry[1]), None
+                cached = _MODELS_CACHE.get(cache_key)
+            if cached is not None:
+                return list(cached), None
         from quartz.providers.openai import OpenAIProvider
 
         owned_client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
@@ -430,12 +434,11 @@ def discover_models(
         return fallback, "Provider returned an empty model list"
     discovered.sort()
     if cache_key is not None and use_cache:
-        now = time.monotonic()
         with _MODELS_CACHE_LOCK:
-            _MODELS_CACHE[cache_key] = (now, list(discovered))
+            _MODELS_CACHE[cache_key] = list(discovered)
         if details_list is not None:
             with _EFFORT_CACHE_LOCK:
-                _MODEL_DETAILS_CACHE[cache_key] = (now, details_list)
+                _MODEL_DETAILS_CACHE[cache_key] = details_list
                 for details in details_list:
                     detail_id = getattr(details, "id", None)
                     if isinstance(detail_id, str) and detail_id:
@@ -507,11 +510,8 @@ def discover_model_efforts(
             cache_key = (provider, base_url or "")
             details_list: list[Any] | None = None
             if use_cache:
-                now = time.monotonic()
                 with _EFFORT_CACHE_LOCK:
-                    entry = _MODEL_DETAILS_CACHE.get(cache_key)
-                    if entry is not None and (now - entry[0]) < _MODELS_CACHE_TTL_S:
-                        details_list = entry[1]
+                    details_list = _MODEL_DETAILS_CACHE.get(cache_key)
 
             if details_list is None:
                 from quartz.providers.openai import OpenAIProvider
@@ -523,7 +523,7 @@ def discover_model_efforts(
                     details_list = list(provider_client.list_model_details())
                     if use_cache:
                         with _EFFORT_CACHE_LOCK:
-                            _MODEL_DETAILS_CACHE[cache_key] = (time.monotonic(), details_list)
+                            _MODEL_DETAILS_CACHE[cache_key] = details_list
                 except Exception:
                     details_list = None
 
