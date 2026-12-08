@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import logging
 import os
-import shutil
 import signal
-import tempfile
 import time
 import uuid
 from collections import deque
@@ -29,7 +26,6 @@ from quartz.kernel.host_rpc import (
     _bridge_err,
 )
 from quartz.kernel.io_loop import get_kernel_io_loop, run_on_loop
-from quartz.kernel.sandbox import SandboxConfig
 from quartz.kernel.types import BashJobInfo, HelperListResult, HostRpcResult, KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
@@ -58,7 +54,6 @@ class KernelClient(KernelClientTransport):
         self,
         cwd: Path | None = None,
         *,
-        sandbox: SandboxConfig | bool | None = None,
         host_mcp: bool | None = None,
         host_bridge: bool | None = None,
         permission_handler: PermissionHandler | None = None,
@@ -69,7 +64,6 @@ class KernelClient(KernelClientTransport):
     ) -> None:
         super().__init__(cwd)
         self._active_proc = None
-        self._active_sandbox_child_pid = None
         self._active_procs = {}
         self._proc = None
         self._io_loop = None
@@ -81,20 +75,11 @@ class KernelClient(KernelClientTransport):
         self._warm_pool = WarmWorkerPool(
             enabled=prewarm,
             idle_ttl=warm_idle_ttl,
-            validate_sandbox=self._validate_sandbox,
             fingerprint=self._warm_spawn_fingerprint,
             spawn=self._spawn_oneshot_proc,
             kill_proc_group=self._kill_proc_group,
             is_closed=lambda: self._closed,
         )
-        self._owned_scratch_dir: Path | None = None
-        if isinstance(sandbox, SandboxConfig):
-            self._sandbox_config = sandbox
-        elif isinstance(sandbox, bool):
-            self._sandbox_config = SandboxConfig(enabled=sandbox)
-        else:
-            self._sandbox_config = SandboxConfig(enabled=False)
-        self._configure_sandbox_dirs()
         self._host_mcp_override = host_mcp
         self._host_bridge_override = host_bridge
         self._bash_manager = HostBashManager(
@@ -103,9 +88,6 @@ class KernelClient(KernelClientTransport):
             on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
             bridge_enabled=self._host_bridge_enabled,
-            scratch_tmp_dir=lambda: (
-                self._sandbox_config.scratch_tmp_dir if self._sandbox_config.enabled else None
-            ),
         )
         self._host_rpc = HostRpcHandler(
             cwd=self.cwd,
@@ -137,32 +119,6 @@ class KernelClient(KernelClientTransport):
     def set_permission_handler(self, handler: PermissionHandler | None) -> None:
         self._host_rpc.permission_handler = handler
 
-    def _configure_sandbox_dirs(self) -> None:
-        if not self._sandbox_config.enabled:
-            return
-        updates: dict[str, Path] = {}
-        if self._sandbox_config.scratch_tmp_dir is None:
-            if self._owned_scratch_dir is None or not self._owned_scratch_dir.exists():
-                self._owned_scratch_dir = Path(tempfile.mkdtemp(prefix="quartz-scratch-"))
-            updates["scratch_tmp_dir"] = self._owned_scratch_dir
-        if self._sandbox_config.cache_dir is None:
-            cache_dir = Path.home() / ".quartz" / "sandbox-cache"
-            with contextlib.suppress(OSError):
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                updates["cache_dir"] = cache_dir
-        if updates:
-            self._sandbox_config = dataclasses.replace(self._sandbox_config, **updates)
-
-    def _cleanup_scratch_dir(self) -> None:
-        if self._owned_scratch_dir is not None:
-            shutil.rmtree(self._owned_scratch_dir, ignore_errors=True)
-            self._owned_scratch_dir = None
-
-    def enable_sandbox(self, config: SandboxConfig | None = None) -> None:
-        self._warm_pool.discard()
-        self._sandbox_config = config or SandboxConfig(enabled=True)
-        self._configure_sandbox_dirs()
-
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
 
@@ -175,19 +131,17 @@ class KernelClient(KernelClientTransport):
         return cast(HostRpcResult, self._host_rpc.exec_bridge_sync(dict(params), cancel_event=cancel_event))
 
     async def astart(self, timeout: float = 10.0) -> None:
-        """Validate sandbox readiness on the current event loop and pre-warm one spare worker."""
+        """Bind the I/O loop on the current event loop and pre-warm one spare worker."""
         del timeout
         self._closed = False
-        self._validate_sandbox()
         self._io_loop = asyncio.get_running_loop()
         self._register_atexit()
         self._warm_pool.schedule()
 
     def start(self, timeout: float = 10.0) -> None:
-        """Validate sandbox readiness synchronously (spawns zero workers)."""
+        """Bind the I/O loop synchronously (spawns zero workers)."""
         del timeout
         self._closed = False
-        self._validate_sandbox()
         self._io_loop = get_kernel_io_loop()
         self._register_atexit()
 
@@ -300,10 +254,7 @@ class KernelClient(KernelClientTransport):
         self._host_rpc.cancel_all()
         if self._bridge_server is not None:
             self._bridge_server.cancel_all()
-        for proc, child_pid in list(self._active_procs.values()):
-            if child_pid is not None:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                    os.kill(child_pid, signal.SIGINT)
+        for proc in list(self._active_procs.values()):
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                     os.killpg(proc.pid, signal.SIGINT)
@@ -313,13 +264,12 @@ class KernelClient(KernelClientTransport):
         self._unregister_atexit()
         self._warm_pool.discard()
         self.interrupt()
-        for proc, child_pid in list(self._active_procs.values()):
+        for proc in list(self._active_procs.values()):
             if proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                self._kill_proc_group(proc, signal.SIGKILL)
         self._bash_manager.close_all()
         self._close_bridge_server()
         await self._host_rpc.aclose()
-        self._cleanup_scratch_dir()
         self.wake_event_waiters(result=False)
 
     def close(self) -> None:
@@ -327,9 +277,9 @@ class KernelClient(KernelClientTransport):
         self._unregister_atexit()
         self._warm_pool.discard()
         self.interrupt()
-        for proc, child_pid in list(self._active_procs.values()):
+        for proc in list(self._active_procs.values()):
             if proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL, sandbox_child_pid=child_pid)
+                self._kill_proc_group(proc, signal.SIGKILL)
         io_loop = self._io_loop
         mcp_closed = False
         if io_loop is not None and io_loop.is_running() and not io_loop.is_closed():
@@ -348,7 +298,6 @@ class KernelClient(KernelClientTransport):
         self._close_bridge_server()
         if not mcp_closed:
             self._host_rpc.close_mcp()
-        self._cleanup_scratch_dir()
         self.wake_event_waiters(result=False)
 
     async def _aclose_on_loop(self) -> None:

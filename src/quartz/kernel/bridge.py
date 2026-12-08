@@ -1,4 +1,4 @@
-"""Permission-based host bridge for remote git, gh, and quartz commands inside the sandbox."""
+"""Permission-based host bridge for remote git, gh, and quartz commands."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ _GIT_FLAGS_WITH_VALUE: frozenset[str] = frozenset(
 
 @dataclasses.dataclass(frozen=True)
 class PermissionRequest:
-    """A request from the sandboxed kernel to run a host-privileged command."""
+    """A request from the kernel to run a host-privileged command."""
 
     tool: str
     argv: tuple[str, ...]
@@ -106,8 +106,8 @@ _FORBIDDEN_GIT_FLAGS: frozenset[str] = frozenset(
     }
 )
 _FORBIDDEN_GIT_PROTOCOLS: tuple[str, ...] = ("ext::", "fd::")
-_FORBIDDEN_QUARTZ_FLAGS: frozenset[str] = frozenset({"--sandbox-off", "--no-sandbox", "--trust"})
-_FORBIDDEN_QUARTZ_SUBCOMMANDS: frozenset[str] = frozenset({"web", "auth", "mcp"})
+_FORBIDDEN_QUARTZ_FLAGS: frozenset[str] = frozenset({"--trust"})
+_FORBIDDEN_QUARTZ_SUBCOMMANDS: frozenset[str] = frozenset({"auth", "mcp"})
 _FORBIDDEN_GH_TOP_SUBCOMMANDS: frozenset[str] = frozenset(
     {"extension", "alias", "ssh-key", "gpg-key"}
 )

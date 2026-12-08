@@ -34,25 +34,15 @@ def is_worker_command(command: str) -> bool:
     return bool(_WORKER_CMD_RE.search(command or ""))
 
 
-def _create_steer_file(
-    scratch_tmp_dir: Path | None,
-    *,
-    use_sandbox_tmp: bool,
-) -> tuple[Path, str]:
-    """Create a private append-only JSONL inbox file and return ``(host_path, child_path)``."""
+def _create_steer_file() -> Path:
+    """Create a private append-only JSONL inbox file."""
     fname = f"quartz-steer-{uuid.uuid4().hex[:12]}.jsonl"
-    if use_sandbox_tmp and scratch_tmp_dir is not None:
-        scratch_tmp_dir.mkdir(parents=True, exist_ok=True)
-        host_path = scratch_tmp_dir / fname
-        child_path = f"/tmp/{fname}"
-    else:
-        steer_dir = Path(tempfile.gettempdir()) / "quartz-steer"
-        steer_dir.mkdir(parents=True, exist_ok=True)
-        host_path = steer_dir / fname
-        child_path = str(host_path)
+    steer_dir = Path(tempfile.gettempdir()) / "quartz-steer"
+    steer_dir.mkdir(parents=True, exist_ok=True)
+    host_path = steer_dir / fname
     fd = os.open(host_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
-    return host_path, child_path
+    return host_path
 
 
 def build_launch_worker_command(
@@ -64,7 +54,6 @@ def build_launch_worker_command(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
-    sandbox_off: bool = False,
     steer_file: str | None = None,
 ) -> str:
     """Build the shell command for launching a forked Quartz worker."""
@@ -84,36 +73,28 @@ def build_launch_worker_command(
         command += f" --model {shlex.quote(str(model))}"
     if effort:
         command += f" --effort {shlex.quote(str(effort))}"
-    if sandbox_off:
-        command += " --sandbox-off"
     if steer_file:
         command += f" --steer-file {shlex.quote(str(steer_file))}"
     return command
 
 
 class HostBashManager:
-    """Tracks background shell jobs on the host so they outlive stateless one-shot cells.
-
-    Each spawned job uses the exact same sandbox and host-bridge environment as the
-    session's cells so OS sandboxing remains fail-closed for background commands.
-    """
+    """Tracks background shell jobs on the host so they outlive stateless one-shot cells."""
 
     def __init__(
         self,
         *,
         cwd: Path,
-        spawn_spec: Callable[[str], tuple[list[str] | None, dict[str, str], tuple[int, int] | None]],
+        spawn_spec: Callable[[str], tuple[list[str] | None, dict[str, str]]],
         on_bg_update: Callable[[int, list[Any]], None],
         on_event: Callable[[dict[str, Any]], None],
         bridge_enabled: Callable[[], bool],
-        scratch_tmp_dir: Callable[[], Path | None] | None = None,
     ) -> None:
         self._cwd = cwd
         self._spawn_spec = spawn_spec
         self._on_bg_update = on_bg_update
         self._on_event = on_event
         self._bridge_enabled = bridge_enabled
-        self._scratch_tmp_dir = scratch_tmp_dir
         self._running: dict[int, BashHandle] = {}
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
@@ -257,14 +238,9 @@ class HostBashManager:
         host_steer = steer_file
         env_updates = dict(extra_env or {})
         if worker_flag and host_steer is None:
-            scratch_dir = self._scratch_tmp_dir() if self._scratch_tmp_dir is not None else None
-            use_sandbox_tmp = scratch_dir is not None and not self._bridge_enabled()
-            host_steer, child_steer = _create_steer_file(
-                scratch_dir,
-                use_sandbox_tmp=use_sandbox_tmp,
-            )
-            env_updates.setdefault("QUARTZ_STEER_FILE", child_steer)
-        argv, env, info_fds = self._spawn_spec(command)
+            host_steer = _create_steer_file()
+            env_updates.setdefault("QUARTZ_STEER_FILE", str(host_steer))
+        argv, env = self._spawn_spec(command)
         if env_updates:
             env = {**env, **env_updates}
         handle = BashHandle(
@@ -275,7 +251,6 @@ class HostBashManager:
             argv=argv,
             cwd=run_cwd,
             env=env,
-            bwrap_info_fds=info_fds,
             is_worker=worker_flag,
             steer_file=host_steer,
         )
@@ -293,7 +268,6 @@ class HostBashManager:
         provider: str | None = None,
         model: str | None = None,
         effort: str | None = None,
-        sandbox_off: bool = False,
         cell_id: str | None = None,
     ) -> dict[str, Any]:
         if self.headless:
@@ -303,11 +277,7 @@ class HostBashManager:
                 "inline with bash() instead."
             )
         use_shim = self._bridge_enabled()
-        scratch_dir = self._scratch_tmp_dir() if self._scratch_tmp_dir is not None else None
-        host_steer, child_steer = _create_steer_file(
-            scratch_dir,
-            use_sandbox_tmp=scratch_dir is not None and not use_shim,
-        )
+        host_steer = _create_steer_file()
         command = build_launch_worker_command(
             prompt_file,
             cwd,
@@ -316,8 +286,7 @@ class HostBashManager:
             provider=provider,
             model=model,
             effort=effort,
-            sandbox_off=sandbox_off,
-            steer_file=child_steer,
+            steer_file=str(host_steer),
         )
         return self.start_bash(
             command,
@@ -325,7 +294,7 @@ class HostBashManager:
             cell_id=cell_id,
             is_worker=True,
             steer_file=host_steer,
-            extra_env={"QUARTZ_STEER_FILE": child_steer},
+            extra_env={"QUARTZ_STEER_FILE": str(host_steer)},
         )
 
     async def wait_job(self, pid: int) -> dict[str, Any]:

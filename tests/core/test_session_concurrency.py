@@ -112,14 +112,12 @@ def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None
 
     st_before = session.jsonl_path.stat()
     session.set_name("fast-patch")
-    session.set_sandbox(False)
     session.set_progress_every(3)
     st_after = session.jsonl_path.stat()
 
     # Appending meta_patch preserves the file inode instead of rewriting via temp file.
     assert st_after.st_ino == st_before.st_ino
     assert st_after.st_size > st_before.st_size
-    assert Session.recorded_sandbox(session.id, sessions_dir=sessions_dir) is False
     loaded, msgs = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded.name == "fast-patch"
     assert loaded.progress_every == 3

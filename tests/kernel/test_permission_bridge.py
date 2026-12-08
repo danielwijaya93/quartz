@@ -80,7 +80,7 @@ def _init_git_repo_with_bare_remote(tmp_path: Path) -> tuple[Path, Path]:
 
 async def test_kernel_bridge_headless_auto_rejects_remote_git(tmp_path: Path) -> None:
     repo, _remote = _init_git_repo_with_bare_remote(tmp_path)
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True)
+    kc = KernelClient(cwd=repo, host_bridge=True)
     kc.start(timeout=10.0)
     try:
         r_local = await kc.exec_cell("res = await bash('git status --short')\nprint('CODE', res.exit_code)")
@@ -104,7 +104,7 @@ async def test_kernel_bridge_allow_once_allow_session_and_reject(tmp_path: Path)
         seen.append(req)
         return next(decisions)
 
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True, permission_handler=handler)
+    kc = KernelClient(cwd=repo, host_bridge=True, permission_handler=handler)
     kc.start(timeout=10.0)
     try:
         r1 = await kc.exec_cell("res = await bash('git push -u origin HEAD')\nprint('R1', res.exit_code, res.output)")
@@ -130,41 +130,6 @@ async def test_kernel_bridge_allow_once_allow_session_and_reject(tmp_path: Path)
         kc.close()
 
 
-async def test_sandboxed_kernel_bridge_routes_remote_git_to_host(tmp_path: Path) -> None:
-    from _bwrap_helpers import require_bwrap
-
-    require_bwrap()
-    repo, _remote = _init_git_repo_with_bare_remote(tmp_path)
-    seen: list[PermissionRequest] = []
-
-    def handler(req: PermissionRequest):
-        seen.append(req)
-        return "allow_session"
-
-    kc = KernelClient(cwd=repo, sandbox=True, permission_handler=handler)
-    try:
-        kc.start(timeout=15.0)
-    except Exception as exc:  # pragma: no cover
-        from _bwrap_helpers import bwrap_unavailable
-
-        bwrap_unavailable(f"bwrap cannot start in this environment: {exc}")
-
-    try:
-        r_local = await kc.exec_cell("res = await bash('git status --short')\nprint('LOCAL', res.exit_code)")
-        assert r_local.ok, r_local.stderr
-        assert "LOCAL 0" in r_local.stdout
-        assert len(seen) == 0
-
-        r_push = await kc.exec_cell("res = await bash('git push -u origin HEAD')\nprint('PUSH', res.exit_code)")
-        assert r_push.ok, r_push.stderr
-        assert "PUSH 0" in r_push.stdout
-        assert len(seen) == 1
-        assert seen[0].tool == "git"
-        assert seen[0].scope == "git_remote"
-    finally:
-        kc.close()
-
-
 async def test_exec_cell_does_not_timeout_while_waiting_for_permission(tmp_path: Path) -> None:
     import time
 
@@ -174,7 +139,7 @@ async def test_exec_cell_does_not_timeout_while_waiting_for_permission(tmp_path:
         time.sleep(1.2)
         return "allow_once"
 
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True, permission_handler=slow_handler)
+    kc = KernelClient(cwd=repo, host_bridge=True, permission_handler=slow_handler)
     kc.start(timeout=15.0)
     try:
         res = await kc.exec_cell(
@@ -203,7 +168,7 @@ async def test_killed_bridge_command_cancels_permission_and_unblocks_retry(tmp_p
             return "reject"
         return "allow_once"
 
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True, permission_handler=handler)
+    kc = KernelClient(cwd=repo, host_bridge=True, permission_handler=handler)
     kc.start(timeout=15.0)
     try:
         r1 = await kc.exec_cell(
@@ -242,7 +207,7 @@ async def test_bridge_tracks_permission_wait_while_inflight(tmp_path: Path) -> N
         release_handler.wait(timeout=5.0)
         return "allow_once"
 
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True, permission_handler=handler)
+    kc = KernelClient(cwd=repo, host_bridge=True, permission_handler=handler)
     kc.start(timeout=15.0)
     try:
         def _release_after_check() -> None:
@@ -303,7 +268,7 @@ def test_exec_bridge_sync_quartz_permissions_and_fallback(
         seen.append(req)
         return next(decisions)
 
-    kc = KernelClient(cwd=tmp_path, sandbox=False, host_bridge=True, permission_handler=handler)
+    kc = KernelClient(cwd=tmp_path, host_bridge=True, permission_handler=handler)
     monkeypatch.setattr("quartz.kernel.host_rpc.find_real_binary", lambda _tool: None)
 
     spawned_cmds: list[list[str]] = []
@@ -351,7 +316,6 @@ def test_exec_bridge_sync_quartz_cancel_terminates_subprocess(
 
     kc = KernelClient(
         cwd=tmp_path,
-        sandbox=False,
         host_bridge=True,
         preapproved_scopes={"quartz_worker"},
     )
@@ -414,7 +378,7 @@ def test_launch_worker_uses_quartz_shim_when_bridge_sock_set(
     assert "-m quartz -p " in captured[-1]
 
 
-def test_launch_worker_accepts_provider_model_effort_and_sandbox_off(
+def test_launch_worker_accepts_provider_model_and_effort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from quartz.kernel.worker import KernelWorker
@@ -438,14 +402,12 @@ def test_launch_worker_accepts_provider_model_effort_and_sandbox_off(
         provider="anthropic",
         model="claude-sonnet-4-6",
         effort="high",
-        sandbox_off=True,
     )
     cmd_bridge = captured[-1]
     assert cmd_bridge.startswith("quartz -p ")
     assert "--provider anthropic" in cmd_bridge
     assert "--model claude-sonnet-4-6" in cmd_bridge
     assert "--effort high" in cmd_bridge
-    assert "--sandbox-off" in cmd_bridge
 
     # Without QUARTZ_HOST_BRIDGE_SOCK
     monkeypatch.delenv("QUARTZ_HOST_BRIDGE_SOCK", raising=False)
@@ -456,14 +418,12 @@ def test_launch_worker_accepts_provider_model_effort_and_sandbox_off(
         provider="openai",
         model="gpt-5.4",
         effort="medium",
-        sandbox_off=False,
     )
     cmd_local = captured[-1]
     assert "-m quartz -p " in cmd_local
     assert "--provider openai" in cmd_local
     assert "--model gpt-5.4" in cmd_local
     assert "--effort medium" in cmd_local
-    assert "--sandbox-off" not in cmd_local
 
 
 def test_resolve_bridge_timeout_defaults_env_settings_and_fallback(
@@ -551,7 +511,7 @@ async def test_bridge_rejects_nested_git_subdir_and_allows_normal_subdir(tmp_pat
         seen.append(req)
         return "allow_session"
 
-    kc = KernelClient(cwd=repo, sandbox=False, host_bridge=True, permission_handler=handler)
+    kc = KernelClient(cwd=repo, host_bridge=True, permission_handler=handler)
     kc.start(timeout=15.0)
     try:
         r_evil = await kc.exec_cell(
