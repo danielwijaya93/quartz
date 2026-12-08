@@ -79,8 +79,6 @@ class InteractiveDock:
         self.rt = rt
         self.resumed = resumed
         self._history_path = history_path or (Path.home() / ".quartz" / "history")
-        self._input_device = input_device
-        self._output_device = output_device
         self._use_patch_stdout = input_device is None and output_device is None
 
         self._lock = threading.RLock()
@@ -133,11 +131,9 @@ class InteractiveDock:
             in_modal=in_modal,
             not_modal=not_modal,
         )
-        self._progress_window = widgets.progress_window
         self._divider_window = widgets.divider_window
         self._input_window = widgets.input_window
         self._completions_window = widgets.completions_window
-        self._modal_container = widgets.modal_container
         self._modal_input_window = widgets.modal_input_window
         self._modal_list_window = widgets.modal_list_window
         self._banner_window = widgets.banner_window

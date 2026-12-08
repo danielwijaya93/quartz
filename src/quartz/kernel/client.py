@@ -55,10 +55,9 @@ class KernelClient(KernelClientTransport):
         self._active_procs = {}
         self._proc = None
         self._io_loop = None
-        self._rpc_tasks = set()
-        self._stderr_tail = deque(maxlen=40)
         self._closed = False
         self._interrupted_cells = set()
+        self._stderr_tail = deque(maxlen=40)
         self._warm_pool = WarmWorkerPool(
             enabled=prewarm,
             idle_ttl=warm_idle_ttl,
