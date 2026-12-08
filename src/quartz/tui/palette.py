@@ -14,6 +14,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from rich.style import Style
+from rich.theme import Theme as RichTheme
 from textual.theme import BUILTIN_THEMES, Theme
 
 from quartz.settings import DEFAULT_THEME, load_settings
@@ -26,11 +27,14 @@ __all__ = [
     "DEFAULT_THEME",
     "QUARTZ_THEMES",
     "Palette",
+    "active_palette",
     "apply_theme",
     "follows_terminal",
     "palette_for",
     "register_themes",
     "resolve_theme_name",
+    "rich_theme",
+    "set_active_palette",
     "theme_names",
 ]
 
@@ -145,3 +149,36 @@ def apply_theme(app: App[Any], name: str) -> str:
     resolved = name if name in app.available_themes else DEFAULT_THEME
     app.theme = resolved
     return resolved
+
+
+#: Transcript markup names -> palette roles. The renderers already speak in these
+#: names, so a theme retints the scrollback without editing every call site.
+_TRANSCRIPT_ROLES = {
+    "cyan": "accent",
+    "magenta": "accent",
+    "green": "success",
+    "yellow": "warning",
+    "red": "error",
+}
+
+_active: Palette = ANSI_PALETTE
+
+
+def active_palette() -> Palette:
+    """The palette transcript output is currently rendered with."""
+    return _active
+
+
+def set_active_palette(palette: Palette) -> None:
+    global _active
+    _active = palette
+
+
+def rich_theme(palette: Palette | None = None) -> RichTheme:
+    """A Rich theme that maps the markup colour names onto ``palette`` roles."""
+    source = palette or active_palette()
+    styles: dict[str, str] = {}
+    for name, role in _TRANSCRIPT_ROLES.items():
+        color = getattr(source, role).color
+        styles[name] = color.name if color is not None else name
+    return RichTheme(styles)

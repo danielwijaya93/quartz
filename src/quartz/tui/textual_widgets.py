@@ -5,9 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
 from textual.widgets import Static, TextArea
+
+from quartz.tui.palette import active_palette
 
 if TYPE_CHECKING:
     from quartz.tui.completion import Completion
@@ -164,7 +167,7 @@ def format_completion_rows(
             line = line.ljust(available)
         if pos:
             rows.append("\n")
-        rows.append(line, style="reverse bold cyan" if is_sel else "")
+        rows.append(line, style=Style(reverse=True) + active_palette().accent if is_sel else "")
     if end < len(completions):
         rows.append("\n")
         rows.append(f"   ↓ {len(completions) - end} more", style="dim")

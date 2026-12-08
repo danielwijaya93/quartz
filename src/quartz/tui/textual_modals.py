@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from quartz.tui.palette import follows_terminal, register_themes, theme_names
+from quartz.tui.palette import follows_terminal, palette_for, register_themes, set_active_palette, theme_names
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 
 
@@ -365,6 +365,7 @@ class _ModalHost(StdoutInlineMixin, App[str | None]):
         self._screen_obj = screen
         register_themes(self)
         self.theme = theme_name()
+        set_active_palette(palette_for(self.current_theme))
 
     def on_mount(self) -> None:
         self.push_screen(self._screen_obj, callback=self._finished)

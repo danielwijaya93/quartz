@@ -57,7 +57,7 @@ from quartz.tui.input_actions import (
     decide_escape,
     decide_submit,
 )
-from quartz.tui.palette import palette_for, register_themes
+from quartz.tui.palette import palette_for, register_themes, set_active_palette
 from quartz.tui.render import (
     _active_printer,
     _fmt_stopwatch,
@@ -99,6 +99,11 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     Screen {
         height: auto;
         border: none;
+        /* The transcript is scrollback written by Rich with the terminal's own
+           palette. The dock must continue that canvas, not paint its own: a theme
+           contributes accents ($accent, $success, ...), never a background. */
+        background: ansi_default;
+        color: ansi_default;
     }
     #progress {
         height: auto;
@@ -122,6 +127,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         border: none;
         padding: 0 1 0 0;
         background: transparent;
+        color: ansi_default;
     }
     #completions {
         height: auto;
@@ -149,6 +155,10 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._history_draft = ""
         register_themes(self)
         self.theme = theme_name()
+        # Keep ANSI native so `ansi_default` reaches the terminal as "default"
+        # instead of being translated to Textual's built-in terminal palette.
+        self.ansi_color = True
+        set_active_palette(palette_for(self.current_theme))
 
         self._lock = threading.RLock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -793,6 +803,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             from quartz.tui.palette import apply_theme
 
             apply_theme(self, name)
+            set_active_palette(palette_for(self.current_theme))
             self._invalidate()
 
         if self._on_app_thread():

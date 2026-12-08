@@ -13,6 +13,7 @@ from rich.text import Text
 from quartz.core.commands import CommandResult
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.runtime import AgentRuntime
+from quartz.tui.palette import active_palette
 from quartz.tui.render import _render_compaction
 
 
@@ -83,7 +84,7 @@ def _render_helpers(rt: AgentRuntime, result: CommandResult) -> None:
     _printer().block(table)
     for line in result.body.splitlines():
         if line.strip():
-            _printer().block(Text(line, style="yellow"))
+            _printer().block(Text(line, style=active_palette().warning))
 
 
 def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
@@ -133,7 +134,7 @@ def _render_settings(rt: AgentRuntime, result: CommandResult) -> None:
 
 def _render_reset(rt: AgentRuntime, result: CommandResult) -> None:
     del rt
-    _printer().block(Text(result.body, style="yellow"))
+    _printer().block(Text(result.body, style=active_palette().warning))
 
 
 def _render_help(rt: AgentRuntime, result: CommandResult) -> None:

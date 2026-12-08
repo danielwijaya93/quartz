@@ -355,3 +355,26 @@ async def test_run_command_text_ignores_input_while_a_modal_is_open(
         dock.run_command_text("/theme")
         await pilot.pause()
     assert calls == []
+
+
+async def test_the_dock_publishes_its_palette_when_the_theme_changes(tmp_path: Path) -> None:
+    from textual.theme import BUILTIN_THEMES
+
+    from quartz.tui.palette import active_palette, palette_for
+
+    dock = _dock(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        dock.apply_theme("nord")
+        await pilot.pause()
+        assert active_palette() == palette_for(BUILTIN_THEMES["nord"])
+
+
+async def test_the_dock_keeps_the_terminal_background_for_any_theme(tmp_path: Path) -> None:
+    """The scrollback is terminal-owned; a theme must not paint a canvas under it."""
+    dock = _dock(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        dock.apply_theme("textual-dark")
+        await pilot.pause()
+        # `ansi=-1` is Textual's default colour: the terminal decides the background.
+        assert dock.screen.styles.background.ansi == -1
