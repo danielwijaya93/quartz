@@ -8,6 +8,7 @@ from pathlib import Path
 
 from rich.text import Text
 
+from quartz import get_version
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
 
@@ -35,7 +36,7 @@ class BannerState:
     max_context_tokens: int
     bg_count: int = 0
     bg_jobs: tuple[str, ...] = ()
-    version: str = "0.1.0"
+    version: str = dataclasses.field(default_factory=get_version)
 
 
 def _fmt_k(n: int) -> str:
