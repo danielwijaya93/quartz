@@ -27,7 +27,7 @@ from quartz.web.context import (
     is_allowed_origin as _is_allowed_origin,
 )
 from quartz.web.push import PushStore, format_push_payload, should_send_push
-from quartz.web.routes import auth, bot, files, metrics, push, sessions, settings, stt, ws
+from quartz.web.routes import auth, files, metrics, push, sessions, settings, stt, ws
 from quartz.web.session import BuildRuntime, SessionManager, TurnRunner, WebSession
 from quartz.web.sidebar import SidebarStore
 
@@ -110,12 +110,9 @@ def create_app(
         """Start watchers on boot and close every live kernel on shutdown."""
         manager.bind_loop(asyncio.get_running_loop())
         manager.start_watcher()
-        bot_scheduler.start()
         try:
             yield
         finally:
-            with contextlib.suppress(Exception):
-                await bot_scheduler.stop()
             with contextlib.suppress(Exception):
                 await manager.aclose_all()
             with contextlib.suppress(Exception):
@@ -191,11 +188,7 @@ def create_app(
         dev=dev,
         auth_token=normalized_token,
     )
-    from quartz.web.bot_scheduler import BotScheduler
-
-    bot_scheduler = BotScheduler(ctx)
     app.state.ctx = ctx
-    app.state.bot_scheduler = bot_scheduler
 
     @app.middleware("http")
     async def _security_middleware(
@@ -241,7 +234,6 @@ def create_app(
     app.include_router(push.create_router(ctx))
     app.include_router(settings.create_router(ctx))
     app.include_router(stt.create_router(ctx))
-    app.include_router(bot.create_router(ctx))
     app.include_router(sessions.create_router(ctx))
     app.include_router(files.create_router(ctx))
     app.include_router(metrics.create_router(ctx))

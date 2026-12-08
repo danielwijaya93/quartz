@@ -1,18 +1,11 @@
 import * as React from "react";
 import { Button, Tooltip, cn } from "@heroui/react";
-import {
-  Bot,
-  Folder,
-  MessageSquare,
-  Plug,
-  Settings,
-  SquarePen,
-} from "lucide-react";
+import { Folder, MessageSquare, Plug, Settings, SquarePen } from "lucide-react";
 import { ThemeToggle } from "../ThemeToggle";
 import { directoryLabel, type SidebarSession } from "@/lib/sidebar";
 import type { ActiveSessionItem } from "@/protocol";
 
-export type SidebarSection = "workspaces" | "chats" | "bots";
+export type SidebarSection = "workspaces" | "chats";
 
 export interface SideDockProps {
   activeSection: SidebarSection | null;
@@ -80,12 +73,6 @@ export function SideDock({
       label: "Chats",
       icon: <MessageSquare aria-hidden="true" className="size-4" />,
       count: chatCount,
-    },
-    {
-      id: "bots",
-      label: "Bots",
-      icon: <Bot aria-hidden="true" className="size-4" />,
-      count: 0,
     },
   ];
 

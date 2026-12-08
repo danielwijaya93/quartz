@@ -24,7 +24,6 @@ class ActiveSessionEntry(TypedDict):
     read: bool
     updatedAt: str
     _seq: int
-    isBot: NotRequired[bool]
     preview: NotRequired[str]
 
 

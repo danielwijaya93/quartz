@@ -34,7 +34,6 @@ class UsageRecord:
     cache_write_tokens: int = 0
     cost_usd: float = 0.0
     session_id: str | None = None
-    bot_id: str | None = None
     run_id: str | None = None
     ts: float | None = None
 
@@ -72,14 +71,13 @@ def record_usage_event(record: UsageRecord, *, db: QuartzDB | None = None) -> bo
             conn.execute(
                 """
                 INSERT INTO usage_events (
-                    ts, session_id, bot_id, run_id, provider, model,
+                    ts, session_id, run_id, provider, model,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
                     record.session_id,
-                    record.bot_id,
                     record.run_id,
                     record.provider,
                     record.model,

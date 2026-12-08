@@ -13,7 +13,6 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from quartz.bots import BotRegistry
 from quartz.core.event_bus import SessionEvent
 from quartz.settings import load_settings
 from quartz.web.auth import WS_AUTH_CLOSE_CODE, extract_ws_token, verify_token
@@ -228,17 +227,7 @@ async def _handle_prompt(ctx: _DispatchContext, frame: PromptFrame) -> None:
         SessionEvent(kind="user_message", session_id=active_sid)
     )
 
-    def _maybe_prepare_bot() -> Any:
-        from quartz.bots.turn import prepare_bot_turn
-
-        match = BotRegistry().find_bot_for_turn(active_sid, text)
-        if match is not None:
-            store, cfg = match
-            return prepare_bot_turn(session.runtime, store, cfg)
-        return None
-
-    restore_bot = await asyncio.to_thread(_maybe_prepare_bot)
-    session.start_turn(text, images, on_done=restore_bot)
+    session.start_turn(text, images)
     # Yield once so the newly scheduled turn task begins executing before any
     # immediately following `load_session` frame is dispatched on this socket.
     await asyncio.sleep(0)

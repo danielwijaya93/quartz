@@ -389,6 +389,19 @@ def _apply_v8_remove_bots(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V9_DROP_BOT_COLUMNS_STATEMENTS: tuple[str, ...] = (
+    "DROP INDEX IF EXISTS idx_usage_events_bot_ts",
+    "DROP INDEX IF EXISTS idx_audit_log_bot_ts",
+    "ALTER TABLE usage_events DROP COLUMN bot_id",
+    "ALTER TABLE audit_log DROP COLUMN bot_id",
+)
+
+
+def _apply_v9_drop_bot_columns(conn: sqlite3.Connection) -> None:
+    for stmt in _V9_DROP_BOT_COLUMNS_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
@@ -398,6 +411,7 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=6, name="bot_redesign_v2", up=_apply_v6_bot_redesign_v2),
     Migration(version=7, name="bot_groups_and_messages", up=_apply_v7_bot_groups),
     Migration(version=8, name="remove_bots", up=_apply_v8_remove_bots),
+    Migration(version=9, name="remove_bot_columns", up=_apply_v9_drop_bot_columns),
 )
 
 
