@@ -259,7 +259,7 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
             _active_printer().block(Text(footer, style="dim"))
 
     async def _plain_loop() -> None:
-        from quartz.tui.commands import _handle_slash_command_async
+        from quartz.tui.command_modals import _handle_slash_command_async
 
         while True:
             while rt.kernel.has_pending_events():

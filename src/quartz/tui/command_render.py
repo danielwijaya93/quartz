@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from rich.markup import escape
 from rich.panel import Panel
@@ -14,19 +13,11 @@ from quartz.core.commands import CommandResult
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.runtime import AgentRuntime
 from quartz.tui.palette import active_palette
-from quartz.tui.render import _render_compaction
-
-
-def _printer() -> Any:
-    import quartz.tui.commands as cmds
-
-    return cmds._active_printer()
+from quartz.tui.render import _active_printer, _render_compaction, console_print
 
 
 def _print(*args: object, **kwargs: object) -> None:
-    import quartz.tui.commands as cmds
-
-    cmds.console_print(*args, **kwargs)
+    console_print(*args, **kwargs)
 
 __all__ = [
     "_RENDERERS",
@@ -81,16 +72,16 @@ def _render_helpers(rt: AgentRuntime, result: CommandResult) -> None:
             str(h.get("signature", "")),
             str(h.get("doc", "")),
         )
-    _printer().block(table)
+    _active_printer().block(table)
     for line in result.body.splitlines():
         if line.strip():
-            _printer().block(Text(line, style=active_palette().warning))
+            _active_printer().block(Text(line, style=active_palette().warning))
 
 
 def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     del rt
     if not result.items:
-        _printer().block(Text(result.body, style="dim"))
+        _active_printer().block(Text(result.body, style="dim"))
         return
     from quartz.kernel.actions import describe_job_label
     from quartz.tui.render import _fmt_stopwatch
@@ -102,8 +93,8 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
         header = Text(
             f"pid {job.get('pid', '?')} · {label} · {_fmt_stopwatch(elapsed_s)}", style="bold"
         )
-        _printer().block(header)
-        _printer().block(Text(command, style="dim"))
+        _active_printer().block(header)
+        _active_printer().block(Text(command, style="dim"))
 
 
 def _render_compact(rt: AgentRuntime, result: CommandResult) -> None:
@@ -134,12 +125,12 @@ def _render_settings(rt: AgentRuntime, result: CommandResult) -> None:
 
 def _render_reset(rt: AgentRuntime, result: CommandResult) -> None:
     del rt
-    _printer().block(Text(result.body, style=active_palette().warning))
+    _active_printer().block(Text(result.body, style=active_palette().warning))
 
 
 def _render_help(rt: AgentRuntime, result: CommandResult) -> None:
     del rt
-    _printer().block(Text(result.body))
+    _active_printer().block(Text(result.body))
 
 
 def _render_mcp(rt: AgentRuntime, result: CommandResult) -> None:

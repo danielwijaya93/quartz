@@ -996,7 +996,7 @@ def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeyp
 
 
 def test_help_includes_keybindings() -> None:
-    from quartz.tui.commands import COMMAND_REGISTRY
+    from quartz.core.commands import COMMAND_REGISTRY
 
     help_text = COMMAND_REGISTRY.format_help()
     assert "Keybindings:" in help_text

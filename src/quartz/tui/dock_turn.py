@@ -14,7 +14,7 @@ from rich.text import Text
 from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.core.loop import drain_bash_events
 from quartz.core.turn import TurnStatus, run_interactive_turn
-from quartz.tui.commands import _handle_slash_command_async
+from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,

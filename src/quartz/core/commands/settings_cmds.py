@@ -180,7 +180,6 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     "Switch the colour theme (persisted; live preview in the terminal)",
     usage="[name]",
     immediate=True,
-    needs_terminal=True,
 )
 def cmd_theme(rt: AgentRuntime, arg: str) -> CommandResult:
     """Headless half of ``/theme``: an explicit name persists, no argument needs the picker."""
@@ -188,7 +187,7 @@ def cmd_theme(rt: AgentRuntime, arg: str) -> CommandResult:
     if name:
         result = cmd_settings(rt, f"theme {name}")
         return result if isinstance(result, CommandResult) else CommandResult.error("Theme was not saved.")
-    return CommandResult.needs_terminal(
+    return CommandResult.text(
         "Run /theme in the terminal to pick a theme with live preview. "
         "Headless runs read `theme` from ~/.quartz/config.json."
     )

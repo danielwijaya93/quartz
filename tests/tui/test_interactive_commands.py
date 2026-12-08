@@ -18,7 +18,7 @@ from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 from quartz.settings import DEFAULT_COMPACT_RESERVE_TOKENS
-from quartz.tui.commands import _handle_slash_command_async
+from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
 
 

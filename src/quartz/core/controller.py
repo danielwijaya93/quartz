@@ -5,13 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import inspect
 import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from quartz.core.commands import COMMAND_REGISTRY, CommandResult, SlashCommand
 from quartz.core.images import ImageAttachment, build_user_content
 from quartz.core.turn import TurnOutcome, TurnView, run_interactive_turn
 
@@ -143,54 +141,3 @@ class SessionController:
                 with contextlib.suppress(RuntimeError):
                     turn.loop.call_soon_threadsafe(turn.task.cancel)
         return True
-
-    def _prepare_command(
-        self,
-        name: str,
-        *,
-        turn_running: bool | None,
-    ) -> tuple[str, SlashCommand | None, CommandResult | None]:
-        cleaned = name.strip().lstrip("/")
-        command: SlashCommand | None = COMMAND_REGISTRY.get(
-            f"/{cleaned}"
-        ) or COMMAND_REGISTRY.get(f"/{cleaned.lower()}")
-        if command is None:
-            return cleaned, None, CommandResult.error(f"Unknown command: /{cleaned}")
-
-        is_running = self.turn_running if turn_running is None else turn_running
-        if not command.immediate and is_running:
-            return (
-                cleaned,
-                command,
-                CommandResult.error(
-                    f"/{cleaned} needs the kernel, which the running turn is using.",
-                    body="Wait for the turn to finish, or press Esc to abort it.",
-                ),
-            )
-        return cleaned, command, None
-
-    def _finalize_command_result(
-        self,
-        cleaned: str,
-        result: CommandResult | None,
-    ) -> tuple[bool, CommandResult]:
-        if result is None:
-            return True, CommandResult.text("", title=f"/{cleaned}")
-        return result.kind != "error", result
-
-    def run_command(
-        self,
-        name: str,
-        arg: str = "",
-        *,
-        turn_running: bool | None = None,
-    ) -> tuple[bool, CommandResult]:
-        """Dispatch a slash command through :data:`COMMAND_REGISTRY`."""
-        cleaned, command, err = self._prepare_command(name, turn_running=turn_running)
-        if err is not None:
-            return False, err
-        assert command is not None
-
-        raw_result = command.handler(self._runtime, arg.strip())
-        result = asyncio.run(raw_result) if inspect.isawaitable(raw_result) else raw_result
-        return self._finalize_command_result(cleaned, result)
