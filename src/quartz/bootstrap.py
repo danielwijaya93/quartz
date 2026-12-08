@@ -26,6 +26,7 @@ import dataclasses
 import inspect
 import logging
 import os
+import shutil
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -195,6 +196,24 @@ def _resolve_in_process_kernel(options: BootstrapOptions, sandbox_enabled: bool)
     return bool(options.headless)
 
 
+_LEGACY_BOT_DIRS_PRUNED = False
+
+
+def _prune_legacy_bot_dirs() -> None:
+    """Delete the bot directories bot mode used to keep under ``~/.quartz``.
+
+    Runs once per process. Only the default locations are removed: an env override
+    pointed somewhere the user chose, and nothing here should follow it and wipe
+    an unrelated directory.
+    """
+    global _LEGACY_BOT_DIRS_PRUNED
+    if _LEGACY_BOT_DIRS_PRUNED:
+        return
+    _LEGACY_BOT_DIRS_PRUNED = True
+    for name in ("bots", "bot"):
+        shutil.rmtree(Path.home() / ".quartz" / name, ignore_errors=True)
+
+
 def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     """Build a live runtime around a started kernel. Returns ``(runtime, resumed)``.
 
@@ -211,6 +230,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     Every one of those leaves with the kernel closed, so a failed build never leaks a
     kernel subprocess. Callers cannot close it themselves: they never see the object.
     """
+    _prune_legacy_bot_dirs()
     cwd = options.cwd.resolve()
     if options.trust_project:
         trust_project(cwd)

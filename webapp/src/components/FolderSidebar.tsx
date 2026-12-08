@@ -2,7 +2,6 @@ import * as React from "react";
 import { Button, Spinner, cn } from "@heroui/react";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ActionNotice, type Notice, type NoticeAction } from "./sidebar/ActionNotice";
-import { BotSidebarPanel } from "./sidebar/BotSidebarPanel";
 import { SideDock, type SidebarSection } from "./sidebar/SideDock";
 import { ActiveSessionsSection } from "./sidebar/ActiveSessionsSection";
 import { EmptySidebar } from "./sidebar/EmptySidebar";
@@ -455,15 +454,6 @@ export const FolderSidebar = React.memo(function FolderSidebar({
             )}
           </section>
         ) : null}
-
-            {activeSection === "bots" ? (
-              <BotSidebarPanel
-                currentSessionId={currentSessionId}
-                onSelectSession={onSelectSession}
-                drawer={drawer}
-                onClose={onClose}
-              />
-            ) : null}
 
             {error === null && data !== null && activeSection === "chats" ? (
               <section aria-label="Chats">
