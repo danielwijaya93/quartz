@@ -1,15 +1,10 @@
-settings: load project .quartz/ config without a trust gate
+tooling: make verify() agree with CI
 
-`--trust-project` and the interactive trust modal gated two files behind a
-per-folder allow-list stored in config.json. Neither is needed: the project
-helpers and MCP servers a checkout ships with are part of that checkout, and
-`launch_worker` never forwarded the flag, so subagents silently ran without
-the parent's `verify()` helper.
+verify() linted `src tests` while CI lints `src tests scripts`, so a lint error
+in scripts/ passed locally and failed the push. `gen_index=True` also rewrote
+docs/SYMBOL_INDEX.md instead of reporting drift, which hid the difference
+instead of surfacing it.
 
-`.quartz/helpers.py` and `.quartz/mcp.json` now load whenever they exist, and
-the gate's API (`is_project_trusted`, `trust_project`, `project_trust_*`) is
-gone from settings, the loaders, the shared MCP pool, and the system prompt.
-`trusted_projects` joins `_REMOVED_SETTINGS_KEYS` so the next settings read
-drops it from existing config files.
-
-Bumps to 0.62.0: the `--trust-project` flag is removed, so passing it errors.
+It now runs `ruff check src tests scripts` and `gen_index.py --check`. The
+`auto`, `python`, and `py` scopes all returned the same list as `all`, so they
+are gone; `all` is the default and `fast` stays ruff+ty.

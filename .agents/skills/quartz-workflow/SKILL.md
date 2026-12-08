@@ -7,7 +7,7 @@ description: Quartz verification, commit, version bump, and release workflow for
 
 This is a single-contributor repo. Commit directly to `main`. There are no feature branches, pull requests, or review steps.
 
-1. **Implement & verify**: Write typed code and unit tests in `tests/`. Before every commit run `await verify("auto", gen_index=True)` (project helper in `.quartz/helpers.py`: ruff, ty, pytest, symbol index), or run the pieces:
+1. **Implement & verify**: Write typed code and unit tests in `tests/`. Before every commit run `await verify(gen_index=True)` (project helper in `.quartz/helpers.py`: ruff, ty, pytest, symbol index), or run the pieces:
    - `uv run ruff check src tests scripts`
    - `uv run ty check src/quartz`
    - `uv run pytest`

@@ -12,7 +12,7 @@ from pathlib import Path
 
 __all__ = ["verify"]
 
-_VALID_SCOPES: frozenset[str] = frozenset({"auto", "python", "py", "all", "fast"})
+_VALID_SCOPES: frozenset[str] = frozenset({"all", "fast"})
 _MAX_FAIL_OUTPUT_CHARS = 4_000
 
 
@@ -104,27 +104,27 @@ def _build_checks(root: Path, scope: str, pytest_args: str) -> list[tuple[str, l
     pytest_bin = _venv_tool(root, "pytest")
 
     py_lint: list[tuple[str, list[str], Path]] = [
-        ("ruff", [ruff, "check", "src", "tests"], root),
+        # Same scope as CI: scripts/ is linted there, so it has to be linted here.
+        ("ruff", [ruff, "check", "src", "tests", "scripts"], root),
         ("ty", [ty, "check", "src/quartz", "--python", py_exe], root),
     ]
-    py_test_cmd = [pytest_bin, "-q", "--tb=short", *shlex.split(pytest_args)]
-    py_all = [*py_lint, ("pytest", py_test_cmd, root)]
     if scope == "fast":
         return py_lint
-    if scope in ("python", "py"):
-        return py_all
-    return py_all
+    py_test_cmd = [pytest_bin, "-q", "--tb=short", *shlex.split(pytest_args)]
+    return [*py_lint, ("pytest", py_test_cmd, root)]
 
 
 async def verify(
-    scope: str = "auto",
+    scope: str = "all",
     *,
     pytest_args: str = "",
     gen_index: bool = False,
 ) -> VerifyResult:
     """Run ruff, ty, and pytest in parallel.
 
-    Scopes: 'auto' (default, same as 'python'), 'fast' (ruff+ty), 'python', 'all'.
+    Scopes: 'all' (default: ruff, ty, pytest), 'fast' (ruff, ty). ``gen_index``
+    checks ``docs/SYMBOL_INDEX.md`` the way CI does; run ``scripts/gen_index.py``
+    to regenerate it.
     """
     if scope not in _VALID_SCOPES:
         valid = ", ".join(sorted(_VALID_SCOPES))
@@ -137,7 +137,7 @@ async def verify(
     if gen_index:
         venv_py = root / ".venv" / "bin" / "python"
         py_exe = str(venv_py) if venv_py.is_file() else sys.executable
-        idx_res = await _run_check("gen_index", [py_exe, "scripts/gen_index.py"], root)
+        idx_res = await _run_check("gen_index", [py_exe, "scripts/gen_index.py", "--check"], root)
         ordered["gen_index"] = idx_res
         if not idx_res.ok:
             return VerifyResult(scope=scope, results=ordered, duration=time.monotonic() - wall_start)

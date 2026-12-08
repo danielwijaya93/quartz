@@ -42,7 +42,7 @@ async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monk
         return ns["CheckResult"](name=name, command=cmd, exit_code=0, output=f"verbose {name} ok " * 20, duration=0.05)
 
     monkeypatch.setitem(ns, "_run_check", fake_run)
-    result = await verify_fn("python")
+    result = await verify_fn("all")
     assert result.ok is True
     assert set(result.results.keys()) == {"ruff", "ty", "pytest"}
     summary = str(result)
@@ -51,18 +51,20 @@ async def test_verify_runs_checks_in_parallel_and_keeps_passing_output_lean(monk
     assert "verbose ruff ok" not in summary
 
 
-async def test_verify_auto_scope_runs_the_python_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_verify_default_scope_runs_the_ci_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
-    ran: list[str] = []
+    commands: dict[str, list[str]] = {}
 
     async def fake_run(name: str, cmd: list[str], cwd: Path) -> Any:
-        ran.append(name)
+        commands[name] = cmd
         return ns["CheckResult"](name=name, command=cmd, exit_code=0, output="ok", duration=0.01)
 
     monkeypatch.setitem(ns, "_run_check", fake_run)
 
-    res = await verify_fn("auto")
+    res = await verify_fn()
     assert set(res.results.keys()) == {"ruff", "ty", "pytest"}
+    # CI lints scripts/ too; verify has to agree or it passes what CI rejects.
+    assert commands["ruff"][-3:] == ["src", "tests", "scripts"]
 
 
 async def test_verify_failure_prints_only_failed_check_output(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,9 +94,11 @@ async def test_verify_rejects_unknown_scope() -> None:
 async def test_verify_gen_index_runs_before_checks_and_stops_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     verify_fn, ns = _load_verify_module()
     order: list[str] = []
+    commands: dict[str, list[str]] = {}
 
     async def fake_run(name: str, cmd: list[str], cwd: Path) -> Any:
         order.append(name)
+        commands[name] = cmd
         if name == "gen_index":
             return ns["CheckResult"](name=name, command=cmd, exit_code=1, output="index failed", duration=0.02)
         return ns["CheckResult"](name=name, command=cmd, exit_code=0, output="ok", duration=0.01)
@@ -103,4 +107,6 @@ async def test_verify_gen_index_runs_before_checks_and_stops_on_error(monkeypatc
     res = await verify_fn("fast", gen_index=True)
     assert res.ok is False
     assert order == ["gen_index"]
+    # --check, not a rewrite: verify reports drift the way CI does.
+    assert commands["gen_index"][-1] == "--check"
     assert "index failed" in str(res)
