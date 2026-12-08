@@ -375,35 +375,5 @@ class _ModalHost(StdoutInlineMixin, App[str | None]):
 
 
 def run_standalone(screen: ModalScreen[str | None]) -> str | None:
+    """Run a modal in a throwaway inline app (the line REPL has no dock)."""
     return _ModalHost(screen).run(inline=True, mouse=mouse_enabled())
-
-
-def run_standalone_option_picker(title: str, options: list[tuple[str, str]], current: str | None) -> str | None:
-    return run_standalone(OptionPicker(title, options, current))
-
-
-def run_standalone_searchable_picker(
-    title: str,
-    options: list[tuple[str, str]],
-    current: str | None,
-    *,
-    allow_custom: bool = True,
-    max_visible: int = 15,
-) -> str | None:
-    return run_standalone(
-        SearchablePicker(
-            title,
-            options,
-            current,
-            allow_custom=allow_custom,
-            max_visible=max_visible,
-        )
-    )
-
-
-def run_standalone_text_prompt(label: str, *, secret: bool = False, default: str = "") -> str | None:
-    return run_standalone(TextPrompt(label, secret=secret, default=default))
-
-
-def run_standalone_theme_picker(current: str) -> str | None:
-    return run_standalone(ThemePicker(current))
