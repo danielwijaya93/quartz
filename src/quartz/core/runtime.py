@@ -65,7 +65,6 @@ class RuntimeOptions:
     headless: bool = False
     progress_every: int = 0
     notifications: bool = True
-    transport: str = "cli"
 
 
 @dataclasses.dataclass
@@ -113,7 +112,6 @@ class AgentRuntime:
     headless: _Delegate[bool] = _Delegate("options", "headless")
     progress_every: _Delegate[int] = _Delegate("options", "progress_every")
     notifications: _Delegate[bool] = _Delegate("options", "notifications")
-    transport: _Delegate[str] = _Delegate("options", "transport")
 
     active_session: _Delegate[Session] = _Delegate("session_state", "session")
     messages: _Delegate[list[dict[str, Any]]] = _Delegate("session_state", "messages")
@@ -149,7 +147,6 @@ class AgentRuntime:
         show_details: bool = False,
         progress_every: int = 0,
         notifications: bool = True,
-        transport: str = "cli",
         session_state: SessionState | None = None,
         view_config: ViewConfig | None = None,
         cell_history: list[tuple[str, CellResult, float]] | None = None,
@@ -192,7 +189,6 @@ class AgentRuntime:
                 headless=headless,
                 progress_every=progress_every,
                 notifications=notifications,
-                transport=transport,
             ),
             pending_images=pending_images if pending_images is not None else [],
         )
