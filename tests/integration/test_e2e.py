@@ -14,6 +14,7 @@ import json
 import os
 import pty
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -136,3 +137,55 @@ def test_textual_tui_renders_and_quits(tmp_path: Path) -> None:
             if proc.poll() is None:
                 proc.kill()
                 pytest.fail("quartz TUI did not exit after /quit")
+
+
+def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
+    """A narrower terminal must not strand copies of the dock or clip its chrome.
+
+    A pty cannot test this: the app anchors its inline region on cursor-position
+    reports, and nothing answers those without a real terminal. tmux is a real
+    terminal emulator that also reflows on resize, so it reproduces the case the
+    unit tests cannot -- a frame painted at the old width wrapping into rows the
+    compositor never accounts for.
+    """
+    tmux = shutil.which("tmux")
+    if tmux is None:
+        pytest.skip("tmux is required to drive a real terminal")
+
+    session = f"quartz-e2e-{os.getpid()}"
+    with StubProvider([text_turn("hi")]) as stub:
+        env = _env(tmp_path, stub, TERM="xterm-256color")
+        command = f"cd {tmp_path} && {sys.executable} -m quartz --provider openai --model gpt-4.1"
+        subprocess.run([tmux, "kill-session", "-t", session], capture_output=True)
+        subprocess.run(
+            [tmux, "new-session", "-d", "-s", session, "-x", "100", "-y", "32", command],
+            check=True, capture_output=True, env=env,
+        )
+
+        def capture() -> str:
+            return subprocess.run(
+                [tmux, "capture-pane", "-p", "-t", session], capture_output=True, text=True, timeout=30
+            ).stdout
+
+        try:
+            deadline = time.monotonic() + 40.0
+            screen = ""
+            while time.monotonic() < deadline and "Ask anything" not in screen:
+                time.sleep(0.5)
+                screen = capture()
+            assert screen.count("Ask anything") == 1, screen
+
+            subprocess.run([tmux, "resize-window", "-t", session, "-x", "44", "-y", "34"], check=True)
+            deadline = time.monotonic() + 40.0
+            while time.monotonic() < deadline:
+                time.sleep(0.5)
+                screen = capture()
+                if all(len(line) <= 44 for line in screen.splitlines()) and "Ask anything" in screen:
+                    break
+
+            headers = screen.count("Ask anything")
+            widest = max((len(line) for line in screen.splitlines()), default=0)
+            assert widest <= 44, f"a line still overflows the 44-column terminal:\n{screen}"
+            assert headers == 1, f"the dock was stranded {headers} times after resize:\n{screen}"
+        finally:
+            subprocess.run([tmux, "kill-session", "-t", session], capture_output=True)

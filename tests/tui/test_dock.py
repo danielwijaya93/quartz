@@ -35,6 +35,7 @@ from quartz.tui.images import (
 )
 from quartz.tui.textual_dock import TextualDock
 from quartz.tui.textual_modals import OptionPicker
+from quartz.tui.textual_output import ScrollbackOutput
 
 # --- from test_textual_dock.py ---
 
@@ -231,7 +232,6 @@ def test_usage_bar_banner_reflects_context(tmp_path: Path) -> None:
 
 def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from quartz.tui.textual_support import DEFAULT_THEME, theme_name
-
     monkeypatch.setenv("QUARTZ_THEME", "not-a-theme")
     assert theme_name() == DEFAULT_THEME
     monkeypatch.setenv("QUARTZ_THEME", "ansi-light")
@@ -813,3 +813,84 @@ def test_banner_ch_one_decimal_shows_99_6_not_100():
     assert "CH 100" not in footer
     state = _make_state(prompt_tokens=64_230, cached_tokens=64_000, max_context_tokens=128_000)
     assert "CH 99.6%" in format_banner_plain(state, width=140)[0]
+
+
+# --- resize: the dock must never strand copies of itself ---
+
+
+class _RecordingDriver:
+    is_inline = True
+
+    def __init__(self) -> None:
+        self.written: list[str] = []
+
+    def write(self, text: str) -> None:
+        self.written.append(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def _dock_like() -> ScrollbackOutput:
+    dock = ScrollbackOutput()
+    dock._pending_output = []  # type: ignore[attr-defined]
+    dock._pending_lock = threading.Lock()  # type: ignore[attr-defined]
+    dock._app_thread = None  # type: ignore[attr-defined]
+    return dock
+
+
+class _Screen:
+    def __init__(self, width: int, height: int) -> None:
+        self.outer_size = SimpleNamespace(width=width, height=height)
+
+
+def test_frame_wider_than_the_terminal_is_not_painted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame painted wider than the pty wraps into rows nothing ever erases."""
+    dock = _dock_like()
+    dock._driver = _RecordingDriver()  # type: ignore[attr-defined]
+    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
+
+    assert dock._frame_matches_terminal(_Screen(44, 6)) is True
+    assert dock._frame_matches_terminal(_Screen(100, 5)) is False
+
+
+def test_frame_width_is_unchecked_without_an_inline_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    dock = _dock_like()
+    dock._driver = SimpleNamespace(is_inline=False)  # type: ignore[attr-defined]
+    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
+
+    assert dock._frame_matches_terminal(_Screen(100, 5)) is True
+
+
+def test_erase_reflowed_region_steps_back_over_the_wrapped_height(monkeypatch: pytest.MonkeyPatch) -> None:
+    """100 cols of a 5-row frame reflow to 15 rows at 44 cols: step back 14 and clear."""
+    dock = _dock_like()
+    driver = _RecordingDriver()
+    dock._driver = driver  # type: ignore[attr-defined]
+    dock._painted_size = (100, 5)
+    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
+
+    dock.erase_reflowed_region(44)
+
+    assert driver.written == ["\x1b[14A\r\x1b[J"]
+
+
+def test_erase_reflowed_region_is_a_no_op_when_the_width_is_unchanged() -> None:
+    dock = _dock_like()
+    driver = _RecordingDriver()
+    dock._driver = driver  # type: ignore[attr-defined]
+    dock._painted_size = (100, 5)
+
+    dock.erase_reflowed_region(100)
+
+    assert driver.written == []
+
+
+def test_erase_reflowed_region_needs_a_previous_frame() -> None:
+    dock = _dock_like()
+    driver = _RecordingDriver()
+    dock._driver = driver  # type: ignore[attr-defined]
+
+    dock.erase_reflowed_region(44)
+
+    assert driver.written == []
