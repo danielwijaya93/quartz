@@ -208,6 +208,9 @@ def test_load_settings_prunes_keys_for_removed_features(tmp_path: Path) -> None:
                 "watcher_model": "gemini-2.5-flash",
                 "rich_ui": True,
                 "stt_model": "whisper",
+                "bot_max_usd_per_day": 5,
+                "kernel_max_mem_mb": 2048,
+                "model_pricing": {"m": 1},
             }
         ),
         encoding="utf-8",

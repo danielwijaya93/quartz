@@ -1,17 +1,16 @@
-"""Process-wide shared host MCP pool for multi-session servers (`quartz web`).
+"""Process-wide shared host MCP pool.
 
 Instead of spawning a separate ``MCPManager``, separate MCP child processes
-(50–200 MB each), and a separate asyncio daemon thread per live web session,
-all sessions share:
+(50–200 MB each), and a separate asyncio daemon thread per session, all sessions
+share:
   * ONE background asyncio event loop thread.
   * ONE global ``MCPManager`` for every folder that has no trusted project-local
     ``.quartz/mcp.json`` override.
   * ONE cached ``MCPManager`` per trusted project folder that *does* define a
     project-local ``.quartz/mcp.json``.
 
-Closing or hibernating an individual ``KernelClient`` leaves the pool warm for
-other sessions; ``close_shared_host_mcp_pool()`` tears everything down on server
-shutdown.
+Closing an individual ``KernelClient`` leaves the pool warm for other sessions;
+``close_shared_host_mcp_pool()`` tears everything down at exit.
 """
 
 from __future__ import annotations
