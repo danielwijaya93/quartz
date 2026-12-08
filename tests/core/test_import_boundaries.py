@@ -76,8 +76,8 @@ def test_core_turn_has_no_front_end_edge() -> None:
 def test_core_never_imports_a_front_end() -> None:
     """`core/` is the transport-independent half of quartz.
 
-    A `rich` import in core is how "the web transport cannot reuse this" starts:
-    the command layer would print again, and the web server's only remaining option
+    A `rich` import in core is how "the TUI cannot reuse this" starts:
+    the command layer would print again, and the TUI's only remaining option
     would be a second implementation. Same for `quartz.tui`, which owns the terminal.
     """
     offenders = sorted(
@@ -92,7 +92,7 @@ def test_core_never_imports_a_front_end() -> None:
     assert offenders == []
 
 
-_SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "web", "cli")
+_SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "cli")
 
 
 def _subpackage_of(module: str) -> str | None:
@@ -160,35 +160,31 @@ def test_storage_layer_boundaries() -> None:
     assert (
         _forbidden_edges(
             "storage",
-            ("auth", "mcp", "providers", "kernel", "core", "tui", "web", "cli", "fastapi", "rich"),
+            ("auth", "mcp", "providers", "kernel", "core", "tui", "cli", "fastapi", "rich"),
         )
         == []
     )
 
 
 def test_auth_layer_boundaries() -> None:
-    assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "web", "cli")) == []
+    assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "cli")) == []
 
 
 def test_providers_layer_boundaries() -> None:
-    assert _forbidden_edges("providers", ("core", "kernel", "tui", "web", "cli")) == []
+    assert _forbidden_edges("providers", ("core", "kernel", "tui", "cli")) == []
 
 
 def test_kernel_layer_boundaries() -> None:
-    assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "web", "cli")) == []
+    assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "cli")) == []
 
 
 def test_mcp_layer_boundaries() -> None:
-    assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "web", "cli")) == []
+    assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "cli")) == []
 
 
 def test_core_layer_boundaries() -> None:
-    assert _forbidden_edges("core", ("tui", "web", "cli", "rich", "fastapi")) == []
-
-
-def test_web_layer_boundaries() -> None:
-    assert _forbidden_edges("web", ("tui", "cli", "rich")) == []
+    assert _forbidden_edges("core", ("tui", "cli", "rich", "fastapi")) == []
 
 
 def test_tui_layer_boundaries() -> None:
-    assert _forbidden_edges("tui", ("web", "cli", "fastapi")) == []
+    assert _forbidden_edges("tui", ("cli", "fastapi")) == []

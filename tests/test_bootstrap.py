@@ -1,6 +1,6 @@
 """`quartz.bootstrap` builds a live runtime without a command line.
 
-The point of the module is that a web server can construct the same `AgentRuntime`
+The point of the module is that any caller can construct the same `AgentRuntime`
 the terminal does: same kernel, same provider, same session resolution. So these
 tests assert the *composition* -- which options land on the runtime, how resume
 behaves, and that a failed build never leaks a kernel subprocess -- rather than
@@ -242,11 +242,10 @@ def _recording_provider() -> tuple[Any, dict[str, Any]]:
 def test_an_unset_provider_reaches_build_provider_as_auto(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`None` must mean auto, not "no provider": the web server omits it entirely.
+    """`None` must mean auto, not "no provider".
 
-    The terminal always supplies `"auto"` from argparse, so this only surfaced once
-    a transport without a provider flag existed -- `quartz web` refused every prompt
-    with `Unknown provider 'None'`.
+    The terminal supplies `"auto"` from argparse, but a caller that omits the flag
+    entirely must not turn into `Unknown provider 'None'`.
     """
     provider, seen = _recording_provider()
     monkeypatch.setattr(bootstrap, "build_provider", provider)

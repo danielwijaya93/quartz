@@ -4,14 +4,11 @@ version = "0.59.6"
 description = "Minimal coding agent with a stateless Python execution tool"
 requires-python = ">=3.14"
 dependencies = [
-    "fastapi>=0.115",
     "httpx2>=2.16.2",
     "mcp>=2.3.0",
     "prompt-toolkit>=3.0.53",
     "python-dotenv>=1.2.4",
-    "pywebpush>=2.5.0",
     "rich>=15.0.0",
-    "uvicorn[standard]>=0.34",
 ]
 
 [project.scripts]

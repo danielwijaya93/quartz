@@ -22,18 +22,9 @@ DEFAULT_COMPACT_RESERVE_TOKENS = 16_384
 DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 5
 DEFAULT_SANDBOX_ENABLED = True
-DEFAULT_WEB_IDLE_HOURS = 2
-DEFAULT_WEB_MAX_LIVE_SESSIONS = 4
 DEFAULT_NOTIFICATIONS_ENABLED = True
-DEFAULT_NOTIFY_TURN = True
-DEFAULT_NOTIFY_APPROVAL = True
-DEFAULT_NOTIFY_BACKGROUND = True
-DEFAULT_NOTIFY_ERROR = True
-DEFAULT_RICH_UI = False
 DEFAULT_BRIDGE_TIMEOUT_S = 290
 DEFAULT_BRIDGE_WORKER_TIMEOUT_S = 1800
-DEFAULT_AUTO_RENAME_ENABLED = True
-DEFAULT_STT_MODEL = "microsoft/mai-transcribe-2.5"
 
 FORBIDDEN_PASSTHROUGH_ENV: frozenset[str] = frozenset(
     {
@@ -51,8 +42,6 @@ _MAX_PROGRESS_EVERY = 1_000
 _MAX_INLINE_WAIT_S = 3_600
 DEFAULT_HEADLESS_INLINE_WAIT_S = 120
 _MAX_RETENTION_DAYS = 3_650
-_MAX_WEB_IDLE_HOURS = 8_760
-_MAX_WEB_MAX_LIVE_SESSIONS = 100
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _PERSISTED_FIELDS = (
@@ -60,17 +49,8 @@ _PERSISTED_FIELDS = (
     "keep_recent_tokens",
     "progress_every",
     "headless_inline_wait_s",
-    "web_idle_hours",
-    "web_max_live_sessions",
     "notifications",
-    "notify_turn",
-    "notify_approval",
-    "notify_background",
-    "notify_error",
-    "rich_ui",
     "sandbox_env_passthrough",
-    "auto_rename_enabled",
-    "stt_model",
 )
 _OPTIONAL_FIELDS = ("bridge_timeout_s", "bridge_worker_timeout_s")
 
@@ -84,19 +64,10 @@ class Settings:
     progress_every: int = DEFAULT_PROGRESS_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     sandbox: bool = DEFAULT_SANDBOX_ENABLED
-    web_idle_hours: int = DEFAULT_WEB_IDLE_HOURS
-    web_max_live_sessions: int = DEFAULT_WEB_MAX_LIVE_SESSIONS
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
-    notify_turn: bool = DEFAULT_NOTIFY_TURN
-    notify_approval: bool = DEFAULT_NOTIFY_APPROVAL
-    notify_background: bool = DEFAULT_NOTIFY_BACKGROUND
-    notify_error: bool = DEFAULT_NOTIFY_ERROR
-    rich_ui: bool = DEFAULT_RICH_UI
     bridge_timeout_s: int | None = None
     bridge_worker_timeout_s: int | None = None
     sandbox_env_passthrough: tuple[str, ...] = ()
-    auto_rename_enabled: bool = DEFAULT_AUTO_RENAME_ENABLED
-    stt_model: str = DEFAULT_STT_MODEL
 
 
 def _config_path(path: Path | None = None) -> Path:
@@ -252,23 +223,10 @@ def load_settings(path: Path | None = None) -> Settings:
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         sandbox=_coerce_bool(raw.get("sandbox"), DEFAULT_SANDBOX_ENABLED),
-        web_idle_hours=_coerce_int_range(raw.get("web_idle_hours"), DEFAULT_WEB_IDLE_HOURS, 0, _MAX_WEB_IDLE_HOURS),
-        web_max_live_sessions=_coerce_int_range(raw.get("web_max_live_sessions"), DEFAULT_WEB_MAX_LIVE_SESSIONS, 0, _MAX_WEB_MAX_LIVE_SESSIONS),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
-        notify_turn=_coerce_bool(raw.get("notify_turn"), DEFAULT_NOTIFY_TURN),
-        notify_approval=_coerce_bool(raw.get("notify_approval"), DEFAULT_NOTIFY_APPROVAL),
-        notify_background=_coerce_bool(raw.get("notify_background"), DEFAULT_NOTIFY_BACKGROUND),
-        notify_error=_coerce_bool(raw.get("notify_error"), DEFAULT_NOTIFY_ERROR),
-        rich_ui=_coerce_bool(raw.get("rich_ui"), DEFAULT_RICH_UI),
         bridge_timeout_s=_coerce_bridge_timeout(raw.get("bridge_timeout_s")),
         bridge_worker_timeout_s=_coerce_bridge_timeout(raw.get("bridge_worker_timeout_s")),
         sandbox_env_passthrough=_coerce_env_passthrough(raw.get("sandbox_env_passthrough")),
-        auto_rename_enabled=_coerce_bool(raw.get("auto_rename_enabled"), DEFAULT_AUTO_RENAME_ENABLED),
-        stt_model=(
-            str(raw.get("stt_model")).strip()
-            if isinstance(raw.get("stt_model"), str) and str(raw.get("stt_model")).strip()
-            else DEFAULT_STT_MODEL
-        ),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.
@@ -296,14 +254,6 @@ def validate_headless_inline_wait_s(value: int | None) -> bool:
     if value is None:
         return True
     return _valid_int_range(value, 0, _MAX_INLINE_WAIT_S)
-
-
-def validate_web_idle_hours(value: int) -> bool:
-    return _valid_int_range(value, 0, _MAX_WEB_IDLE_HOURS)
-
-
-def validate_web_max_live_sessions(value: int) -> bool:
-    return _valid_int_range(value, 0, _MAX_WEB_MAX_LIVE_SESSIONS)
 
 
 def validate_bridge_timeout(value: int | float) -> bool:

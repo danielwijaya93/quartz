@@ -12,8 +12,6 @@ from quartz.settings import (
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
-    DEFAULT_STT_MODEL,
-    DEFAULT_WEB_IDLE_HOURS,
     Settings,
     load_settings,
     parse_sandbox_env_passthrough,
@@ -21,7 +19,6 @@ from quartz.settings import (
     settings_as_dict,
     validate_progress_every,
     validate_tokens,
-    validate_web_idle_hours,
 )
 
 if TYPE_CHECKING:
@@ -33,21 +30,13 @@ _SETTING_ALIASES: dict[str, str] = {
     "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
     "keep": "keep", "keep_recent": "keep", "keep_recent_tokens": "keep",
     "progress": "progress", "progress_every": "progress",
-    "idle": "idle", "web_idle_hours": "idle",
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
-    "notify_turn": "notify_turn", "notifyTurn": "notify_turn", "notifyturn": "notify_turn", "notify-turn": "notify_turn",
-    "notify_approval": "notify_approval", "notifyApproval": "notify_approval", "notifyapproval": "notify_approval", "notify-approval": "notify_approval",
-    "notify_background": "notify_background", "notifyBackground": "notify_background", "notifybackground": "notify_background", "notify-background": "notify_background",
-    "notify_error": "notify_error", "notifyError": "notify_error", "notifyerror": "notify_error", "notify-error": "notify_error",
-    "rich_ui": "rich_ui", "richui": "rich_ui", "rich-ui": "rich_ui",
     "sandbox_env": "sandbox_env", "sandbox_env_passthrough": "sandbox_env", "sandboxEnvPassthrough": "sandbox_env", "sandbox-env": "sandbox_env",
-    "auto_rename": "auto_rename_enabled", "auto_rename_enabled": "auto_rename_enabled", "autoRenameEnabled": "auto_rename_enabled", "auto-rename": "auto_rename_enabled",
-    "stt_model": "stt_model", "sttModel": "stt_model", "stt-model": "stt_model",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | idle <hours> | "
-    "notifications|rich_ui <on|off> | sandbox_env <VAR1,VAR2|none> | reset | list"
+    "notifications <on|off> | sandbox_env <VAR1,VAR2|none> | reset | list"
 )
 
 
@@ -81,22 +70,10 @@ _INT_SETTINGS: dict[str, _IntSettingSpec] = {
         "Usage: /settings reserve <tokens> | /settings keep <tokens>",
         lambda v: f"Saved. keep_recent_tokens = {v:,}. Applies from your next message.",
     ),
-    "idle": _IntSettingSpec(
-        "web_idle_hours", None, validate_web_idle_hours,
-        "an integer hour count", "between 0 and 8,760 hours",
-        "Usage: /settings idle <hours> (0 disables idle auto-close)",
-        lambda v: f"Saved. web_idle_hours = {v}h ({'off' if v == 0 else f'every {v}h'}).",
-    ),
 }
 
 _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
     "notifications": ("notifications", "notifications"),
-    "notify_turn": ("notify_turn", None),
-    "notify_approval": ("notify_approval", None),
-    "notify_background": ("notify_background", None),
-    "notify_error": ("notify_error", None),
-    "rich_ui": ("rich_ui", None),
-    "auto_rename_enabled": ("auto_rename_enabled", None),
 }
 
 
@@ -107,9 +84,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  reserve_tokens: {current.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})\n"
         f"  keep_recent_tokens: {current.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})\n"
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
-        f"  web_idle_hours: {current.web_idle_hours}h (default {DEFAULT_WEB_IDLE_HOURS}h, 0 disables)\n"
-        f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
-        f"  rich_ui: {'on' if current.rich_ui else 'off'} (default off)\n\n"
+        f"  notifications: {'on' if current.notifications else 'off'} (default on)\n\n"
         "Security & Sandbox:\n"
         f"  sandbox_env_passthrough: {env_pass}\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}" 
@@ -203,11 +178,5 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(dataclasses.replace(current, sandbox_env_passthrough=parsed))
         summary = ", ".join(parsed) if parsed else "(none)"
         return CommandResult.text(f"Saved. sandbox_env_passthrough = {summary}. Applies on next kernel start.")
-
-    if parts[0] == "stt_model":
-        raw_val = parts[1].strip() if len(parts) == 2 else ""
-        val = DEFAULT_STT_MODEL if raw_val.lower() in ("", "default", "reset") else raw_val
-        save_settings(dataclasses.replace(current, stt_model=val))
-        return CommandResult.text(f"Saved. stt_model = {val}.")
 
     return CommandResult.error(f"Unknown settings argument {arg!r}.", body=_SETTINGS_USAGE)

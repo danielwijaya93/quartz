@@ -6,14 +6,13 @@ import asyncio
 import dataclasses
 import shlex
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 __all__ = ["verify"]
 
-_VALID_SCOPES: frozenset[str] = frozenset({"auto", "python", "py", "webapp", "web", "all", "fast"})
+_VALID_SCOPES: frozenset[str] = frozenset({"auto", "python", "py", "all", "fast"})
 _MAX_FAIL_OUTPUT_CHARS = 4_000
 
 
@@ -77,21 +76,6 @@ def _venv_tool(root: Path, name: str) -> str:
     return shutil.which(name) or name
 
 
-def _webapp_changed(root: Path) -> bool:
-    """Return True when working tree or branch diff touches ``webapp/``."""
-    for git_args in (
-        ["git", "status", "--porcelain", "--", "webapp"],
-        ["git", "diff", "--name-only", "origin/main...HEAD", "--", "webapp"],
-    ):
-        try:
-            proc = subprocess.run(git_args, cwd=root, capture_output=True, text=True, timeout=5)
-            if proc.returncode == 0 and proc.stdout.strip():
-                return True
-        except OSError:
-            continue
-    return False
-
-
 async def _run_check(name: str, cmd: list[str], cwd: Path) -> CheckResult:
     start = time.monotonic()
     proc = await asyncio.create_subprocess_exec(
@@ -125,17 +109,11 @@ def _build_checks(root: Path, scope: str, pytest_args: str) -> list[tuple[str, l
     ]
     py_test_cmd = [pytest_bin, "-q", "--tb=short", *shlex.split(pytest_args)]
     py_all = [*py_lint, ("pytest", py_test_cmd, root)]
-    web_check = [("webapp", ["npm", "run", "verify"], root / "webapp")]
-
     if scope == "fast":
         return py_lint
     if scope in ("python", "py"):
         return py_all
-    if scope in ("webapp", "web"):
-        return web_check
-    if scope == "all":
-        return [*py_all, *web_check]
-    return [*py_all, *web_check] if _webapp_changed(root) else py_all
+    return py_all
 
 
 async def verify(
@@ -144,9 +122,9 @@ async def verify(
     pytest_args: str = "",
     gen_index: bool = False,
 ) -> VerifyResult:
-    """Run ruff, pyright, pytest (and webapp verify when changed) in parallel.
+    """Run ruff, pyright, and pytest in parallel.
 
-    Scopes: 'auto' (default), 'fast' (ruff+pyright), 'python', 'webapp', 'all'.
+    Scopes: 'auto' (default, same as 'python'), 'fast' (ruff+pyright), 'python', 'all'.
     """
     if scope not in _VALID_SCOPES:
         valid = ", ".join(sorted(_VALID_SCOPES))

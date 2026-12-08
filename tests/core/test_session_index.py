@@ -6,12 +6,10 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from quartz.core.session import ORIGIN_CLI, ORIGIN_WEB, Session
 from quartz.core.session_index import SessionIndex
 from quartz.storage import QuartzDB
-from quartz.web.app import create_app
 
 
 def _write_session(
@@ -115,16 +113,6 @@ class TestSessionIndex:
         core_hits = Session.search("kubernetes", sessions_dir=sessions_dir)
         assert len(core_hits) == 1
         assert core_hits[0]["sessionId"] == "20260402-120000-cccccc"
-
-        # HTTP endpoint works end-to-end
-        app = create_app(build=lambda _cwd: None, cwd=ws)  # type: ignore[arg-type]
-        client = TestClient(app)
-        resp = client.get("/api/sessions/search", params={"q": "OOMKilled"})
-        assert resp.status_code == 200
-        body = resp.json()
-        assert len(body["results"]) == 1
-        assert body["results"][0]["sessionId"] == "20260402-120000-cccccc"
-        assert body["query"] == "OOMKilled"
 
     def test_incremental_tail_sync_keyset_pagination_and_rowid_alignment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

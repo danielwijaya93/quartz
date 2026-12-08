@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Bump the unified Quartz version across pyproject.toml and webapp/package.json."""
+"""Bump the Quartz version in pyproject.toml."""
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
@@ -33,12 +32,7 @@ def main() -> int:
         return 1
     pyproject.write_text(updated, encoding="utf-8")
 
-    pkg_path = root / "webapp" / "package.json"
-    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-    pkg["version"] = new_version
-    pkg_path.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
-
-    print(f"Updated Quartz version to {new_version} in pyproject.toml and webapp/package.json")
+    print(f"Updated Quartz version to {new_version} in pyproject.toml")
     return 0
 
 

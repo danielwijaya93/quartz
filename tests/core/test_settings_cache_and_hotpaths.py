@@ -61,12 +61,12 @@ def test_external_edit_invalidates_stat_cache(tmp_path: Path) -> None:
 
     # Simulate external process atomic replace (new inode + new mtime/size)
     tmp = tmp_path / "ext.tmp"
-    tmp.write_text(json.dumps({"progress_every": 19, "rich_ui": False}), encoding="utf-8")
+    tmp.write_text(json.dumps({"progress_every": 19, "keep_recent_tokens": 4000}), encoding="utf-8")
     os.replace(tmp, cfg)
 
     reloaded = load_settings(cfg)
     assert reloaded.progress_every == 19
-    assert reloaded.rich_ui is False
+    assert reloaded.keep_recent_tokens == 4000
 
 
 def test_missing_and_corrupt_config_do_not_poison_cache(tmp_path: Path) -> None:
@@ -81,10 +81,10 @@ def test_missing_and_corrupt_config_do_not_poison_cache(tmp_path: Path) -> None:
 
     # Repairing file (even with same size/mtime forced) recovers cleanly because corrupt reads are not cached
     st = cfg.stat()
-    cfg.write_text('{"rich_ui":false}', encoding="utf-8")
+    cfg.write_text('{"progress_every":3}', encoding="utf-8")
     os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
     recovered = load_settings(cfg)
-    assert recovered.rich_ui is False
+    assert recovered.progress_every == 3
 
 
 def test_failed_update_config_json_leaves_cache_consistent(tmp_path: Path) -> None:

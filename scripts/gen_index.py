@@ -63,11 +63,6 @@ def _collect_section(base: Path, pattern: str, extractor: str) -> list[str]:
 
 def build_index() -> str:
     py_lines = _collect_section(ROOT / "src" / "quartz", "*.py", "py")
-    ts_lines = [
-        *_collect_section(ROOT / "webapp" / "src", "*.ts", "ts"),
-        *_collect_section(ROOT / "webapp" / "src", "*.tsx", "ts"),
-    ]
-    ts_lines.sort()
 
     parts = [
         "# Symbol Index",
@@ -77,10 +72,6 @@ def build_index() -> str:
         "## Python (`src/quartz/`)",
         "",
         *py_lines,
-        "",
-        "## TypeScript (`webapp/src/`)",
-        "",
-        *ts_lines,
         "",
     ]
     return "\n".join(parts)

@@ -60,7 +60,6 @@ class _SessionFacts:
     origin: str
     preview: str = ""
     sandbox: bool | None = None
-    rich_ui: bool | None = None
 
 
 _SESSION_FACTS_LOCK = threading.Lock()
@@ -100,9 +99,6 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
     if "name" in rec:
         raw_name = rec.get("name")
         session.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
-    if "rich_ui" in rec:
-        raw_rich_ui = rec.get("rich_ui")
-        session.rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
     if "progress_every" in rec:
         raw_progress = rec.get("progress_every")
         if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):
@@ -201,7 +197,6 @@ class Session:
         # same seat (`/new` must not turn a browser session into a terminal one).
         self.origin = ORIGIN_CLI
         self.name: str | None = None
-        self.rich_ui: bool | None = None
         self.progress_every: int | None = None
         self._persisted_count = 0
         self._persisted_hashes: list[bytes] = []
@@ -258,12 +253,6 @@ class Session:
         """Persist this session's sandbox toggle in pending meta and JSONL."""
         self._update_meta_field("sandbox", bool(enabled))
 
-    def set_rich_ui(self, enabled: bool) -> None:
-        """Persist this session's Rich UI toggle in memory, pending meta, and JSONL."""
-        flag = bool(enabled)
-        self.rich_ui = flag
-        self._update_meta_field("rich_ui", flag)
-
     def set_progress_every(self, value: int | None) -> None:
         """Persist or clear this session's progress_every override in meta and JSONL."""
         if value is not None:
@@ -291,7 +280,6 @@ class Session:
         seen_meta = False
         preview = ""
         sandbox: bool | None = None
-        rich_ui: bool | None = None
         try:
             with jsonl_path.open("r", encoding="utf-8") as fh:
                 for raw_line in fh:
@@ -311,8 +299,6 @@ class Session:
                         origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
                         raw_sandbox = rec.get("sandbox")
                         sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
-                        raw_rich_ui = rec.get("rich_ui")
-                        rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
                     elif rec_type == "meta_patch" and isinstance(rec.get("patch"), dict):
                         patch = rec["patch"]
                         if "cwd" in patch:
@@ -323,9 +309,6 @@ class Session:
                         if "sandbox" in patch:
                             raw_sandbox = patch.get("sandbox")
                             sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else None
-                        if "rich_ui" in patch:
-                            raw_rich_ui = patch.get("rich_ui")
-                            rich_ui = raw_rich_ui if isinstance(raw_rich_ui, bool) else None
                     elif rec_type == "message":
                         has_msgs = True
                         if not preview:
@@ -339,7 +322,7 @@ class Session:
                                     break
         except (OSError, json.JSONDecodeError):
             return _SessionFacts(False, None, ORIGIN_CLI, "")
-        return _SessionFacts(has_msgs, session_cwd, origin, preview, sandbox, rich_ui)
+        return _SessionFacts(has_msgs, session_cwd, origin, preview, sandbox)
 
     @classmethod
     def _inspect_session(cls, jsonl_path: Path) -> _SessionFacts:
@@ -387,15 +370,6 @@ class Session:
         if not path.is_file():
             return None
         return cls._inspect_session(path).sandbox
-
-    @classmethod
-    def recorded_rich_ui(cls, session_id: str, sessions_dir: Path | None = None) -> bool | None:
-        """The ``rich_ui`` boolean a session's own `meta` record names, or ``None``."""
-        root = (sessions_dir or default_sessions_dir()).resolve()
-        path = _resolve_session_jsonl(session_id, root)
-        if not path.is_file():
-            return None
-        return cls._inspect_session(path).rich_ui
 
     @classmethod
     def resolve_resume_target(

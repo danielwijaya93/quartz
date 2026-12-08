@@ -1,4 +1,4 @@
-"""Contract tests for typed hot boundaries across providers, kernel, core, and web."""
+"""Contract tests for typed hot boundaries across providers, kernel, and core."""
 
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ from quartz.providers.google import (
     is_selectable_runtime_id,
     parse_sse_payload,
 )
-from quartz.settings import Settings
-from quartz.web.routes.settings import _build_mcp_spec, _settings_values
 
 
 def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
@@ -37,16 +35,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         ToolCallDict,
         ToolDef,
     )
-    from quartz.web.types import (
-        ActiveSessionEntry,
-        McpServerEntry,
-        McpServerSpec,
-        McpSnapshotPayload,
-        ProviderDescriptorPayload,
-        SessionJobEntry,
-        SettingsValuesPayload,
-    )
-
     for td in (
         ChatMessage,
         ToolCallDict,
@@ -61,13 +49,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         HelperListResult,
         HostRpcParams,
         HostRpcResult,
-        ActiveSessionEntry,
-        SettingsValuesPayload,
-        McpServerEntry,
-        McpSnapshotPayload,
-        McpServerSpec,
-        SessionJobEntry,
-        ProviderDescriptorPayload,
     ):
         assert hasattr(td, "__annotations__"), f"{td} must be a TypedDict"
 
@@ -134,27 +115,6 @@ def test_google_unhappy_paths_malformed_sse_and_unselectable_models() -> None:
     assert is_selectable_runtime_id("gemini-4-hydrogen", {"displayName": "Gemini 4"}) is True
 
 
-def test_settings_route_payloads_match_contracts() -> None:
-    from quartz.web.types import McpServerSpec, SettingsValuesPayload
-
-    values = _settings_values(Settings())
-    assert set(values.keys()) == set(get_type_hints(SettingsValuesPayload).keys())
-
-    spec, err = _build_mcp_spec({"transport": "http", "url": "https://example.com/mcp", "headers": {"X-A": "1"}})
-    assert err is None
-    assert spec is not None
-    assert set(spec.keys()) <= set(get_type_hints(McpServerSpec).keys())
-
-    bad_spec, bad_err = _build_mcp_spec({"transport": "http", "url": ""})
-    assert bad_spec is None
-    assert bad_err is not None
-
-    bad_transport, bad_t_err = _build_mcp_spec({"transport": "ftp"})
-    assert bad_transport is None
-    assert bad_t_err is not None
-
-
-
 def test_kernel_client_helpers_match_typed_contract(tmp_path: Path) -> None:
     from quartz.kernel.types import HelperListResult
 
@@ -170,8 +130,6 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
         "src/quartz/core/loop.py": 4,
         "src/quartz/providers/google.py": 4,
         "src/quartz/kernel/client.py": 2,
-        "src/quartz/web/session_manager.py": 0,
-        "src/quartz/web/routes/settings.py": 4,
     }
     for rel, limit in budgets.items():
         text = (root / rel).read_text(encoding="utf-8")
