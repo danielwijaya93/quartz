@@ -105,10 +105,6 @@ class KernelClient(KernelClientTransport):
         self._io_loop = get_kernel_io_loop()
         self._register_atexit()
 
-    async def aconfigure(self, *, headless: bool | None = None) -> None:
-        self._apply_config_values(headless=headless)
-        self._bash_manager.configure(headless=headless)
-
     def configure(
         self,
         *,
