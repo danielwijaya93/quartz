@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import io
 import logging
-import shutil
 import threading
 from typing import Any, cast
 
 from rich.console import Console
+
+from quartz.tui.textual_support import terminal_size
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class ScrollbackOutput:
                 return max(20, int(self.size.width))  # type: ignore[attr-defined]
         except Exception:
             logger.debug("Failed to query dock width", exc_info=True)
-        return max(20, shutil.get_terminal_size((80, 24)).columns)
+        return max(20, terminal_size()[0])
 
     def emit_renderable(self, *objects: Any, leading_newline: bool = False, **kwargs: Any) -> None:
         """Render Rich object(s) offscreen and queue them for the scrollback."""

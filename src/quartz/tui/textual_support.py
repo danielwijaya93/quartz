@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from typing import TYPE_CHECKING, Any, cast
 
@@ -22,6 +23,26 @@ def theme_name() -> str:
     return name if name in BUILTIN_THEMES else DEFAULT_THEME
 
 
+def terminal_size(fallback: tuple[int, int] = (80, 24)) -> tuple[int, int]:
+    """Return the terminal size the pty actually negotiated as ``(columns, lines)``.
+
+    ``shutil.get_terminal_size`` checks ``COLUMNS``/``LINES`` first, and an ssh
+    client can leave those stale after a reconnect or a font change. The pty
+    ioctl reports the size the server and client agreed on, so prefer it.
+    """
+    stream = sys.__stdout__
+    if stream is not None:
+        try:
+            size = os.get_terminal_size(stream.fileno())
+        except (AttributeError, OSError, ValueError):
+            pass
+        else:
+            if size.columns > 0 and size.lines > 0:
+                return size.columns, size.lines
+    fallback_size = shutil.get_terminal_size(fallback)
+    return fallback_size.columns, fallback_size.lines
+
+
 def inline_driver_class() -> type[Driver] | None:
     """Return an inline driver that paints to stdout, or None when unsupported.
 
@@ -39,6 +60,11 @@ def inline_driver_class() -> type[Driver] | None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             self._file = sys.__stdout__
+
+        def _get_terminal_size(self) -> tuple[int, int]:
+            # Textual's version reads COLUMNS/LINES first; a stale export would
+            # lay out every frame wider than the terminal and wrap the chrome.
+            return terminal_size()
 
     return _StdoutInlineDriver
 
