@@ -578,7 +578,7 @@ _FILE_BUDGET: dict[str, int] = {
     "src/quartz/providers/registry.py": 630,
     "src/quartz/storage/migrations.py": 543,
     "src/quartz/tui/render.py": 671,
-    "src/quartz/tui/textual_dock.py": 810,
+    "src/quartz/tui/textual_dock.py": 785,
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100
