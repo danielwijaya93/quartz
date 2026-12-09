@@ -31,12 +31,12 @@ __all__ = ["_handle_auth_cli", "_handle_mcp_cli"]
 def _handle_auth_cli(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
         prog="quartz auth",
-        description="Manage provider logins (OAuth and API keys) in ~/.quartz/auth.json",
+        description="Manage provider logins (API keys) in ~/.quartz/auth.json",
     )
     sub = parser.add_subparsers(dest="action", required=True)
 
     provider_choices = list(PROVIDERS.keys())
-    login_p = sub.add_parser("login", help="Log in with an OAuth or API-key provider")
+    login_p = sub.add_parser("login", help="Log in with an API-key provider")
     login_p.add_argument("provider", nargs="?", choices=provider_choices, help="Provider to authenticate")
 
     sub.add_parser("status", help="Show current authentication status")

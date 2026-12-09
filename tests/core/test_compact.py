@@ -471,12 +471,12 @@ def test_resolve_static_table_entries() -> None:
     assert resolve_context_tokens("openrouter", "anthropic/claude-sonnet-4") == 200_000
     assert resolve_context_tokens("openrouter", "openai/gpt-4.1") == 1_047_576
     assert resolve_context_tokens("openrouter", "google/gemini-2.5-flash") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-3.8-flash-medium") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-3.8-flash-high") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-3.8-flash-low") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-3-flash") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-2.5-pro") == 1_048_576
-    assert resolve_context_tokens("google", "gemini-2.5-flash") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-3.8-flash-medium") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-3.8-flash-high") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-3.8-flash-low") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-3-flash") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-2.5-pro") == 1_048_576
+    assert resolve_context_tokens("openrouter", "gemini-2.5-flash") == 1_048_576
     assert resolve_context_tokens("deepseek", "deepseek-chat") == 64_000
     assert resolve_context_tokens("deepseek", "deepseek-reasoner") == 64_000
     # Live DeepSeek /models (2026-11-20): deepseek-flash context_window=1048576
@@ -492,7 +492,7 @@ def test_resolve_static_table_entries() -> None:
 def test_resolve_provider_default_for_unknown_model() -> None:
     # Unknown model under a known provider -> provider default (128k).
     assert resolve_context_tokens("openai", "some-future-model") ==         PROVIDERS["openai"].default_context_tokens == 128_000
-    assert resolve_context_tokens("google", "some-future-model") == 128_000
+    assert resolve_context_tokens("openrouter", "some-future-model") == 128_000
 
 
 def test_resolve_unknown_provider_falls_back_to_128k() -> None:

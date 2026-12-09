@@ -41,7 +41,6 @@ class ProviderSpec:
 
     label: str
     backend: str
-    auth_type: str
     models: tuple[str, ...] = ()
     efforts: tuple[str, ...] = ("low", "medium", "high")
     default_model: str = ""
@@ -63,7 +62,6 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": ProviderSpec(
         label="OpenRouter (API Key)",
         backend="openai",
-        auth_type="api_key",
         base_url="https://openrouter.ai/api/v1",
         models=(
             "anthropic/claude-sonnet-4",
@@ -80,7 +78,6 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "opencode-go": ProviderSpec(
         label="OpenCode Go (API Key)",
         backend="openai",
-        auth_type="api_key",
         base_url="https://opencode.ai/inference/go/openai/v1",
         models=(),
         efforts=("low", "medium", "high", "max"),
@@ -94,7 +91,6 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "openai": ProviderSpec(
         label="OpenAI (API Key)",
         backend="openai",
-        auth_type="api_key",
         base_url="https://api.openai.com/v1",
         models=("gpt-4.1", "gpt-4.1-mini", "o4-mini", "o3"),
         efforts=("low", "medium", "high"),
@@ -104,42 +100,15 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "deepseek": ProviderSpec(
         label="DeepSeek (API Key)",
         backend="openai",
-        auth_type="api_key",
         base_url="https://api.deepseek.com",
         models=("deepseek-chat", "deepseek-reasoner", "deepseek-flash"),
         efforts=("low", "high", "max"),
         default_model="deepseek-flash",
         default_effort="high",
     ),
-    "google": ProviderSpec(
-        label="Google Antigravity (OAuth)",
-        backend="google",
-        auth_type="oauth",
-        models=(
-            "gemini-4-hydrogen",
-            "gemini-4-neon",
-            "gemini-4-argon",
-            "gemini-3.8-flash",
-            "gemini-3.8-flash-medium",
-            "gemini-3.8-flash-high",
-            "gemini-3.8-flash-low",
-            "gemini-3-flash",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-            "claude-sonnet-4-6",
-            "claude-opus-4-6",
-            "gpt-oss-120b",
-        ),
-        efforts=("low", "medium", "high", "xhigh"),
-        default_model="gemini-3.8-flash-medium",
-        default_effort="medium",
-    ),
     "custom": ProviderSpec(
         label="Custom OpenAI-Compatible (API Key)",
         backend="openai",
-        auth_type="api_key",
         base_url="",
         models=(),
         efforts=("low", "medium", "high"),
@@ -184,26 +153,7 @@ MODEL_CONTEXT_TOKENS: dict[str, int] = {
     "anthropic/claude-sonnet-4": 200_000,
     "openai/gpt-4.1": 1_047_576,
     "google/gemini-2.5-flash": 1_048_576,
-    "gemini-4-hydrogen": 1_048_576,
-    "gemini-4-neon": 1_048_576,
-    "gemini-4-argon": 1_048_576,
-    "gemini-4-hydrogen-high": 1_048_576,
-    "gemini-4-hydrogen-medium": 1_048_576,
-    "gemini-4-hydrogen-low": 1_048_576,
-    "gemini-4-hydrogen-xhigh": 1_048_576,
-    "gemini-4-neon-high": 1_048_576,
-    "gemini-4-neon-medium": 1_048_576,
-    "gemini-4-neon-low": 1_048_576,
-    "gemini-4-neon-xhigh": 1_048_576,
-    "gemini-4-argon-high": 1_048_576,
-    "gemini-4-argon-medium": 1_048_576,
-    "gemini-4-argon-low": 1_048_576,
     "gemini-3.8-flash": 1_048_576,
-    "claude-opus-5-5": 200_000,
-    "claude-sonnet-5-5": 200_000,
-    "claude-sonnet-4-6": 200_000,
-    "claude-opus-4-6": 200_000,
-    "gpt-oss-120b": 128_000,
     "gemini-3.8-flash-medium": 1_048_576,
     "gemini-3.8-flash-high": 1_048_576,
     "gemini-3.8-flash-low": 1_048_576,
@@ -293,9 +243,8 @@ def resolve_context_tokens(provider: str, model: str, client: Any = None) -> int
     metadata (when ``client`` is passed) > static MODEL_CONTEXT_TOKENS >
     ProviderSpec.default_context_tokens > 128_000.
 
-    When no client is passed (e.g. the Google provider, which has no
-    /models endpoint), resolution is synchronous and network-free. Startup
-    callers pass the already-built client so discovery reuses the same
+    When no client is passed, resolution is synchronous and network-free.
+    Startup callers pass the already-built client so discovery reuses the same
     /models fetch the effort discovery performs; failures fall through
     silently to the static table.
     """
@@ -348,12 +297,6 @@ def clear_models_cache() -> None:
         _MODELS_CACHE.clear()
     with _EFFORT_CACHE_LOCK:
         _MODEL_DETAILS_CACHE.clear()
-    try:
-        from quartz.providers.google import clear_antigravity_catalog_cache
-
-        clear_antigravity_catalog_cache()
-    except ImportError:
-        pass
 
 
 def _serves_chat(details: Any) -> bool:
@@ -375,12 +318,6 @@ def discover_models(
     """
     spec = PROVIDERS.get(provider)
     fallback = list(spec.models) if spec else []
-    if spec is not None and spec.backend == "google":
-        from quartz.providers.google import discover_antigravity_models
-
-        discovered = discover_antigravity_models(use_cache=use_cache, timeout=timeout_s)
-        return (discovered, None) if discovered else (fallback, None)
-
     owned_client: LLMProvider | None = None
     cache_key: tuple[str, str] | None = None
     if client is None:

@@ -60,7 +60,7 @@ def resolve_model_arg(arg: str, current_provider: str) -> tuple[str, str | None,
             return prefix.lower(), remainder, effort
 
     if model_part.startswith("gemini-"):
-        return "google", model_part, effort
+        return "openrouter", model_part, effort
     if model_part.startswith(("gpt-", "o1", "o3", "o4")):
         if _provider_ready("openai"):
             return "openai", model_part, effort

@@ -17,12 +17,6 @@ from quartz.core.session import Session
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
 from quartz.providers.base import CompletionResult, ToolCall, Usage
-from quartz.providers.google import (
-    build_cloudcode_request,
-    get_thinking_config,
-    is_selectable_runtime_id,
-    parse_sse_payload,
-)
 
 # --- from test_import_boundaries.py ---
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -207,9 +201,6 @@ ROOT = Path(__file__).resolve().parents[2]
 DECOMPOSED_MODULES = (
     "src/quartz/kernel/client.py",
     "src/quartz/kernel/client_transport.py",
-    "src/quartz/providers/google.py",
-    "src/quartz/providers/google_catalog.py",
-    "src/quartz/providers/google_codec.py",
     "src/quartz/tui/command_render.py",
     "src/quartz/tui/command_modals.py",
     "src/quartz/core/loop.py",
@@ -235,25 +226,10 @@ def test_decomposed_modules_exist_and_stay_under_500_lines() -> None:
 def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
-    import quartz.providers.google as google_mod
     import quartz.tui.command_modals as tui_cmds_mod
 
     for name in ("KernelClient", "_AsyncProcHandle", "_HOST_IMAGE_SINK"):
         assert hasattr(client_mod, name), f"quartz.kernel.client missing {name}"
-
-    for name in (
-        "GoogleAntigravityProvider",
-        "build_cloudcode_request",
-        "parse_sse_payload",
-        "discover_antigravity_models",
-        "resolve_antigravity_runtime",
-        "get_thinking_config",
-        "get_max_output_tokens",
-        "clear_antigravity_catalog_cache",
-        "is_selectable_runtime_id",
-        "parse_model_suffix",
-    ):
-        assert hasattr(google_mod, name), f"quartz.providers.google missing {name}"
 
     for name in (
         "render_command_result",
@@ -456,10 +432,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
     )
     from quartz.providers.types import (
         ChatMessage,
-        CloudCodeEnvelope,
-        CloudCodeModelInfo,
-        CloudCodeRequestBody,
-        ThinkingConfig,
         ToolCallAccumulator,
         ToolCallDict,
         ToolDef,
@@ -469,10 +441,6 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         ToolCallDict,
         ToolDef,
         ToolCallAccumulator,
-        ThinkingConfig,
-        CloudCodeModelInfo,
-        CloudCodeRequestBody,
-        CloudCodeEnvelope,
         KernelRpcFrame,
         BashJobInfo,
         HelperListResult,
@@ -507,43 +475,6 @@ def test_completion_to_dict_matches_chat_message_contract() -> None:
     assert tcs[0]["thought_signature"] == "sig-abc"
 
 
-def test_google_cloudcode_request_and_thinking_config_match_contracts() -> None:
-    from quartz.providers.types import CloudCodeEnvelope, ThinkingConfig
-
-    thinking = get_thinking_config("gemini-4-hydrogen", "gemini-4-hydrogen", "medium")
-    assert thinking is not None
-    assert set(thinking.keys()) <= set(get_type_hints(ThinkingConfig).keys())
-
-    # Edge case: legacy/partial messages + malformed JSON args + extra unknown keys
-    messages = [
-        {"role": "system", "content": "You are helpful.", "extra_legacy": True},
-        {"role": "user", "content": [{"type": "text", "text": "Hi"}, "not-a-dict"]},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {"id": "1", "type": "function", "function": {"name": "ipython", "arguments": "not-json"}}
-            ],
-        },
-        {"role": "tool", "tool_call_id": "1", "content": "ok"},
-    ]
-    envelope = build_cloudcode_request("gemini-4-hydrogen", "proj-1", messages, effort="low")
-    assert set(envelope.keys()) == set(get_type_hints(CloudCodeEnvelope).keys())
-    assert envelope["model"] == "gemini-4-hydrogen-low"
-    assert len(envelope["request"]["contents"]) == 3
-
-
-def test_google_unhappy_paths_malformed_sse_and_unselectable_models() -> None:
-    assert parse_sse_payload({}, [0]) == []
-    assert parse_sse_payload({"response": {"candidates": [{"content": {"parts": ["bad", {}]}}]}}, [0]) == []
-    assert is_selectable_runtime_id("gemini-disabled", {}) is False
-    assert is_selectable_runtime_id("gemini-x", {"disabled": True}) is False
-    assert is_selectable_runtime_id("gemini-x", {"isInternal": True}) is False
-    assert is_selectable_runtime_id("tab_complete", {}) is False
-    assert is_selectable_runtime_id("gemini-image-gen", {}) is False
-    assert is_selectable_runtime_id("gemini-4-hydrogen", {"displayName": "Gemini 4"}) is True
-
-
 def test_kernel_client_helpers_match_typed_contract(tmp_path: Path) -> None:
     from quartz.kernel.types import HelperListResult
 
@@ -557,7 +488,6 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
     root = Path(__file__).resolve().parents[2]
     budgets = {
         "src/quartz/core/loop.py": 4,
-        "src/quartz/providers/google.py": 4,
         "src/quartz/kernel/client.py": 2,
     }
     for rel, limit in budgets.items():

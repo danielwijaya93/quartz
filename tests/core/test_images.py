@@ -17,7 +17,6 @@ from quartz.core.images import (
     load_image_file,
     parse_data_url,
 )
-from quartz.providers.google import build_cloudcode_request
 
 _TINY_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
@@ -85,30 +84,6 @@ def test_extract_inline_image_mentions(tmp_path: Path) -> None:
     )
     assert len(found) == 1
     assert found[0].label == "shot.png"
-
-
-def test_google_provider_converts_multimodal_user_message() -> None:
-    b64 = base64.b64encode(_TINY_PNG).decode("ascii")
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "What is in this image?"},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            ],
-        }
-    ]
-    envelope = build_cloudcode_request("gemini-3.8-flash", "proj", messages)
-    contents = envelope["request"]["contents"]
-    assert contents == [
-        {
-            "role": "user",
-            "parts": [
-                {"text": "What is in this image?"},
-                {"inlineData": {"mimeType": "image/png", "data": b64}},
-            ],
-        }
-    ]
 
 
 def test_compact_serialize_strips_base64() -> None:

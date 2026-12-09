@@ -8,12 +8,10 @@ import json
 import os
 import tempfile
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-FALLBACK_PROJECT_ID = "rising-fact-p41fc"
 _AUTH_LOCK = threading.RLock()
 
 
@@ -30,6 +28,28 @@ def auth_file_path() -> Path:
     return (Path.home() / ".quartz" / "auth.json").resolve()
 
 
+LEGACY_PROVIDER_KEYS = ("google",)
+
+
+def _scrub_legacy_credentials(data: dict[str, Any]) -> bool:
+    """Drop credentials left by removed providers; True when anything was dropped."""
+    scrubbed = False
+    for key in LEGACY_PROVIDER_KEYS:
+        if key in data:
+            del data[key]
+            scrubbed = True
+    return scrubbed
+
+
+def _scrub_legacy_side_files(cfg: Path) -> None:
+    """Delete orphan cache files written for removed providers next to auth.json."""
+    for name in ("antigravity-version.json",):
+        side_file = cfg.parent / name
+        if side_file.is_file():
+            with contextlib.suppress(OSError):
+                side_file.unlink()
+
+
 def read_auth_json(path: Path | None = None) -> dict[str, Any]:
     """Read and parse auth.json under the store lock."""
     with _AUTH_LOCK:
@@ -40,7 +60,12 @@ def read_auth_json(path: Path | None = None) -> dict[str, Any]:
             data = json.loads(cfg.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if _scrub_legacy_credentials(data):
+            write_auth_json(data, cfg)
+            _scrub_legacy_side_files(cfg)
+        return data
 
 
 def write_auth_json(data: dict[str, Any], path: Path | None = None) -> Path:
@@ -87,85 +112,13 @@ def update_auth_json[T](
 
 
 @dataclasses.dataclass
-class GoogleCredentials:
-    """Stored Google OAuth2 credentials for Cloud Code Assist."""
-
-    access: str
-    refresh: str
-    expires_ms: int
-    project_id: str
-
-    def is_expired(self, now_ms: int | None = None) -> bool:
-        current = int(time.time() * 1000) if now_ms is None else now_ms
-        return current >= self.expires_ms
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "access": self.access,
-            "refresh": self.refresh,
-            "expires_ms": self.expires_ms,
-            "project_id": self.project_id,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> GoogleCredentials | None:
-        access = data.get("access")
-        refresh = data.get("refresh")
-        project_id = data.get("project_id")
-        expires_ms = data.get("expires_ms")
-        if not (isinstance(access, str) and access and isinstance(refresh, str) and refresh):
-            return None
-        return cls(
-            access=access,
-            refresh=refresh,
-            expires_ms=int(expires_ms or 0),
-            project_id=str(project_id or FALLBACK_PROJECT_ID),
-        )
-
-
-def load_google_credentials(path: Path | None = None) -> GoogleCredentials | None:
-    """Load stored Google OAuth credentials from auth.json."""
-    with _AUTH_LOCK:
-        data = read_auth_json(path)
-        google_data = data.get("google")
-        if not isinstance(google_data, dict):
-            return None
-        return GoogleCredentials.from_dict(google_data)
-
-
-def save_google_credentials(creds: GoogleCredentials, path: Path | None = None) -> Path:
-    """Save Google OAuth credentials to auth.json."""
-    with _AUTH_LOCK:
-        data = read_auth_json(path)
-        data["google"] = creds.to_dict()
-        return write_auth_json(data, path)
-
-
-def delete_google_credentials(path: Path | None = None) -> bool:
-    """Remove stored Google OAuth credentials from auth.json."""
-    with _AUTH_LOCK:
-        cfg = path or auth_file_path()
-        if not cfg.is_file():
-            return False
-        data = read_auth_json(cfg)
-        if "google" not in data:
-            return False
-        del data["google"]
-        write_auth_json(data, cfg)
-        return True
-
-
-@dataclasses.dataclass
 class ApiKeyCredentials:
     """Stored API-key credentials for an OpenAI-compatible provider."""
 
     api_key: str
     base_url: str | None = None
-    auth_type: str = "api_key"
-
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "auth_type": self.auth_type,
             "api_key": self.api_key,
         }
         if self.base_url:
@@ -225,12 +178,10 @@ def list_logged_in_providers(path: Path | None = None) -> dict[str, str]:
     """Return {provider_name: auth_type} for all providers stored in auth.json."""
     with _AUTH_LOCK:
         result: dict[str, str] = {}
-        if load_google_credentials(path) is not None:
-            result["google"] = "oauth"
         data = read_auth_json(path)
         for name, entry in data.items():
-            if name == "google" or not isinstance(entry, dict):
+            if not isinstance(entry, dict):
                 continue
             if ApiKeyCredentials.from_dict(entry) is not None:
-                result[name] = str(entry.get("auth_type") or "api_key")
+                result[name] = "api_key"
         return result

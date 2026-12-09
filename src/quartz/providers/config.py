@@ -10,25 +10,13 @@ import os
 
 import httpx2
 
-from quartz.endpoints import (
-    CLOUDCODE_HOSTS,
-    DAILY_ENDPOINT,
-    DEFAULT_CLOUDCODE_HOST,
-    PROD_ENDPOINT,
-    resolve_cloudcode_endpoint,
-)
 from quartz.errors import EndpointConfigError
 
 __all__ = [
-    "CLOUDCODE_HOSTS",
-    "DAILY_ENDPOINT",
-    "DEFAULT_CLOUDCODE_HOST",
     "DEFAULT_CONNECT_TIMEOUT_S",
     "DEFAULT_POOL_TIMEOUT_S",
     "DEFAULT_READ_TIMEOUT_S",
     "DEFAULT_WRITE_TIMEOUT_S",
-    "PROD_ENDPOINT",
-    "resolve_cloudcode_endpoint",
     "resolve_http_timeout",
 ]
 

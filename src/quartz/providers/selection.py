@@ -12,10 +12,8 @@ from __future__ import annotations
 
 import os
 
-from quartz.auth.google import load_google_credentials
 from quartz.errors import CredentialError, EndpointConfigError
 from quartz.providers.base import LLMProvider
-from quartz.providers.google import GoogleAntigravityProvider
 from quartz.providers.registry import (
     PROVIDERS,
     list_logged_in_providers,
@@ -29,19 +27,13 @@ __all__ = ["_provider_ready", "_provider_status_label", "build_provider", "resol
 
 
 def _provider_ready(provider: str) -> bool:
-    pspec = PROVIDERS.get(provider)
-    if not pspec:
+    if provider not in PROVIDERS:
         return False
-    if pspec.auth_type == "oauth":
-        return load_google_credentials() is not None
     api_key, _, _ = resolve_provider_credentials(provider)
     return bool(api_key)
 
 
 def _provider_status_label(provider: str) -> str:
-    pspec = PROVIDERS[provider]
-    if pspec.auth_type == "oauth":
-        return "logged in • oauth" if load_google_credentials() is not None else "not logged in • oauth"
     _, _, source = resolve_provider_credentials(provider)
     if source == "auth.json":
         return "logged in • api key"
@@ -56,7 +48,6 @@ def resolve_provider_selection(
     allow_network: bool = True,
 ) -> tuple[str, str, str]:
     """Resolve (provider_name, model, effort) without instantiating a client."""
-    has_google = load_google_credentials() is not None
     logged_in = list_logged_in_providers()
     saved = load_model_config()
     env_model = model_override or os.getenv("MODEL")
@@ -65,12 +56,8 @@ def resolve_provider_selection(
         saved_provider = saved.get("provider")
         if saved_provider in PROVIDERS and _provider_ready(saved_provider):
             chosen_provider = saved_provider
-        elif env_model and env_model.startswith("gemini-") and has_google:
-            chosen_provider = "google"
-        elif any(p in PROVIDERS and p != "google" for p in logged_in):
-            chosen_provider = next(p for p in PROVIDERS if p != "google" and p in logged_in)
-        elif has_google:
-            chosen_provider = "google"
+        elif any(p in PROVIDERS for p in logged_in):
+            chosen_provider = next(p for p in PROVIDERS if p in logged_in)
         else:
             chosen_provider = "deepseek"
     elif provider in PROVIDERS:
@@ -129,16 +116,6 @@ def build_provider(
         effort_override=effort_override,
         allow_network=True,
     )
-    spec = PROVIDERS[chosen_provider]
-    if spec.backend == "google":
-        if load_google_credentials() is None:
-            raise CredentialError(
-                "Not logged in to Google. Run `/login google` or `quartz auth login google` first."
-            )
-        return GoogleAntigravityProvider(
-            shared_http=shared_http,
-        ), chosen_provider, model, effort
-
     api_key, base_url, _ = resolve_provider_credentials(chosen_provider)
     if not api_key:
         raise CredentialError(
