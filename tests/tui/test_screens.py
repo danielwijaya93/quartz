@@ -166,6 +166,24 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
             assert region.y + region.height <= height, selector
 
 
+async def test_the_hint_keeps_a_visible_colour_in_the_ansi_themes() -> None:
+    """`ansi_default 50%` cannot composite over the terminal palette.
+
+    Textual's ANSI themes default `text-muted` to that token, so every hint
+    (`k kill` included) rendered as plain default-on-default text. The Quartz
+    ANSI themes pin muted text to a real ANSI colour instead.
+    """
+    from quartz.settings import DEFAULT_THEME
+    from quartz.tui.palette import QUARTZ_THEMES
+
+    for theme in QUARTZ_THEMES:
+        if theme.name not in {DEFAULT_THEME, f"{DEFAULT_THEME}-light"}:
+            continue
+        variables = theme.to_color_system().generate()
+        assert variables["text-muted"].startswith("ansi_")
+        assert "50%" not in variables["text-muted"]
+
+
 # --- from test_mcp_screen.py ---
 
 def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, servers: dict) -> Path:
