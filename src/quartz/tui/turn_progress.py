@@ -42,10 +42,14 @@ class CellGroupBuffer:
 
 
 class TurnProgressTracker:
-    """Tracks and renders in-progress thinking and tool execution.
+    """Whole-turn progress state, its live snapshot, and its one commit.
 
-    Buffered cells commit as one aggregated block at flush boundaries; the
-    live view mirrors that aggregation and pins the todo list below it.
+    State (all thought intervals, all tool entries, the active spinner op,
+    the todo list) is kept whole for the turn. The live dock renders a
+    pure snapshot of that state — one rolling thought total, one rolling
+    aggregated tool summary, spinner, pinned todo — so it replaces itself
+    instead of growing. `commit()` appends exactly one aggregated block
+    to scrollback at turn end; narration and notices never commit.
     """
 
     def __init__(
@@ -79,11 +83,8 @@ class TurnProgressTracker:
         self.active_tool_start: float | None = None
         self.tool_entries: list[tuple[int, str, CellResult, float]] = []
         self.steering_messages: list[str] = []
-        self._flushed = False
-        self._printed_entries = 0
-        self._printed_thought_s = 0.0
+        self._committed = False
         self.todos: list[dict[str, str]] = []
-        self._todo_dirty = False
 
         if not self.plain_output and not self.verbose:
             self.printer.before_print = self._before_print
@@ -94,22 +95,15 @@ class TurnProgressTracker:
 
     def _after_print(self) -> None:
         with self.lock:
-            if (
-                not self.plain_output
-                and not self.verbose
-                and not self._flushed
-                and (
-                    self.active_thinking_start is not None
-                    or self.active_tool_code is not None
-                    or self.steering_messages
-                    or self._has_unflushed()
-                    or self._todo_dirty
-                )
-            ):
+            if not self.plain_output and not self.verbose and not self._committed:
                 self._render_current()
 
-    def _has_unflushed(self) -> bool:
-        return len(self.tool_entries) != self._printed_entries or sum(self.thinking_intervals) != self._printed_thought_s
+    def refresh(self) -> None:
+        """Re-render the live snapshot from whole-turn state (never commits)."""
+        with self.lock:
+            if self._committed:
+                return
+            self._render_current()
 
     def _render_current(self) -> None:
         if self.plain_output or self.verbose or self._live_renderer is None:
@@ -127,12 +121,11 @@ class TurnProgressTracker:
         )
 
         items: list[Any] = []
-        unprinted_thought = sum(self.thinking_intervals) - self._printed_thought_s
-        if unprinted_thought > 0:
-            items.append(Text(f"Thought for {_fmt_thought_duration(unprinted_thought)}", style="dim"))
-        if len(self.tool_entries) > self._printed_entries:
-            window = self.tool_entries[self._printed_entries:]
-            items.append(format_aggregated_cell_summary(window))
+        total_thought = sum(self.thinking_intervals)
+        if total_thought > 0:
+            items.append(Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim"))
+        if self.tool_entries:
+            items.append(format_aggregated_cell_summary(list(self.tool_entries)))
 
         if self.active_thinking_start is not None:
             elapsed = time.monotonic() - self.active_thinking_start
@@ -159,29 +152,21 @@ class TurnProgressTracker:
             return
         with self.lock:
             self.todos = [dict(item) for item in todos]
-            self._todo_dirty = True
-            self._flushed = False
             self._render_current()
 
     def tick(self) -> None:
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if (
-                self.active_thinking_start is not None
-                or self.active_tool_code is not None
-                or self.steering_messages
-                or self._has_unflushed()
-                or self._todo_dirty
-            ):
-                self._render_current()
+            if self._committed:
+                return
+            self._render_current()
 
     def add_steering_message(self, text: str) -> None:
         if self.plain_output or self.verbose:
             return
         with self.lock:
             self.steering_messages.append(text)
-            self._flushed = False
             self._render_current()
 
     def clear_steering_messages(self) -> None:
@@ -192,10 +177,9 @@ class TurnProgressTracker:
             self._render_current()
 
     def close(self) -> None:
-        self.flush()
+        self.commit()
         with self.lock:
             self.todos = []
-            self._todo_dirty = False
             self.steering_messages.clear()
             if self._live_renderer is not None:
                 self._live_renderer(None)
@@ -210,7 +194,6 @@ class TurnProgressTracker:
         with self.lock:
             if self.active_thinking_start is not None:
                 return
-            self._flushed = False
             self.active_thinking_start = time.monotonic()
             self._render_current()
 
@@ -236,7 +219,6 @@ class TurnProgressTracker:
                 self.active_thinking_start = None
                 self.thinking_intervals.append(elapsed)
                 self.step_history.append(("thought", elapsed))
-            self._flushed = False
             self.active_tool_code = code
             self.active_tool_start = time.monotonic()
             self._render_current()
@@ -255,47 +237,23 @@ class TurnProgressTracker:
             entry = (index, code, res, duration)
             self.tool_entries.append(entry)
             self.step_history.append(("tool", entry))
-            self._flushed = False
             self._render_current()
 
-    def _flush_chunk(self) -> None:
-        """Commit buffered activity to the transcript as one aggregated block.
+    def commit(self) -> None:
+        """Append the turn's single aggregated block to scrollback (idempotent).
 
-        Called at narration/compaction/turn boundaries (the former name is
-        kept). Only entries not already printed are emitted, so repeated
-        flushes across a long turn never duplicate a summary block.
+        Folds any still-open thinking interval, then emits one block: the
+        total thought line plus the whole-turn aggregated tool summary.
+        Repeated calls are no-ops. The live dock is cleared by `close()`,
+        not here, so a dock-owned tracker keeps showing the snapshot until
+        the dock tears it down.
         """
         from quartz.tui.render import _fmt_thought_duration, format_aggregated_cell_summary
 
-        if self._live_renderer is not None and not self.todos:
-            self._live_renderer(None)
-
-        total_thought = sum(self.thinking_intervals)
-        unprinted_thought = total_thought - self._printed_thought_s
-        pending = list(self.tool_entries[self._printed_entries:])
-        self._printed_thought_s = total_thought
-        self._printed_entries = len(self.tool_entries)
-        self._flushed = True
-
-        thought_block: Text | None = None
-        if unprinted_thought > 0:
-            thought_block = Text(f"Thought for {_fmt_thought_duration(unprinted_thought)}", style="dim")
-        if thought_block is not None and pending:
-            self.printer.block(Group(thought_block, format_aggregated_cell_summary(pending)))
-        elif thought_block is not None:
-            self.printer.block(thought_block)
-        elif pending:
-            self.printer.block(format_aggregated_cell_summary(pending))
-
-        if (self.steering_messages or self.todos) and not self.plain_output and not self.verbose:
-            self._flushed = False
-            self._render_current()
-
-    def flush(self) -> None:
         if self.plain_output:
             return
         with self.lock:
-            if self._flushed:
+            if self._committed:
                 return
             if self.active_thinking_start is not None:
                 elapsed = time.monotonic() - self.active_thinking_start
@@ -303,4 +261,23 @@ class TurnProgressTracker:
                 self.thinking_intervals.append(elapsed)
             self.active_tool_code = None
             self.active_tool_start = None
-            self._flush_chunk()
+            self._committed = True
+            total_thought = sum(self.thinking_intervals)
+            thought_block: Text | None = None
+            if total_thought > 0:
+                thought_block = Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim")
+            if thought_block is not None and self.tool_entries:
+                self.printer.block(Group(thought_block, format_aggregated_cell_summary(list(self.tool_entries))))
+            elif thought_block is not None:
+                self.printer.block(thought_block)
+            elif self.tool_entries:
+                self.printer.block(format_aggregated_cell_summary(list(self.tool_entries)))
+
+    def flush(self) -> None:
+        """Compatibility alias: refresh the live snapshot, never commit.
+
+        Mid-turn callers (narration, notices, steering) used to flush —
+        i.e. permanently print — buffered windows. Under the snapshot
+        model that must not happen; only `commit()` (turn end) prints.
+        """
+        self.refresh()
