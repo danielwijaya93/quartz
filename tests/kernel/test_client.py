@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
+import io
 import sys
 import threading
 import time
@@ -764,14 +765,14 @@ def test_launch_worker_uses_python_module_instead_of_uv_run(
     monkeypatch.delenv("QUARTZ_HOST_BRIDGE_SOCK", raising=False)
     captured: list[str] = []
 
-    worker = KernelWorker.__new__(KernelWorker)
+    worker = KernelWorker(proto_out=io.StringIO(), base_cwd=tmp_path)
     worker.headless = False
 
     def _fake_start_bash(cmd: str, timeout: float | None = None) -> Any:
         captured.append(cmd)
         return "handle"
 
-    worker._start_bash = _fake_start_bash  # type: ignore[method-assign]
+    worker._jobs.start_bash = _fake_start_bash  # type: ignore[method-assign]
     out = worker._launch_worker(str(tmp_path / "p.md"), str(tmp_path), "sess-123")
     assert out == "handle"
     assert len(captured) == 1
