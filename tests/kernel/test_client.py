@@ -21,7 +21,6 @@ import pytest
 from quartz.asyncbridge import get_kernel_bridge
 from quartz.core.session import Session
 from quartz.core.session_index import get_session_index
-from quartz.kernel.actions import _describe_shell_command
 from quartz.kernel.base import CellExecutor, Kernel, KernelIntrospector
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
@@ -33,6 +32,7 @@ from quartz.kernel.host_bash import (
 )
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.inprocess import InProcessKernel
+from quartz.kernel.intent import _describe_shell_command
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
 # --- from test_async_client.py ---

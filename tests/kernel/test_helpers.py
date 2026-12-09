@@ -17,7 +17,6 @@ from quartz.core.loop import TOOLS
 from quartz.core.prompt import build_system_prompt
 from quartz.core.runtime import AgentRuntime as _CLIRuntime
 from quartz.core.session import Session
-from quartz.kernel.actions import describe_cell_actions
 from quartz.kernel.client import KernelClient
 from quartz.kernel.helpers import (
     BUILTIN_HELPERS,
@@ -27,6 +26,7 @@ from quartz.kernel.helpers import (
     load_helpers,
     rg,
 )
+from quartz.kernel.intent import describe_cell_actions
 from quartz.kernel.outline import outline
 from quartz.tui.command_modals import _handle_slash_command
 

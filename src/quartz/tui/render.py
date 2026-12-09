@@ -15,8 +15,8 @@ from rich.text import Text
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
-from quartz.kernel.actions import describe_cell_actions, describe_cell_intent
 from quartz.kernel.client import CellResult
+from quartz.kernel.intent import describe_cell_actions, describe_cell_intent
 from quartz.tui.banner import _fmt_k, format_usage_metrics
 from quartz.tui.banner import _short_path as _short_path
 from quartz.tui.palette import active_palette
