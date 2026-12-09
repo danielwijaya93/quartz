@@ -7,29 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import httpx2
 import pytest
 
-from quartz.auth.google import _token_request
-from quartz.auth.store import (
-    GoogleCredentials,
-    load_provider_auth,
-    save_google_credentials,
-    save_provider_auth,
-    update_auth_json,
-)
+from quartz.auth.store import load_provider_auth, save_provider_auth, update_auth_json
 from quartz.errors import (
     AuthenticationError,
     ContextOverflowError,
-    CredentialError,
     ProviderError,
     RateLimitError,
 )
@@ -45,7 +34,6 @@ from quartz.providers.base import (
     UsageEvent,
     collect_completion,
 )
-from quartz.providers.google import GoogleAntigravityProvider, parse_sse_payload
 from quartz.providers.http_pool import (
     close_shared_async_http_clients,
     get_shared_async_http_client,
@@ -101,9 +89,6 @@ class _FakePostResp:
 
 
 def _make_provider(
-    kind: str,
-    tmp_path: Path,
-    monkeypatch: Any,
     stream_responses: list[_FakeStreamResp],
 ) -> Any:
     idx = [0]
@@ -118,58 +103,34 @@ def _make_provider(
         async def aclose(self) -> None:
             pass
 
-    if kind == "openai":
-        return OpenAIProvider(
-            api_key="sk-test",
-            base_url="https://example.test/v1",
-            async_http_client=_FakeAsyncHTTP(),  # type: ignore[arg-type]
-        )
-
-    monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "auth.json"))
-    save_google_credentials(
-        GoogleCredentials("tok", "ref", int(time.time() * 1000) + 600_000, "proj-1")
+    return OpenAIProvider(
+        api_key="sk-test",
+        base_url="https://example.test/v1",
+        async_http_client=_FakeAsyncHTTP(),  # type: ignore[arg-type]
     )
-    monkeypatch.setattr(
-        "quartz.providers.google.refresh_google_credentials",
-        lambda creds: GoogleCredentials("tok2", creds.refresh, creds.expires_ms, creds.project_id),
-    )
-    return GoogleAntigravityProvider(async_http_client=_FakeAsyncHTTP())
 
 
-def _sse_lines_for(kind: str) -> list[str]:
-    if kind == "openai":
-        return [
-            'data: {"choices": [{"delta": {"reasoning_content": "Let me think."}}]}',
-            "",
-            'data: {"choices": [{"delta": {"content": "Hello "}}]}',
-            "",
-            'data: {"choices": [{"delta": {"content": "world"}}]}',
-            "",
-            'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "thought_signature": "sig_1", "function": {"name": "ipython", "arguments": "{\\"code\\": \\"1+1\\"}"}}]}}]}',
-            "",
-            'data: {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 25, "prompt_tokens_details": {"cached_tokens": 40}}}',
-            "",
-            "data: [DONE]",
-            "",
-        ]
+def _sse_lines_for() -> list[str]:
     return [
-        'data: {"response": {"candidates": [{"content": {"parts": [{"thought": true, "text": "Let me think."}]}}]}}',
+        'data: {"choices": [{"delta": {"reasoning_content": "Let me think."}}]}',
         "",
-        'data: {"response": {"candidates": [{"content": {"parts": [{"text": "Hello "}, {"text": "world"}]}}]}}',
+        'data: {"choices": [{"delta": {"content": "Hello "}}]}',
         "",
-        'data: {"response": {"candidates": [{"content": {"parts": [{"functionCall": {"name": "ipython", "args": {"code": "1+1"}}, "thoughtSignature": "sig_1"}]}}], "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 25, "cachedContentTokenCount": 40}}}',
+        'data: {"choices": [{"delta": {"content": "world"}}]}',
+        "",
+        'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "thought_signature": "sig_1", "function": {"name": "ipython", "arguments": "{\\"code\\": \\"1+1\\"}"}}]}}]}',
+        "",
+        'data: {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 25, "prompt_tokens_details": {"cached_tokens": 40}}}',
         "",
         "data: [DONE]",
         "",
     ]
 
 
-@pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_streaming_events_and_complete_parity(
-    kind: str, tmp_path: Path, monkeypatch: Any
 ) -> None:
-    lines = _sse_lines_for(kind)
-    p1 = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=lines)])
+    lines = _sse_lines_for()
+    p1 = _make_provider([_FakeStreamResp(200, lines=lines)])
     async with await p1.stream("m", [{"role": "user", "content": "hi"}]) as stream:
         events = [e async for e in stream]
 
@@ -190,7 +151,7 @@ async def test_contract_streaming_events_and_complete_parity(
     assert usages[0].cached_tokens == 40
 
     # collect_completion parity
-    p2 = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=lines)])
+    p2 = _make_provider([_FakeStreamResp(200, lines=lines)])
     comp = await collect_completion(await p2.stream("m", [{"role": "user", "content": "hi"}]))
     assert comp.text == "Hello world"
     assert len(comp.tool_calls) == 1
@@ -200,35 +161,24 @@ async def test_contract_streaming_events_and_complete_parity(
     assert comp.usage.cached_tokens == 40
 
 
-@pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_multiline_sse_and_midstream_errors(
-    kind: str, tmp_path: Path, monkeypatch: Any
 ) -> None:
     # Multi-line data: frame
-    if kind == "openai":
-        multiline = [
-            'data: {"choices": [',
-            'data: {"delta": {"content": "split"}}]}',
-            "",
-            "data: [DONE]",
-            "",
-        ]
-    else:
-        multiline = [
-            'data: {"response": {"candidates": [',
-            'data: {"content": {"parts": [{"text": "split"}]}}]}}',
-            "",
-            "data: [DONE]",
-            "",
-        ]
-    p_multi = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=multiline)])
+    multiline = [
+        'data: {"choices": [',
+        'data: {"delta": {"content": "split"}}]}',
+        "",
+        "data: [DONE]",
+        "",
+    ]
+    p_multi = _make_provider([_FakeStreamResp(200, lines=multiline)])
     async with await p_multi.stream("m", [{"role": "user", "content": "hi"}]) as stream:
         events = [e async for e in stream]
     assert [e.text for e in events if isinstance(e, TextDelta)] == ["split"]
 
     # Mid-stream {"error": ...} raises ProviderError
     err_lines = ['data: {"error": {"code": 503, "message": "overloaded"}}', ""]
-    p_err = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=err_lines)])
+    p_err = _make_provider([_FakeStreamResp(200, lines=err_lines)])
     with pytest.raises(ProviderError) as exc_info:
         async with await p_err.stream("m", [{"role": "user", "content": "hi"}]) as s:
             _ = [e async for e in s]
@@ -236,13 +186,13 @@ async def test_contract_multiline_sse_and_midstream_errors(
 
     # Mid-stream {"error": {"code": "<string>"}} does not crash with ValueError
     str_err_lines = ['data: {"error": {"code": "context_length_exceeded", "message": "too long"}}', ""]
-    p_str_err = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=str_err_lines)])
+    p_str_err = _make_provider([_FakeStreamResp(200, lines=str_err_lines)])
     with pytest.raises(ContextOverflowError):
         async with await p_str_err.stream("m", [{"role": "user", "content": "hi"}]) as s:
             _ = [e async for e in s]
 
     str_unknown_lines = ['data: {"error": {"code": "server_error", "message": "boom"}}', ""]
-    p_str_unk = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=str_unknown_lines)])
+    p_str_unk = _make_provider([_FakeStreamResp(200, lines=str_unknown_lines)])
     with pytest.raises(ProviderError) as unk_exc:
         async with await p_str_unk.stream("m", [{"role": "user", "content": "hi"}]) as s:
             _ = [e async for e in s]
@@ -250,19 +200,15 @@ async def test_contract_multiline_sse_and_midstream_errors(
 
     # Malformed JSON raises ProviderError
     bad_json = ["data: {not-valid-json", ""]
-    p_bad = _make_provider(kind, tmp_path, monkeypatch, [_FakeStreamResp(200, lines=bad_json)])
+    p_bad = _make_provider([_FakeStreamResp(200, lines=bad_json)])
     with pytest.raises(ProviderError, match="malformed SSE payload"):
         async with await p_bad.stream("m", [{"role": "user", "content": "hi"}]) as s:
             _ = [e async for e in s]
 
 
-@pytest.mark.parametrize("kind", ["openai", "google"])
-async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatch: Any) -> None:
+async def test_contract_http_error_mapping() -> None:
     # 400 context overflow (new markers)
     p_ovf = _make_provider(
-        kind,
-        tmp_path,
-        monkeypatch,
         [_FakeStreamResp(400, body=b"too many input tokens for this model")],
     )
     with pytest.raises(ContextOverflowError):
@@ -270,9 +216,6 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
 
     # 413 context overflow
     p_413 = _make_provider(
-        kind,
-        tmp_path,
-        monkeypatch,
         [_FakeStreamResp(413, body=b"request too large")],
     )
     with pytest.raises(ContextOverflowError):
@@ -280,9 +223,6 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
 
     # 403 AuthenticationError
     p_403 = _make_provider(
-        kind,
-        tmp_path,
-        monkeypatch,
         [_FakeStreamResp(403, body=b"forbidden")],
     )
     with pytest.raises(AuthenticationError) as exc_403:
@@ -291,9 +231,6 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
 
     # 429 RateLimitError with Retry-After
     p_429 = _make_provider(
-        kind,
-        tmp_path,
-        monkeypatch,
         [_FakeStreamResp(429, body=b"slow down", headers={"Retry-After": "12.5"})],
     )
     with pytest.raises(RateLimitError) as exc_429:
@@ -303,9 +240,6 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
 
     # 502 ProviderError
     p_502 = _make_provider(
-        kind,
-        tmp_path,
-        monkeypatch,
         [_FakeStreamResp(502, body=b"bad gateway")],
     )
     with pytest.raises(ProviderError) as exc_502:
@@ -314,9 +248,7 @@ async def test_contract_http_error_mapping(kind: str, tmp_path: Path, monkeypatc
     assert not isinstance(exc_502.value, (ContextOverflowError, AuthenticationError, RateLimitError))
 
 
-@pytest.mark.parametrize("kind", ["openai", "google"])
 async def test_contract_cross_thread_close_preempts_stream(
-    kind: str, tmp_path: Path, monkeypatch: Any
 ) -> None:
     first_yielded = asyncio.Event()
     closed_event = asyncio.Event()
@@ -327,20 +259,14 @@ async def test_contract_cross_thread_close_preempts_stream(
             return await super().__aexit__(*args)
 
         async def aiter_lines(self) -> AsyncIterator[str]:
-            if kind == "openai":
-                yield 'data: {"choices": [{"delta": {"content": "one"}}]}'
-            else:
-                yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "one"}]}}]}}'
+            yield 'data: {"choices": [{"delta": {"content": "one"}}]}'
             yield ""
             first_yielded.set()
             await asyncio.wait_for(closed_event.wait(), timeout=2.0)
-            if kind == "openai":
-                yield 'data: {"choices": [{"delta": {"content": "two"}}]}'
-            else:
-                yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "two"}]}}]}}'
+            yield 'data: {"choices": [{"delta": {"content": "two"}}]}'
             yield ""
 
-    provider = _make_provider(kind, tmp_path, monkeypatch, [_BlockingResp(200)])
+    provider = _make_provider([_BlockingResp(200)])
     handle = await provider.stream("m", [{"role": "user", "content": "hi"}])
 
     async def _closer() -> None:
@@ -452,16 +378,6 @@ async def test_openai_non_streaming_preserves_thought_signature_and_capability_f
     assert "reasoning_effort" not in seen_bodies[1]
     assert client.capabilities.reasoning_effort is False
     assert res.tool_calls[0].meta["thought_signature"] == "sig_nonstream"
-
-
-def test_google_invalid_grant_maps_to_credential_error(monkeypatch: Any) -> None:
-    class _ErrResp:
-        status_code = 400
-        text = '{"error": "invalid_grant", "error_description": "Token has been expired or revoked."}'
-
-    monkeypatch.setattr("quartz.auth.google.httpx2.post", lambda *a, **kw: _ErrResp())
-    with pytest.raises(CredentialError, match="revoked or expired"):
-        _token_request({"grant_type": "refresh_token"}, "Google token refresh")
 
 
 def test_auth_store_thread_safety(tmp_path: Path, monkeypatch: Any) -> None:
@@ -797,82 +713,6 @@ def test_openai_provider_astream_error_downgrade_and_owned_aclose() -> None:
     owned_provider._owns_async_http = True
     asyncio.run(owned_provider.aclose())
     assert owned_client.closed is True
-
-
-def test_google_provider_astream_401_refresh_and_acomplete() -> None:
-    creds1 = SimpleNamespace(access="tok-1", project_id="proj-1")
-    creds2 = SimpleNamespace(access="tok-2", project_id="proj-1")
-
-    resp_401 = _FakeAsyncSSEResponse([], status_code=401, body_text="unauthorized")
-    resp_ok_1 = _FakeAsyncSSEResponse(
-        [
-            "data: "
-            + json.dumps(
-                {
-                    "response": {
-                        "candidates": [
-                            {
-                                "content": {
-                                    "parts": [
-                                        {"thought": True, "text": "thinking..."},
-                                        {"text": "answer"},
-                                        {"functionCall": {"name": "bash", "args": {"command": "ls"}}},
-                                    ]
-                                }
-                            }
-                        ],
-                        "usageMetadata": {
-                            "promptTokenCount": 20,
-                            "candidatesTokenCount": 7,
-                            "cachedContentTokenCount": 5,
-                        },
-                    }
-                }
-            ),
-            "",
-        ]
-    )
-    resp_ok_2 = _FakeAsyncSSEResponse(
-        [
-            "data: "
-            + json.dumps(
-                {"response": {"candidates": [{"content": {"parts": [{"text": "second"}]}}]}}
-            ),
-            "",
-        ]
-    )
-
-    client = _FakeAsyncClient(stream_responses=[resp_401, resp_ok_1, resp_ok_2])
-    provider = GoogleAntigravityProvider(async_http_client=client)
-
-    with (
-        patch("quartz.providers.google.get_valid_google_credentials", return_value=creds1),
-        patch("quartz.providers.google.refresh_google_credentials", return_value=creds2) as mock_refresh,
-    ):
-        async def _run() -> tuple[list[StreamEvent], CompletionResult]:
-            events: list[StreamEvent] = []
-            async with await provider.stream(
-                "gemini-3.8-flash", [{"role": "user", "content": "hi"}]
-            ) as stream:
-                async for ev in stream:
-                    events.append(ev)
-            comp = await provider.complete(
-                "gemini-3.8-flash", [{"role": "user", "content": "hi"}]
-            )
-            await provider.aclose()
-            return events, comp
-
-        events, comp = asyncio.run(_run())
-
-    mock_refresh.assert_called_once_with(creds1)
-    assert any(isinstance(e, ThinkingDelta) and e.text == "thinking..." for e in events)
-    assert any(isinstance(e, TextDelta) and e.text == "answer" for e in events)
-    assert any(isinstance(e, ToolCallDelta) and e.name == "bash" for e in events)
-    assert any(isinstance(e, UsageEvent) and e.usage == Usage(20, 7, 5) for e in events)
-    assert comp.text == "second"
-    assert client.closed is False
-    assert all(ctx.exited for ctx in client.contexts)
-    assert parse_sse_payload({}, [0]) == []
 
 
 def test_shared_async_http_client_per_loop_and_close() -> None:
