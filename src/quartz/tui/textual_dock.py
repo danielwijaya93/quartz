@@ -101,12 +101,10 @@ class DockScreen(Screen[None]):
         background: ansi_default;
         color: ansi_default;
     }
-    /* Textual's base `Screen:inline` adds a themed border and `height: auto`.
-       Restate both at the same specificity so no theme paints a band. */
-    DockScreen:inline {
-        height: auto;
-        border: none;
-    }
+    /* Beat Screen:ansi:inline (0,2,1): its tall bottom border closed the
+       dock below the banner. Top border + DividerPane = the two rules. */
+    DockScreen:inline { height: auto; border: none; }
+    DockScreen:ansi:inline { border-bottom: none; }
     """
 
 

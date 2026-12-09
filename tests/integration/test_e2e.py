@@ -195,10 +195,15 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
             # Resize narrower twice (like collapsing/expanding a sidebar or switching to mobile), then wider.
             for width, height in ((60, 32), (44, 34), (90, 32)):
                 subprocess.run([tmux, "resize-window", "-t", session, "-x", str(width), "-y", str(height)], check=True)
+                # Include the prompt line: tmux's reflow transient right after
+                # the resize can satisfy the other conditions while the prompt
+                # is momentarily scrolled out, before the scrollback rebuild
+                # restores the settled frame asserted on below.
                 screen = wait_for(
                     lambda s, w=width: (
                         "quartz v" in s
                         and s.count("quartz v") == 1
+                        and "What can you do?" in s
                         and "Second item that must survive resize." in s
                         and all(len(line) <= w for line in s.splitlines())
                     )
