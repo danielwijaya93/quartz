@@ -285,3 +285,133 @@ async def test_ask_reports_blocked_while_the_modal_is_open(factory: RecordingRun
     finally:
         set_active_dock(None)
         herdr.stop()
+
+
+# --- OSC 7501 / 7577 (herdr-core / herdr-app) --------------------------
+
+
+def test_detect_osc_recognizes_herdr_core_and_ghostty() -> None:
+    assert not herdr.detect_osc({})
+    assert not herdr.detect_osc({"TERM": "xterm-256color"})
+    assert not herdr.detect_osc({"TERM": "dumb", "TERM_PROGRAM": "ghostty"})
+    assert herdr.detect_osc({"HC_TERMINAL_ID": "t4v"})
+    assert herdr.detect_osc({"HC_TERMINAL_SOCKET": "/run/user/1000/herdr-core/default.sock"})
+    assert herdr.detect_osc({"OSC7577_TOKEN": "secret"})
+    assert herdr.detect_osc({"TERM_PROGRAM": "ghostty", "TERM": "xterm-256color"})
+    # Explicit herdr-core markers win even if TERM=dumb in a subshell.
+    assert herdr.detect_osc({"HC_TERMINAL_ID": "t4v", "TERM": "dumb"})
+
+
+def test_format_osc7501_wire_format_and_sanitization() -> None:
+    import base64
+
+    seq = herdr.format_osc7501("blocked", kind="permission", title="quartz", message="Allow\nrun\x1b?")
+    assert seq.startswith("\x1b]7501;")
+    assert seq.endswith("\x1b\\")
+    fields = dict(part.split("=", 1) for part in seq[7:-2].split(":"))
+    assert fields["state"] == "blocked"
+    assert fields["kind"] == "permission"
+    assert fields["app"] == "quartz"
+    assert base64.b64decode(fields["title"]).decode("utf-8") == "quartz"
+    assert base64.b64decode(fields["msg"]).decode("utf-8") == "Allow run ?"
+
+    # kind is only emitted for blocked state
+    working_seq = herdr.format_osc7501("working", kind="question")
+    assert "kind=" not in working_seq
+    assert working_seq == "\x1b]7501;state=working:app=quartz\x1b\\"
+
+
+def test_format_osc7577_resume_signs_payload_with_sha256() -> None:
+    import base64
+    import hashlib
+
+    seq = herdr.format_osc7577_resume(
+        ["quartz", "-r", "sess-42"],
+        token="tok-secret",
+        cwd="/home/user/proj",
+        pid=1234,
+        timestamp=1700000000,
+    )
+    assert seq.startswith("\x1b]7577;")
+    assert seq.endswith("\x1b\\")
+    payload = seq[7:-2]
+    body, mac_part = payload.rsplit(":mac=", 1)
+    expected_mac = hashlib.sha256(f"{body}:tok-secret".encode()).hexdigest()
+    assert mac_part == expected_mac
+
+    fields = dict(part.split("=", 1) for part in body.split(":"))
+    assert fields["pid"] == "1234"
+    assert fields["time"] == "1700000000"
+    decoded_argv = [base64.b64decode(item).decode("utf-8") for item in fields["argv"].split(",")]
+    assert decoded_argv == ["quartz", "-r", "sess-42"]
+    assert base64.b64decode(fields["cwd"]).decode("utf-8") == "/home/user/proj"
+
+
+def test_osc_only_reporter_emits_7501_and_7577_without_worker_thread() -> None:
+    import io
+
+    buf = io.StringIO()
+    env = {"HC_TERMINAL_ID": "t4v", "OSC7577_TOKEN": "tok-123"}
+    reporter = herdr.start("sess-99", env=env, stream=buf)
+    try:
+        assert reporter is not None
+        assert reporter._thread is None
+        herdr.working()
+        herdr.blocked("Pick a model")
+        herdr.idle()
+    finally:
+        herdr.stop()
+
+    out = buf.getvalue()
+    assert "\x1b]7577;pid=" in out
+    assert "\x1b]7501;state=working:app=quartz:title=cXVhcnR6\x1b\\" in out
+    assert "\x1b]7501;state=blocked:kind=question:app=quartz:title=cXVhcnR6:msg=" in out
+    assert "\x1b]7501;state=idle:app=quartz:title=cXVhcnR6\x1b\\" in out
+    assert "\x1b]7501;state=clear:app=quartz\x1b\\" in out
+    assert "\x1b]7577;clear=1\x1b\\" in out
+
+
+def test_osc_stop_can_preserve_resume_on_sigterm() -> None:
+    import io
+
+    buf = io.StringIO()
+    env = {"HC_TERMINAL_ID": "t4v", "OSC7577_TOKEN": "tok-123"}
+    reporter = herdr.start("sess-99", env=env, stream=buf)
+    assert reporter is not None
+    herdr.stop(clear_resume=False)
+
+    out = buf.getvalue()
+    assert "\x1b]7501;state=clear:app=quartz\x1b\\" in out
+    assert "\x1b]7577;clear=1\x1b\\" not in out
+
+
+def test_start_scrubs_osc7577_token_from_live_environ(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import os
+
+    buf = io.StringIO()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t4v")
+    monkeypatch.setenv("OSC7577_TOKEN", "live-secret")
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    try:
+        reporter = herdr.start("sess-1", stream=buf)
+        assert reporter is not None
+        assert "OSC7577_TOKEN" not in os.environ
+        assert "\x1b]7577;pid=" in buf.getvalue()
+    finally:
+        herdr.stop()
+
+
+def test_set_process_name_skips_non_linux_and_calls_prctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert herdr.set_process_name("quartz", platform="darwin") is False
+
+    calls: list[tuple[int, bytes]] = []
+
+    class FakeLibC:
+        def prctl(self, option: int, arg2: object, arg3: int, arg4: int, arg5: int) -> int:
+            calls.append((option, arg2.value))  # type: ignore[attr-defined]
+            return 0
+
+    monkeypatch.setattr(herdr.ctypes, "CDLL", lambda _name: FakeLibC())
+    assert herdr.set_process_name("quartz", platform="linux") is True
+    assert calls == [(15, b"quartz")]
