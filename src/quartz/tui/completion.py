@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -49,13 +50,62 @@ class CompletionEngine:
         self._cache_ttl_s = cache_ttl_s
         self._files_cache: list[str] | None = None
         self._files_cache_ts: float = 0.0
+        # The workspace walk runs on the caller's thread on first use. The dock
+        # calls complete() from Textual event handlers, so that first walk (an
+        # os.walk over the repo) would block the event loop. prewarm() moves it
+        # to a daemon thread; the lock makes the scan single-flight and the
+        # warm flag lets a completed prewarm skip duplicate threads.
+        self._cache_lock = threading.Condition()
+        self._warming = False
+
+    def prewarm(self) -> None:
+        """Start filling the file cache on a daemon thread, if not already warm.
+
+        Safe to call repeatedly: a no-op while a warm is in flight or while the
+        cache is still fresh.
+        """
+        with self._cache_lock:
+            fresh = self._files_cache is not None and (time.monotonic() - self._files_cache_ts) < self._cache_ttl_s
+            if self._warming or fresh:
+                return
+            self._warming = True
+        threading.Thread(target=self._scan_into_cache, daemon=True, name="quartz-completion-prewarm").start()
+
+    def _scan_into_cache(self) -> None:
+        files = _iter_workspace_files(self.cwd)
+        with self._cache_lock:
+            self._files_cache = files
+            self._files_cache_ts = time.monotonic()
+            self._warming = False
+            self._cache_lock.notify_all()
 
     def _workspace_files(self) -> list[str]:
-        now = time.monotonic()
-        if self._files_cache is None or (now - self._files_cache_ts) >= self._cache_ttl_s:
-            self._files_cache = _iter_workspace_files(self.cwd)
-            self._files_cache_ts = now
-        return self._files_cache
+        with self._cache_lock:
+            if self._files_cache is not None:
+                if (time.monotonic() - self._files_cache_ts) < self._cache_ttl_s:
+                    return self._files_cache
+                # Stale-while-revalidate: serve the old listing now and refresh
+                # in the background instead of stalling the caller on a rescan.
+                if not self._warming:
+                    self._warming = True
+                    threading.Thread(
+                        target=self._scan_into_cache, daemon=True, name="quartz-completion-refresh"
+                    ).start()
+                return self._files_cache
+            if self._warming:
+                # A prewarm is already scanning; rather than pile on a second
+                # walk, wait for that one to land, then serve from the cache.
+                while self._files_cache is None and self._warming:
+                    self._cache_lock.wait(timeout=0.05)
+                if self._files_cache is not None:
+                    return self._files_cache
+            # Cold cache and nothing warming: scan inline (the pre-thread path).
+            files = _iter_workspace_files(self.cwd)
+            self._files_cache = files
+            self._files_cache_ts = time.monotonic()
+            self._warming = False
+            self._cache_lock.notify_all()
+            return self._files_cache
 
     def complete(self, text_before_cursor: str) -> list[Completion]:
         """Return completions for the text left of the cursor, in display order."""

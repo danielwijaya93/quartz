@@ -261,6 +261,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
                 steering_indices=getattr(self.rt.active_session, "steering_indices", None),
             )
 
+        self._engine.prewarm()  # warm the @file cache off-loop; first "@" must not stall
         self.run_worker(
             self._bg_watcher_loop(),
             group="bg",

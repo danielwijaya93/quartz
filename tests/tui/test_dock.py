@@ -8,12 +8,14 @@ from __future__ import annotations
 import asyncio
 import io
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from rich.console import Console
+from rich.console import Console, Group
+from rich.text import Text
 from textual.app import App
 from textual.widgets import OptionList, TextArea
 
@@ -36,6 +38,7 @@ from quartz.tui.images import (
 from quartz.tui.textual_dock import TextualDock
 from quartz.tui.textual_modals import OptionPicker
 from quartz.tui.textual_output import ScrollbackOutput
+from quartz.tui.textual_widgets import BannerPane, DividerPane, ProgressPane, _renderable_key
 
 # --- from test_textual_dock.py ---
 
@@ -221,6 +224,97 @@ def test_completion_engine_slash_and_at(tmp_path: Path) -> None:
     files = engine.complete("look at @app")
     assert [c.value for c in files] == ["@src/app.py"]
     assert files[0].start == len("look at ")
+
+def test_completion_prewarm_fills_cache_off_caller_thread(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    engine = CompletionEngine(tmp_path, {"/help": "Show help"})
+    engine.prewarm()
+    # Join the warm thread by polling the cache rather than sleeping blindly.
+    deadline = time.monotonic() + 5.0
+    while engine._files_cache is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine._files_cache == ["src/app.py"]
+    # After prewarm, "@" completion is served from the warm cache.
+    assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
+
+
+def test_completion_prewarm_is_single_flight_and_idempotent(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("")
+    engine = CompletionEngine(tmp_path, {})
+    engine.prewarm()
+    engine.prewarm()
+    deadline = time.monotonic() + 5.0
+    while engine._warming and time.monotonic() < deadline:
+        time.sleep(0.01)
+    engine.prewarm()  # warm and fresh: stays a no-op, must not raise or hang
+    assert engine.complete("see @app")
+
+
+def test_completion_stale_cache_served_while_refreshing(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    engine = CompletionEngine(tmp_path, {})
+    assert engine.complete("look at @app")
+    (tmp_path / "src" / "other.py").write_text("")
+    engine._files_cache_ts = time.monotonic() - engine._cache_ttl_s - 1
+    # Stale listing is returned immediately; the refresh lands in the background.
+    assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
+    deadline = time.monotonic() + 5.0
+    while engine._warming and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "src/other.py" in engine._files_cache  # type: ignore[arg-type]
+
+
+def test_completion_complete_waits_for_inflight_prewarm(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    engine = CompletionEngine(tmp_path, {})
+    engine.prewarm()
+    # No cache yet, but a warm is in flight: complete() waits for it instead
+    # of starting a second scan, and still returns the right answer.
+    assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
+
+
+def test_renderable_key_distinguishes_style_only_changes() -> None:
+    dim = Text("hello", style="dim")
+    red = Text("hello", style="red")
+    assert dim == red  # Rich Text equality ignores base style; the key must not
+    assert _renderable_key(dim) != _renderable_key(red)
+    assert _renderable_key(dim) == _renderable_key(Text("hello", style="dim"))
+    assert _renderable_key(Group(dim)) == _renderable_key(Group(Text("hello", style="dim")))
+    assert _renderable_key(Group(dim)) != _renderable_key(Group(red))
+    assert _renderable_key("x") != _renderable_key(Text("x"))
+
+
+def test_panes_skip_update_when_content_unchanged() -> None:
+    # Count Static.update calls without mounting a widget: swap in a recorder.
+    for pane, show in (
+        (DividerPane(), lambda p: p.show(Text("─" * 10, style="dim"))),
+        (ProgressPane(), lambda p: p.show(Text("Thinking...", style="dim"))),
+    ):
+        calls: list[Any] = []
+        pane.update = lambda renderable="", _calls=calls, **kw: _calls.append(renderable)  # type: ignore[method-assign]
+        show(pane)
+        show(pane)
+        show(pane)
+        assert len(calls) == 1
+        # A style-only change still repaints.
+        if isinstance(pane, DividerPane):
+            pane.show(Text("─" * 10, style="red"))
+        else:
+            pane.show(Text("Thinking...", style="red"))
+        assert len(calls) == 2
+
+
+def test_banner_pane_skips_refresh_when_banner_unchanged() -> None:
+    pane = BannerPane(lambda: Text("quartz v1", style="dim"))
+    calls: list[Any] = []
+    pane.update = lambda renderable="", **kw: calls.append(renderable)  # type: ignore[method-assign]
+    pane.refresh_banner()
+    pane.refresh_banner()
+    assert len(calls) == 1
+
 
 
 def test_usage_bar_banner_reflects_context(tmp_path: Path) -> None:
