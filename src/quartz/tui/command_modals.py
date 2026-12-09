@@ -46,7 +46,13 @@ from quartz.tui.command_render import (
     render_command_result,
 )
 from quartz.tui.images import show_image_preview
-from quartz.tui.modals import _ask, _pick_option, _pick_searchable_option, _pick_theme
+from quartz.tui.modals import (
+    _ask,
+    _pick_model_and_effort,
+    _pick_option,
+    _pick_searchable_option,
+    _pick_theme,
+)
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import (
     _active_printer,
@@ -73,7 +79,7 @@ async def _run_core_handler(
     return result if isinstance(result, CommandResult) else None
 
 
-async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> str | None:
+async def _discover_models_for_provider(picked_provider: str) -> list[str]:
     pspec = PROVIDERS[picked_provider]
     if pspec.backend == "openai":
         with dock_status(f"[dim]Discovering models from {picked_provider}...[/dim]"):
@@ -84,17 +90,31 @@ async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> st
             )
     else:
         models, _ = await asyncio.to_thread(discover_models, picked_provider)
+    return list(models)
 
-    if pspec.backend == "openai" or len(models) > 10:
-        return await _pick_searchable_option(
-            "Model",
-            [(m, m) for m in models],
-            current=rt.model if picked_provider == rt.provider_name else None,
-            allow_custom=(pspec.backend == "openai"),
-        )
-    if len(models) > 1:
-        return await _pick_option("Model", [(m, m) for m in models], current=rt.model)
-    return models[0]
+
+async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> tuple[str, str] | None:
+    from quartz.providers.registry import policy_efforts, resolve_effort
+
+    pspec = PROVIDERS[picked_provider]
+    models = await _discover_models_for_provider(picked_provider)
+
+    def _efforts_for(model_name: str) -> list[str]:
+        return policy_efforts(picked_provider, model_name) or list(pspec.efforts)
+
+    def _default_effort_for(model_name: str) -> str:
+        if picked_provider == rt.provider_name and model_name == rt.model:
+            return rt.effort
+        return resolve_effort(picked_provider, model_name)
+
+    return await _pick_model_and_effort(
+        f"Model ({pspec.label})",
+        models,
+        efforts_for=_efforts_for,
+        default_effort_for=_default_effort_for,
+        current_model=rt.model if picked_provider == rt.provider_name else None,
+        allow_custom=(pspec.backend == "openai"),
+    )
 
 
 def _apply_picked_model(
@@ -133,11 +153,15 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
         return
 
-    provider_opts = [
-        (pname, f"{pspec.label} ({_provider_status_label(pname)})")
-        for pname, pspec in PROVIDERS.items()
-    ]
-    picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
+    ready_providers = [pname for pname in PROVIDERS if _provider_ready(pname)]
+    if len(ready_providers) == 1:
+        picked_provider: str | None = ready_providers[0]
+    else:
+        provider_opts = [
+            (pname, f"{pspec.label} ({_provider_status_label(pname)})")
+            for pname, pspec in PROVIDERS.items()
+        ]
+        picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
     if not picked_provider:
         console_print("[dim]Cancelled.[/dim]")
         return
@@ -148,24 +172,11 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         )
         return
 
-    picked_model = await _pick_model_for_provider(rt, picked_provider)
-    if not picked_model:
+    picked = await _pick_model_for_provider(rt, picked_provider)
+    if not picked:
         console_print("[dim]Cancelled.[/dim]")
         return
-
-    from quartz.providers.registry import policy_efforts, resolve_effort
-
-    pspec = PROVIDERS[picked_provider]
-    effort_choices = policy_efforts(picked_provider, picked_model) or list(pspec.efforts)
-    default_effort = (
-        rt.effort if picked_provider == rt.provider_name else resolve_effort(picked_provider, picked_model)
-    )
-    picked_effort = await _pick_option(
-        f"Reasoning Effort ({picked_model})", [(e, e) for e in effort_choices], current=default_effort
-    )
-    if not picked_effort:
-        console_print("[dim]Cancelled.[/dim]")
-        return
+    picked_model, picked_effort = picked
     _apply_picked_model(rt, picked_provider, picked_model, picked_effort)
 
 
