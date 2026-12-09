@@ -369,13 +369,24 @@ def test_grouped_cell_summary_single_and_multi() -> None:
             (3, "c = 3", CellResult(True, "3\n", "", None), 0.15),
         ]
     )
+    # Multi-cell groups aggregate by verb instead of one line per cell.
     assert [r.plain for r in multi.renderables] == [
-        "  ✓ #1 · Run Python · 0.10s",
-        "  ✓ #2 · Run Python · 0.25s",
-        "  ✓ #3 · Run Python · 0.15s",
+        "● Ran 3 commands",
         "  3 cells · 0.50s",
     ]
-    assert all(r.style == "dim" for r in multi.renderables)
+    # The aggregated view is available directly under its own name too.
+    aggregated = ui.format_aggregated_cell_summary(
+        [
+            (1, "read('a.py')", CellResult(True, "", "", None), 0.10),
+            (2, "read('b.py')", CellResult(True, "", "", None), 0.10),
+            (3, "edit('c.py', 'x', 'y')", CellResult(True, "", "", None), 0.10),
+        ]
+    )
+    assert [r.plain for r in aggregated.renderables] == [
+        "● Explored 2 files (a.py · b.py)",
+        "● Edited 1 file (c.py)",
+        "  3 cells · 0.30s",
+    ]
 
 
 def test_grouped_cell_summary_with_failure() -> None:
@@ -387,19 +398,16 @@ def test_grouped_cell_summary_with_failure() -> None:
         ]
     )
     plains = [r.plain for r in grouped.renderables]
+    # Failures surface as a count (+ first message) on the bucket line and in
+    # the footer; the bucket takes the palette's error colour.
     assert plains == [
-        "  ✓ #1 · Run Python · 0.10s",
-        "  ✗ #2 · Run Python · 0.05s · ZeroDivisionError: division by zero",
-        "  ✓ #3 · Run Python · 0.05s",
-        "  2 ok · 1 failed · 0.20s",
+        "● Ran 3 commands 1 failed: ZeroDivisionError: division by zero",
+        "  3 cells · 0.20s · 1 failed",
     ]
-    # Only the failed line takes the palette's error colour; ok lines stay dim.
     from quartz.tui.palette import active_palette
 
-    assert grouped.renderables[0].style == "dim"
-    assert grouped.renderables[1].style == active_palette().error
-    assert grouped.renderables[2].style == "dim"
-    assert grouped.renderables[3].style == "dim"
+    assert grouped.renderables[0].style == active_palette().error
+    assert grouped.renderables[1].style == "dim"
 
 
 def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None:
@@ -414,17 +422,12 @@ def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None
     )
     plains = [r.plain for r in grouped.renderables]
     assert plains == [
-        "  ✓ #1 · Run Python · 0.10s",
-        "  ✗ #2 · Run Python · 0.05s · ZeroDivisionError: division by zero",
-        "  ✓ #3 · Run Python · 0.05s",
-        "  ✗ #4 · Run Python · 0.04s · ValueError: bad",
-        "  ✓ #5 · Run Python · 0.06s",
-        "  3 ok · 2 failed · 0.30s",
+        "● Ran 5 commands 2 failed",
+        "  5 cells · 0.30s · 2 failed",
     ]
     from quartz.tui.palette import active_palette
 
-    error = active_palette().error
-    assert [r.style for r in grouped.renderables] == ["dim", error, "dim", error, "dim", "dim"]
+    assert [r.style for r in grouped.renderables] == [active_palette().error, "dim"]
 
 
 def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -439,11 +442,7 @@ def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch)
     ui.printer.markdown("Done.")
 
     assert _visible_lines(buf.getvalue()) == [
-        "  ✓ #1 · Run Python · 0.10s",
-        "  ✓ #2 · Run Python · 0.10s",
-        "  ✓ #3 · Run Python · 0.10s",
-        "  ✓ #4 · Run Python · 0.10s",
-        "  ✓ #5 · Run Python · 0.10s",
+        "● Ran 5 commands",
         "  5 cells · 0.50s",
         "",
         "Done.",
@@ -451,6 +450,9 @@ def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Historical name kept: the buffer no longer auto-chunks at five cells.
+    # Replay boundaries (assistant text / user turns) call flush(), and each
+    # flushed group renders as one aggregated block.
     console, buf = _recording_console()
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
 
@@ -462,23 +464,8 @@ def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) 
 
     lines = _visible_lines(buf.getvalue())
     assert lines == [
-        "  ✓ #1 · Run Python · 0.10s",
-        "  ✓ #2 · Run Python · 0.10s",
-        "  ✓ #3 · Run Python · 0.10s",
-        "  ✓ #4 · Run Python · 0.10s",
-        "  ✓ #5 · Run Python · 0.10s",
-        "  5 cells · 0.50s",
-        "",
-        "  ✓ #6 · Run Python · 0.10s",
-        "  ✓ #7 · Run Python · 0.10s",
-        "  ✓ #8 · Run Python · 0.10s",
-        "  ✓ #9 · Run Python · 0.10s",
-        "  ✓ #10 · Run Python · 0.10s",
-        "  5 cells · 0.50s",
-        "",
-        "  ✓ #11 · Run Python · 0.10s",
-        "  ✓ #12 · Run Python · 0.10s",
-        "  2 cells · 0.20s",
+        "● Ran 12 commands",
+        "  12 cells · 1.20s",
     ]
 
 
@@ -693,10 +680,10 @@ async def test_run_turn_thought_line_separate_from_grouped_cells(
 
     lines = [ln.strip() for ln in buf.getvalue().splitlines() if ln.strip()]
     assert lines[0].startswith("Thought for ")
-    assert lines[1].startswith("✓ #1 · Run Python · ")
-    assert lines[2].startswith("✓ #2 · Run Python · ")
-    assert lines[3] == "2 cells · 0.00s" or lines[3].startswith("2 cells · ")
-    assert lines[4] == "All done."
+    # Both cells collapse into one verb-bucketed line plus the cells footer.
+    assert lines[1] == "● Ran 2 commands"
+    assert lines[2].startswith("2 cells · ")
+    assert lines[3] == "All done."
 
 
 async def test_run_turn_matches_out_of_order_tool_call_ids(
@@ -766,35 +753,43 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     grp3 = tracker._render_group()
     assert len(grp3.renderables) == 2
     assert "Thought for " in grp3.renderables[0].plain
-    assert "· #1 · Read agent/loop.py" in grp3.renderables[1].plain
+    # Single unprinted cell keeps its compact chip (nested Group).
+    assert "· #1 · Read agent/loop.py" in grp3.renderables[1].renderables[0].plain
 
     tracker.start_thinking()
     grp4 = tracker._render_group()
     assert len(grp4.renderables) == 3
     assert "Thought for " in grp4.renderables[0].plain
-    assert "· #1 · Read agent/loop.py" in grp4.renderables[1].plain
+    assert "· #1 · Read agent/loop.py" in grp4.renderables[1].renderables[0].plain
     assert "Thinking... " in grp4.renderables[2].plain
     assert grp4.renderables[2].plain[0] in ui._SPINNER_FRAMES
 
     tracker.start_tool("edit('agent/cli.py', 'a', 'b')")
     grp5 = tracker._render_group()
-    assert len(grp5.renderables) == 4
-    assert "Thought for " in grp5.renderables[2].plain
-    assert "Edit agent/cli.py... " in grp5.renderables[3].plain
-    assert grp5.renderables[3].plain[0] in ui._SPINNER_FRAMES
+    # Live view: the completed cell shows as its compact chip under the
+    # thought lines, then the active-tool spinner. (Aggregation kicks in
+    # once a second cell completes; see grp6 below.)
+    assert len(grp5.renderables) == 3
+    assert "Thought for " in grp5.renderables[0].plain
+    assert "· #1 · Read agent/loop.py" in grp5.renderables[1].renderables[0].plain
+    assert "Edit agent/cli.py... " in grp5.renderables[2].plain
+    assert grp5.renderables[2].plain[0] in ui._SPINNER_FRAMES
 
     tracker.add_tool_result(2, "edit('agent/cli.py', 'a', 'b')", CellResult(ok=True, stdout="ok\n", stderr="", result=None), 0.04)
     grp6 = tracker._render_group()
-    assert len(grp6.renderables) == 4
-    assert "· #2 · Edit agent/cli.py" in grp6.renderables[3].plain
+    # Consecutive thought intervals now consolidate into a single total line,
+    # and the two unprinted cells aggregate into one nested group.
+    assert len(grp6.renderables) == 2
+    assert "Thought for " in grp6.renderables[0].plain
+    assert "Explored 1 file (agent/loop.py)" in grp6.renderables[1].renderables[0].plain
 
     tracker.flush()
     test_printer.markdown("Final answer text.")
 
     raw_lines = buf.getvalue().splitlines()
     assert raw_lines[0].startswith("Thought for ")
-    assert raw_lines[1] == "  ✓ #1 · Read files · 0.05s"
-    assert raw_lines[2] == "  ✓ #2 · Edit files · 0.04s"
+    assert raw_lines[1] == "● Explored 1 file (agent/loop.py)"
+    assert raw_lines[2] == "● Edited 1 file (agent/cli.py)"
     assert raw_lines[3] == "  2 cells · 0.09s"
     assert raw_lines[4] == ""
     assert raw_lines[5].startswith("Final answer text.")
@@ -837,6 +832,9 @@ def test_turn_progress_tracker_with_tool_failure() -> None:
 
 
 def test_turn_progress_tracker_chunking_every_five() -> None:
+    # Historical name kept: chunking is gone. A long turn buffers every cell
+    # and commits exactly one aggregated block (one thought line, one cells
+    # footer) at flush time, however many cells it ran.
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
@@ -844,55 +842,27 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
 
     tracker = ui.TurnProgressTracker(test_console, test_printer, chunk_size=5)
 
-    # 12 steps of thinking + tool calls
     for i in range(1, 13):
         tracker.start_thinking()
         tracker.start_tool(f"x = {i}")
         tracker.add_tool_result(i, f"x = {i}", CellResult(ok=True, stdout="", stderr="", result=None), 0.05)
-        if i < 5:
-            assert len(tracker.tool_entries) == i
-            assert buf.getvalue() == ""
-        elif i == 5:
-            # Chunk 1 (#1..#5) must have auto-flushed
-            assert len(tracker.tool_entries) == 0
-            assert "  5 cells · 0.25s" in buf.getvalue()
-            assert "  ✓ #1 · Run Python" in buf.getvalue()
-        elif 6 <= i < 10:
-            assert len(tracker.tool_entries) == i - 5
-        elif i == 10:
-            # Chunk 2 (#6..#10) must have auto-flushed
-            assert len(tracker.tool_entries) == 0
-            assert "  5 cells · 0.25s" in buf.getvalue()
-        elif i > 10:
-            assert len(tracker.tool_entries) == i - 10
+        # Nothing is committed mid-turn anymore.
+        assert buf.getvalue() == ""
+        assert len(tracker.tool_entries) == i
 
-    # Before end-of-turn flush, chunk 3 (#11..#12) is still buffered
-    assert len(tracker.tool_entries) == 2
-    assert "#11" not in buf.getvalue()
-
-    # Flush remaining chunk at end of turn
     tracker.flush()
-    assert len(tracker.tool_entries) == 0
-    assert "  2 cells · 0.10s" in buf.getvalue()
+    assert len(tracker.tool_entries) == 0 or tracker._printed_entries == len(tracker.tool_entries)
+
+    lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+    thought_lines = [ln for ln in lines if ln.startswith("Thought for ")]
+    assert len(thought_lines) == 1
+    assert any("Ran 12 commands" in ln for ln in lines)
+    assert any(ln.strip().startswith("12 cells") for ln in lines)
 
     # Repeated flush should do nothing (no duplicate blocks)
     curr_len = len(buf.getvalue())
     tracker.flush()
     assert len(buf.getvalue()) == curr_len
-
-    # Verify order of blocks
-    lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
-    thought_lines = [ln for ln in lines if ln.startswith("Thought for ")]
-    cell_lines = [ln for ln in lines if ln.strip().startswith("✓ #")]
-    count_lines = [ln for ln in lines if ln.strip().startswith(("5 cells", "2 cells"))]
-    assert len(thought_lines) == 3
-    assert len(cell_lines) == 12
-    assert len(count_lines) == 3
-    assert cell_lines[0].endswith("#1 · Run Python · 0.05s")
-    assert cell_lines[-1].endswith("#12 · Run Python · 0.05s")
-    assert count_lines[0].strip().startswith("5 cells · ")
-    assert count_lines[1].strip().startswith("5 cells · ")
-    assert count_lines[2].strip().startswith("2 cells · ")
 
 
 def test_turn_progress_tracker_interactive_steering() -> None:

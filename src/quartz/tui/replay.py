@@ -62,7 +62,7 @@ def _replay_chunks(
                 cell_group.flush()
                 text = content_to_text(content)
                 if (
-                    (text.startswith("[") and text.endswith("]")) or text.startswith(("[bash-done", "[bash-status", "[progress]", "[compaction-summary]", "[python-state"))
+                    (text.startswith("[") and text.endswith("]")) or text.startswith(("[bash-done", "[bash-status", "[progress]", "[todo]", "[compaction-summary]", "[python-state"))
                 ):
                     _render_bash_notice(text)
                 elif steering_indices and idx in steering_indices:

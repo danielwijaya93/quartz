@@ -1,9 +1,10 @@
-"""Core agent loop with a single `ipython` tool."""
+"""Core agent loop: `ipython` cells plus the harness-owned `update_todo` tool."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -31,10 +32,22 @@ from quartz.core.loop_model import _call_model as _model_call
 from quartz.core.pricing import TurnUsage
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
 from quartz.core.session import repair_dangling_tool_calls
+from quartz.core.todo import (
+    TODO_TOOL_NAME,
+    TodoItem,
+    TodoStore,
+    execute_todo_calls,
+    format_todo_context,
+    normalize_todos,
+    todo_items_from_messages,
+    tool_calls_include_valid_todo,
+)
 from quartz.errors import ContextOverflowError
 from quartz.kernel.base import CellExecutor, CellResult, Kernel
 from quartz.providers.base import LLMProvider
 from quartz.providers.types import ChatMessage, ToolCallDict, ToolDef
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "TOOLS",
@@ -69,6 +82,40 @@ TOOLS: list[ToolDef] = [
                     }
                 },
                 "required": ["code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": TODO_TOOL_NAME,
+            "description": (
+                "Replace the current task list. Pass the WHOLE list every time, each item "
+                "{text, status} with status pending|active|completed. Use it when the task has "
+                "3+ distinct steps: create the list up front, mark one item active while you "
+                "work it, and check items off as you finish. The user sees the list pinned "
+                "with an x/y steps counter, so updating it is how you report progress — "
+                "prefer it over narrating. Pass an empty list to clear."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "todos": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string", "description": "Short step description."},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "active", "completed"],
+                                },
+                            },
+                            "required": ["text", "status"],
+                        },
+                    }
+                },
+                "required": ["todos"],
             },
         },
     }
@@ -110,10 +157,19 @@ def _drain_steering(
 
 
 def _parse_tool_calls(tool_calls: Sequence[ToolCallDict]) -> list[tuple[str, str, str | None]]:
+    """Parse tool calls into `(id, name, payload)` triples.
+
+    For `ipython` the payload is the cell source; for `update_todo` it is the
+    raw arguments string (validated by `_execute_todo_calls`); other tools get
+    `None` and are answered as unknown by `_append_tool_results`.
+    """
     parsed: list[tuple[str, str, str | None]] = []
     for tc in tool_calls:
         fn_name = tc["function"]["name"]
         tc_id = tc["id"]
+        if fn_name == TODO_TOOL_NAME:
+            parsed.append((tc_id, fn_name, tc["function"].get("arguments") or ""))
+            continue
         if fn_name != "ipython":
             parsed.append((tc_id, fn_name, None))
             continue
@@ -177,15 +233,20 @@ def _append_tool_results(
     results_by_idx: dict[int, CellResult],
     messages: _MessageList,
     observer: TurnObserver,
+    todo_results: dict[int, str] | None = None,
 ) -> None:
     step_images: list[dict[str, str]] = []
     for i, (tc_id, fn_name, _) in enumerate(parsed_calls):
         if fn_name != "ipython":
+            if todo_results is not None and i in todo_results:
+                content = todo_results[i]
+            else:
+                content = f"Unknown tool: {fn_name}. Available tools: ipython, update_todo."
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc_id,
-                    "content": f"Unknown tool: {fn_name}. Only `ipython` is available.",
+                    "content": content,
                 }
             )
             continue
@@ -242,7 +303,7 @@ def _handle_progress_refusal(
     messages: _MessageList,
     text_content: str,
 ) -> bool:
-    answered = bool(text_content.strip())
+    answered = bool(text_content.strip()) or tool_calls_include_valid_todo(tool_calls)
     progress.settle(updated=answered)
     if answered or (refusal := progress.refuse()) is None:
         return False
@@ -265,15 +326,34 @@ async def _run_tool_step(
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
+    todo_sink: TodoStore | None = None,
+    current_todos: list[TodoItem] | None = None,
 ) -> None:
+    """Execute one assistant tool-call step and append every tool result.
+
+    `update_todo` calls run first — they are harness-owned, already validated
+    by the refusal gate, and cheap: settling progress and persisting the list
+    before any interpreter work keeps a failing or aborted cell from losing a
+    step transition the user has already seen. `ipython` cells follow.
+    """
     parsed_calls = _parse_tool_calls(tool_calls)
+    todo_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == TODO_TOOL_NAME]
     ipython_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython"]
+    local_todos: list[TodoItem] = current_todos if current_todos is not None else []
+    todo_results, todo_applied = execute_todo_calls(
+        parsed_calls,
+        todo_indices,
+        observer=observer,
+        todo_sink=todo_sink,
+        current_todos=local_todos,
+        progress=progress,
+    )
     results_by_idx = await _execute_ipython_calls(
         kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
         observer=observer, abort_event=abort_event,
     )
-    _append_tool_results(parsed_calls, results_by_idx, messages, observer)
-    progress.record(len(ipython_indices))
+    _append_tool_results(parsed_calls, results_by_idx, messages, observer, todo_results)
+    progress.record(len(ipython_indices), todo_activity=todo_applied)
     if abort_event is not None and abort_event.is_set():
         raise TurnAborted()
     _drain_steering(steering_queue, messages, observer)
@@ -286,9 +366,23 @@ async def agent_loop(
     stream: bool = True, usage_stats: TurnUsage | None = None, initial_prompt_tokens: int = 0,
     effort: str | None = None, abort_event: asyncio.Event | None = None,
     steering_queue: asyncio.Queue[str] | None = None, progress_every: int = 0,
+    todo_sink: TodoStore | None = None,
+    initial_todos: Sequence[TodoItem] | None = None,
 ) -> tuple[str, _MessageList, int]:
-    """Run the pure-async single-tool (`ipython`) agent loop until completion or abort."""
+    """Run the agent loop (`ipython` cells plus harness-owned `update_todo`).
+
+    `todo_sink` persists each validated task list (the runtime passes
+    `Session.set_todos`); `initial_todos` seeds the in-turn list and defaults
+    to the latest `update_todo` call recoverable from `messages`.
+    """
     messages[:] = repair_dangling_tool_calls(messages)
+    if initial_todos is not None:
+        try:
+            current_todos: list[TodoItem] = [dict(item) for item in normalize_todos(list(initial_todos))]
+        except ValueError:
+            current_todos = []
+    else:
+        current_todos = todo_items_from_messages(messages)
     progress = ProgressCheckpointer(progress_every)
     last_prompt_tokens = initial_prompt_tokens
     measured_count = max(0, len(messages) - 1) if initial_prompt_tokens > 0 else 0
@@ -308,6 +402,8 @@ async def agent_loop(
             )
             if new_tokens is not None:
                 last_prompt_tokens, measured_count = new_tokens, len(messages)
+                if current_todos and (todo_context := format_todo_context(current_todos)):
+                    messages.append({"role": "user", "content": todo_context})
         if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
             messages.append(update_request)
 
@@ -327,6 +423,8 @@ async def agent_loop(
             )
             if new_tokens is not None:
                 last_prompt_tokens, measured_count = new_tokens, len(messages)
+                if current_todos and (todo_context := format_todo_context(current_todos)):
+                    messages.append({"role": "user", "content": todo_context})
             if forced.reason is not CompactionReason.SUMMARIZED:
                 raise
             continue
@@ -354,4 +452,5 @@ async def agent_loop(
         await _run_tool_step(
             kernel, tool_calls, assistant_dict, messages, progress,
             observer=observer, abort_event=abort_event, steering_queue=steering_queue,
+            todo_sink=todo_sink, current_todos=current_todos,
         )

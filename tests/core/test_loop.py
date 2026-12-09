@@ -164,7 +164,7 @@ def test_prompt_discovery(tmp_path: Path) -> None:
     )
 
     prompt = build_system_prompt(tmp_path, skills_dir=skills_root, global_agents_path=global_agents)
-    assert "one tool: ipython" in prompt
+    assert "two tools: ipython" in prompt and "update_todo" in prompt
     assert "Global rule: be concise." in prompt
     assert "Always use pytest." in prompt
     assert prompt.index("Global rule: be concise.") < prompt.index("Always use pytest.")

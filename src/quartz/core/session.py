@@ -60,6 +60,7 @@ class Session:
         self.origin = ORIGIN_CLI
         self.name: str | None = None
         self.progress_every: int | None = None
+        self.todos: list[dict[str, str]] = []
         self._persisted_count = 0
         self._persisted_hashes: list[bytes] = []
         self._pending_meta: dict[str, Any] | None = None
@@ -113,6 +114,17 @@ class Session:
                 raise ValueError("progress_every must be an integer between 0 and 1,000.")
         self.progress_every = value
         self._update_meta_field("progress_every", value)
+
+    def set_todos(self, todos: list[dict[str, str]]) -> list[dict[str, str]]:
+        """Replace the session's todo list and persist it as a meta field.
+
+        The list is the single source of truth for step state across turns and
+        compaction; normalization lives in `quartz.core.todo.normalize_todos`,
+        this setter only stores an already-validated copy.
+        """
+        self.todos = [dict(item) for item in todos]
+        self._update_meta_field("todos", self.todos if self.todos else None)
+        return self.todos
 
     def set_name(self, name: str) -> str | None:
         """Set or clear this session's human-readable name in meta and JSONL."""
@@ -302,6 +314,10 @@ class Session:
                 continue
             _absorb_load_record(session, messages, record)
 
+        if not getattr(session, "todos", None):
+            from quartz.core.todo import todo_items_from_messages
+
+            session.todos = todo_items_from_messages(messages)
         session._persisted_count = len(messages)
         session._persisted_hashes = [_message_fingerprint(m) for m in messages]
         session._persisted_ui_meta = (
@@ -319,6 +335,8 @@ class Session:
         forked = cls.create(cwd, sessions_dir=src.sessions_dir, origin=src.origin)
         if src.progress_every is not None:
             forked.set_progress_every(src.progress_every)
+        if getattr(src, "todos", None):
+            forked.set_todos(src.todos)
         if messages:
             forked._ensure_meta_written()
             rec: dict[str, Any] = {"type": "compaction", "messages": messages}

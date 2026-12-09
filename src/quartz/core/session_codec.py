@@ -86,6 +86,13 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
     if "name" in rec:
         raw_name = rec.get("name")
         session.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+    if "todos" in rec:
+        from quartz.core.todo import normalize_todos
+
+        try:
+            session.todos = normalize_todos(rec.get("todos"))
+        except ValueError:
+            session.todos = []
     if "progress_every" in rec:
         raw_progress = rec.get("progress_every")
         if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):

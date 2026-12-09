@@ -315,6 +315,7 @@ HOOKS = (
     "on_compaction",
     "on_bash_notice",
     "on_steering",
+    "on_todo",
 )
 
 
@@ -420,6 +421,7 @@ def test_base_observer_hooks_are_all_no_ops() -> None:
     assert observer.on_compaction(compaction) is None
     assert observer.on_bash_notice("[bash-done pid:1 exit:0 duration:0.1s]") is None
     assert observer.on_steering("go left") is None
+    assert observer.on_todo([{"text": "step", "status": "pending"}]) is None
 
 
 class _TextOnlyObserver(TurnObserver):
@@ -452,6 +454,7 @@ async def test_subclass_overriding_only_text_delta_receives_deltas_and_ignores_t
     assert observer.on_compaction(CompactionResult(messages=[])) is None
     assert observer.on_bash_notice("[bash-done pid:1 exit:0]") is None
     assert observer.on_steering("go left") is None
+    assert observer.on_todo([{"text": "step", "status": "pending"}]) is None
 
 
 async def test_events_arrive_in_the_order_the_old_callbacks_did() -> None:
@@ -502,8 +505,12 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # The budgets are a tripwire on turn configuration accumulating, not a target.
     # They count plain knob parameters too (`progress_every` was the last raise),
     # which is the point: adding one is a decision to make deliberately.
+    # Raised 16 -> 18 deliberately for todo_sink + initial_todos: the todo
+    # list is core turn state (persisted on Session), like progress_every,
+    # not a new knob per transport. Receiving it was the alternative; the
+    # loop owns validation/compaction re-injection, so the sink belongs here.
     for module, name, limit in (
-        (loop_mod, "agent_loop", 16),
+        (loop_mod, "agent_loop", 18),
         (loop_model, "_call_model", 9),
     ):
         params = _params(_function(_loop_ast(module), name))
