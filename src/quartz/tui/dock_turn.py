@@ -16,8 +16,6 @@ from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
-    _active_printer,
-    _format_turn_footer,
     _format_turn_timing,
     _render_bash_notice,
     console,
@@ -324,8 +322,4 @@ async def replay_and_drain(dock: DockHost) -> None:
                 await dock._handle_submitted_idle(text)
             if dock._stop_event is not None and dock._stop_event.is_set():
                 break
-    if dock.rt.usage_stats.prompt_tokens > 0:
-        _active_printer().block(
-            Text(_format_turn_footer(dock.rt.usage_stats, dock.rt.max_context_tokens), style="dim")
-        )
     dock._invalidate()

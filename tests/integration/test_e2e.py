@@ -119,7 +119,9 @@ def test_textual_tui_renders_and_quits(tmp_path: Path) -> None:
         screen = b""
         deadline = time.monotonic() + 40.0
         try:
-            while time.monotonic() < deadline and b"/help for commands" not in screen:
+            # Banner spans carry ANSI between "quartz" and " v..."; the model
+            # label is one contiguous span and a reliable "drew" signal.
+            while time.monotonic() < deadline and b"gpt-4.1" not in screen:
                 ready, _, _ = select.select([primary], [], [], 0.5)
                 if ready:
                     try:
@@ -129,7 +131,9 @@ def test_textual_tui_renders_and_quits(tmp_path: Path) -> None:
                     if not chunk:
                         break
                     screen += chunk
-            assert b"/help for commands" in screen, screen[-2000:].decode("utf-8", "replace")
+            assert b"gpt-4.1" in screen, screen[-2000:].decode("utf-8", "replace")
+            # The idle divider no longer repeats the /help hint.
+            assert b"/help for commands" not in screen, screen[-2000:].decode("utf-8", "replace")
             os.write(primary, b"/quit\r")
             assert proc.wait(timeout=40) == 0
         finally:
@@ -194,6 +198,7 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
                 screen = wait_for(
                     lambda s, w=width: (
                         "quartz v" in s
+                        and s.count("quartz v") == 1
                         and "Second item that must survive resize." in s
                         and all(len(line) <= w for line in s.splitlines())
                     )

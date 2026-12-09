@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from quartz import herdr
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
+from quartz.core.pricing import format_cost_usd
 from quartz.core.session import Session
 from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
 
@@ -103,7 +104,7 @@ COMMAND_REGISTRY.register_terminal_only(
 
 @COMMAND_REGISTRY.register(
     "/usage",
-    "Show context window usage and cache hit rate",
+    "Show context window usage, cache hit rate, and session cost",
 )
 def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
@@ -125,7 +126,8 @@ def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
         f"Last cache (CH):    {rt.usage_stats.cached_tokens:,} cached ({cache_pct:.1f}%)\n"
         f"Session total: {rt.usage_stats.total_prompt_tokens:,} in / "
         f"{rt.usage_stats.total_completion_tokens:,} out / "
-        f"{rt.usage_stats.total_cached_tokens:,} cached ({total_cache:.1f}%)"
+        f"{rt.usage_stats.total_cached_tokens:,} cached ({total_cache:.1f}%)\n"
+        f"Session cost:  {format_cost_usd(rt.usage_stats.total_cost_usd)}"
         + overflow_note
     )
 

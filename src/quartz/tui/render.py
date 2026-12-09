@@ -11,8 +11,7 @@ from rich.console import Console
 from rich.style import Style
 from rich.text import Text
 
-from quartz.core.pricing import format_cost_usd
-from quartz.tui.banner import _fmt_k, format_usage_metrics
+from quartz.tui.banner import _fmt_k
 from quartz.tui.banner import _short_path as _short_path
 from quartz.tui.palette import active_palette
 from quartz.tui.summary_render import (
@@ -36,7 +35,6 @@ from quartz.tui.turn_progress import (
 
 if TYPE_CHECKING:
     from quartz.core.compact import CompactionResult
-    from quartz.core.loop import TurnUsage
     from quartz.kernel.client import CellResult
 
 console = Console()
@@ -384,10 +382,3 @@ def _format_turn_timing(
         return f"{base} · {tps}"
     return base
 
-
-def _format_turn_footer(usage: TurnUsage, max_context_tokens: int) -> str:
-    ctx_value, cache_value = format_usage_metrics(usage, max_context_tokens)
-    base = f"ctx {ctx_value} · CH {cache_value}"
-    if usage.total_cost_usd > 0:
-        return f"{base} · {format_cost_usd(usage.total_cost_usd)}"
-    return base

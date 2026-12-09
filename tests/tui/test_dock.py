@@ -151,7 +151,7 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
         assert f"quartz v{__version__}" in banner
         assert "gpt-5 (high)" in banner
         divider = str(dock.divider_pane.render())
-        assert "/help for commands" in divider
+        assert "/help for commands" not in divider
         # Empty panes collapse instead of reserving a row.
         assert dock.progress_pane.display is False
         assert dock.completions_pane.display is False
@@ -366,11 +366,13 @@ def test_banner_pane_skips_refresh_when_banner_unchanged() -> None:
 
 
 
-def test_usage_bar_banner_reflects_context(tmp_path: Path) -> None:
+def test_banner_hides_usage_metrics(tmp_path: Path) -> None:
+    # ctx / CH / cost live in /usage now; the pinned banner shows identity only.
     dock = _dock_test_dock_status_wake(tmp_path)
     text = dock._banner_text()
-    assert "ctx 100.0k (12.0%)" in text.plain
-    assert "CH 50.0%" in text.plain
+    assert "ctx " not in text.plain
+    assert "CH " not in text.plain
+    assert "$" not in text.plain
 
 
 def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -765,20 +767,30 @@ def test_wide_one_line_layout():
     assert "quartz v0.1.0" in line
     assert "gpt-5.4 (high)" in line
     assert "~/workspace/quartz" in line
-    assert "ctx 128.0k (9.7%)" in line
-    assert "CH 50.0% · $0.00" in line
+    assert "ctx " not in line
+    assert "CH " not in line
+    assert "$" not in line
     assert "bg " not in line
     assert len(line) <= 140
 
 
 def test_narrow_two_line_wrap():
-    state = _make_state(bg_count=0)
-    lines = format_banner_plain(state, width=70)
+    # Narrow wrap still happens when there is a bg indicator to place.
+    # Identity alone is 51 cols; with " · bg x2" it is 59, so width 55 wraps.
+    state = _make_state(bg_count=2)
+    lines = format_banner_plain(state, width=55)
 
     assert len(lines) == 2
     assert lines[0] == "quartz v0.1.0 · gpt-5.4 (high) · ~/workspace/quartz"
-    assert lines[1] == "ctx 128.0k (9.7%) · CH 50.0% · $0.00"
-    assert all(len(line) <= 70 for line in lines)
+    assert lines[1] == "bg x2"
+    assert all(len(line) <= 55 for line in lines)
+
+
+def test_narrow_without_bg_stays_one_line():
+    state = _make_state(bg_count=0)
+    lines = format_banner_plain(state, width=70)
+
+    assert lines == ["quartz v0.1.0 · gpt-5.4 (high) · ~/workspace/quartz"]
 
 
 def test_effort_absent_omits_parentheses():
@@ -802,11 +814,13 @@ def test_effort_not_duplicated_when_model_name_ends_with_effort():
     assert "gemini-3.8-flash-high (medium)" in lines_diff[0]
 
 
-def test_banner_shows_total_cost_right_of_ch():
+def test_banner_hides_total_cost():
     state = _make_state(total_cost_usd=0.0424, bg_count=2)
     lines = format_banner_plain(state, width=140)
     assert len(lines) == 1
-    assert "CH 50.0% · $0.042 · bg x2" in lines[0]
+    assert "$" not in lines[0]
+    assert "CH " not in lines[0]
+    assert lines[0].endswith("· bg x2")
 
 
 def test_bg_count_shown_when_positive_on_both_layouts():
@@ -816,23 +830,23 @@ def test_bg_count_shown_when_positive_on_both_layouts():
     assert len(wide) == 1
     assert wide[0].endswith("· bg x3")
 
-    narrow = format_banner_plain(state, width=70)
+    narrow = format_banner_plain(state, width=55)
     assert len(narrow) == 2
     assert "bg x3" not in narrow[0]
-    assert narrow[1].endswith("· bg x3")
+    assert narrow[1] == "bg x3"
 
 
 def test_home_path_collapse():
     home = Path.home()
 
     at_home = format_banner_plain(_make_state(cwd=home), width=140)[0]
-    assert " · ~ · " in at_home
+    assert at_home.endswith(" · ~")
 
     under_home = format_banner_plain(_make_state(cwd=home / "projects" / "app"), width=140)[0]
-    assert " · ~/projects/app · " in under_home
+    assert " · ~/projects/app" in under_home
 
     outside_home = format_banner_plain(_make_state(cwd="/tmp/quartz-demo"), width=140)[0]
-    assert " · /tmp/quartz-demo · " in outside_home
+    assert " · /tmp/quartz-demo" in outside_home
 
 
 def test_zero_tokens_and_zero_max_context():
@@ -840,8 +854,8 @@ def test_zero_tokens_and_zero_max_context():
     lines = format_banner_plain(state, width=140)
 
     assert len(lines) == 1
-    assert "ctx 0 (0.0%)" in lines[0]
-    assert "CH 0.0%" in lines[0]
+    assert "ctx " not in lines[0]
+    assert "CH " not in lines[0]
 
 
 def test_extreme_narrow_widths_truncate_gracefully():
@@ -858,6 +872,11 @@ def test_extreme_narrow_widths_truncate_gracefully():
     lines_40 = format_banner_plain(state, width=40)
     assert len(lines_40) == 2
     assert "…" in lines_40[0]
+
+    # Without bg jobs there is nothing to wrap onto a second line.
+    plain_lines = format_banner_plain(_make_state(cwd=long_cwd, bg_count=0), width=40)
+    assert len(plain_lines) == 1
+    assert "…" in plain_lines[0]
 
 
 def test_formatted_text_matches_plain():
@@ -883,15 +902,16 @@ def test_fmt_k_m_format():
 
 
 def test_banner_m_format_context_window():
-    # 1M window -> "ctx 1.0M (...)" (spec example `ctx 1M` is the same value
-    # rendered with one decimal; the formatter keeps ".0" for symmetry).
+    # The 1M window formatting itself is covered by test_fmt_k_m_format;
+    # the banner no longer renders usage metrics at any window size.
     state = _make_state(prompt_tokens=100_000, cached_tokens=50_000, max_context_tokens=1_000_000)
     line = format_banner_plain(state, width=140)[0]
-    assert "ctx 1.0M (10.0%)" in line
+    assert "ctx " not in line
+    assert "1.0M" not in line
 
     state_half = _make_state(prompt_tokens=750_000, cached_tokens=0, max_context_tokens=1_500_000)
     line_half = format_banner_plain(state_half, width=140)[0]
-    assert "ctx 1.5M (50.0%)" in line_half
+    assert "ctx " not in line_half
 
 
 def test_bg_count_only_even_when_bg_jobs_present():
@@ -911,51 +931,18 @@ def test_bg_count_only_even_when_bg_jobs_present():
     assert "Run pytest" not in lines[0]
     assert "git log" not in lines[0]
 
-    narrow = format_banner_plain(state, width=70)
+    narrow = format_banner_plain(state, width=55)
     assert len(narrow) == 2
-    assert narrow[1].endswith("· bg x4")
+    assert narrow[1] == "bg x4"
     assert "Run pytest" not in " ".join(narrow)
 
 
-def test_turn_footer_compact_format():
-    from quartz.tui.render import _format_turn_footer
-
-    usage = TurnUsage(prompt_tokens=12_400, cached_tokens=6_200)
-    assert _format_turn_footer(usage, 128_000) == "ctx 128.0k (9.7%) · CH 50.0%"
-    assert _format_turn_footer(usage, 1_000_000) == "ctx 1.0M (1.2%) · CH 50.0%"
-    zero = TurnUsage(prompt_tokens=0, cached_tokens=0)
-    assert _format_turn_footer(zero, 0) == "ctx 0 (0.0%) · CH 0.0%"
-
-
-def test_banner_overflow_renders_warning():
-    from quartz.tui.render import _format_turn_footer
-
-    # 71300 / 64000 = 111.4% — raw pct kept, warning appended.
-    usage = TurnUsage(prompt_tokens=71_300, cached_tokens=50_000)
-    assert "⚠ overflow" in _format_turn_footer(usage, 64_000)
+def test_banner_overflow_not_shown():
+    # Overflow warnings moved to /usage; the banner stays identity-only.
     state = _make_state(prompt_tokens=71_300, cached_tokens=50_000, max_context_tokens=64_000)
     line = format_banner_plain(state, width=140)[0]
-    assert "⚠ overflow" in line
-    assert "(111.4%)" in line
-
-    # Exactly 100% is not an overflow.
-    assert "overflow" not in _format_turn_footer(
-        TurnUsage(prompt_tokens=64_000, cached_tokens=0), 64_000
-    )
-    # Zero window never overflows.
-    assert "overflow" not in _format_turn_footer(TurnUsage(prompt_tokens=999), 0)
-
-
-def test_banner_ch_one_decimal_shows_99_6_not_100():
-    """Real session case: 64000/64230 = 99.64% must read 99.6%, not 100%."""
-    from quartz.tui.render import _format_turn_footer
-
-    usage = TurnUsage(prompt_tokens=64_230, cached_tokens=64_000)
-    footer = _format_turn_footer(usage, 128_000)
-    assert "CH 99.6%" in footer
-    assert "CH 100" not in footer
-    state = _make_state(prompt_tokens=64_230, cached_tokens=64_000, max_context_tokens=128_000)
-    assert "CH 99.6%" in format_banner_plain(state, width=140)[0]
+    assert "overflow" not in line
+    assert "ctx " not in line
 
 
 # --- resize: the dock must never strand copies of itself ---

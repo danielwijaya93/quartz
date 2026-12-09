@@ -239,6 +239,8 @@ def test_prompt_and_usage_are_text(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert usage.kind == "text"
     assert "Last context:" in usage.body
     assert "128,000" in usage.body
+    assert "Session cost:" in usage.body
+    assert "$0.00" in usage.body
 
 
 async def test_compact_says_nothing_to_do_and_reports_the_new_size(

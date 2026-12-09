@@ -191,7 +191,9 @@ def format_divider_text(
         mode_hint = "Enter to queue" if submit_mode == "queue" else "Enter to steer"
         hint = f" Esc to abort · {mode_hint}{queue_hint}"
     else:
-        hint = f" /help for commands{queue_hint}"
+        # No idle hint: /help is discoverable via completion, and repeating it
+        # on every idle frame is noise. The queued count still surfaces.
+        hint = f" {queued_count} queued" if queued_count > 0 else ""
     text = Text()
     if len(hint) >= width:
         text.append(hint[:width], style="dim")
