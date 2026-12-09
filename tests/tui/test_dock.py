@@ -1005,37 +1005,60 @@ def test_frame_width_is_unchecked_without_an_inline_driver(monkeypatch: pytest.M
     assert dock._frame_matches_terminal(_Screen(100, 5)) is True
 
 
-def test_erase_reflowed_region_steps_back_over_the_wrapped_height(monkeypatch: pytest.MonkeyPatch) -> None:
-    """100 cols of a 5-row frame reflow to 15 rows at 44 cols: step back 14 and clear."""
+def test_rebuild_scrollback_clears_and_rerenders_at_new_width() -> None:
+    """Width changes clear the viewport/scrollback and re-render buffered blocks at the new width."""
+    from rich.text import Text
+    from textual.geometry import Offset
+
     dock = _dock_like()
     driver = _RecordingDriver()
     dock._driver = driver  # type: ignore[attr-defined]
-    dock._painted_size = (100, 5)
-    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
+    dock._painted_width = 100
+    dock._previous_cursor_position = Offset(2, 1)
+    dock.is_running = False  # type: ignore[attr-defined]
+    dock.refresh = lambda: None  # type: ignore[attr-defined]
 
-    dock.erase_reflowed_region(44)
+    dock.emit_renderable(Text("alpha beta gamma delta epsilon zeta eta theta iota kappa"))
+    dock._print("raw line")
+    assert dock._pending_output  # queued before resize
 
-    assert driver.written == ["\x1b[14A\r\x1b[J"]
+    rebuilt = dock.rebuild_scrollback_for_width(30)
+
+    assert rebuilt is True
+    assert len(driver.written) == 1
+    written = driver.written[0]
+    assert written.startswith("\x1b[3J\x1b[2J\x1b[H")
+    assert "alpha beta" in written
+    assert "kappa" in written
+    assert "raw line" in written
+    # Re-rendered at 30 columns so the long sentence wrapped across multiple lines.
+    body_lines = written.removeprefix("\x1b[3J\x1b[2J\x1b[H").splitlines()
+    assert len(body_lines) >= 3
+    assert dock._previous_cursor_position == Offset(0, 0)
+    assert dock._painted_width == 30
+    assert dock._pending_output == []
+
+    # Calling again at the same width is a no-op.
+    assert dock.rebuild_scrollback_for_width(30) is False
+    assert len(driver.written) == 1
 
 
-def test_erase_reflowed_region_is_a_no_op_when_the_width_is_unchanged() -> None:
+def test_rebuild_scrollback_is_a_no_op_when_the_width_is_unchanged() -> None:
     dock = _dock_like()
     driver = _RecordingDriver()
     dock._driver = driver  # type: ignore[attr-defined]
-    dock._painted_size = (100, 5)
+    dock._painted_width = 100
 
-    dock.erase_reflowed_region(100)
-
+    assert dock.rebuild_scrollback_for_width(100) is False
     assert driver.written == []
 
 
-def test_erase_reflowed_region_needs_a_previous_frame() -> None:
+def test_rebuild_scrollback_needs_a_previous_frame() -> None:
     dock = _dock_like()
     driver = _RecordingDriver()
     dock._driver = driver  # type: ignore[attr-defined]
 
-    dock.erase_reflowed_region(44)
-
+    assert dock.rebuild_scrollback_for_width(44) is False
     assert driver.written == []
 
 

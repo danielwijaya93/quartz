@@ -192,9 +192,11 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
         self._pending_output: list[str] = []
         self._pending_lock = threading.Lock()
+        self._painted_width: int | None = None
 
         self._turn_task: asyncio.Task[None] | None = None
         self._previous_sigwinch: Any = None
+        self._sigwinch_timer: asyncio.TimerHandle | None = None
 
         self._engine = CompletionEngine(self.rt.cwd)
 
@@ -271,6 +273,9 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         set_active_dock(None)
         for group in ("bg", "turn", "command", "modal", "replay"):
             self.workers.cancel_group(self, group)
+        if self._sigwinch_timer is not None:
+            self._sigwinch_timer.cancel()
+            self._sigwinch_timer = None
         self._loop = None
         if self._previous_sigwinch is not None:
             with contextlib.suppress(ValueError, OSError):
@@ -726,8 +731,9 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     # ------------------------------------------------------------------
     # Resize handling: Textual's inline driver clears the whole screen on
-    # SIGWINCH, which would wipe the visible transcript. Post a Resize event
-    # ourselves and let the compositor repaint the region instead.
+    # SIGWINCH, which would wipe the visible transcript. Debounce SIGWINCH,
+    # rebuild the buffered scrollback at the live width when width changes,
+    # then post Resize so the compositor repaints the dock cleanly below it.
     # ------------------------------------------------------------------
 
     def _install_resize_handler(self) -> None:
@@ -740,15 +746,22 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             loop = self._loop
             app = self
 
-            def _apply_resize(cols: int, rows: int) -> None:
-                app.erase_reflowed_region(cols)
+            def _apply_resize() -> None:
+                app._sigwinch_timer = None
+                cols, rows = terminal_size()
+                app.rebuild_scrollback_for_width(cols)
                 app.post_message(events.Resize(Size(cols, rows), Size(cols, rows)))
 
+            def _schedule_resize() -> None:
+                if app._sigwinch_timer is not None:
+                    app._sigwinch_timer.cancel()
+                if loop is not None and not loop.is_closed():
+                    app._sigwinch_timer = loop.call_later(0.08, _apply_resize)
+
             def _on_resize(_signum: int, _frame: Any) -> None:
-                columns, lines = terminal_size()
                 if loop is not None and not loop.is_closed():
                     with contextlib.suppress(RuntimeError):
-                        loop.call_soon_threadsafe(_apply_resize, columns, lines)
+                        loop.call_soon_threadsafe(_schedule_resize)
 
             signal.signal(signal.SIGWINCH, _on_resize)
         except (ValueError, OSError):
