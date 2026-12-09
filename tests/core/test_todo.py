@@ -239,8 +239,10 @@ def test_counts_and_context_rendering() -> None:
     assert count_completed(items) == 1
     assert format_todo_progress_line(items) == "1/3 steps"
     context = format_todo_context(items)
-    assert context.startswith("[todo] Current task list:")
+    assert context.startswith("[todo] Current task list (unconfirmed working set):")
     assert "[x] one" in context and "[>] two" in context and "[ ] three" in context
+    confirmed_context = format_todo_context(items, plan_confirmed=True)
+    assert confirmed_context.startswith("[todo] Current task list (confirmed plan):")
     assert format_todo_context([]) == ""
 
 
@@ -325,11 +327,11 @@ async def test_agent_loop_invalid_todo_is_a_tool_error_not_a_crash() -> None:
 
 async def test_todo_update_settles_an_owed_progress_checkpoint() -> None:
     # progress_every=1: the first silent cell owes an update; answering with a
-    # valid update_todo (and no prose) must settle it instead of being refused.
+    # confirmed (user-visible) update_todo settles it instead of being refused.
     client = _ScriptedClient(
         [
             [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "step", "status": "active"}])],
+            [_todo_call("tc-1", [{"text": "step", "status": "active"}], plan_confirmed=True)],
             [_cell_call("tc-2")],
             [TextDelta(text="Done.")],
         ]
@@ -348,18 +350,42 @@ async def test_todo_update_settles_an_owed_progress_checkpoint() -> None:
         m for m in updated
         if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")
     ]
-    # Checkpoint #1 was settled by the todo (its calls ran, see refusals above).
+    # Checkpoint #1 was settled by the confirmed todo (its calls ran, see refusals above).
     # The following silent cell legitimately raises checkpoint #2 — the todo
     # demotes forced prose, it does not disable the fallback.
     assert len(notices) == 2
 
 
-async def test_todo_activity_delays_the_next_checkpoint() -> None:
-    # Cells, then a todo update, then more cells: only the post-todo stretch counts.
+async def test_unconfirmed_todo_does_not_settle_progress_checkpoint() -> None:
+    # Unconfirmed working sets are hidden from the user, so they must not
+    # settle an owed [progress] checkpoint.
     client = _ScriptedClient(
         [
             [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "step", "status": "completed"}])],
+            [_todo_call("tc-1", [{"text": "private note", "status": "active"}], plan_confirmed=False)],
+            [TextDelta(text="Still exploring..."), _cell_call("tc-2")],
+            [TextDelta(text="Done.")],
+        ]
+    )
+    _, updated, _ = await agent_loop(
+        client,  # type: ignore[arg-type]
+        "fake-model",
+        "sys",
+        [{"role": "user", "content": "go"}],
+        _StubKernel(),  # type: ignore[arg-type]
+        progress_every=1,
+    )
+    refusals = [m for m in updated if m.get("role") == "tool" and "Update the user first" in str(m.get("content"))]
+    assert len(refusals) == 1
+    assert refusals[0]["tool_call_id"] == "tc-1"
+
+
+async def test_todo_activity_delays_the_next_checkpoint() -> None:
+    # Cells, then a confirmed todo update, then more cells: only the post-todo stretch counts.
+    client = _ScriptedClient(
+        [
+            [_cell_call("tc-0")],
+            [_todo_call("tc-1", [{"text": "step", "status": "completed"}], plan_confirmed=True)],
             [_cell_call("tc-2")],
             [_cell_call("tc-3")],
             [TextDelta(text="Done.")],
@@ -441,6 +467,35 @@ def test_apply_todos_confirmation_latches_until_clear() -> None:
     assert (items, confirmed) == ([{"text": "a", "status": "completed"}], True)
     items, confirmed = apply_todos(items, confirmed, [], False)
     assert (items, confirmed) == ([], False)
+
+
+def test_apply_todos_first_confirmation_replaces_exploration_verbatim() -> None:
+    from quartz.core.todo import apply_todos
+
+    exploration = [
+        {"text": "read old files", "status": "completed"},
+        {"text": "check logs", "status": "active"},
+    ]
+    agreed = [
+        {"text": "implement fix", "status": "active"},
+        {"text": "run tests", "status": "pending"},
+    ]
+    items, confirmed = apply_todos(exploration, False, agreed, True)
+    assert confirmed is True
+    assert items == agreed
+
+
+def test_session_set_todos_writes_single_atomic_meta_patch(tmp_path: Path) -> None:
+    session = Session.create(tmp_path)
+    session._ensure_meta_written()
+    before_lines = session.jsonl_path.read_text(encoding="utf-8").splitlines()
+    session.set_todos(normalize_todos([{"text": "ship", "status": "active"}]), plan_confirmed=True)
+    after_lines = session.jsonl_path.read_text(encoding="utf-8").splitlines()
+    assert len(after_lines) == len(before_lines) + 1
+    patch_rec = json.loads(after_lines[-1])
+    assert patch_rec["type"] == "meta_patch"
+    assert patch_rec["patch"]["plan_confirmed"] is True
+    assert patch_rec["patch"]["todos"] == [{"text": "ship", "status": "active"}]
 
 
 async def test_agent_loop_unconfirmed_working_set_is_replaceable() -> None:

@@ -35,6 +35,7 @@ from quartz.core.session import repair_dangling_tool_calls
 from quartz.core.todo import (
     TODO_TOOL_NAME,
     TodoItem,
+    TodoState,
     TodoStore,
     apply_todos,
     execute_todo_calls,
@@ -308,14 +309,43 @@ async def _compact_and_update(
     return result, None
 
 
+def _reinject_todo_context(messages: _MessageList, todo_state: TodoState) -> None:
+    """Append the current todo context after compaction so the model keeps its bearings."""
+    if todo_state.items and (
+        todo_context := format_todo_context(todo_state.items, plan_confirmed=todo_state.confirmed)
+    ):
+        messages.append({"role": "user", "content": todo_context})
+
+
+def _seed_todo_state(
+    messages: _MessageList,
+    initial_todos: Sequence[TodoItem] | None,
+    initial_plan_confirmed: bool,
+) -> TodoState:
+    if initial_todos is not None:
+        try:
+            items, confirmed = apply_todos(
+                [], False, normalize_todos(list(initial_todos)), initial_plan_confirmed
+            )
+            return TodoState(items=items, confirmed=confirmed)
+        except ValueError:
+            return TodoState()
+    items, confirmed = todo_items_from_messages(messages)
+    return TodoState(items=items, confirmed=confirmed)
+
+
 def _handle_progress_refusal(
     progress: ProgressCheckpointer,
     assistant_dict: ChatMessage,
     tool_calls: Sequence[ToolCallDict],
     messages: _MessageList,
     text_content: str,
+    *,
+    plan_confirmed: bool = False,
 ) -> bool:
-    answered = bool(text_content.strip()) or tool_calls_include_valid_todo(tool_calls)
+    answered = bool(text_content.strip()) or tool_calls_include_valid_todo(
+        tool_calls, plan_confirmed=plan_confirmed
+    )
     progress.settle(updated=answered)
     if answered or (refusal := progress.refuse()) is None:
         return False
@@ -339,9 +369,7 @@ async def _run_tool_step(
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
     todo_sink: TodoStore | None = None,
-    current_todos: list[TodoItem] | None = None,
-    current_confirmed: bool = False,
-    confirmed_out: list[bool] | None = None,
+    todo_state: TodoState | None = None,
 ) -> None:
     """Execute one assistant tool-call step and append every tool result.
 
@@ -353,24 +381,23 @@ async def _run_tool_step(
     parsed_calls = _parse_tool_calls(tool_calls)
     todo_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == TODO_TOOL_NAME]
     ipython_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython"]
-    local_todos: list[TodoItem] = current_todos if current_todos is not None else []
-    todo_results, todo_applied, new_confirmed = execute_todo_calls(
+    state = todo_state if todo_state is not None else TodoState()
+    todo_results, todo_visible, new_confirmed = execute_todo_calls(
         parsed_calls,
         todo_indices,
         observer=observer,
         todo_sink=todo_sink,
-        current_todos=local_todos,
-        current_confirmed=current_confirmed,
+        current_todos=state.items,
+        current_confirmed=state.confirmed,
         progress=progress,
     )
-    if confirmed_out is not None:
-        confirmed_out[:] = [new_confirmed]
+    state.confirmed = new_confirmed
     results_by_idx = await _execute_ipython_calls(
         kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
         observer=observer, abort_event=abort_event,
     )
     _append_tool_results(parsed_calls, results_by_idx, messages, observer, todo_results)
-    progress.record(len(ipython_indices), todo_activity=todo_applied)
+    progress.record(len(ipython_indices), todo_activity=todo_visible)
     if abort_event is not None and abort_event.is_set():
         raise TurnAborted()
     _drain_steering(steering_queue, messages, observer)
@@ -394,16 +421,7 @@ async def agent_loop(
     state, defaulting to whatever is recoverable from `messages`.
     """
     messages[:] = repair_dangling_tool_calls(messages)
-    if initial_todos is not None:
-        try:
-            current_todos, plan_confirmed = apply_todos(
-                [], False, normalize_todos(list(initial_todos)), initial_plan_confirmed
-            )
-        except ValueError:
-            current_todos, plan_confirmed = [], False
-    else:
-        current_todos, plan_confirmed = todo_items_from_messages(messages)
-    confirmed_holder: list[bool] = [plan_confirmed]
+    todo_state = _seed_todo_state(messages, initial_todos, initial_plan_confirmed)
     progress = ProgressCheckpointer(progress_every)
     last_prompt_tokens = initial_prompt_tokens
     measured_count = max(0, len(messages) - 1) if initial_prompt_tokens > 0 else 0
@@ -423,8 +441,7 @@ async def agent_loop(
             )
             if new_tokens is not None:
                 last_prompt_tokens, measured_count = new_tokens, len(messages)
-                if current_todos and (todo_context := format_todo_context(current_todos)):
-                    messages.append({"role": "user", "content": todo_context})
+                _reinject_todo_context(messages, todo_state)
         if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
             messages.append(update_request)
 
@@ -444,8 +461,7 @@ async def agent_loop(
             )
             if new_tokens is not None:
                 last_prompt_tokens, measured_count = new_tokens, len(messages)
-                if current_todos and (todo_context := format_todo_context(current_todos)):
-                    messages.append({"role": "user", "content": todo_context})
+                _reinject_todo_context(messages, todo_state)
             if forced.reason is not CompactionReason.SUMMARIZED:
                 raise
             continue
@@ -461,7 +477,9 @@ async def agent_loop(
             continue
         raw_content = assistant_dict.get("content")
         text_content = raw_content if isinstance(raw_content, str) else ""
-        if _handle_progress_refusal(progress, assistant_dict, tool_calls, messages, text_content):
+        if _handle_progress_refusal(
+            progress, assistant_dict, tool_calls, messages, text_content, plan_confirmed=todo_state.confirmed
+        ):
             continue
 
         messages.append(cast(Any, assistant_dict))
@@ -473,6 +491,5 @@ async def agent_loop(
         await _run_tool_step(
             kernel, tool_calls, assistant_dict, messages, progress,
             observer=observer, abort_event=abort_event, steering_queue=steering_queue,
-            todo_sink=todo_sink, current_todos=current_todos,
-            current_confirmed=confirmed_holder[0], confirmed_out=confirmed_holder,
+            todo_sink=todo_sink, todo_state=todo_state,
         )

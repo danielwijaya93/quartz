@@ -141,20 +141,22 @@ class TuiTurnView(TurnView):
 
     def finish(self) -> None:
         self._turn_stop.set()
-        if self._owns_tracker:
-            self._tracker.close()
-        else:
-            # Dock owns the tracker (and clears the live pane in close()
-            # via execute_dock_turn's finally); commit the turn's one
-            # aggregated block now, before the final answer streams.
-            self._tracker.commit()
-            self._tracker.refresh()
         if self._rt.plain_output:
             if self.streamed_any[0]:
                 sys.stdout.write("\n")
                 sys.stdout.flush()
         else:
+            # Flush any buffered trailing Markdown before committing the
+            # turn's single progress block so multi-paragraph streamed
+            # answers are never split in half.
             self._md_streamer.flush()
+        if self._owns_tracker:
+            self._tracker.close()
+        else:
+            # Dock owns the tracker (and clears the live pane in close()
+            # via execute_dock_turn's finally); commit the turn's one
+            # aggregated block now.
+            self._tracker.commit()
 
     def show_final(self, answer: str) -> None:
         if self._rt.plain_output:

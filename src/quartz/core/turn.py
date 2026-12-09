@@ -146,14 +146,15 @@ async def run_turn(
     effective_loop = loop_fn if loop_fn is not None else agent_loop
 
     loop_kwargs: dict[str, Any] = {}
-    if "todo_sink" in inspect.signature(effective_loop).parameters:
+    loop_params = inspect.signature(effective_loop).parameters
+    if "todo_sink" in loop_params:
         session = rt.active_session
         if hasattr(session, "set_todos"):
             loop_kwargs["todo_sink"] = session
-    if "initial_todos" in inspect.signature(effective_loop).parameters:
+    if "initial_todos" in loop_params:
         session_todos = getattr(rt.active_session, "todos", None)
         loop_kwargs["initial_todos"] = list(session_todos) if session_todos else None
-    if "initial_plan_confirmed" in inspect.signature(effective_loop).parameters:
+    if "initial_plan_confirmed" in loop_params:
         loop_kwargs["initial_plan_confirmed"] = bool(
             getattr(rt.active_session, "plan_confirmed", False)
         )

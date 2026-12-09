@@ -89,6 +89,7 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
     if "todos" in rec:
         from quartz.core.todo import normalize_todos
 
+        session._seen_todo_meta = True
         try:
             session.todos = normalize_todos(rec.get("todos"))
         except ValueError:
