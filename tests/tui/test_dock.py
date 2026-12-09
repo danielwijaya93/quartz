@@ -143,6 +143,7 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
     async with dock.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         assert dock.focused is dock.input
+        assert not dock.input.placeholder
         assert 3 <= dock._get_inline_height() <= 4
         banner = str(dock.banner_pane.render())
         from quartz import __version__

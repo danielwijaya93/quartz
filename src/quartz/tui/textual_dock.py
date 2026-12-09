@@ -209,7 +209,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         yield DividerPane("", id="divider")
         with Horizontal(id="input-row"):
             yield Static("▌", id="prompt")
-            yield DockInput(id="input", placeholder="Ask anything, or /help")
+            yield DockInput(id="input")
         yield CompletionsPane(id="completions")
         yield BannerPane(self._banner_text, id="banner")
 

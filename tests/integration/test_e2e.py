@@ -170,20 +170,20 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
         try:
             deadline = time.monotonic() + 40.0
             screen = ""
-            while time.monotonic() < deadline and "Ask anything" not in screen:
+            while time.monotonic() < deadline and "quartz v" not in screen:
                 time.sleep(0.5)
                 screen = capture()
-            assert screen.count("Ask anything") == 1, screen
+            assert screen.count("quartz v") == 1, screen
 
             subprocess.run([tmux, "resize-window", "-t", session, "-x", "44", "-y", "34"], check=True)
             deadline = time.monotonic() + 40.0
             while time.monotonic() < deadline:
                 time.sleep(0.5)
                 screen = capture()
-                if all(len(line) <= 44 for line in screen.splitlines()) and "Ask anything" in screen:
+                if all(len(line) <= 44 for line in screen.splitlines()) and "quartz v" in screen:
                     break
 
-            headers = screen.count("Ask anything")
+            headers = screen.count("quartz v")
             widest = max((len(line) for line in screen.splitlines()), default=0)
             assert widest <= 44, f"a line still overflows the 44-column terminal:\n{screen}"
             assert headers == 1, f"the dock was stranded {headers} times after resize:\n{screen}"
