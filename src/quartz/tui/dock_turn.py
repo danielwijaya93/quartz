@@ -18,11 +18,14 @@ from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
+    _active_printer,
+    _format_turn_footer,
     _format_turn_timing,
     _render_bash_notice,
     console,
     render_user_prompt,
 )
+from quartz.tui.replay import _areplay_session
 from quartz.tui.turn_view import make_turn_view
 
 if TYPE_CHECKING:
@@ -48,6 +51,8 @@ class DockHost(Protocol):
     _transient_status: Any | None
     _active_tracker: Any | None
     _turn_task: asyncio.Task[None] | None
+    _replaying: bool
+    _replay_buffer: list[str]
 
     @property
     def modal_open(self) -> bool: ...
@@ -63,6 +68,7 @@ class DockHost(Protocol):
     def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None: ...
     async def _handle_submitted_idle(self, text: str) -> None: ...
     async def _execute_dock_turn(self) -> None: ...
+    async def _run_slash_command_async(self, text: str) -> None: ...
 
 
 async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: Any) -> None:
@@ -277,4 +283,40 @@ async def run_slash_command_async(dock: DockHost, text: str) -> None:
         dock.exit()
         return
     dock._refresh_bg_count()
+    dock._invalidate()
+
+
+async def replay_and_drain(dock: DockHost) -> None:
+    """Paint a resumed session in slices, then drain submissions buffered meanwhile.
+
+    Submissions typed during replay wait in ``dock._replay_buffer`` (see
+    ``TextualDock.submit_input``) so they land after the restored history
+    instead of inside it. Slash commands drain through the normal command
+    path; plain text becomes a turn via ``_handle_submitted_idle``.
+    """
+    try:
+        await _areplay_session(
+            dock.rt.messages,
+            dock.rt.cell_history,
+            verbose=dock.rt.verbose,
+            cell_meta=getattr(dock.rt.active_session, "cell_meta", None),
+            steering_indices=getattr(dock.rt.active_session, "steering_indices", None),
+        )
+    finally:
+        with dock._lock:
+            dock._replaying = False
+            buffered, dock._replay_buffer = dock._replay_buffer, []
+        for text in buffered:
+            if dock._stop_event is not None and dock._stop_event.is_set():
+                break
+            if text.strip().startswith("/"):
+                await dock._run_slash_command_async(text)
+            else:
+                await dock._handle_submitted_idle(text)
+            if dock._stop_event is not None and dock._stop_event.is_set():
+                break
+    if dock.rt.usage_stats.prompt_tokens > 0:
+        _active_printer().block(
+            Text(_format_turn_footer(dock.rt.usage_stats, dock.rt.max_context_tokens), style="dim")
+        )
     dock._invalidate()
