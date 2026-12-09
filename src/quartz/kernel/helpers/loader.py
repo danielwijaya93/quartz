@@ -1,0 +1,251 @@
+"""Dynamic helper loading: built-in registry, user files, and prompt formatting."""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import os
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from .env import env_info
+from .fs import edit, find, ls, outline, read, write
+from .media import attach_file, view_image
+from .search import rg
+from .skills import find_skills
+
+# --- Registry and Extensibility ---
+
+PROTECTED_NAMES: frozenset[str] = frozenset({
+    "bash",
+    "launch_worker",
+    "BashHandle",
+    "BashResult",
+    "mcp",
+    "gather",
+    "Path",
+    "os",
+    "sys",
+    "json",
+    "re",
+    "asyncio",
+    "time",
+    "shutil",
+    "__name__",
+    "__builtins__",
+    "_",
+})
+
+BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
+    "ls": ls,
+    "find": find,
+    "rg": rg,
+    "outline": outline,
+    "read": read,
+    "edit": edit,
+    "write": write,
+    "view_image": view_image,
+    "attach_file": attach_file,
+    "find_skills": find_skills,
+    "env_info": env_info,
+}
+
+
+def _check_python_source(path: Path, content: str) -> list[str]:
+    """Run a fast stdlib-symtable check on `.py` source, returning up to 10 warnings."""
+    from quartz.kernel.pycheck import check_python_source
+
+    # The project helpers file is evaluated with the builtins injected, so bare
+    # references to them are legal there and nowhere else.
+    is_project_helpers = path.name == "helpers.py" and path.parent.name == ".quartz"
+    allowed = (frozenset(BUILTIN_HELPERS) | PROTECTED_NAMES) if is_project_helpers else frozenset()
+    return check_python_source(path, content, allowed=allowed)
+
+
+@dataclasses.dataclass
+class HelperInfo:
+    name: str
+    func: Callable[..., Any]
+    source: str  # "builtin", "global", "project"
+    signature: str
+    doc: str
+    file_path: str | None = None
+
+
+@dataclasses.dataclass
+class LoadedHelpers:
+    functions: dict[str, Callable[..., Any]]
+    infos: dict[str, HelperInfo]
+    warnings: list[str] = dataclasses.field(default_factory=list)
+
+
+def _extract_doc(func: Callable[..., Any]) -> str:
+    import inspect
+
+    doc = inspect.getdoc(func)
+    if not doc:
+        return "User-defined helper function."
+    lines = doc.strip().splitlines()
+    return lines[0].strip() if lines else "User-defined helper function."
+
+
+def _extract_sig(func: Callable[..., Any]) -> str:
+    import inspect
+
+    try:
+        return str(inspect.signature(func))
+    except Exception:
+        return "(...)"
+
+
+def _load_helper_file(
+    file_path: Path,
+    source: str,
+    target: LoadedHelpers,
+) -> None:
+    if not file_path.is_file():
+        return
+    mod_name = f"_quartz_helpers_{source}_{file_path.stem}"
+    mod = None
+    try:
+        spec = importlib.util.spec_from_file_location(mod_name, file_path)
+        if spec is None or spec.loader is None:
+            target.warnings.append(f"Could not load spec for helper file: {file_path}")
+            return
+        mod = importlib.util.module_from_spec(spec)
+        # Pre-inject built-in helpers so custom helpers can call them directly
+        for name, fn in BUILTIN_HELPERS.items():
+            mod.__dict__.setdefault(name, fn)
+        # Also pre-inject any already-registered custom functions from prior files
+        for name, fn in target.functions.items():
+            mod.__dict__.setdefault(name, fn)
+        # Register before executing, mirroring the import system. Decorators that
+        # resolve annotations through sys.modules (dataclass, NamedTuple, Enum)
+        # otherwise fail with "'NoneType' object has no attribute '__dict__'".
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        # Like importlib._bootstrap._load: never leave a half-executed module
+        # registered, or a later load would find a broken entry.
+        if mod is not None and sys.modules.get(mod_name) is mod:
+            sys.modules.pop(mod_name, None)
+        target.warnings.append(f"Failed to load helpers from {file_path}: {exc}")
+        return
+
+    exported_names = getattr(mod, "__all__", None)
+    if exported_names is not None:
+        candidates = [attr for attr in exported_names if hasattr(mod, attr)]
+    else:
+        import inspect
+
+        candidates = [
+            attr
+            for attr in dir(mod)
+            if not attr.startswith("_")
+            and inspect.isfunction(getattr(mod, attr))
+            and getattr(getattr(mod, attr), "__module__", None) == mod.__name__
+        ]
+
+    for attr_name in candidates:
+        val = getattr(mod, attr_name)
+        if not callable(val):
+            continue
+        if attr_name in PROTECTED_NAMES:
+            target.warnings.append(
+                f"Cannot override protected primitive '{attr_name}' in {file_path}"
+            )
+            continue
+
+        target.functions[attr_name] = val
+        target.infos[attr_name] = HelperInfo(
+            name=attr_name,
+            func=val,
+            source=source,
+            signature=_extract_sig(val),
+            doc=_extract_doc(val),
+            file_path=str(file_path),
+        )
+
+
+def load_helpers(
+    cwd: Path | None = None,
+    *,
+    global_helpers_path: Path | None = None,
+    project_helpers_path: Path | None = None,
+    include_builtin_metadata: bool = True,
+) -> LoadedHelpers:
+    """Load built-in helpers, then merge global ~/.quartz/helpers.py and project .quartz/helpers.py."""
+    functions: dict[str, Callable[..., Any]] = {}
+    infos: dict[str, HelperInfo] = {}
+    loaded = LoadedHelpers(functions=functions, infos=infos, warnings=[])
+
+    # 1. Register built-ins
+    for name, fn in BUILTIN_HELPERS.items():
+        functions[name] = fn
+        if include_builtin_metadata:
+            infos[name] = HelperInfo(
+                name=name,
+                func=fn,
+                source="builtin",
+                signature=_extract_sig(fn),
+                doc=_extract_doc(fn),
+                file_path=None,
+            )
+
+    # 2. Global helpers (~/.quartz/helpers.py)
+    if global_helpers_path is not None:
+        g_path = global_helpers_path
+    else:
+        env_g = os.getenv("QUARTZ_GLOBAL_HELPERS")
+        g_path = Path(env_g).expanduser() if env_g else Path.home() / ".quartz" / "helpers.py"
+    _load_helper_file(g_path, "global", loaded)
+
+    # 3. Project-local helpers (.quartz/helpers.py)
+    base_dir = (cwd or Path.cwd()).resolve()
+    p_path = project_helpers_path if project_helpers_path is not None else base_dir / ".quartz" / "helpers.py"
+    if p_path.is_file():
+        _load_helper_file(p_path, "project", loaded)
+
+    return loaded
+
+
+def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
+    """Assemble the ## REPL Functions markdown block for system prompt."""
+    bash_line = (
+        "- `bash(command, timeout=600) -> BashHandle`: shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
+        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `job_output(pid)` / `wait_job(pid)` / "
+        "`kill_job(pid, sig=15, grace=5.0)` across cells (never `run('kill ...')` or `pgrep`). `run()` only for sub-10s calls; "
+        "`await bash()` / `wait()` for anything slower; never `sleep`. A process that does not exit on its own "
+        "(server, watcher, tail -f) must never be awaited: start it with `h = bash(cmd)`, keep `h.pid`, and poll "
+        "with `h.poll()` / `job_output(pid)` in a later cell."
+    )
+    if headless:
+        bash_line += " Runs synchronously in `-p` mode."
+    else:
+        bash_line += (
+            " Emits `[bash-status]` / `[bash-done]`; use `launch_worker(prompt_file, cwd, session_id)` or `bash()` "
+            "(never `Popen`/`run()`) for `quartz -p` workers."
+        )
+    lines = [
+        "## REPL Functions",
+        bash_line,
+        "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
+        "(r'...' for regex, fixed=True for literal search, context=3 for surrounding lines; keep outputs lean and "
+        "check `docs/` or the repo index before broad searches)",
+        "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (batch paths; `raw=True` for `edit()`), "
+        "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
+        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `gather(*coros)`",
+        "- Stdlib modules (`Path`, `os`, `json`, `re`, etc.) auto-import in `<ipython>` cells; use explicit imports in `.py` files.",
+    ]
+
+    custom_helpers = [
+        info for info in loaded.infos.values() if info.source in ("global", "project")
+    ]
+    if custom_helpers:
+        lines.append("- Custom user helpers:")
+        for ch in sorted(custom_helpers, key=lambda x: (x.source != "project", x.name)):
+            lines.append(f"  - `{ch.name}{ch.signature}`: {ch.doc} ({ch.source})")
+
+    return "\n".join(lines)
