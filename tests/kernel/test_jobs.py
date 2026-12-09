@@ -147,9 +147,10 @@ def test_banner_shows_count_only_even_with_job_labels() -> None:
         max_context_tokens=100000,
         bg_count=2,
         bg_jobs=("Run pytest 2m", "git log 5s"),
+        branch="",
     )
     line = format_banner_plain(state, width=140)[0]
-    assert line.endswith("· bg x2")
+    assert line.rstrip().endswith("· bg x2")
     assert "Run pytest" not in line
     assert "git log" not in line
 
@@ -164,9 +165,10 @@ def test_banner_count_without_jobs() -> None:
         max_context_tokens=100000,
         bg_count=3,
         bg_jobs=(),
+        branch="",
     )
     line = format_banner_plain(state, width=140)[0]
-    assert line.endswith("· bg x3")
+    assert line.rstrip().endswith("· bg x3")
 
 
 async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:

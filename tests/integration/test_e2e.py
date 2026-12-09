@@ -119,8 +119,7 @@ def test_textual_tui_renders_and_quits(tmp_path: Path) -> None:
         screen = b""
         deadline = time.monotonic() + 40.0
         try:
-            # Banner spans carry ANSI between "quartz" and " v..."; the model
-            # label is one contiguous span and a reliable "drew" signal.
+            # The model label is one contiguous span and a reliable "drew" signal.
             while time.monotonic() < deadline and b"gpt-4.1" not in screen:
                 ready, _, _ = select.select([primary], [], [], 0.5)
                 if ready:
@@ -182,8 +181,8 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
             return latest
 
         try:
-            screen = wait_for(lambda s: "quartz v" in s)
-            assert screen.count("quartz v") == 1, screen
+            screen = wait_for(lambda s: "gpt-4.1" in s and "~" in s)
+            assert "gpt-4.1" in screen and "~" in screen, screen
 
             # Send a prompt and wait for the full reply to land in scrollback above the dock.
             subprocess.run([tmux, "send-keys", "-t", session, "What can you do?", "Enter"], check=True)
@@ -201,8 +200,8 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
                 # restores the settled frame asserted on below.
                 screen = wait_for(
                     lambda s, w=width: (
-                        "quartz v" in s
-                        and s.count("quartz v") == 1
+                        "gpt-4.1" in s
+                        and s.count("gpt-4.1") == 1
                         and "What can you do?" in s
                         and "Second item that must survive resize." in s
                         and all(len(line) <= w for line in s.splitlines())
@@ -210,7 +209,7 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
                 )
                 widest = max((len(line) for line in screen.splitlines()), default=0)
                 assert widest <= width, f"a line overflows the {width}-column terminal:\n{screen}"
-                assert screen.count("quartz v") == 1, f"dock stranded at {width} cols:\n{screen}"
+                assert screen.count("gpt-4.1") == 1, f"dock stranded at {width} cols:\n{screen}"
                 assert "What can you do?" in screen, f"prompt lost at {width} cols:\n{screen}"
                 assert "First item in the list." in screen, f"reply start lost at {width} cols:\n{screen}"
                 assert "Second item that must survive resize." in screen, f"reply end lost at {width} cols:\n{screen}"

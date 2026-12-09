@@ -30,7 +30,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Static
 
 from quartz.core.loop_model import SteeringQueue
-from quartz.tui.banner import BannerState, format_banner_text
+from quartz.tui.banner import BannerState, branch_for, format_banner_text
 from quartz.tui.command_palette import SlashCommandProvider
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.dock_completions import CompletionPopup
@@ -316,7 +316,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         with self._lock:
             bg_count = self._bg_count
         state = BannerState(model=self.rt.model, effort=self.rt.effort, cwd=self.rt.cwd,
-                            usage=self.rt.usage_stats, max_context_tokens=self.rt.max_context_tokens, bg_count=bg_count)
+                            usage=self.rt.usage_stats, max_context_tokens=self.rt.max_context_tokens, bg_count=bg_count,
+                            branch=branch_for(self.rt.cwd))
         return format_banner_text(state, self.terminal_width, palette_for(self.current_theme))
 
     def _progress_renderable(self) -> Any | None:
