@@ -76,28 +76,48 @@ class TurnProgressTracker:
             if dock is not None:
                 live_renderer = dock.set_live_renderable
         self._live_renderer = live_renderer
-        self.step_history: list[tuple[str, Any]] = []
         self.thinking_intervals: list[float] = []
         self.active_thinking_start: float | None = None
         self.active_tool_code: str | None = None
         self.active_tool_start: float | None = None
+        self._active_tool_intent: str | None = None
         self.tool_entries: list[tuple[int, str, CellResult, float]] = []
+        self._cached_summary: Group | None = None
         self.steering_messages: list[str] = []
         self._committed = False
         self.todos: list[dict[str, str]] = []
         self.plan_confirmed: bool = False
+        self._cached_todo_panel: list[Text] | None = None
 
         if not self.plain_output and not self.verbose:
-            self.printer.before_print = self._before_print
             self.printer.after_print = self._after_print
-
-    def _before_print(self) -> None:
-        pass
 
     def _after_print(self) -> None:
         with self.lock:
             if not self.plain_output and not self.verbose and not self._committed:
                 self._render_current()
+
+    def _finish_active_thinking(self) -> float | None:
+        if self.active_thinking_start is None:
+            return None
+        elapsed = time.monotonic() - self.active_thinking_start
+        self.active_thinking_start = None
+        self.thinking_intervals.append(elapsed)
+        return elapsed
+
+    def _get_summary(self) -> Group:
+        if self._cached_summary is None:
+            from quartz.tui.render import format_aggregated_cell_summary
+
+            self._cached_summary = format_aggregated_cell_summary(list(self.tool_entries))
+        return self._cached_summary
+
+    def _get_todo_panel(self) -> list[Text]:
+        if self._cached_todo_panel is None:
+            from quartz.tui.render import render_todo_panel
+
+            self._cached_todo_panel = render_todo_panel(self.todos)
+        return self._cached_todo_panel
 
     def refresh(self) -> None:
         """Re-render the live snapshot from whole-turn state (never commits)."""
@@ -117,8 +137,6 @@ class TurnProgressTracker:
             _fmt_stopwatch,
             _fmt_thought_duration,
             _spinner_frame,
-            format_aggregated_cell_summary,
-            render_todo_panel,
         )
 
         items: list[Any] = []
@@ -126,20 +144,18 @@ class TurnProgressTracker:
         if total_thought > 0:
             items.append(Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim"))
         if self.tool_entries:
-            items.append(format_aggregated_cell_summary(list(self.tool_entries)))
+            items.append(self._get_summary())
 
         if self.active_thinking_start is not None:
             elapsed = time.monotonic() - self.active_thinking_start
             items.append(Text(f"{_spinner_frame(elapsed)} Thinking... {_fmt_stopwatch(elapsed)}", style="dim"))
         elif self.active_tool_code is not None:
             elapsed_tool = time.monotonic() - self.active_tool_start if self.active_tool_start is not None else 0.0
-            action = describe_cell_intent(self.active_tool_code) if self.active_tool_code else "Run Python"
+            action = self._active_tool_intent or "Run Python"
             items.append(Text(f"{_spinner_frame(elapsed_tool)} {action}... {_fmt_stopwatch(elapsed_tool)}", style="dim"))
 
         if self.todos and self.plan_confirmed:
-            footer, *todo_lines = render_todo_panel(self.todos)
-            items.append(footer)
-            items.extend(todo_lines)
+            items.extend(self._get_todo_panel())
 
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
@@ -158,13 +174,14 @@ class TurnProgressTracker:
         with self.lock:
             self.todos = [dict(item) for item in todos]
             self.plan_confirmed = plan_confirmed
+            self._cached_todo_panel = None
             self._render_current()
 
     def tick(self) -> None:
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if self._committed:
+            if self._committed or (self.active_thinking_start is None and self.active_tool_code is None):
                 return
             self._render_current()
 
@@ -187,11 +204,10 @@ class TurnProgressTracker:
         with self.lock:
             self.todos = []
             self.plan_confirmed = False
+            self._cached_todo_panel = None
             self.steering_messages.clear()
             if self._live_renderer is not None:
                 self._live_renderer(None)
-            if self.printer.before_print == self._before_print:
-                self.printer.before_print = None
             if self.printer.after_print == self._after_print:
                 self.printer.after_print = None
 
@@ -208,12 +224,9 @@ class TurnProgressTracker:
         if self.plain_output or self.verbose:
             return None
         with self.lock:
-            if self.active_thinking_start is None:
+            elapsed = self._finish_active_thinking()
+            if elapsed is None:
                 return None
-            elapsed = time.monotonic() - self.active_thinking_start
-            self.active_thinking_start = None
-            self.thinking_intervals.append(elapsed)
-            self.step_history.append(("thought", elapsed))
             self._render_current()
             return elapsed
 
@@ -221,29 +234,22 @@ class TurnProgressTracker:
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if self.active_thinking_start is not None:
-                elapsed = time.monotonic() - self.active_thinking_start
-                self.active_thinking_start = None
-                self.thinking_intervals.append(elapsed)
-                self.step_history.append(("thought", elapsed))
+            self._finish_active_thinking()
             self.active_tool_code = code
             self.active_tool_start = time.monotonic()
+            self._active_tool_intent = describe_cell_intent(code) if code else "Run Python"
             self._render_current()
 
     def add_tool_result(self, index: int, code: str, res: CellResult, duration: float) -> None:
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if self.active_thinking_start is not None:
-                elapsed = time.monotonic() - self.active_thinking_start
-                self.active_thinking_start = None
-                self.thinking_intervals.append(elapsed)
-                self.step_history.append(("thought", elapsed))
+            self._finish_active_thinking()
             self.active_tool_code = None
             self.active_tool_start = None
-            entry = (index, code, res, duration)
-            self.tool_entries.append(entry)
-            self.step_history.append(("tool", entry))
+            self._active_tool_intent = None
+            self.tool_entries.append((index, code, res, duration))
+            self._cached_summary = None
             self._render_current()
 
     def commit(self) -> None:
@@ -255,30 +261,28 @@ class TurnProgressTracker:
         not here, so a dock-owned tracker keeps showing the snapshot until
         the dock tears it down.
         """
-        from quartz.tui.render import _fmt_thought_duration, format_aggregated_cell_summary
+        from quartz.tui.render import _fmt_thought_duration
 
-        if self.plain_output:
+        if self.plain_output or self.verbose:
             return
         with self.lock:
             if self._committed:
                 return
-            if self.active_thinking_start is not None:
-                elapsed = time.monotonic() - self.active_thinking_start
-                self.active_thinking_start = None
-                self.thinking_intervals.append(elapsed)
+            self._finish_active_thinking()
             self.active_tool_code = None
             self.active_tool_start = None
+            self._active_tool_intent = None
             self._committed = True
             total_thought = sum(self.thinking_intervals)
             thought_block: Text | None = None
             if total_thought > 0:
                 thought_block = Text(f"Thought for {_fmt_thought_duration(total_thought)}", style="dim")
             if thought_block is not None and self.tool_entries:
-                self.printer.block(Group(thought_block, format_aggregated_cell_summary(list(self.tool_entries))))
+                self.printer.block(Group(thought_block, self._get_summary()))
             elif thought_block is not None:
                 self.printer.block(thought_block)
             elif self.tool_entries:
-                self.printer.block(format_aggregated_cell_summary(list(self.tool_entries)))
+                self.printer.block(self._get_summary())
 
     def flush(self) -> None:
         """Compatibility alias: refresh the live snapshot, never commit.

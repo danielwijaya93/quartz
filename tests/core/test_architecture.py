@@ -504,10 +504,10 @@ _FILE_BUDGET: dict[str, int] = {
     "src/quartz/core/session_index.py": 541,
     "src/quartz/storage/migrations.py": 543,
     "src/quartz/tui/textual_dock.py": 781,
-    # Raised 500 -> 621 deliberately for the todo/aggregated-progress work:
+    # Raised 500 -> 571 deliberately for the todo/aggregated-progress work:
     # format_aggregated_cell_summary + render_todo_panel belong with the
     # other render.py summaries. Budgets are tripwires, not hard rules.
-    "src/quartz/tui/render.py": 621,
+    "src/quartz/tui/render.py": 571,
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100
@@ -522,10 +522,9 @@ _FUNCTION_MODULE_BUDGET: dict[str, int] = {
     "src/quartz/core/loop_model.py": 80,
 }
 # agent_loop carries compaction, progress gating, and todo execution in one
-# loop; 100 lines is deliberate (was 80-module budget before update_todo,
-# +5 again for plan-confirmation seeding).
+# loop; 90 lines is deliberate (was 80-module budget before update_todo).
 _FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("src/quartz/core/loop.py", "agent_loop"): 100,
+    ("src/quartz/core/loop.py", "agent_loop"): 90,
 }
 _NESTING_BUDGET = 6
 _NESTING_ALLOWLIST: dict[tuple[str, str], int] = {}

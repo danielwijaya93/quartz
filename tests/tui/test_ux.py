@@ -387,6 +387,18 @@ def test_grouped_cell_summary_single_and_multi() -> None:
         "● Edited 1 file (c.py)",
         "  3 cells · 0.30s",
     ]
+    # read, find, and list_dir merge into a single Explored bucket.
+    merged_explore = ui.format_aggregated_cell_summary(
+        [
+            (1, "read('a.py')", CellResult(True, "", "", None), 0.10),
+            (2, "rg('foo', 'src')", CellResult(True, "", "", None), 0.10),
+            (3, "ls('src')", CellResult(True, "", "", None), 0.10),
+        ]
+    )
+    explore_lines = [r.plain for r in merged_explore.renderables]
+    assert len(explore_lines) == 2
+    assert explore_lines[0].startswith("● Explored 3 files (")
+    assert explore_lines[1] == "  3 cells · 0.30s"
 
 
 def test_grouped_cell_summary_with_failure() -> None:
@@ -674,11 +686,11 @@ async def test_run_turn_thought_line_separate_from_grouped_cells(
     await cli._run_turn(rt)
 
     lines = [ln.strip() for ln in buf.getvalue().splitlines() if ln.strip()]
-    assert lines[0].startswith("Thought for ")
+    assert lines[0] == "All done."
+    assert lines[1].startswith("Thought for ")
     # Both cells collapse into one verb-bucketed line plus the cells footer.
-    assert lines[1] == "● Ran 2 commands"
-    assert lines[2].startswith("2 cells · ")
-    assert lines[3] == "All done."
+    assert lines[2] == "● Ran 2 commands"
+    assert lines[3].startswith("2 cells · ")
 
 
 async def test_run_turn_matches_out_of_order_tool_call_ids(
@@ -879,11 +891,69 @@ def test_todo_panel_only_when_confirmed() -> None:
     assert not any("explore" in p for p in plains)
 
     tracker.set_todos(
-        [{"text": "explore", "status": "active"}], plan_confirmed=True
+        [
+            {"text": "done step", "status": "completed"},
+            {"text": "explore", "status": "active"},
+            {"text": "next step", "status": "pending"},
+        ],
+        plan_confirmed=True,
     )
     plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
-    assert "0/1 steps" in plains
-    assert any("explore" in p for p in plains)
+    assert "1/3 steps" in plains
+    assert "  ✓ done step" in plains
+    assert "  ● explore" in plains
+    assert "  ○ next step" in plains
+
+
+def test_tracker_tick_caches_summary_and_skips_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    renders: list[Any] = []
+    tracker = ui.TurnProgressTracker(test_console, test_printer, live_renderer=renders.append)
+    tracker.add_tool_result(1, "read('a.py')", CellResult(ok=True, stdout="", stderr="", result=None), 0.1)
+    tracker.add_tool_result(2, "read('b.py')", CellResult(ok=True, stdout="", stderr="", result=None), 0.1)
+
+    calls = 0
+    orig = ui.format_aggregated_cell_summary
+
+    def _counting_summary(entries: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig(entries)
+
+    monkeypatch.setattr(ui, "format_aggregated_cell_summary", _counting_summary)
+
+    # Idle tick (no active thinking or tool): should be a complete no-op.
+    renders_before = len(renders)
+    tracker.tick()
+    assert len(renders) == renders_before
+    assert calls == 0
+
+    # Active spinner ticks reuse the cached summary instead of re-aggregating.
+    tracker.start_thinking()
+    for _ in range(5):
+        tracker.tick()
+    assert calls == 0
+    tracker.close()
+
+
+def test_turn_view_finish_does_not_split_multiparagraph_answer() -> None:
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    test_printer.reset()
+    tracker = ui.TurnProgressTracker(test_console, test_printer, live_renderer=lambda _: None)
+    view = _make_view(tracker)
+
+    view.on_status("Thinking...")
+    view.on_tool_call("tc-1", "x = 1")
+    view.on_tool_result("tc-1", CellResult(ok=True, stdout="", stderr="", result=None))
+    view.on_text_delta("First paragraph.\n\nSecond paragraph.")
+    view.finish()
+
+    out = buf.getvalue()
+    assert out.index("First paragraph.") < out.index("Second paragraph.") < out.index("Thought for ")
 
 
 def test_narration_never_commits_progress_blocks() -> None:

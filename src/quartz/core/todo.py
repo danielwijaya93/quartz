@@ -26,8 +26,11 @@ wedge a turn.
 
 from __future__ import annotations
 
+import dataclasses
 import enum
+import json
 import logging
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -41,6 +44,7 @@ __all__ = [
     "MAX_TODO_TEXT_CHARS",
     "TODO_TOOL_NAME",
     "TodoItem",
+    "TodoState",
     "TodoStatus",
     "TodoStore",
     "apply_todos",
@@ -86,6 +90,14 @@ type TodoItem = dict[str, str]
 """One step: ``{"text": str, "status": TodoStatus value}``."""
 
 
+@dataclasses.dataclass(slots=True)
+class TodoState:
+    """In-turn mutable todo list plus plan-confirmation latch."""
+
+    items: list[TodoItem] = dataclasses.field(default_factory=list)
+    confirmed: bool = False
+
+
 def normalize_todos(raw: Any) -> list[TodoItem]:
     """Validate an untrusted ``todos`` payload into a clean list of items.
 
@@ -125,8 +137,6 @@ def parse_todo_arguments(arguments: Any) -> tuple[list[TodoItem], bool]:
     tool-result error instead of crashing the turn. ``plan_confirmed``
     defaults to False and must be a real bool when present.
     """
-    import json
-
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments or "{}")
@@ -160,8 +170,6 @@ def merge_todos(existing: Sequence[TodoItem], incoming: Sequence[TodoItem], *, p
 
     existing_items = [dict(item) for item in existing]
     # Index existing items by normalized text -> queue of positions.
-    from collections import defaultdict, deque
-
     queues: dict[str, deque[int]] = defaultdict(deque)
     for pos, item in enumerate(existing_items):
         queues[" ".join(item.get("text", "").split())].append(pos)
@@ -209,12 +217,13 @@ def format_todo_progress_line(items: Sequence[TodoItem]) -> str:
     return f"{count_completed(items)}/{len(items)} steps"
 
 
-def format_todo_context(items: Sequence[TodoItem]) -> str:
+def format_todo_context(items: Sequence[TodoItem], *, plan_confirmed: bool = False) -> str:
     """Render the list as model-visible context (post-compaction re-injection)."""
     if not items:
         return ""
     lines = render_todo_lines(items)
-    return "[todo] Current task list:\n" + "\n".join(str(line) for line in lines)
+    kind = "confirmed plan" if plan_confirmed else "unconfirmed working set"
+    return f"[todo] Current task list ({kind}):\n" + "\n".join(lines)
 
 
 def render_todo_lines(items: Sequence[TodoItem]) -> list[str]:
@@ -277,14 +286,15 @@ def apply_todos(
 
     Confirmation latches: once confirmed, a later unconfirmed payload does
     not unconfirm the plan (the model would have to clear with an empty
-    list, which also unconfirms). Merging is sticky iff the plan is
-    confirmed *after* this call — confirming in this very call makes this
-    payload the canonical plan verbatim.
+    list, which also unconfirms). Merging is sticky iff the plan was
+    already confirmed *before* this call — confirming in this very call
+    makes this payload the canonical plan verbatim so exploration items do
+    not leak into the agreed plan.
     """
     if not incoming:
         return [], False
     confirmed = existing_confirmed or incoming_confirmed
-    return merge_todos(existing, incoming, plan_confirmed=confirmed), confirmed
+    return merge_todos(existing, incoming, plan_confirmed=existing_confirmed), confirmed
 
 
 def execute_todo_calls(
@@ -299,16 +309,17 @@ def execute_todo_calls(
 ) -> tuple[dict[int, str], bool, bool]:
     """Validate and apply `update_todo` calls without a kernel round-trip.
 
-    Returns `(results_by_index, applied_any, confirmed)`. Each valid call
-    advances `(current_todos, current_confirmed)` via `apply_todos`,
-    persists through `todo_sink` (protocol stores take
-    `plan_confirmed=`; plain callables receive just the list), notifies the
-    observer with both, and settles the progress checkpointer. Invalid
+    Returns `(results_by_index, visible_update, confirmed)`. Each valid
+    call advances `(current_todos, current_confirmed)` via `apply_todos`,
+    persists through `todo_sink` (protocol stores take `plan_confirmed=`;
+    plain callables receive just the list), and notifies the observer with
+    both. Only user-visible updates (confirmed plans or clearing a
+    previously confirmed plan) settle the progress checkpointer. Invalid
     calls and sink failures answer with an error the model can act on and
     leave stored state untouched.
     """
     results: dict[int, str] = {}
-    applied = False
+    visible_update = False
     confirmed = current_confirmed
     for i in todo_indices:
         _, _, raw_arguments = parsed_calls[i]
@@ -317,6 +328,7 @@ def execute_todo_calls(
         except ValueError as exc:
             results[i] = f"Error validating update_todo: {exc}"
             continue
+        was_visible = confirmed and bool(current_todos)
         stored, new_confirmed = apply_todos(current_todos, confirmed, items, call_confirmed)
         if todo_sink is not None:
             try:
@@ -333,8 +345,10 @@ def execute_todo_calls(
             observer.on_todo([dict(item) for item in stored], plan_confirmed=confirmed)
         except Exception:
             logger.debug("TurnObserver.on_todo raised", exc_info=True)
-        progress.note_todo_update()
-        applied = True
+        is_visible = confirmed and bool(stored)
+        if was_visible or is_visible:
+            progress.note_todo_update()
+            visible_update = True
         if stored:
             suffix = "" if confirmed else " (unconfirmed working set — not shown to the user yet)"
             results[i] = (
@@ -343,18 +357,30 @@ def execute_todo_calls(
             )
         else:
             results[i] = "Todo list cleared."
-    return results, applied, confirmed
+    return results, visible_update, confirmed
 
 
-def tool_calls_include_valid_todo(tool_calls: Sequence[ToolCallDict]) -> bool:
-    """True when any `update_todo` call in this response carries a valid list."""
+def tool_calls_include_valid_todo(
+    tool_calls: Sequence[ToolCallDict],
+    *,
+    plan_confirmed: bool = False,
+) -> bool:
+    """True when any `update_todo` call in this response is user-visible.
+
+    Unconfirmed working sets stay private and are not rendered to the user,
+    so they do not settle an owed `[progress]` checkpoint.
+    """
+    confirmed = plan_confirmed
     for tc in tool_calls:
         fn = tc.get("function") or {}
         if fn.get("name") != TODO_TOOL_NAME:
             continue
         try:
-            parse_todo_arguments(fn.get("arguments") or "")
+            items, call_confirmed = parse_todo_arguments(fn.get("arguments") or "")
         except ValueError:
             continue
-        return True
+        was_visible = confirmed
+        confirmed = bool(items) and (confirmed or call_confirmed)
+        if was_visible or confirmed:
+            return True
     return False

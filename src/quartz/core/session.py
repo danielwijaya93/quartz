@@ -62,6 +62,7 @@ class Session:
         self.progress_every: int | None = None
         self.todos: list[dict[str, str]] = []
         self.plan_confirmed: bool = False
+        self._seen_todo_meta: bool = False
         self._persisted_count = 0
         self._persisted_hashes: list[bytes] = []
         self._pending_meta: dict[str, Any] | None = None
@@ -92,19 +93,26 @@ class Session:
         }
         return session
 
-    def _update_meta_field(self, key: str, value: Any) -> None:
-        """Update a field in pending meta or append an O(1) `meta_patch` record to JSONL."""
+    def _update_meta_fields(self, patch: dict[str, Any]) -> None:
+        """Update fields in pending meta or append one atomic `meta_patch` record to JSONL."""
+        if not patch:
+            return
         with self._io_lock:
             if self._pending_meta is not None:
-                if value is None:
-                    self._pending_meta.pop(key, None)
-                else:
-                    self._pending_meta[key] = value
+                for key, value in patch.items():
+                    if value is None:
+                        self._pending_meta.pop(key, None)
+                    else:
+                        self._pending_meta[key] = value
             if not self.jsonl_path.is_file():
                 return
-            self._append_record({"type": "meta_patch", "patch": {key: value}})
+            self._append_record({"type": "meta_patch", "patch": dict(patch)})
             with _SESSION_FACTS_LOCK:
                 _SESSION_FACTS_CACHE.pop(str(self.jsonl_path), None)
+
+    def _update_meta_field(self, key: str, value: Any) -> None:
+        """Update a field in pending meta or append an O(1) `meta_patch` record to JSONL."""
+        self._update_meta_fields({key: value})
 
     def set_progress_every(self, value: int | None) -> None:
         """Persist or clear this session's progress_every override in meta and JSONL."""
@@ -127,8 +135,13 @@ class Session:
         """
         self.todos = [dict(item) for item in todos]
         self.plan_confirmed = bool(plan_confirmed) and bool(self.todos)
-        self._update_meta_field("todos", self.todos if self.todos else None)
-        self._update_meta_field("plan_confirmed", True if self.plan_confirmed else None)
+        self._seen_todo_meta = True
+        self._update_meta_fields(
+            {
+                "todos": self.todos if self.todos else None,
+                "plan_confirmed": True if self.plan_confirmed else None,
+            }
+        )
         return self.todos
 
     def set_name(self, name: str) -> str | None:
@@ -319,7 +332,7 @@ class Session:
                 continue
             _absorb_load_record(session, messages, record)
 
-        if not getattr(session, "todos", None):
+        if not session._seen_todo_meta and not session.todos:
             from quartz.core.todo import todo_items_from_messages
 
             session.todos, session.plan_confirmed = todo_items_from_messages(messages)

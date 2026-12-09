@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 import time as time
-from collections import Counter
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -360,67 +359,39 @@ def format_grouped_cell_summary(
     return format_aggregated_cell_summary(entries)
 
 
+_CATEGORY_TO_BUCKET: dict[str, str] = {
+    "read": "explore",
+    "find": "explore",
+    "list_dir": "explore",
+    "edit": "edit",
+    "run": "run",
+    "mcp": "mcp",
+}
+
 _BUCKET_LABELS: dict[str, tuple[str, str]] = {
-    "read": ("Explored", "file"),
-    "find": ("Explored", "file"),
-    "list_dir": ("Explored", "file"),
+    "explore": ("Explored", "file"),
     "edit": ("Edited", "file"),
     "run": ("Ran", "command"),
     "mcp": ("Called", "tool"),
 }
 
-_BUCKET_NOUNS: dict[str, tuple[str, str]] = {
-    "read": ("reads", "read"),
-    "find": ("finds", "find"),
-    "list_dir": ("finds", "find"),
-    "edit": ("edits", "edit"),
-    "run": ("commands", "command"),
-    "mcp": ("calls", "call"),
+_EVIDENCE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "explore": ("Read ", "Find ", "Search ", "List "),
+    "edit": ("Edit ", "Write "),
+    "run": ("Run ",),
+    "mcp": ("MCP ", "Calling "),
 }
 
-_MAX_BUCKET_LINES = 8
 _MAX_EVIDENCE_PER_BUCKET = 3
 _MAX_EVIDENCE_CHARS = 110
-_FAILURE_PREVIEW_CHARS = 60
 
 
 def _bucket_evidence(label: str, bucket: str) -> str:
     """Strip a detail label's verb prefix down to its evidence noun phrase."""
-    prefixes = {
-        "read": ("Read ",),
-        "find": ("Find ", "Search "),
-        "list_dir": ("List ",),
-        "edit": ("Edit ", "Write "),
-        "run": ("Run ",),
-        "mcp": ("MCP ", "Calling "),
-    }
-    for prefix in prefixes.get(bucket, ()):
+    for prefix in _EVIDENCE_PREFIXES.get(bucket, ()):
         if label.startswith(prefix):
-            return label[len(prefix):].strip(" \u00b7")
+            return label[len(prefix) :].strip(" \u00b7")
     return label
-
-
-def _compress_evidence(labels: list[str]) -> list[str]:
-    """Collapse runs of identical evidence into ``label xN`` form."""
-    compressed: list[str] = []
-    for label in labels:
-        if compressed and compressed[-1].split(" x")[0] == label and label.lower().startswith(("run ", "ran ")):
-            head, _, tail = compressed[-1].rpartition(" x")
-            try:
-                count = int(tail)
-            except ValueError:
-                compressed.append(label)
-            else:
-                compressed[-1] = f"{head} x{count + 1}"
-            continue
-        compressed.append(label)
-    return compressed
-
-
-def _failure_preview(res: Any) -> str:
-    out_text = res.format_for_model().strip()
-    err_lines = [ln.strip() for ln in (res.stderr or out_text).splitlines() if ln.strip()]
-    return err_lines[-1][:_FAILURE_PREVIEW_CHARS] if err_lines else "error"
 
 
 def format_aggregated_cell_summary(
@@ -428,13 +399,11 @@ def format_aggregated_cell_summary(
 ) -> Group:
     """Aggregate a whole window of cells into verb-bucketed summary lines.
 
-    Entries are grouped by action category (Explored/Edited/Ran/Called) in
+    Entries are grouped by logical bucket (Explored/Edited/Ran/Called) in
     first-seen order. Each bucket shows a count, concrete evidence from
-    `describe_cell_intent` details, and any failure previews. Past
-    `_MAX_BUCKET_LINES` buckets, the remainder collapses into one elision
-    line with per-category counts. A single entry keeps the exact compact
-    chip format. Never raises: unclassifiable cells fall back to verbatim
-    per-cell lines.
+    `cell_detail_labels`, and any failure count (dim). A single entry keeps
+    the exact compact chip format. Never raises: unclassifiable cells fall
+    back to verbatim per-cell lines.
     """
     if not entries:
         return Group()
@@ -451,7 +420,10 @@ def format_aggregated_cell_summary(
         return _format_aggregated_entries(entries)
     except Exception:
         lines = [
-            Text(f"  {'\u2713' if res.ok else '\u2717'} #{idx} · {describe_cell_actions(code)}", style="dim" if res.ok else active_palette().error)
+            Text(
+                f"  {'\u2713' if res.ok else '\u2717'} #{idx} · {describe_cell_actions(code)}",
+                style="dim" if res.ok else active_palette().error,
+            )
             for idx, code, res, _dur in entries
         ]
         return Group(*lines)
@@ -459,45 +431,40 @@ def format_aggregated_cell_summary(
 
 def _format_aggregated_entries(entries: list[tuple[int, str, CellResult, float]]) -> Group:
     class _Bucket:
-        __slots__ = ("count", "evidence", "failures", "labels")
+        __slots__ = ("count", "evidence", "failures")
 
         def __init__(self) -> None:
             self.count = 0
             self.evidence: list[str] = []
-            self.failures: list[str] = []
-            self.labels: list[str] = []
+            self.failures = 0
 
     buckets: dict[str, _Bucket] = {}
     order: list[str] = []
-    per_category: Counter[str] = Counter()
     for _idx, code, res, _dur in entries:
         categories = classify_cell_actions(code) or ["run"]
-        primary = categories[0]
-        per_category[primary] += len(categories)
-        bucket_name = primary
+        bucket_name = _CATEGORY_TO_BUCKET.get(categories[0], "run")
         if bucket_name not in buckets:
             buckets[bucket_name] = _Bucket()
             order.append(bucket_name)
         bucket = buckets[bucket_name]
         bucket.count += 1
-        labels = cell_detail_labels(code)
-        details = ", ".join(_bucket_evidence(label, bucket_name) for label in labels if label)
-        bucket.labels.append(details)
         if not res.ok:
-            bucket.failures.append(_failure_preview(res))
-        elif details and len(bucket.evidence) < _MAX_EVIDENCE_PER_BUCKET and details not in bucket.evidence:
-            bucket.evidence.append(details)
+            bucket.failures += 1
+            continue
+        if len(bucket.evidence) < _MAX_EVIDENCE_PER_BUCKET:
+            labels = cell_detail_labels(code)
+            details = ", ".join(_bucket_evidence(label, bucket_name) for label in labels if label)
+            if details and details not in bucket.evidence:
+                bucket.evidence.append(details)
 
     lines: list[Text] = []
-    visible = order[:_MAX_BUCKET_LINES]
-    for bucket_name in visible:
+    for bucket_name in order:
         bucket = buckets[bucket_name]
         verb, noun = _BUCKET_LABELS.get(bucket_name, ("Ran", "command"))
         head = f"{verb} {bucket.count} {noun}" + ("s" if bucket.count != 1 else "")
-        evidence = _compress_evidence(bucket.evidence)
         parts: list[str] = []
-        if evidence:
-            joined = " · ".join(evidence)
+        if bucket.evidence:
+            joined = " · ".join(bucket.evidence)
             if len(joined) > _MAX_EVIDENCE_CHARS:
                 joined = joined[:_MAX_EVIDENCE_CHARS].rstrip() + "\u2026"
             parts.append(f"({joined})")
@@ -507,23 +474,9 @@ def _format_aggregated_entries(entries: list[tuple[int, str, CellResult, float]]
             # that reads as an alarm for routine exploratory errors the
             # model routinely absorbs. The count lives in the footer (and
             # per-bucket below, dim); red is never used here.
-            parts.append(f"{len(bucket.failures)} failed")
+            parts.append(f"{bucket.failures} failed")
         line = head + (f" {' '.join(parts)}" if parts else "")
         lines.append(Text(f"\u25cf {line}", style="dim"))
-
-    overflow = order[_MAX_BUCKET_LINES:]
-    if overflow:
-        hidden = sum(buckets[name].count for name in overflow)
-        failed_hidden = sum(len(buckets[name].failures) for name in overflow)
-        counts = ", ".join(
-            f"{per_category[name]} {_BUCKET_NOUNS.get(name, ('actions', 'action'))[0]}"
-            for name in overflow
-        )
-        elision = f"\u2026 {hidden} more actions ({counts}"
-        if failed_hidden:
-            elision += f": {failed_hidden} failed"
-        elision += ") \u2026"
-        lines.append(Text(elision, style="dim"))
 
     total_failed = sum(1 for _i, _c, res, _d in entries if not res.ok)
     total_dur = sum(d for _i, _c, _r, d in entries)
@@ -547,15 +500,12 @@ def render_todo_panel(todos: list[dict[str, str]]) -> list[Text]:
         text = item.get("text", "")
         status = item.get("status", TodoStatus.PENDING.value)
         if status == TodoStatus.COMPLETED.value:
-            lines.append(Text(f"\u2713 {text}", style="dim"))
+            lines.append(Text(f"  \u2713 {text}", style="dim"))
         elif status == TodoStatus.ACTIVE.value:
-            lines.append(Text(f"  \u25cf {item.get('text', '')}", style=active_palette().warning))
+            lines.append(Text(f"  \u25cf {text}", style=active_palette().warning))
         else:
             lines.append(Text(f"  \u25cb {text}", style="dim"))
     return lines
-
-
-
 
 
 def _fmt_duration(seconds: float) -> str:
