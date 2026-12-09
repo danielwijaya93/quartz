@@ -12,9 +12,6 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from rich.text import Text
 
 from quartz.core.images import build_user_content, extract_inline_image_mentions
-from quartz.core.loop import drain_bash_events
-from quartz.core.turn import TurnStatus, run_interactive_turn
-from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
@@ -25,8 +22,6 @@ from quartz.tui.render import (
     console,
     render_user_prompt,
 )
-from quartz.tui.replay import _areplay_session
-from quartz.tui.turn_view import make_turn_view
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -73,6 +68,8 @@ class DockHost(Protocol):
 
 async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: Any) -> None:
     """Handle idle user input: run a slash command or append user message and start a turn."""
+    from quartz.tui.command_modals import _handle_slash_command_async
+
     cmd_res = await _handle_slash_command_async(dock.rt, text)
     if cmd_res is True:
         dock.exit()
@@ -130,6 +127,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
 
     should_drain_queued = False
     try:
+        from quartz.core.turn import TurnStatus, run_interactive_turn
+        from quartz.tui.turn_view import make_turn_view
+
         view = make_turn_view(dock.rt, tracker=tracker, on_steering=_on_steering)
         outcome = await run_interactive_turn(
             dock.rt,
@@ -204,6 +204,8 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
             if has_events and not stop_event.is_set():
                 if not dock._worker_lock.locked():
                     async with dock._worker_lock:
+                        from quartz.core.loop import drain_bash_events
+
                         notice = drain_bash_events(dock.rt.kernel, dock.rt.messages)
                         if notice:
                             dock._notify("Quartz: Background job finished", notice)
@@ -279,6 +281,8 @@ def signal_abort_turn(
 
 async def run_slash_command_async(dock: DockHost, text: str) -> None:
     """Run one slash command natively on the event loop without the worker lock."""
+    from quartz.tui.command_modals import _handle_slash_command_async
+
     if await _handle_slash_command_async(dock.rt, text) is True:
         dock.exit()
         return
@@ -295,6 +299,8 @@ async def replay_and_drain(dock: DockHost) -> None:
     path; plain text becomes a turn via ``_handle_submitted_idle``.
     """
     try:
+        from quartz.tui.replay import _areplay_session
+
         await _areplay_session(
             dock.rt.messages,
             dock.rt.cell_history,
