@@ -1146,6 +1146,72 @@ def test_replay_skips_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "· #1 · Run Python" in out
 
 
+def test_async_replay_matches_sync_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from quartz.tui.replay import _areplay_session, _replay_session
+
+    messages = [
+        {"role": "user", "content": "Run a failing cell"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "tc_1", "type": "function", "function": {"name": "ipython", "arguments": '{"code": "1 / 0"}'}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "tc_1", "content": "ZeroDivisionError"},
+        {"role": "user", "content": "Done?"},
+        {"role": "assistant", "content": "Done!"},
+    ]
+    meta = {"tc_1": {"ok": False, "duration_s": 1.25}}
+
+    buf = io.StringIO()
+    monkeypatch.setattr(ui, "printer", _printer(buf))
+    sync_hist: list[Any] = []
+    _replay_session(messages, sync_hist, verbose=False, cell_meta=meta)
+    sync_out = buf.getvalue()
+
+    buf.truncate(0)
+    buf.seek(0)
+    async_hist: list[Any] = []
+    asyncio.run(_areplay_session(messages, async_hist, verbose=False, cell_meta=meta))
+    assert buf.getvalue() == sync_out
+    assert len(async_hist) == len(sync_hist) == 1
+
+
+def test_async_replay_yields_to_the_loop_between_slices(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from quartz.tui.replay import _areplay_session
+
+    buf = io.StringIO()
+    monkeypatch.setattr(ui, "printer", _printer(buf))
+    messages = []
+    for i in range(200):
+        messages.append({"role": "user", "content": f"question {i}"})
+        messages.append({"role": "assistant", "content": f"answer {i}"})
+
+    async def run() -> list[int]:
+        ticks: list[int] = []
+
+        async def ticker() -> None:
+            for _ in range(50):
+                await asyncio.sleep(0)
+                ticks.append(1)
+
+        replay_task = asyncio.create_task(_areplay_session(messages, []))
+        tick_task = asyncio.create_task(ticker())
+        await asyncio.gather(replay_task, tick_task)
+        return ticks
+
+    ticks = asyncio.run(run())
+    # The ticker interleaved with the replay slices instead of starving until
+    # the whole session had painted.
+    assert len(ticks) == 50
+    assert "answer 199" in buf.getvalue()
+
+
 def _make_view(tracker: ui.TurnProgressTracker):
     from quartz.tui.turn_view import TuiTurnView
 
