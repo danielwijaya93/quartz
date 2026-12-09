@@ -1249,7 +1249,11 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "## Headless Mode" not in interactive
     assert "## Headless Mode" in headless
     assert "## Workflow" in interactive
+    assert "Explore and Analyze > Plan > Wait for Approval > Work" in interactive
+    assert "- **ALWAYS** use the update_todo function as you work through the plan" in interactive
+    assert "- Even if the task is simple, if it is multi-step, use the update_todo function" in interactive
     assert "## Workflow" not in headless
+    assert "Explore and Analyze > Plan > Wait for Approval > Work" not in headless
     assert "launch_worker(" in interactive
     assert "launch_worker(" not in headless
 
