@@ -166,6 +166,25 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
             assert region.y + region.height <= height, selector
 
 
+async def test_the_hint_survives_a_short_terminal() -> None:
+    """`max-height: 90%` on the dialog clips the last row in inline mode.
+
+    The percentage resolves against the negotiated inline height, so on a
+    short terminal the dialog capped below its natural content height and
+    the hint (`k kill` included) fell outside the clip region entirely.
+    """
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(120, 22)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        hint = screen.query_one("#activity-hint")
+        assert any(widget is hint for widget in screen._compositor.visible_widgets)
+        strips = screen._compositor.render_strips()
+        joined = "\n".join("".join(seg.text for seg in strip) for strip in strips)
+        assert "k kill" in joined
+
+
 async def test_the_hint_keeps_a_visible_colour_in_the_ansi_themes() -> None:
     """`ansi_default 50%` cannot composite over the terminal palette.
 

@@ -54,7 +54,6 @@ class ActivityScreen(ModalScreen[None]):
         width: 95%;
         max-width: 120;
         height: auto;
-        max-height: 90%;
         border: round $accent;
         background: $surface;
         padding: 0 1;
