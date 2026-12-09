@@ -101,10 +101,8 @@ class DockScreen(Screen[None]):
         background: ansi_default;
         color: ansi_default;
     }
-    /* Beat Screen:ansi:inline (0,2,1): its tall bottom border closed the
-       dock below the banner. Top border + DividerPane = the two rules. */
     DockScreen:inline { height: auto; border: none; }
-    DockScreen:ansi:inline { border-bottom: none; }
+    DockScreen:ansi:inline { border: none; } /* beat Screen:ansi:inline (0,2,1) tall borders */
     """
 
 
@@ -120,9 +118,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         height: auto;
         max-height: 70vh;
     }
-    #divider {
-        height: 1;
-    }
+    #divider, #divider-lower { height: 1; }
     #input-row {
         height: auto;
     }
@@ -212,6 +208,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             yield Static("▌", id="prompt")
             yield DockInput(id="input")
         yield CompletionsPane(id="completions")
+        yield DividerPane("", id="divider-lower")
         yield BannerPane(self._banner_text, id="banner")
 
     @property
@@ -362,6 +359,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             try:
                 self.progress_pane.show(self._progress_renderable())
                 self.divider_pane.show(self._divider_text())
+                plain = format_divider_text(width=self.terminal_width, running=False, aborting=False)
+                self.query_one("#divider-lower", DividerPane).show(plain)
                 self.banner_pane.refresh_banner()
             except Exception:
                 logger.debug("Dock refresh failed", exc_info=True)

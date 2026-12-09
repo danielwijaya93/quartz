@@ -158,11 +158,11 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
         dock.exit()
 
 
-async def test_dock_banner_sits_below_divider_without_closing_rule(tmp_path: Path) -> None:
-    # Two rules total: the screen's top border and DividerPane above the
-    # input. The banner (bottom bar) sits below the divider at the bottom
-    # edge, so Screen:ansi:inline's tall bottom border must be overridden
-    # at matching specificity (0,2,1) or a third line closes the dock.
+async def test_dock_composer_sits_between_two_dividers(tmp_path: Path) -> None:
+    # Exactly two rules: DividerPane above the composer and a plain
+    # DividerPane below it, with the banner under the second. The screen's
+    # own tall top/bottom borders (Screen:ansi:inline, specificity 0,2,1)
+    # are both overridden, or a third line frames the dock.
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
@@ -171,21 +171,25 @@ async def test_dock_banner_sits_below_divider_without_closing_rule(tmp_path: Pat
             "divider",
             "input-row",
             "completions",
+            "divider-lower",
             "banner",
         ]
-        divider_region = dock.divider_pane.region
-        banner_region = dock.banner_pane.region
-        assert banner_region.y > divider_region.y
-        matching = [
-            rule
-            for rule in dock.stylesheet.rules
-            if "DockScreen:ansi:inline" in repr(rule.selector_set) and "(0, 2, 1)" in repr(rule.selector_set)
-        ]
-        assert matching, "DockScreen:ansi:inline border-bottom override missing"
-        assert matching[0].styles.border_bottom[0] == ""
+        divider = dock.divider_pane.region
+        input_row = dock.query_one("#input-row").region
+        lower = dock.query_one("#divider-lower").region
+        banner = dock.banner_pane.region
+        assert divider.y < input_row.y < lower.y < banner.y
+        lower_text = str(dock.query_one("#divider-lower").render())
+        assert "─" in lower_text and "queued" not in lower_text and "abort" not in lower_text
+        for edge in ("border_top", "border_bottom"):
+            matching = [
+                rule
+                for rule in dock.stylesheet.rules
+                if "DockScreen:ansi:inline" in repr(rule.selector_set) and "(0, 2, 1)" in repr(rule.selector_set)
+            ]
+            assert matching, "DockScreen:ansi:inline border override missing"
+            assert getattr(matching[0].styles, edge)[0] == ""
         dock.exit()
-
-
 async def test_enter_submits_and_records_history(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
