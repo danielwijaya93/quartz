@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import os
-import re
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -14,16 +12,15 @@ from typing import Any
 
 from cachetools import TTLCache
 
-from quartz.core.images import content_to_text
-from quartz.kernel.records import (
-    COMPACTION,
-    MESSAGE,
-    META,
-    META_PATCH,
-    decode_lines,
-    meta_fields,
-    read_tail_bytes,
-    type_of,
+from quartz.core.session_index_parser import (
+    _MAX_FTS_CONTENT_CHARS,
+    _CachedFileMeta,
+    _normalize_meta,
+    _parse_jsonl_for_index,
+    _parse_jsonl_tail,
+    _ParsedSession,
+    _TailDelta,
+    build_fts_query,
 )
 from quartz.storage import QuartzDB, default_db_path, get_shared_db
 
@@ -34,50 +31,6 @@ __all__ = [
     "build_fts_query",
     "get_session_index",
 ]
-
-_MAX_FTS_CONTENT_CHARS = 256 * 1024
-_ORIGIN_CLI = "cli"
-_ORIGINS = frozenset({_ORIGIN_CLI})
-_TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
-
-
-@dataclasses.dataclass(frozen=True)
-class _ParsedSession:
-    session_id: str
-    cwd: str | None
-    origin: str
-    name: str
-    title: str
-    last_user_preview: str
-    message_count: int
-    has_messages: bool
-    content: str
-    mtime_ns: int
-    file_size: int
-    inode: int
-    updated_at: float
-
-
-@dataclasses.dataclass(frozen=True)
-class _TailDelta:
-    session_id: str
-    meta_patches: dict[str, Any]
-    added_messages: int
-    first_title: str
-    last_user_preview: str
-    added_chunks: tuple[str, ...]
-    mtime_ns: int
-    file_size: int
-    inode: int
-    updated_at: float
-
-
-@dataclasses.dataclass(frozen=True)
-class _CachedFileMeta:
-    mtime_ns: int
-    file_size: int
-    inode: int
-    rowid: int
 
 
 _DIR_CACHE_TTL_S = 5.0
@@ -98,237 +51,6 @@ def _is_dir(path: str) -> bool:
     with _DIR_CACHE_LOCK:
         _DIR_CACHE[path] = exists
     return exists
-
-
-def _extract_preview(msg: Any) -> str:
-    if not isinstance(msg, dict) or msg.get("role") != "user":
-        return ""
-    text = content_to_text(msg.get("content", "")).strip().replace("\n", " ")
-    if text and not text.startswith("["):
-        return (text[:70] + "...") if len(text) > 70 else text
-    return ""
-
-
-def _extract_searchable_text(msg: Any) -> str:
-    if not isinstance(msg, dict):
-        return ""
-    role = msg.get("role")
-    if role not in ("user", "assistant"):
-        return ""
-    text = content_to_text(msg.get("content", "")).strip()
-    if not text:
-        return ""
-    if role == "user" and text.startswith("["):
-        return ""
-    return text
-
-
-def _normalize_meta(
-    fields: dict[str, Any], *, cwd: str | None, origin: str, name: str
-) -> tuple[str | None, str, str]:
-    """Session fields after applying a `meta`/`meta_patch` payload.
-
-    Blank strings read as "no value": `cwd` falls back to `None`, `name` to `""`,
-    and an unknown origin to the CLI origin.
-    """
-    if "cwd" in fields:
-        raw_cwd = fields.get("cwd")
-        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
-    if "origin" in fields:
-        raw_origin = fields.get("origin")
-        origin = raw_origin if raw_origin in _ORIGINS else _ORIGIN_CLI
-    if "name" in fields:
-        raw_name = fields.get("name")
-        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else ""
-    return cwd, origin, name
-
-
-class _Scanner:
-    """One-pass session record accumulator shared by the full and tail parses.
-
-    Both paths walk the same records with the same field semantics. The tail
-    parse additionally bails (returns `None`) on `meta`/`compaction`, i.e. when
-    the prefix changed underneath it and only a full re-parse is correct.
-    """
-
-    def __init__(self, *, tail: bool) -> None:
-        self.tail = tail
-        self.cwd: str | None = None
-        self.origin = _ORIGIN_CLI
-        self.name = ""
-        self.seen_meta = False
-        self.message_count = 0
-        self.title = ""
-        self.last_user_preview = ""
-        self.chunks: list[str] = []
-        self.total_chars = 0
-        self.meta_patches: dict[str, Any] = {}
-        self.tail_viable = True
-
-    def absorb_preview(self, msg: Any) -> None:
-        preview = _extract_preview(msg)
-        if not preview:
-            return
-        if not self.title:
-            self.title = preview
-        self.last_user_preview = preview
-
-    def absorb_content(self, msg: Any) -> None:
-        if self.total_chars >= _MAX_FTS_CONTENT_CHARS:
-            return
-        piece = _extract_searchable_text(msg)
-        if not piece:
-            return
-        remaining = _MAX_FTS_CONTENT_CHARS - self.total_chars
-        self.chunks.append(piece[:remaining])
-        self.total_chars += min(len(piece), remaining)
-
-    def absorb_meta(self, record: dict[str, Any]) -> None:
-        if self.seen_meta:
-            return
-        self.seen_meta = True
-        fields = meta_fields(record)
-        if fields is not None:
-            self.cwd, self.origin, self.name = _normalize_meta(
-                fields, cwd=self.cwd, origin=self.origin, name=self.name
-            )
-
-    def absorb_patch(self, record: dict[str, Any]) -> None:
-        if self.tail:
-            self.meta_patches.update(record.get("patch") or ())
-            return
-        fields = meta_fields(record)
-        if fields is not None:
-            self.cwd, self.origin, self.name = _normalize_meta(
-                fields, cwd=self.cwd, origin=self.origin, name=self.name
-            )
-
-    def absorb_message(self, record: dict[str, Any]) -> None:
-        self.message_count += 1
-        msg = record.get("message")
-        self.absorb_preview(msg)
-        self.absorb_content(msg)
-
-    def absorb_compaction(self, record: dict[str, Any]) -> None:
-        # `messages` is typed as a list in the codec; a non-list rides along as a
-        # single message, which happens to match the generic `or ()` fallback the
-        # old inline parse used when the field was absent.
-        raw = record.get("messages")
-        compacted = raw if isinstance(raw, list) else (raw if raw is not None else ())
-        self.message_count = len(compacted)
-        self.last_user_preview = ""
-        for msg in compacted:
-            self.absorb_preview(msg)
-        for msg in compacted:
-            self.absorb_content(msg)
-
-    def absorb(self, record: dict[str, Any]) -> None:
-        """Fold one record into the scan. Sets `tail_viable=False` to force a re-parse."""
-        fields = meta_fields(record)
-        if fields is not None and self.tail and type_of(record) == META:
-            self.tail_viable = False
-            return
-        if type_of(record) == META:
-            self.absorb_meta(record)
-        elif type_of(record) == META_PATCH:
-            self.absorb_patch(record)
-        elif type_of(record) == MESSAGE:
-            self.absorb_message(record)
-        elif type_of(record) == COMPACTION:
-            if self.tail:
-                self.tail_viable = False
-                return
-            self.absorb_compaction(record)
-
-    def scan(self, records: Any) -> _Scanner:
-        for record in records:
-            self.absorb(record)
-            if not self.tail_viable:
-                break
-        return self
-
-
-def _empty_parsed(session_id: str, st: os.stat_result) -> _ParsedSession:
-    return _ParsedSession(
-        session_id=session_id,
-        cwd=None,
-        origin=_ORIGIN_CLI,
-        name="",
-        title="",
-        last_user_preview="",
-        message_count=0,
-        has_messages=False,
-        content="",
-        mtime_ns=st.st_mtime_ns,
-        file_size=st.st_size,
-        inode=st.st_ino,
-        updated_at=st.st_mtime,
-    )
-
-
-def _parsed_from(scanner: _Scanner, session_id: str, st: os.stat_result) -> _ParsedSession:
-    return _ParsedSession(
-        session_id=session_id,
-        cwd=scanner.cwd,
-        origin=scanner.origin,
-        name=scanner.name,
-        title=scanner.title,
-        last_user_preview=scanner.last_user_preview,
-        message_count=scanner.message_count,
-        has_messages=scanner.message_count > 0,
-        content="\n".join(scanner.chunks),
-        mtime_ns=st.st_mtime_ns,
-        file_size=st.st_size,
-        inode=st.st_ino,
-        updated_at=st.st_mtime,
-    )
-
-
-def _parse_jsonl_for_index(jsonl_path: Path, st: os.stat_result) -> _ParsedSession:
-    """Full scan of one session log into index fields. Empty (not raised) on read failure."""
-    try:
-        with jsonl_path.open("r", encoding="utf-8") as handle:
-            scanner = _Scanner(tail=False).scan(decode_lines(handle))
-    except OSError:
-        return _empty_parsed(jsonl_path.stem, st)
-    return _parsed_from(scanner, jsonl_path.stem, st)
-
-
-def _parse_jsonl_tail(jsonl_path: Path, prev_size: int, st: os.stat_result) -> _TailDelta | None:
-    """Parse only appended JSONL bytes past ``prev_size``; return None if full re-parse is needed."""
-    raw_tail = read_tail_bytes(jsonl_path, prev_size)
-    if raw_tail is None:
-        return None
-    try:
-        text = raw_tail.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-    scanner = _Scanner(tail=True).scan(decode_lines(text.splitlines()))
-    if not scanner.tail_viable:
-        return None
-    return _TailDelta(
-        session_id=jsonl_path.stem,
-        meta_patches=scanner.meta_patches,
-        added_messages=scanner.message_count,
-        first_title=scanner.title,
-        last_user_preview=scanner.last_user_preview,
-        added_chunks=tuple(scanner.chunks),
-        mtime_ns=st.st_mtime_ns,
-        file_size=st.st_size,
-        inode=st.st_ino,
-        updated_at=st.st_mtime,
-    )
-
-
-def build_fts_query(raw_query: str) -> str | None:
-    """Convert arbitrary user text into a safe FTS5 MATCH expression, or ``None`` if empty."""
-    tokens = _TOKEN_RE.findall(raw_query.strip())
-    if not tokens:
-        return None
-    # Cap token count so pathological inputs cannot produce massive FTS5 plans.
-    limited = tokens[:16]
-    return " AND ".join(f'"{tok}"*' for tok in limited)
 
 
 class SessionIndex:
@@ -482,49 +204,92 @@ class SessionIndex:
         )
         return idx_rowid
 
+    def _scan_disk_files(self, root: Path) -> dict[str, tuple[Path, os.stat_result]] | None:
+        disk_files: dict[str, tuple[Path, os.stat_result]] = {}
+        if not root.is_dir():
+            return disk_files
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    if not entry.name.endswith(".jsonl") or not entry.is_file():
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    disk_files[entry.name[:-6]] = (Path(entry.path), st)
+        except OSError:
+            logger.debug("Failed to scan sessions directory %s", root, exc_info=True)
+            return None
+        return disk_files
+
+    def _load_existing_meta(self, root: Path) -> dict[str, _CachedFileMeta]:
+        with self._cache_lock:
+            if self._existing_cache is not None and self._existing_cache_dir == root:
+                return dict(self._existing_cache)
+        rows = self._db.read_connection().execute(
+            "SELECT rowid, session_id, mtime_ns, file_size, inode FROM sessions_index"
+        ).fetchall()
+        existing = {
+            str(r["session_id"]): _CachedFileMeta(
+                mtime_ns=int(r["mtime_ns"]),
+                file_size=int(r["file_size"]),
+                inode=int(r["inode"]),
+                rowid=int(r["rowid"]),
+            )
+            for r in rows
+        }
+        with self._cache_lock:
+            self._existing_cache_dir = root
+            self._existing_cache = dict(existing)
+        return existing
+
+    def _apply_sync_writes(
+        self,
+        existing: dict[str, _CachedFileMeta],
+        deleted_ids: list[str],
+        tail_updates: list[tuple[Path, os.stat_result, _TailDelta]],
+        full_updates: list[_ParsedSession],
+    ) -> None:
+        with self._db.write_transaction() as conn:
+            if deleted_ids:
+                delete_rowids: list[tuple[int]] = []
+                for sid in deleted_ids:
+                    cached_meta = existing.get(sid)
+                    if cached_meta is not None and cached_meta.rowid > 0:
+                        delete_rowids.append((cached_meta.rowid,))
+                    else:
+                        r = conn.execute(
+                            "SELECT rowid FROM sessions_index WHERE session_id = ?", (sid,)
+                        ).fetchone()
+                        if r is not None:
+                            delete_rowids.append((int(r[0]),))
+                if delete_rowids:
+                    conn.executemany("DELETE FROM sessions_fts WHERE rowid = ?", delete_rowids)
+                conn.executemany(
+                    "DELETE FROM sessions_index WHERE session_id = ?",
+                    [(sid,) for sid in deleted_ids],
+                )
+            for path, st, delta in tail_updates:
+                idx_rowid = self._apply_tail_delta_locked(conn, delta)
+                if idx_rowid is None:
+                    idx_rowid = self._upsert_full_locked(conn, _parse_jsonl_for_index(path, st))
+                existing[delta.session_id] = _CachedFileMeta(
+                    mtime_ns=delta.mtime_ns, file_size=delta.file_size, inode=delta.inode, rowid=idx_rowid
+                )
+            for item in full_updates:
+                idx_rowid = self._upsert_full_locked(conn, item)
+                existing[item.session_id] = _CachedFileMeta(
+                    mtime_ns=item.mtime_ns, file_size=item.file_size, inode=item.inode, rowid=idx_rowid
+                )
+
     def sync_dir(self, sessions_dir: Path) -> None:
         """Incrementally sync ``sessions_index`` and ``sessions_fts`` with ``sessions_dir``."""
         root = sessions_dir.resolve()
-        disk_files: dict[str, tuple[Path, os.stat_result]] = {}
-        if root.is_dir():
-            try:
-                with os.scandir(root) as it:
-                    for entry in it:
-                        if not entry.name.endswith(".jsonl") or not entry.is_file():
-                            continue
-                        try:
-                            st = entry.stat()
-                        except OSError:
-                            continue
-                        sid = entry.name[:-6]
-                        disk_files[sid] = (Path(entry.path), st)
-            except OSError:
-                logger.debug("Failed to scan sessions directory %s", root, exc_info=True)
-                return
-
-        with self._cache_lock:
-            if self._existing_cache is not None and self._existing_cache_dir == root:
-                existing = dict(self._existing_cache)
-            else:
-                existing = None
-
-        if existing is None:
-            existing_rows = self._db.read_connection().execute(
-                "SELECT rowid, session_id, mtime_ns, file_size, inode FROM sessions_index"
-            ).fetchall()
-            existing = {
-                str(r["session_id"]): _CachedFileMeta(
-                    mtime_ns=int(r["mtime_ns"]),
-                    file_size=int(r["file_size"]),
-                    inode=int(r["inode"]),
-                    rowid=int(r["rowid"]),
-                )
-                for r in existing_rows
-            }
-            with self._cache_lock:
-                self._existing_cache_dir = root
-                self._existing_cache = dict(existing)
-
+        disk_files = self._scan_disk_files(root)
+        if disk_files is None:
+            return
+        existing = self._load_existing_meta(root)
         deleted_ids = [sid for sid in existing if sid not in disk_files]
         tail_updates: list[tuple[Path, os.stat_result, _TailDelta]] = []
         full_updates: list[_ParsedSession] = []
@@ -548,47 +313,7 @@ class SessionIndex:
         if not deleted_ids and not tail_updates and not full_updates:
             return
 
-        with self._db.write_transaction() as conn:
-            if deleted_ids:
-                delete_rowids: list[tuple[int]] = []
-                for sid in deleted_ids:
-                    cached_meta = existing.get(sid)
-                    if cached_meta is not None and cached_meta.rowid > 0:
-                        delete_rowids.append((cached_meta.rowid,))
-                    else:
-                        r = conn.execute(
-                            "SELECT rowid FROM sessions_index WHERE session_id = ?", (sid,)
-                        ).fetchone()
-                        if r is not None:
-                            delete_rowids.append((int(r[0]),))
-                if delete_rowids:
-                    conn.executemany("DELETE FROM sessions_fts WHERE rowid = ?", delete_rowids)
-                conn.executemany(
-                    "DELETE FROM sessions_index WHERE session_id = ?",
-                    [(sid,) for sid in deleted_ids],
-                )
-
-            for path, st, delta in tail_updates:
-                idx_rowid = self._apply_tail_delta_locked(conn, delta)
-                if idx_rowid is None:
-                    full_item = _parse_jsonl_for_index(path, st)
-                    idx_rowid = self._upsert_full_locked(conn, full_item)
-                existing[delta.session_id] = _CachedFileMeta(
-                    mtime_ns=delta.mtime_ns,
-                    file_size=delta.file_size,
-                    inode=delta.inode,
-                    rowid=idx_rowid,
-                )
-
-            for item in full_updates:
-                idx_rowid = self._upsert_full_locked(conn, item)
-                existing[item.session_id] = _CachedFileMeta(
-                    mtime_ns=item.mtime_ns,
-                    file_size=item.file_size,
-                    inode=item.inode,
-                    rowid=idx_rowid,
-                )
-
+        self._apply_sync_writes(existing, deleted_ids, tail_updates, full_updates)
         for sid in deleted_ids:
             existing.pop(sid, None)
         with self._cache_lock:

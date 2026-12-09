@@ -80,20 +80,24 @@ class TurnOutcome:
 
 def _record_cell_meta(rt: AgentRuntime, updated_msgs: list[dict[str, Any]], cell_start_idx: int) -> None:
     """Store per-cell ok/duration in the session so replay can render the chips."""
-    if hasattr(rt.active_session, "record_cell_meta"):
-        new_cells = rt.cell_history[cell_start_idx:]
-        if new_cells:
-            unrecorded_ids: list[str] = []
-            existing_meta = getattr(rt.active_session, "cell_meta", {})
-            for m in updated_msgs:
-                if m.get("role") == "assistant":
-                    for tc in m.get("tool_calls") or []:
-                        if tc.get("function", {}).get("name") == "ipython":
-                            tc_id = str(tc.get("id", ""))
-                            if tc_id and tc_id not in existing_meta:
-                                unrecorded_ids.append(tc_id)
-            for tc_id, (_, res, dur) in zip(unrecorded_ids[-len(new_cells):], new_cells, strict=False):
-                rt.active_session.record_cell_meta(tc_id, ok=res.ok, duration_s=dur)
+    if not hasattr(rt.active_session, "record_cell_meta"):
+        return
+    new_cells = rt.cell_history[cell_start_idx:]
+    if not new_cells:
+        return
+    existing_meta = getattr(rt.active_session, "cell_meta", {})
+    unrecorded_ids: list[str] = []
+    for msg in updated_msgs:
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            if tc.get("function", {}).get("name") != "ipython":
+                continue
+            tc_id = str(tc.get("id", ""))
+            if tc_id and tc_id not in existing_meta:
+                unrecorded_ids.append(tc_id)
+    for tc_id, (_, res, dur) in zip(unrecorded_ids[-len(new_cells):], new_cells, strict=False):
+        rt.active_session.record_cell_meta(tc_id, ok=res.ok, duration_s=dur)
 
 
 async def run_turn(

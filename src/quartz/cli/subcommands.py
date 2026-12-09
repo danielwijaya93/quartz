@@ -73,13 +73,12 @@ def _parse_kv_pairs(items: list[str], flag_name: str) -> dict[str, str]:
     return out
 
 
-def _handle_mcp_cli(argv: list[str]) -> None:
+def _build_mcp_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="quartz mcp",
         description="Manage MCP servers in ~/.quartz/mcp.json",
     )
     sub = parser.add_subparsers(dest="action", required=True)
-
     sub.add_parser("list", help="List configured MCP servers")
 
     add_p = sub.add_parser("add", help="Add or update an MCP server")
@@ -105,114 +104,119 @@ def _handle_mcp_cli(argv: list[str]) -> None:
 
     logout_p = sub.add_parser("logout", help="Remove stored OAuth tokens for an MCP server")
     logout_p.add_argument("name", help="Server name to log out")
+    return parser
 
-    args = parser.parse_args(argv)
+
+def _mcp_list(cfg_path: Any) -> None:
+    servers = load_raw_mcp_config(cfg_path)
+    if not servers:
+        console.print(f"[dim]No MCP servers configured in {cfg_path}[/dim]")
+        return
+    for name, spec in sorted(servers.items()):
+        enabled = spec.get("enabled", True) is not False
+        status = "[green]enabled[/green]" if enabled else "[yellow]disabled[/yellow]"
+        if "url" in spec:
+            target = f"http: {spec['url']}"
+        else:
+            cmd = spec.get("command", "")
+            cmd_args = " ".join(str(a) for a in spec.get("args", []))
+            target = f"stdio: {cmd} {cmd_args}".strip()
+        extras: list[str] = []
+        if spec.get("headers") or spec.get("x-api-key"):
+            extras.append("headers")
+        if has_mcp_tokens(name):
+            extras.append("oauth")
+        if spec.get("env"):
+            extras.append("env")
+        extra_str = f" [dim]({', '.join(extras)})[/dim]" if extras else ""
+        console.print(f"  [cyan]{escape(name)}[/cyan] [{status}] — {escape(target)}{extra_str}")
+
+
+def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
+    target_enabled = args.action == "enable"
+    targets = sorted(load_raw_mcp_config(cfg_path).keys()) if args.all else list(args.names)
+    if not targets:
+        console.print("[red]Error: specify server name(s) or --all[/red]")
+        sys.exit(2)
+    missing = [n for n in targets if not set_mcp_server_enabled(n, target_enabled, cfg_path)]
+    verb = "Enabled" if target_enabled else "Disabled"
+    updated = [n for n in targets if n not in missing]
+    if updated:
+        console.print(f"[green]{verb} MCP server(s): {', '.join(updated)}[/green]")
+    if missing:
+        console.print(f"[red]Not found in {cfg_path}: {', '.join(missing)}[/red]")
+        sys.exit(1)
+
+
+def _mcp_add(args: argparse.Namespace, cfg_path: Any) -> None:
+    spec: dict[str, Any] = {}
+    if args.url:
+        spec["url"] = args.url
+        if args.header:
+            spec["headers"] = _parse_kv_pairs(args.header, "--header")
+    else:
+        cmd_parts = list(args.cmd[1:]) if args.cmd and args.cmd[0] == "--" else list(args.cmd)
+        if not cmd_parts:
+            console.print("[red]Error: provide --url or a stdio command (e.g. -- npx ...)[/red]")
+            sys.exit(2)
+        spec["command"] = cmd_parts[0]
+        if len(cmd_parts) > 1:
+            spec["args"] = cmd_parts[1:]
+        if args.env:
+            spec["env"] = _parse_kv_pairs(args.env, "--env")
+        if args.cwd:
+            spec["cwd"] = args.cwd
+    if args.disabled:
+        spec["enabled"] = False
+    saved_path = add_mcp_server(args.name, spec, cfg_path)
+    console.print(f"[green]Saved MCP server '{args.name}' to {saved_path}[/green]")
+
+
+def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
+    servers = load_raw_mcp_config(cfg_path)
+    target_spec = servers.get(args.name)
+    if target_spec is None:
+        console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
+        sys.exit(1)
+    if "url" not in target_spec:
+        console.print(f"[red]MCP server '{args.name}' is not an HTTP server.[/red]")
+        sys.exit(2)
+    try:
+        asyncio.run(
+            login_mcp_server(
+                args.name,
+                target_spec,
+                open_browser=not args.no_browser,
+                on_auth_url=lambda u: console.print(f"[cyan]Open this URL to authorize:[/cyan] {u}"),
+            )
+        )
+    except Exception as exc:
+        console.print(f"[red]OAuth login failed for '{args.name}': {escape(str(exc))}[/red]")
+        sys.exit(1)
+    console.print(f"[green]Logged in to MCP server '{args.name}'[/green]")
+
+
+def _handle_mcp_cli(argv: list[str]) -> None:
+    args = _build_mcp_parser().parse_args(argv)
     cfg_path = default_mcp_config_path()
 
-    if args.action == "list":
-        servers = load_raw_mcp_config(cfg_path)
-        if not servers:
-            console.print(f"[dim]No MCP servers configured in {cfg_path}[/dim]")
-            return
-        for name, spec in sorted(servers.items()):
-            enabled = spec.get("enabled", True) is not False
-            status = "[green]enabled[/green]" if enabled else "[yellow]disabled[/yellow]"
-            if "url" in spec:
-                target = f"http: {spec['url']}"
+    match args.action:
+        case "list":
+            _mcp_list(cfg_path)
+        case "remove":
+            if remove_mcp_server(args.name, cfg_path):
+                console.print(f"[green]Removed MCP server '{args.name}' from {cfg_path}[/green]")
             else:
-                cmd = spec.get("command", "")
-                cmd_args = " ".join(str(a) for a in spec.get("args", []))
-                target = f"stdio: {cmd} {cmd_args}".strip()
-            extras: list[str] = []
-            if spec.get("headers") or spec.get("x-api-key"):
-                extras.append("headers")
-            if has_mcp_tokens(name):
-                extras.append("oauth")
-            if spec.get("env"):
-                extras.append("env")
-            extra_str = f" [dim]({', '.join(extras)})[/dim]" if extras else ""
-            console.print(f"  [cyan]{escape(name)}[/cyan] [{status}] — {escape(target)}{extra_str}")
-        return
-
-    if args.action == "remove":
-        if remove_mcp_server(args.name, cfg_path):
-            console.print(f"[green]Removed MCP server '{args.name}' from {cfg_path}[/green]")
-        else:
-            console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
-            sys.exit(1)
-        return
-
-    if args.action in ("enable", "disable"):
-        target_enabled = args.action == "enable"
-        targets = sorted(load_raw_mcp_config(cfg_path).keys()) if args.all else list(args.names)
-        if not targets:
-            console.print("[red]Error: specify server name(s) or --all[/red]")
-            sys.exit(2)
-        missing: list[str] = []
-        for name in targets:
-            if not set_mcp_server_enabled(name, target_enabled, cfg_path):
-                missing.append(name)
-        verb = "Enabled" if target_enabled else "Disabled"
-        updated = [n for n in targets if n not in missing]
-        if updated:
-            console.print(f"[green]{verb} MCP server(s): {', '.join(updated)}[/green]")
-        if missing:
-            console.print(f"[red]Not found in {cfg_path}: {', '.join(missing)}[/red]")
-            sys.exit(1)
-        return
-
-    if args.action == "add":
-        spec: dict[str, Any] = {}
-        if args.url:
-            spec["url"] = args.url
-            if args.header:
-                spec["headers"] = _parse_kv_pairs(args.header, "--header")
-        else:
-            cmd_parts = list(args.cmd[1:]) if args.cmd and args.cmd[0] == "--" else list(args.cmd)
-            if not cmd_parts:
-                console.print("[red]Error: provide --url or a stdio command (e.g. -- npx ...)[/red]")
-                sys.exit(2)
-            spec["command"] = cmd_parts[0]
-            if len(cmd_parts) > 1:
-                spec["args"] = cmd_parts[1:]
-            if args.env:
-                spec["env"] = _parse_kv_pairs(args.env, "--env")
-            if args.cwd:
-                spec["cwd"] = args.cwd
-
-        if args.disabled:
-            spec["enabled"] = False
-
-        saved_path = add_mcp_server(args.name, spec, cfg_path)
-        console.print(f"[green]Saved MCP server '{args.name}' to {saved_path}[/green]")
-        return
-
-    if args.action == "login":
-        servers = load_raw_mcp_config(cfg_path)
-        target_spec = servers.get(args.name)
-        if target_spec is None:
-            console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
-            sys.exit(1)
-        if "url" not in target_spec:
-            console.print(f"[red]MCP server '{args.name}' is not an HTTP server.[/red]")
-            sys.exit(2)
-        try:
-            asyncio.run(
-                login_mcp_server(
-                    args.name,
-                    target_spec,
-                    open_browser=not args.no_browser,
-                    on_auth_url=lambda u: console.print(f"[cyan]Open this URL to authorize:[/cyan] {u}"),
-                )
-            )
-        except Exception as exc:
-            console.print(f"[red]OAuth login failed for '{args.name}': {escape(str(exc))}[/red]")
-            sys.exit(1)
-        console.print(f"[green]Logged in to MCP server '{args.name}'[/green]")
-        return
-
-    if args.action == "logout":
-        if delete_mcp_auth(args.name):
-            console.print(f"[green]Logged out of MCP server '{args.name}'[/green]")
-        else:
-            console.print(f"[dim]No stored OAuth credentials for '{args.name}'[/dim]")
+                console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
+                sys.exit(1)
+        case "enable" | "disable":
+            _mcp_toggle(args, cfg_path)
+        case "add":
+            _mcp_add(args, cfg_path)
+        case "login":
+            _mcp_login(args, cfg_path)
+        case "logout":
+            if delete_mcp_auth(args.name):
+                console.print(f"[green]Logged out of MCP server '{args.name}'[/green]")
+            else:
+                console.print(f"[dim]No stored OAuth credentials for '{args.name}'[/dim]")

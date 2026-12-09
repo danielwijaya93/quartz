@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import importlib
-import logging
 import os
 import signal
 import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from quartz.bootstrap import BootstrapOptions
@@ -25,7 +21,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "build_runtime": ("quartz.bootstrap", "build_runtime"),
     "_handle_auth_cli": ("quartz.cli.subcommands", "_handle_auth_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
-    "PROVIDERS": ("quartz.providers.registry", "PROVIDERS"),
+    "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
     "resolve_context_tokens": ("quartz.providers.registry", "resolve_context_tokens"),
     "build_provider": ("quartz.providers.selection", "build_provider"),
     "load_settings": ("quartz.settings", "load_settings"),
@@ -172,6 +168,8 @@ async def _run_headless_async(
 
 
 def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
+    import asyncio
+
     asyncio.run(_run_headless_async(rt, prompt, image_args))
     # Nothing to wait for afterwards: a `-p` kernel runs `bash()` inline, so by the
     # time the turn returns, every command it started has already finished and its
@@ -192,18 +190,11 @@ def _select_tui() -> str:
     return tui
 
 
-def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
-    if not rt.plain_output and sys.stdin.isatty() and sys.stdout.isatty():
-        tui = _select_tui()
-        if tui == "textual":
-            from quartz.tui.textual_dock import TextualDock
-
-            TextualDock(rt, resumed=resumed).run()
-            return
-
+def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
     from rich.markup import escape
     from rich.text import Text
 
+    from quartz import __version__
     from quartz.core.images import build_user_content, extract_inline_image_mentions
     from quartz.core.loop import drain_bash_events
     from quartz.core.turn import TurnStatus, run_interactive_turn
@@ -215,12 +206,9 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
     _render_bash_notice = _get_attr("_render_bash_notice")
     make_turn_view = _get_attr("make_turn_view")
 
-    from quartz import __version__
-
     console.print(
         Text.assemble(("quartz", "bold"), (f" v{__version__} · Run /help for commands", "dim"))
     )
-
     if resumed:
         from quartz.tui.replay import _replay_session
 
@@ -259,6 +247,8 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
             _active_printer().block(Text(footer, style="dim"))
 
     async def _plain_loop() -> None:
+        import asyncio
+
         from quartz.tui.command_modals import _handle_slash_command_async
 
         while True:
@@ -291,7 +281,18 @@ def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
             rt.messages.append({"role": "user", "content": build_user_content(user_input, attached_images)})
             await _run_one_turn()
 
+    import asyncio
+
     asyncio.run(_plain_loop())
+
+
+def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
+    if not rt.plain_output and sys.stdin.isatty() and sys.stdout.isatty() and _select_tui() == "textual":
+        from quartz.tui.textual_dock import TextualDock
+
+        TextualDock(rt, resumed=resumed).run()
+        return
+    _run_plain_repl(rt, resumed)
 
 
 def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
@@ -354,25 +355,13 @@ def _load_env_files() -> None:
     load_dotenv(override=False)
 
 
-def main() -> None:
-    _load_env_files()
-
-    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
-        _get_attr("_handle_mcp_cli")(sys.argv[2:])
-        return
-    if len(sys.argv) > 1 and sys.argv[1] == "auth":
-        _get_attr("_handle_auth_cli")(sys.argv[2:])
-        return
-    def _handle_sigterm(_signum: int, _frame: Any) -> None:
-        raise SystemExit(0)
-
-    with contextlib.suppress(OSError, ValueError):
-        signal.signal(signal.SIGTERM, _handle_sigterm)
-
+def _build_arg_parser() -> argparse.ArgumentParser:
     from quartz import __version__
 
     providers = _get_attr("PROVIDERS")
-    parser = argparse.ArgumentParser(description="quartz — minimal coding agent with a stateless Python execution tool.")
+    parser = argparse.ArgumentParser(
+        description="quartz — minimal coding agent with a stateless Python execution tool."
+    )
     parser.add_argument("-V", "--version", action="version", version=f"quartz {__version__}")
     parser.add_argument("-p", "--prompt", help="Run a single prompt in headless mode and exit.")
     parser.add_argument(
@@ -414,8 +403,57 @@ def main() -> None:
             "Default: on for interactive sessions, off for -p."
         ),
     )
-    args = parser.parse_args()
+    return parser
 
+
+def _close_runtime_resources(rt: AgentRuntime) -> None:
+    import asyncio
+
+    rt.kernel.close()
+    aclose_client = getattr(rt.client, "aclose", None)
+    if callable(aclose_client):
+        try:
+            res = aclose_client()
+            if asyncio.iscoroutine(res):
+                asyncio.run(res)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).debug("Client close on exit failed", exc_info=True)
+    try:
+        from quartz.providers.http_pool import close_shared_async_http_clients
+
+        asyncio.run(close_shared_async_http_clients())
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("HTTP pool close on exit failed", exc_info=True)
+
+
+def main() -> None:
+    if sys.argv[1:] in (["-V"], ["--version"]):
+        from quartz import __version__
+
+        print(f"quartz {__version__}")
+        return
+
+    _load_env_files()
+
+    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
+        _get_attr("_handle_mcp_cli")(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "auth":
+        _get_attr("_handle_auth_cli")(sys.argv[2:])
+        return
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(0)
+
+    with contextlib.suppress(OSError, ValueError):
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    parser = _build_arg_parser()
+    args = parser.parse_args()
     if args.fork and not args.resume and not args.cont:
         parser.error("--fork requires -r <session-id> (or -c)")
 
@@ -429,18 +467,4 @@ def main() -> None:
         else:
             _run_interactive(rt, resumed)
     finally:
-        rt.kernel.close()
-        aclose_client = getattr(rt.client, "aclose", None)
-        if callable(aclose_client):
-            try:
-                res = aclose_client()
-                if asyncio.iscoroutine(res):
-                    asyncio.run(res)
-            except Exception:
-                logger.debug("Client close on exit failed", exc_info=True)
-        try:
-            from quartz.providers.http_pool import close_shared_async_http_clients
-
-            asyncio.run(close_shared_async_http_clients())
-        except Exception:
-            logger.debug("HTTP pool close on exit failed", exc_info=True)
+        _close_runtime_resources(rt)

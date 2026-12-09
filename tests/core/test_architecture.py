@@ -501,14 +501,9 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
 _CONTROL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.Match)
 # Modules may not grow past their current size; lower these as modules shrink.
 _FILE_BUDGET: dict[str, int] = {
-    "src/quartz/core/session.py": 684,
-    "src/quartz/core/session_index.py": 815,
-    "src/quartz/kernel/worker.py": 354,
-    "src/quartz/mcp/client.py": 833,
-    "src/quartz/providers/registry.py": 630,
+    "src/quartz/core/session_index.py": 541,
     "src/quartz/storage/migrations.py": 543,
-    "src/quartz/tui/render.py": 671,
-    "src/quartz/tui/textual_dock.py": 785,
+    "src/quartz/tui/textual_dock.py": 781,
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100
@@ -517,26 +512,14 @@ _FUNCTION_BUDGET = 100
 _FUNCTION_MODULE_BUDGET: dict[str, int] = {
     "src/quartz/kernel/client.py": 80,
     "src/quartz/kernel/client_transport.py": 80,
-    "src/quartz/providers/google.py": 80,
-    "src/quartz/providers/google_catalog.py": 80,
-    "src/quartz/providers/google_codec.py": 80,
     "src/quartz/tui/command_render.py": 80,
     "src/quartz/tui/command_modals.py": 80,
     "src/quartz/core/loop.py": 80,
     "src/quartz/core/loop_model.py": 80,
 }
-_FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("src/quartz/bootstrap.py", "build_runtime"): 189,
-    ("src/quartz/cli/subcommands.py", "_handle_mcp_cli"): 143,
-    ("src/quartz/auth/google.py", "login_google_interactive"): 124,
-    ("src/quartz/core/session_index.py", "sync_dir"): 112,
-}
+_FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {}
 _NESTING_BUDGET = 6
-# Pre-existing deep functions; the ratchet forbids new ones but permits these.
-_NESTING_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("src/quartz/kernel/history.py", "_format_message_text"): 7,
-    ("src/quartz/core/turn.py", "_record_cell_meta"): 7,
-}
+_NESTING_ALLOWLIST: dict[tuple[str, str], int] = {}
 
 
 def _nesting_depth(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
