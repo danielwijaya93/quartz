@@ -40,6 +40,22 @@ def _truncate_text(text: str, limit: int = _MAX_MSG_CHARS) -> str:
     return f"{cleaned[:limit].rstrip()}... [truncated {len(cleaned) - limit} chars]"
 
 
+def _format_content_block(block: Any) -> str | None:
+    if not isinstance(block, dict):
+        return None
+    btype = block.get("type")
+    if btype in ("text", "input_text", "output_text"):
+        txt = block.get("text")
+        return txt.strip() if isinstance(txt, str) and txt.strip() else None
+    if btype == "tool_use":
+        return f"[tool_use: {block.get('name') or 'tool'}]"
+    if btype == "tool_result":
+        inner = block.get("content")
+        if isinstance(inner, str) and inner.strip():
+            return f"[tool_result: {_truncate_text(inner, 300)}]"
+    return None
+
+
 def _format_message_text(msg: dict[str, Any]) -> str:
     content = msg.get("content")
     parts: list[str] = []
@@ -48,28 +64,18 @@ def _format_message_text(msg: dict[str, Any]) -> str:
             parts.append(content.strip())
     elif isinstance(content, list):
         for block in content:
-            if not isinstance(block, dict):
-                continue
-            btype = block.get("type")
-            if btype in ("text", "input_text", "output_text"):
-                txt = block.get("text")
-                if isinstance(txt, str) and txt.strip():
-                    parts.append(txt.strip())
-            elif btype == "tool_use":
-                name = block.get("name") or "tool"
-                parts.append(f"[tool_use: {name}]")
-            elif btype == "tool_result":
-                inner = block.get("content")
-                if isinstance(inner, str) and inner.strip():
-                    parts.append(f"[tool_result: {_truncate_text(inner, 300)}]")
+            rendered = _format_content_block(block)
+            if rendered:
+                parts.append(rendered)
     tool_calls = msg.get("tool_calls")
     if isinstance(tool_calls, list):
         for tc in tool_calls:
-            if isinstance(tc, dict):
-                fn = tc.get("function")
-                name = fn.get("name") if isinstance(fn, dict) else tc.get("name")
-                if name:
-                    parts.append(f"[tool_call: {name}]")
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            name = fn.get("name") if isinstance(fn, dict) else tc.get("name")
+            if name:
+                parts.append(f"[tool_call: {name}]")
     return _truncate_text("\n".join(parts))
 
 

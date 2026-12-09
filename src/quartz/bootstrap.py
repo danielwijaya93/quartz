@@ -174,34 +174,124 @@ def _prune_legacy_bot_dirs() -> None:
         shutil.rmtree(Path.home() / ".quartz" / name, ignore_errors=True)
 
 
-def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
-    """Build a live runtime around a started kernel. Returns ``(runtime, resumed)``.
-
-    The kernel starts on a thread *before* the provider is built: building a provider
-    resolves model metadata over the network, and the kernel handshake is the other
-    slow step, so overlapping them is deliberate latency hiding. Do not serialise it.
-
-    Raises:
-        CredentialError: credentials are missing or unusable.
-        EndpointConfigError: the configured provider endpoint is contradictory.
-        SessionNotFoundError: `cont`/`resume_id` asked for a session and none matches.
-        FileNotFoundError: the named session id no longer exists.
-
-    Every one of those leaves with the kernel closed, so a failed build never leaks a
-    kernel subprocess. Callers cannot close it themselves: they never see the object.
-    """
-    _prune_legacy_bot_dirs()
-    cwd = options.cwd.resolve()
-
-    settings = load_settings()
-
+def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
     if _resolve_in_process_kernel(options):
         from quartz.kernel.inprocess import InProcessKernel
 
-        kernel: Any = InProcessKernel(cwd=cwd)
-    else:
-        kernel_cls = options.kernel_factory or KernelClient
-        kernel = kernel_cls(cwd=cwd)
+        return InProcessKernel(cwd=cwd)
+    kernel_cls = options.kernel_factory or KernelClient
+    return kernel_cls(cwd=cwd)
+
+
+def _resolve_provider_client(
+    options: BootstrapOptions,
+) -> tuple[Any, str, str, str, int]:
+    """Build or defer the provider client and return ``(client, provider, model, effort, max_ctx)``."""
+    if options.lazy_provider:
+        def _lazy_factory() -> tuple[Any, ...]:
+            if options.client_factory is not None:
+                return options.client_factory()
+            p_client, pname, p_model, p_effort = build_provider(
+                provider=options.provider or "auto",
+                model_override=options.model,
+                effort_override=options.effort,
+            )
+            ctx = resolve_context_tokens(pname, p_model, p_client)
+            return p_client, pname, p_model, p_effort, ctx
+
+        client: Any = LazyClient(_lazy_factory)
+        provider_name, model, effort = "", "", ""
+        max_context_tokens = options.max_context_tokens or 128_000
+        if options.client_factory is None:
+            with contextlib.suppress(Exception):
+                provider_name, model, effort = resolve_provider_selection(
+                    provider=options.provider or "auto",
+                    model_override=options.model,
+                    effort_override=options.effort,
+                    allow_network=False,
+                )
+                max_ctx = resolve_context_tokens(provider_name, model, client=None)
+                max_context_tokens = options.max_context_tokens or max_ctx
+        return client, provider_name, model, effort, max_context_tokens
+
+    if options.client_factory is not None:
+        factory_res = options.client_factory()
+        if len(factory_res) == 5:
+            client, provider_name, model, effort, resolved_ctx = factory_res
+            max_ctx = (
+                int(resolved_ctx)
+                if resolved_ctx is not None
+                else resolve_context_tokens(provider_name, model, client)
+            )
+        else:
+            client, provider_name, model, effort = factory_res[:4]
+            max_ctx = resolve_context_tokens(provider_name, model, client)
+        return client, provider_name, model, effort, options.max_context_tokens or max_ctx
+
+    client, provider_name, model, effort = build_provider(
+        provider=options.provider or "auto",
+        model_override=options.model,
+        effort_override=options.effort,
+    )
+    # Resolve from the offline table immediately so startup never blocks on /models;
+    # refreshed in the background once the runtime is built.
+    max_ctx = resolve_context_tokens(provider_name, model, client=None)
+    return client, provider_name, model, effort, options.max_context_tokens or max_ctx
+
+
+def _load_or_create_session(
+    options: BootstrapOptions, cwd: Path
+) -> tuple[Session, list[dict[str, Any]], bool]:
+    if not (options.cont or options.resume_id):
+        return Session.create(cwd, origin=options.origin), [], False
+    target_id = (
+        Session.resolve_resume_target(options.resume_id, cwd)
+        if options.resume_id
+        else Session.latest_id(cwd=cwd)
+    )
+    if not target_id:
+        raise SessionNotFoundError(cwd)
+    active_session, messages = (
+        Session.fork(target_id, cwd) if options.fork else Session.load(target_id)
+    )
+    return active_session, messages, True
+
+
+def _maybe_refresh_context_tokens(
+    options: BootstrapOptions, runtime: AgentRuntime, client: Any, provider_name: str, model: str
+) -> None:
+    if (
+        options.lazy_provider
+        or options.client_factory is not None
+        or options.max_context_tokens is not None
+        or not (
+            callable(getattr(client, "list_model_details", None))
+            or callable(getattr(client, "list_models", None))
+        )
+    ):
+        return
+
+    def _refresh() -> None:
+        try:
+            discovered = resolve_context_tokens(provider_name, model, client)
+            if discovered > 0:
+                runtime.max_context_tokens = discovered
+        except Exception:
+            logger.debug("Background context token refresh failed", exc_info=True)
+
+    threading.Thread(target=_refresh, daemon=True).start()
+
+
+def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
+    """Build a live runtime around a started kernel. Returns ``(runtime, resumed)``.
+
+    Starts the kernel on a thread *before* building the provider so startup overlaps
+    the kernel handshake with provider setup. Closes the kernel on any failure.
+    """
+    _prune_legacy_bot_dirs()
+    cwd = options.cwd.resolve()
+    settings = load_settings()
+    kernel = _build_kernel(options, cwd)
     kernel_err: list[BaseException] = []
 
     def _start_kernel() -> None:
@@ -214,87 +304,15 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     kernel_thread.start()
     try:
         try:
-            if options.lazy_provider:
-                def _lazy_factory() -> tuple[Any, ...]:
-                    if options.client_factory is not None:
-                        return options.client_factory()
-                    p_client, pname, p_model, p_effort = build_provider(
-                        provider=options.provider or "auto",
-                        model_override=options.model,
-                        effort_override=options.effort,
-                    )
-                    ctx = resolve_context_tokens(pname, p_model, p_client)
-                    return p_client, pname, p_model, p_effort, ctx
-
-                client = LazyClient(_lazy_factory)
-                provider_name = ""
-                model = ""
-                effort = ""
-                max_context_tokens = options.max_context_tokens or 128_000
-                if options.client_factory is None:
-                    with contextlib.suppress(Exception):
-                        provider_name, model, effort = resolve_provider_selection(
-                            provider=options.provider or "auto",
-                            model_override=options.model,
-                            effort_override=options.effort,
-                            allow_network=False,
-                        )
-                        max_ctx = resolve_context_tokens(provider_name, model, client=None)
-                        max_context_tokens = options.max_context_tokens or max_ctx
-            elif options.client_factory is not None:
-                factory_res = options.client_factory()
-                if len(factory_res) == 5:
-                    client, provider_name, model, effort, resolved_ctx = factory_res
-                    max_ctx = (
-                        int(resolved_ctx)
-                        if resolved_ctx is not None
-                        else resolve_context_tokens(provider_name, model, client)
-                    )
-                else:
-                    client, provider_name, model, effort = factory_res[:4]
-                    max_ctx = resolve_context_tokens(provider_name, model, client)
-                max_context_tokens = options.max_context_tokens or max_ctx
-            else:
-                client, provider_name, model, effort = build_provider(
-                    provider=options.provider or "auto",
-                    model_override=options.model,
-                    effort_override=options.effort,
-                )
-                # Resolve from the offline table immediately so startup never blocks
-                # on a /models HTTP round-trip; refresh from the provider in the
-                # background below once the runtime is built.
-                max_ctx = resolve_context_tokens(provider_name, model, client=None)
-                max_context_tokens = options.max_context_tokens or max_ctx
+            client, provider_name, model, effort, max_context_tokens = _resolve_provider_client(options)
             system_prompt = build_system_prompt(cwd, headless=options.headless)
         finally:
-            if kernel_thread is not None:
-                kernel_thread.join()
-        # A kernel that failed to start surfaces here rather than on its thread,
-        # so the caller sees the original traceback.
+            kernel_thread.join()
         if kernel_err:
             raise kernel_err[0]
 
-        messages: list[dict[str, Any]] = []
-        resumed = False
-        if options.cont or options.resume_id:
-            if options.resume_id:
-                target_id = Session.resolve_resume_target(options.resume_id, cwd)
-            else:
-                target_id = Session.latest_id(cwd=cwd)
-            if not target_id:
-                raise SessionNotFoundError(cwd)
-            if options.fork:
-                active_session, messages = Session.fork(target_id, cwd)
-            else:
-                active_session, messages = Session.load(target_id)
-            resumed = True
-        else:
-            active_session = Session.create(cwd, origin=options.origin)
-
-        kernel.configure(
-            headless=options.headless,
-            inline_wait_s=settings.headless_inline_wait_s,
-        )
+        active_session, messages, resumed = _load_or_create_session(options, cwd)
+        kernel.configure(headless=options.headless, inline_wait_s=settings.headless_inline_wait_s)
 
         compact_reserve_tokens = (
             options.compact_reserve_tokens
@@ -306,59 +324,40 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             if options.keep_recent_tokens is not None
             else settings.keep_recent_tokens
         )
-
-        model_config = ModelConfig(
-            provider_name=provider_name,
-            model=model,
-            effort=effort,
-            system_prompt=system_prompt,
-            max_context_tokens=max_context_tokens,
-            compact_reserve_tokens=compact_reserve_tokens,
-            keep_recent_tokens=keep_recent_tokens,
-        )
-        session_state = SessionState(
-            session=active_session,
-            messages=messages,
-            usage=TurnUsage.from_dict(active_session.last_usage),
-        )
-        view_config = ViewConfig(verbose=options.verbose, plain_output=options.plain_output)
-        runtime_options = RuntimeOptions(
-            headless=options.headless,
-            progress_every=resolve_every(
-                options.progress_every,
-                headless=options.headless,
-                default=(
-                    active_session.progress_every
-                    if active_session.progress_every is not None
-                    else settings.progress_every
-                ),
-            ),
-            notifications=settings.notifications,
-        )
         runtime = AgentRuntime.from_configs(
             cwd=cwd,
             kernel=kernel,
             client=client,
-            model_config=model_config,
-            session_state=session_state,
-            view_config=view_config,
-            options=runtime_options,
+            model_config=ModelConfig(
+                provider_name=provider_name,
+                model=model,
+                effort=effort,
+                system_prompt=system_prompt,
+                max_context_tokens=max_context_tokens,
+                compact_reserve_tokens=compact_reserve_tokens,
+                keep_recent_tokens=keep_recent_tokens,
+            ),
+            session_state=SessionState(
+                session=active_session,
+                messages=messages,
+                usage=TurnUsage.from_dict(active_session.last_usage),
+            ),
+            view_config=ViewConfig(verbose=options.verbose, plain_output=options.plain_output),
+            options=RuntimeOptions(
+                headless=options.headless,
+                progress_every=resolve_every(
+                    options.progress_every,
+                    headless=options.headless,
+                    default=(
+                        active_session.progress_every
+                        if active_session.progress_every is not None
+                        else settings.progress_every
+                    ),
+                ),
+                notifications=settings.notifications,
+            ),
         )
-        if (
-            not options.lazy_provider
-            and options.client_factory is None
-            and options.max_context_tokens is None
-            and (callable(getattr(client, "list_model_details", None)) or callable(getattr(client, "list_models", None)))
-        ):
-            def _refresh_context_tokens() -> None:
-                try:
-                    discovered = resolve_context_tokens(provider_name, model, client)
-                    if discovered > 0:
-                        runtime.max_context_tokens = discovered
-                except Exception:
-                    logger.debug("Background context token refresh failed", exc_info=True)
-
-            threading.Thread(target=_refresh_context_tokens, daemon=True).start()
+        _maybe_refresh_context_tokens(options, runtime, client, provider_name, model)
         return runtime, resumed
     except BaseException:
         kernel.close()
