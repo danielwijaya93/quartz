@@ -110,6 +110,7 @@ def test_the_registry_lists_every_command_once() -> None:
         "/prompt",
         "/reset",
         "/jobs",
+        "/todo",
         "/help",
         "/theme",
         "/exit",

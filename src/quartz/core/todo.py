@@ -37,6 +37,7 @@ __all__ = [
     "execute_todo_calls",
     "format_todo_context",
     "format_todo_progress_line",
+    "is_todo_complete",
     "merge_todos",
     "normalize_todos",
     "parse_todo_arguments",
@@ -154,19 +155,22 @@ def merge_todos(existing: Sequence[TodoItem], incoming: Sequence[TodoItem]) -> l
                 status = TodoStatus.COMPLETED.value
         merged.append({"text": item.get("text", ""), "status": status})
 
-    # Retain completed items the payload omitted, at their prior positions.
-    retained = [
-        (pos, dict(item))
-        for pos, item in enumerate(existing_items)
-        if pos not in matched_existing and item.get("status") == TodoStatus.COMPLETED.value
-    ]
-    for pos, item in retained:
-        # Original index, clamped: payload items before it shift it right.
-        insert_at = min(pos, len(merged))
-        # Count retained/incoming items already placed that originally sat
-        # at or before pos is unknowable cheaply; clamp keeps order stable
-        # enough for display while guaranteeing presence.
-        merged.insert(insert_at, item)
+    # Retain completed items the payload omitted, at their prior positions,
+    # while a plan is still in progress. Once every prior step was completed,
+    # a subsequent payload omitting them starts a fresh list cleanly.
+    if not is_todo_complete(existing_items):
+        retained = [
+            (pos, dict(item))
+            for pos, item in enumerate(existing_items)
+            if pos not in matched_existing and item.get("status") == TodoStatus.COMPLETED.value
+        ]
+        for pos, item in retained:
+            # Original index, clamped: payload items before it shift it right.
+            insert_at = min(pos, len(merged))
+            # Count retained/incoming items already placed that originally sat
+            # at or before pos is unknowable cheaply; clamp keeps order stable
+            # enough for display while guaranteeing presence.
+            merged.insert(insert_at, item)
 
     if len(merged) > MAX_TODO_ITEMS:
         completed = [item for item in merged if item.get("status") == TodoStatus.COMPLETED.value]
@@ -180,6 +184,11 @@ def count_completed(items: Sequence[TodoItem]) -> int:
     return sum(1 for item in items if item.get("status") == TodoStatus.COMPLETED.value)
 
 
+def is_todo_complete(items: Sequence[TodoItem]) -> bool:
+    """True when every step in a non-empty task list is marked completed."""
+    return bool(items) and count_completed(items) == len(items)
+
+
 def format_todo_progress_line(items: Sequence[TodoItem]) -> str:
     """The ``x/y steps`` footer shown above the pinned list."""
     return f"{count_completed(items)}/{len(items)} steps"
@@ -187,7 +196,7 @@ def format_todo_progress_line(items: Sequence[TodoItem]) -> str:
 
 def format_todo_context(items: Sequence[TodoItem]) -> str:
     """Render the list as model-visible context (post-compaction re-injection)."""
-    if not items:
+    if not items or is_todo_complete(items):
         return ""
     lines = render_todo_lines(items)
     return "[todo] Current task list:\n" + "\n".join(lines)

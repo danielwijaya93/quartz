@@ -9,6 +9,7 @@ from quartz import herdr
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.session import Session
+from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -209,6 +210,26 @@ def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
             for job in jobs
         ]
     )
+
+
+@COMMAND_REGISTRY.register(
+    "/todo",
+    "Show or clear the active task checklist (/todo clear)",
+    usage="[clear]",
+)
+def _cmd_todo(rt: AgentRuntime, arg: str) -> CommandResult | None:
+    raw = arg.strip().lower()
+    if raw == "clear":
+        if hasattr(rt.active_session, "set_todos"):
+            rt.active_session.set_todos([])
+        return CommandResult.text("Todo list cleared.")
+    if raw:
+        return CommandResult.error("Usage: /todo | /todo clear")
+    todos = list(getattr(rt.active_session, "todos", None) or ())
+    if not todos or is_todo_complete(todos):
+        return CommandResult.text("No active todo list.")
+    header = format_todo_progress_line(todos)
+    return CommandResult.text(f"{header}\n" + "\n".join(render_todo_lines(todos)))
 
 
 @COMMAND_REGISTRY.register(

@@ -18,6 +18,7 @@ from quartz.core.todo import (
     count_completed,
     format_todo_context,
     format_todo_progress_line,
+    is_todo_complete,
     merge_todos,
     normalize_todos,
     parse_todo_arguments,
@@ -433,3 +434,125 @@ def test_session_todos_recover_from_transcript_when_meta_absent(tmp_path: Path) 
 
 def test_base_observer_on_todo_is_a_no_op() -> None:
     assert TurnObserver().on_todo([{"text": "x", "status": "pending"}]) is None
+
+
+def test_is_todo_complete_and_context_skips_completed() -> None:
+    assert is_todo_complete([]) is False
+    assert is_todo_complete([{"text": "a", "status": "completed"}, {"text": "b", "status": "pending"}]) is False
+    done = [{"text": "a", "status": "completed"}, {"text": "b", "status": "completed"}]
+    assert is_todo_complete(done) is True
+    assert format_todo_context(done) == ""
+
+
+def test_merge_todos_starts_fresh_after_all_completed() -> None:
+    finished = [
+        {"text": "old 1", "status": "completed"},
+        {"text": "old 2", "status": "completed"},
+    ]
+    # Brand-new task omits finished steps -> replaces cleanly without retaining old items.
+    assert merge_todos(finished, [{"text": "new 1", "status": "active"}, {"text": "new 2", "status": "pending"}]) == [
+        {"text": "new 1", "status": "active"},
+        {"text": "new 2", "status": "pending"},
+    ]
+    # Revising the finished plan by resending old steps + a new step keeps old ones completed.
+    assert merge_todos(
+        finished,
+        [
+            {"text": "old 1", "status": "completed"},
+            {"text": "old 2", "status": "completed"},
+            {"text": "extra 3", "status": "active"},
+        ],
+    ) == [
+        {"text": "old 1", "status": "completed"},
+        {"text": "old 2", "status": "completed"},
+        {"text": "extra 3", "status": "active"},
+    ]
+
+
+async def test_run_turn_skips_completed_initial_todos_and_rolls_back_on_error(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.core.loop import TurnUsage
+    from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn, run_turn
+
+    session = Session.create(tmp_path)
+    session.set_todos([{"text": "done 1", "status": "completed"}, {"text": "done 2", "status": "completed"}])
+
+    captured_initial: list[Any] = []
+
+    async def _ok_loop(*args: Any, initial_todos: Any = None, **kwargs: Any) -> tuple[str, list[dict[str, Any]], int]:
+        del args, kwargs
+        captured_initial.append(initial_todos)
+        return "ok", [{"role": "user", "content": "follow up"}], 1
+
+    rt = SimpleNamespace(
+        client=object(),
+        model="fake-model",
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "follow up"}],
+        kernel=_StubKernel(),
+        max_context_tokens=100_000,
+        compact_reserve_tokens=8_000,
+        keep_recent_tokens=20_000,
+        usage_stats=TurnUsage(),
+        effort=None,
+        progress_every=0,
+        active_session=session,
+        cell_history=[],
+        total_elapsed_s=0.0,
+        turn_count=0,
+        persist=lambda: None,
+    )
+    await run_turn(rt, TurnView(), loop_fn=_ok_loop)  # type: ignore[arg-type]
+    # All-completed session todos seed [] (not None, which would fall back to transcript).
+    assert captured_initial == [[]]
+
+    # Incomplete todos ARE carried over, and rolled back if the turn errors.
+    incomplete = [{"text": "step 1", "status": "completed"}, {"text": "step 2", "status": "active"}]
+    session.set_todos(incomplete)
+
+    async def _failing_loop(*args: Any, todo_sink: Any = None, initial_todos: Any = None, **kwargs: Any) -> Any:
+        del args, kwargs
+        captured_initial.append(initial_todos)
+        if todo_sink is not None:
+            todo_sink.set_todos([{"text": "phantom", "status": "active"}])
+        raise RuntimeError("boom")
+
+    outcome = await run_interactive_turn(rt, TurnView(), loop_fn=_failing_loop)  # type: ignore[arg-type]
+    assert outcome.status is TurnStatus.ERROR
+    assert captured_initial[-1] == incomplete
+    assert session.todos == incomplete
+
+
+def test_cmd_todo_show_and_clear(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.core.commands import COMMAND_REGISTRY
+
+    session = Session.create(tmp_path)
+    rt = SimpleNamespace(active_session=session)
+    cmd = COMMAND_REGISTRY.get("/todo")
+    assert cmd is not None and cmd.handler is not None
+
+    # Empty -> no active list.
+    res = cmd.handler(rt, "")  # type: ignore[arg-type]
+    assert res is not None and "No active todo list" in res.body
+
+    # All completed -> also treated as no active list.
+    session.set_todos([{"text": "done", "status": "completed"}])
+    res = cmd.handler(rt, "")  # type: ignore[arg-type]
+    assert res is not None and "No active todo list" in res.body
+
+    # Incomplete -> renders header + lines.
+    session.set_todos([{"text": "one", "status": "completed"}, {"text": "two", "status": "active"}])
+    res = cmd.handler(rt, "")  # type: ignore[arg-type]
+    assert res is not None and "1/2 steps" in res.body and "[x] one" in res.body and "[>] two" in res.body
+
+    # /todo clear -> clears session.todos.
+    res = cmd.handler(rt, "clear")  # type: ignore[arg-type]
+    assert res is not None and "cleared" in res.body.lower()
+    assert session.todos == []
+
+    # Bad arg -> usage error.
+    res = cmd.handler(rt, "bogus")  # type: ignore[arg-type]
+    assert res is not None and res.kind == "error"
