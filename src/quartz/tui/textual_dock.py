@@ -753,15 +753,15 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             loop = self._loop
             app = self
 
-            def _on_resize(signum: int, frame: Any) -> None:
-                del signum, frame
+            def _apply_resize(cols: int, rows: int) -> None:
+                app.erase_reflowed_region(cols)
+                app.post_message(events.Resize(Size(cols, rows), Size(cols, rows)))
+
+            def _on_resize(_signum: int, _frame: Any) -> None:
                 columns, lines = terminal_size()
-                if loop is None or loop.is_closed():
-                    return
-                app.erase_reflowed_region(columns)
-                event = events.Resize(Size(columns, lines), Size(columns, lines))
-                with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(app.post_message, event)
+                if loop is not None and not loop.is_closed():
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(_apply_resize, columns, lines)
 
             signal.signal(signal.SIGWINCH, _on_resize)
         except (ValueError, OSError):

@@ -78,8 +78,52 @@ class TurnOutcome:
     error: BaseException | None = None
 
 
+class _CellMetaObserver(TurnView):
+    """Thin TurnView wrapper that records per-cell ok/duration by exact tool_call_id."""
+
+    def __init__(self, inner: TurnView, session: Any) -> None:
+        super().__init__()
+        self._inner = inner
+        self._session = session
+        self._starts: dict[str, float] = {}
+        self.recorded_ids: set[str] = set()
+
+    def on_status(self, label: str | None) -> None:
+        self._inner.on_status(label)
+
+    def on_text_delta(self, text: str) -> None:
+        self._inner.on_text_delta(text)
+
+    def on_thinking_delta(self, text: str) -> None:
+        self._inner.on_thinking_delta(text)
+
+    def on_tool_call(self, tool_call_id: str, code: str) -> None:
+        self._starts[tool_call_id] = time.monotonic()
+        self._inner.on_tool_call(tool_call_id, code)
+
+    def on_tool_result(self, tool_call_id: str, cell: Any) -> None:
+        started = self._starts.pop(tool_call_id, None)
+        duration = max(0.0, time.monotonic() - started) if started is not None else 0.0
+        if tool_call_id and hasattr(self._session, "record_cell_meta"):
+            self._session.record_cell_meta(tool_call_id, ok=bool(cell.ok), duration_s=duration)
+            self.recorded_ids.add(tool_call_id)
+        self._inner.on_tool_result(tool_call_id, cell)
+
+    def on_compaction(self, result: Any) -> None:
+        self._inner.on_compaction(result)
+
+    def on_bash_notice(self, notice: str) -> None:
+        self._inner.on_bash_notice(notice)
+
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        self._inner.on_todo(todos)
+
+    def on_steering(self, text: str) -> None:
+        self._inner.on_steering(text)
+
+
 def _record_cell_meta(rt: AgentRuntime, updated_msgs: list[dict[str, Any]], cell_start_idx: int) -> None:
-    """Store per-cell ok/duration in the session so replay can render the chips."""
+    """Fallback for custom loop_fn doubles that append cell_history without observer callbacks."""
     if not hasattr(rt.active_session, "record_cell_meta"):
         return
     new_cells = rt.cell_history[cell_start_idx:]
@@ -154,6 +198,7 @@ async def run_turn(
     if "initial_todos" in loop_params:
         session_todos = getattr(rt.active_session, "todos", None)
         loop_kwargs["initial_todos"] = list(session_todos) if session_todos else None
+    meta_observer = _CellMetaObserver(view, rt.active_session)
     try:
         call_res = effective_loop(
             rt.client,
@@ -164,7 +209,7 @@ async def run_turn(
             max_context_tokens=rt.max_context_tokens,
             compact_reserve_tokens=rt.compact_reserve_tokens,
             keep_recent_tokens=rt.keep_recent_tokens,
-            observer=view,
+            observer=meta_observer,
             usage_stats=rt.usage_stats,
             initial_prompt_tokens=rt.usage_stats.prompt_tokens,
             effort=rt.effort,
@@ -180,7 +225,8 @@ async def run_turn(
     finally:
         rt.usage_stats.recorder = prev_recorder
         view.finish()
-    _record_cell_meta(rt, updated_msgs, cell_start_idx)
+    if not meta_observer.recorded_ids:
+        _record_cell_meta(rt, updated_msgs, cell_start_idx)
     if not view.streamed_any[0] and answer:
         view.show_final(answer)
     return answer, updated_msgs, tokens
@@ -196,7 +242,7 @@ async def run_interactive_turn(
 ) -> TurnOutcome:
     """Run one turn and keep the session's bookkeeping in step, then report how it ended."""
     started = time.monotonic()
-    msg_count = len(rt.messages)
+    before_messages = list(rt.messages)
     start_completion_tokens = rt.usage_stats.total_completion_tokens
     try:
         _, rt.messages, tokens = await run_turn(
@@ -220,7 +266,7 @@ async def run_interactive_turn(
         await asyncio.to_thread(rt.kernel.interrupt)
         return TurnOutcome(TurnStatus.INTERRUPTED, elapsed_s=time.monotonic() - started)
     except Exception as exc:
-        del rt.messages[msg_count:]
+        rt.messages[:] = before_messages
         return TurnOutcome(TurnStatus.ERROR, elapsed_s=time.monotonic() - started, error=exc)
     elapsed = time.monotonic() - started
     completion_tokens = max(0, rt.usage_stats.total_completion_tokens - start_completion_tokens)

@@ -86,14 +86,16 @@ def decode_lines(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
             yield record
 
 
-def read_tail_bytes(path: Path, offset: int) -> bytes | None:
-    """Bytes of *path* at and past *offset*, or `None` if the file is unreadable.
+def read_tail_bytes(path: Path, offset: int, max_bytes: int | None = None) -> bytes | None:
+    """Bytes of *path* at and past *offset* (capped at *max_bytes* if given), or `None` if unreadable.
 
     An empty tail (offset already at EOF) is `b""`, never `None`.
     """
     try:
         with path.open("rb") as handle:
             handle.seek(offset)
+            if max_bytes is not None:
+                return handle.read(max(0, max_bytes))
             return handle.read()
     except OSError:
         return None

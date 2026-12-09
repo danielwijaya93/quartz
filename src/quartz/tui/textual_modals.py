@@ -375,5 +375,10 @@ class _ModalHost(StdoutInlineMixin, App[str | None]):
 
 
 def run_standalone(screen: ModalScreen[str | None]) -> str | None:
-    """Run a modal in a throwaway inline app (the line REPL has no dock)."""
+    """Run a modal in a throwaway inline app (sync callers)."""
     return _ModalHost(screen).run(inline=True, mouse=mouse_enabled())
+
+
+async def run_standalone_async(screen: ModalScreen[str | None]) -> str | None:
+    """Run a modal in a throwaway inline app from a running event loop (line REPL)."""
+    return await _ModalHost(screen).run_async(inline=True, mouse=mouse_enabled())

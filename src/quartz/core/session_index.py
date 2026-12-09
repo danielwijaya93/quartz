@@ -58,15 +58,10 @@ class SessionIndex:
 
     def __init__(self, db: QuartzDB) -> None:
         self._db = db
-        self._cache_lock = threading.Lock()
-        self._existing_cache_dir: Path | None = None
-        self._existing_cache: dict[str, _CachedFileMeta] | None = None
+        self._sync_lock = threading.Lock()
 
     def invalidate_cache(self) -> None:
-        """Drop the in-memory stat cache so the next sync_dir reloads from SQLite."""
-        with self._cache_lock:
-            self._existing_cache_dir = None
-            self._existing_cache = None
+        """No-op kept for API compatibility; metadata is always read fresh from SQLite."""
 
     def _upsert_full_locked(self, conn: sqlite3.Connection, item: _ParsedSession) -> int:
         has_msgs_flag = 1 if item.has_messages and item.cwd else 0
@@ -120,13 +115,15 @@ class SessionIndex:
         row = conn.execute(
             """
             SELECT rowid, cwd, origin, name, title, has_messages, message_count,
-                   last_user_preview, content_chars
+                   last_user_preview, content_chars, file_size, inode
             FROM sessions_index
             WHERE session_id = ?
             """,
             (delta.session_id,),
         ).fetchone()
         if row is None:
+            return None
+        if int(row["file_size"]) != delta.prev_file_size or int(row["inode"]) != delta.inode:
             return None
 
         idx_rowid = int(row["rowid"])
@@ -223,14 +220,11 @@ class SessionIndex:
             return None
         return disk_files
 
-    def _load_existing_meta(self, root: Path) -> dict[str, _CachedFileMeta]:
-        with self._cache_lock:
-            if self._existing_cache is not None and self._existing_cache_dir == root:
-                return dict(self._existing_cache)
+    def _load_existing_meta(self, _root: Path) -> dict[str, _CachedFileMeta]:
         rows = self._db.read_connection().execute(
             "SELECT rowid, session_id, mtime_ns, file_size, inode FROM sessions_index"
         ).fetchall()
-        existing = {
+        return {
             str(r["session_id"]): _CachedFileMeta(
                 mtime_ns=int(r["mtime_ns"]),
                 file_size=int(r["file_size"]),
@@ -239,10 +233,6 @@ class SessionIndex:
             )
             for r in rows
         }
-        with self._cache_lock:
-            self._existing_cache_dir = root
-            self._existing_cache = dict(existing)
-        return existing
 
     def _apply_sync_writes(
         self,
@@ -286,39 +276,35 @@ class SessionIndex:
     def sync_dir(self, sessions_dir: Path) -> None:
         """Incrementally sync ``sessions_index`` and ``sessions_fts`` with ``sessions_dir``."""
         root = sessions_dir.resolve()
-        disk_files = self._scan_disk_files(root)
-        if disk_files is None:
-            return
-        existing = self._load_existing_meta(root)
-        deleted_ids = [sid for sid in existing if sid not in disk_files]
-        tail_updates: list[tuple[Path, os.stat_result, _TailDelta]] = []
-        full_updates: list[_ParsedSession] = []
+        with self._sync_lock:
+            disk_files = self._scan_disk_files(root)
+            if disk_files is None:
+                return
+            existing = self._load_existing_meta(root)
+            deleted_ids = [sid for sid in existing if sid not in disk_files]
+            tail_updates: list[tuple[Path, os.stat_result, _TailDelta]] = []
+            full_updates: list[_ParsedSession] = []
 
-        for sid, (path, st) in disk_files.items():
-            prev = existing.get(sid)
-            if prev is not None and prev.mtime_ns == st.st_mtime_ns and prev.file_size == st.st_size:
-                continue
-            if (
-                prev is not None
-                and prev.inode != 0
-                and prev.inode == st.st_ino
-                and st.st_size > prev.file_size > 0
-            ):
-                delta = _parse_jsonl_tail(path, prev.file_size, st)
-                if delta is not None:
-                    tail_updates.append((path, st, delta))
+            for sid, (path, st) in disk_files.items():
+                prev = existing.get(sid)
+                if prev is not None and prev.mtime_ns == st.st_mtime_ns and prev.file_size == st.st_size:
                     continue
-            full_updates.append(_parse_jsonl_for_index(path, st))
+                if (
+                    prev is not None
+                    and prev.inode != 0
+                    and prev.inode == st.st_ino
+                    and st.st_size > prev.file_size > 0
+                ):
+                    delta = _parse_jsonl_tail(path, prev.file_size, st)
+                    if delta is not None:
+                        tail_updates.append((path, st, delta))
+                        continue
+                full_updates.append(_parse_jsonl_for_index(path, st))
 
-        if not deleted_ids and not tail_updates and not full_updates:
-            return
+            if not deleted_ids and not tail_updates and not full_updates:
+                return
 
-        self._apply_sync_writes(existing, deleted_ids, tail_updates, full_updates)
-        for sid in deleted_ids:
-            existing.pop(sid, None)
-        with self._cache_lock:
-            self._existing_cache_dir = root
-            self._existing_cache = existing
+            self._apply_sync_writes(existing, deleted_ids, tail_updates, full_updates)
 
     def list_all(
         self,

@@ -41,6 +41,7 @@ class _ParsedSession:
     file_size: int
     inode: int
     updated_at: float
+    prev_file_size: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -55,6 +56,7 @@ class _TailDelta:
     file_size: int
     inode: int
     updated_at: float
+    prev_file_size: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -174,6 +176,8 @@ class _Scanner:
         compacted = raw if isinstance(raw, list) else (raw if raw is not None else ())
         self.message_count = len(compacted)
         self.last_user_preview = ""
+        self.chunks.clear()
+        self.total_chars = 0
         for msg in compacted:
             self.absorb_preview(msg)
         for msg in compacted:
@@ -253,7 +257,7 @@ def _parse_jsonl_for_index(jsonl_path: Path, st: os.stat_result) -> _ParsedSessi
 
 def _parse_jsonl_tail(jsonl_path: Path, prev_size: int, st: os.stat_result) -> _TailDelta | None:
     """Parse only appended JSONL bytes past ``prev_size``; return None if full re-parse is needed."""
-    raw_tail = read_tail_bytes(jsonl_path, prev_size)
+    raw_tail = read_tail_bytes(jsonl_path, prev_size, max_bytes=max(0, st.st_size - prev_size))
     if raw_tail is None:
         return None
     try:
@@ -275,6 +279,7 @@ def _parse_jsonl_tail(jsonl_path: Path, prev_size: int, st: os.stat_result) -> _
         file_size=st.st_size,
         inode=st.st_ino,
         updated_at=st.st_mtime,
+        prev_file_size=prev_size,
     )
 
 

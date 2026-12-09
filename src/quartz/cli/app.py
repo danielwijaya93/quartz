@@ -140,7 +140,7 @@ async def _run_headless_async(
     rt: AgentRuntime,
     prompt: str,
     image_args: list[str],
-) -> None:
+) -> int:
     from quartz.core.images import (
         ImageAttachment,
         build_user_content,
@@ -158,12 +158,12 @@ async def _run_headless_async(
             cli_images.append(load_image_file(img_path))
         except (FileNotFoundError, ValueError) as exc:
             _print_error(str(exc))
-            return
+            return 1
     try:
         cli_images.extend(extract_inline_image_mentions(prompt, rt.cwd))
     except (OSError, ValueError) as exc:
         _print_error(str(exc))
-        return
+        return 1
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
     herdr.working()
     try:
@@ -174,12 +174,13 @@ async def _run_headless_async(
     finally:
         herdr.idle()
     rt.persist()
+    return 0
 
 
-def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> None:
+def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> int:
     import asyncio
 
-    asyncio.run(_run_headless_async(rt, prompt, image_args))
+    return asyncio.run(_run_headless_async(rt, prompt, image_args))
     # Nothing to wait for afterwards: a `-p` kernel runs `bash()` inline, so by the
     # time the turn returns, every command it started has already finished and its
     # output is in the transcript. The old `--background-wait` loop existed only to
@@ -484,7 +485,9 @@ def main() -> None:
     herdr.idle()
     try:
         if args.prompt:
-            _run_headless(rt, args.prompt, args.image)
+            exit_code = _run_headless(rt, args.prompt, args.image)
+            if exit_code:
+                sys.exit(exit_code)
         else:
             _run_interactive(rt, resumed)
     finally:
