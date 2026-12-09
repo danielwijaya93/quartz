@@ -156,11 +156,14 @@ class Session:
                     line = raw_line.strip()
                     if not line:
                         continue
-                    rec = json.loads(line)
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
                     if not isinstance(rec, dict):
-                        raise json.JSONDecodeError("session line is not a JSON object", line, 0)
+                        continue
                     _absorb_record(facts, rec)
-        except (OSError, json.JSONDecodeError):
+        except OSError:
             return _SessionFacts(False, None, ORIGIN_CLI, "")
         return facts.to_facts()
 

@@ -168,7 +168,8 @@ class MCPManager:
                     "server": srv,
                     "name": tool.name,
                     "description": tool.description or "",
-                    "inputSchema": getattr(tool, "input_schema", getattr(tool, "inputSchema", {})),
+                    "inputSchema": (schema := getattr(tool, "input_schema", getattr(tool, "inputSchema", {}))),
+                    "args": list((schema or {}).get("properties", {}).keys()),
                 }
                 for tool in resp.tools
             ]

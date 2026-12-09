@@ -208,7 +208,10 @@ def load_settings(path: Path | None = None) -> Settings:
 
     raw, cacheable = _read_raw_checked(cfg)
     if cacheable:
-        raw = _prune_removed_keys(cfg, raw)
+        pruned = _prune_removed_keys(cfg, raw)
+        if pruned is not raw:
+            raw = pruned
+            fp = _stat_fingerprint(cfg)
     loaded = Settings(
         compact_reserve_tokens=_coerce_int_range(raw.get("compact_reserve_tokens"), DEFAULT_COMPACT_RESERVE_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
         keep_recent_tokens=_coerce_int_range(raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
@@ -242,29 +245,48 @@ def update_config_json(
     mutator: Callable[[dict[str, Any]], dict[str, Any] | None],
     path: Path | None = None,
 ) -> Path:
-    """Atomically read-modify-write config.json using a temp file and `os.replace`."""
+    """Atomically read-modify-write config.json under an advisory file lock."""
+    import hashlib
+
     cfg = _config_path(path)
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    data = _read_raw(cfg)
-    result = mutator(data)
-    updated = result if isinstance(result, dict) else data
-    existing_mode = stat.S_IMODE(cfg.stat().st_mode) if cfg.exists() else None
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=cfg.parent, prefix=f".{cfg.name}.", suffix=".tmp", delete=False
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            if existing_mode is not None:
-                os.chmod(tmp_path, existing_mode)
-            tmp.write(json.dumps(updated, indent=2) + "\n")
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(tmp_path, cfg)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+    lock_key = hashlib.blake2b(str(cfg.expanduser().resolve()).encode("utf-8"), digest_size=8).hexdigest()
+    lock_path = Path(tempfile.gettempdir()) / f"quartz-config-{lock_key}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        try:
+            import fcntl
+
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        try:
+            data = _read_raw(cfg)
+            result = mutator(data)
+            updated = result if isinstance(result, dict) else data
+            existing_mode = stat.S_IMODE(cfg.stat().st_mode) if cfg.exists() else None
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=cfg.parent, prefix=f".{cfg.name}.", suffix=".tmp", delete=False
+                ) as tmp:
+                    tmp_path = Path(tmp.name)
+                    if existing_mode is not None:
+                        os.chmod(tmp_path, existing_mode)
+                    tmp.write(json.dumps(updated, indent=2) + "\n")
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp_path, cfg)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+        finally:
+            try:
+                import fcntl
+
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            except (ImportError, OSError):
+                pass
     clear_settings_cache(cfg)
     return cfg
 

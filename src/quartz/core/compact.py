@@ -206,16 +206,28 @@ def _keep_boundary(messages: list[dict[str, Any]], keep_recent_tokens: int) -> i
     return min(index, len(messages) - 1)
 
 
+def _is_tool_images_msg(msg: dict[str, Any]) -> bool:
+    if msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    if isinstance(content, list) and content:
+        first = content[0]
+        return isinstance(first, dict) and str(first.get("text", "")).startswith("[tool-images]")
+    return False
+
+
 def _find_safe_split_index(
     messages: list[dict[str, Any]], keep_recent_tokens: int
 ) -> int:
-    """Split index that never orphans a tool result from its tool call.
+    """Split index that never orphans a tool result or `[tool-images]` from its tool call.
 
     Walking back from a token boundary to the owning assistant message keeps
     tool-call/tool-result pairs together. Returns 0 when nothing can be split.
     """
     index = _keep_boundary(messages, keep_recent_tokens)
-    while index > 0 and messages[index].get("role") == "tool":
+    while index > 0 and (
+        messages[index].get("role") == "tool" or _is_tool_images_msg(messages[index])
+    ):
         index -= 1
     return index if index > 0 else 0
 
