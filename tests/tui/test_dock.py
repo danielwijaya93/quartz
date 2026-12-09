@@ -125,15 +125,15 @@ async def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
         await pilot.pause()
         await pilot.press(*"/he")
         await pilot.pause()
-        values = [c.value for c in dock._completions]
+        values = [c.value for c in dock._completions.items]
         assert "/help" in values
         assert dock.completions_pane.display is True
         await pilot.press("tab")
         await pilot.pause()
-        assert dock._completion_index == 0
+        assert dock._completions.index == 0
         await pilot.press("enter")
         await pilot.pause()
-        assert dock.input.text == dock._completions[0].value if dock._completions else True
+        assert dock.input.text == dock._completions.items[0].value if dock._completions.items else True
         assert dock.completions_pane.display is False
         dock.exit()
 

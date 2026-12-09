@@ -16,7 +16,6 @@ import inspect
 import logging
 import signal
 import threading
-import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -32,7 +31,9 @@ from textual.widgets import Static
 
 from quartz.tui.banner import BannerState, format_banner_text
 from quartz.tui.command_palette import SlashCommandProvider
-from quartz.tui.completion import Completion, CompletionEngine
+from quartz.tui.completion import CompletionEngine
+from quartz.tui.dock_completions import CompletionPopup
+from quartz.tui.dock_history import HistoryNavigator
 from quartz.tui.dock_turn import (
     execute_dock_turn,
     handle_submitted_idle,
@@ -42,7 +43,6 @@ from quartz.tui.dock_turn import (
     run_slash_command_async,
     signal_abort_turn,
 )
-from quartz.tui.history import FileHistory
 from quartz.tui.input_actions import (
     CtrlCAction,
     CtrlDAction,
@@ -162,9 +162,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self.rt = rt
         self.resumed = resumed
         self._history_path = history_path or (Path.home() / ".quartz" / "history")
-        self._history = FileHistory(self._history_path)
-        self._history_index = -1
-        self._history_draft = ""
+        self._history = HistoryNavigator(self._history_path)
         register_themes(self)
         self.theme = theme_name()
         # Keep ANSI native so `ansi_default` reaches the terminal as "default"
@@ -190,10 +188,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._transient_status: Any | None = None
         self._active_tracker: Any | None = None
 
-        self._completions: list[Completion] = []
-        self._completion_index: int | None = None
-        self._completion_prefix: str = ""
-        self._suppress_completions_until: float = 0.0
+        self._completions = CompletionPopup()
 
         self._pending_output: list[str] = []
         self._pending_lock = threading.Lock()
@@ -482,53 +477,42 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         return before
 
     def _refresh_completions(self) -> None:
-        if self.modal_open or time.monotonic() < self._suppress_completions_until:
+        if self.modal_open or self._completions.is_suppressed():
             self._close_completions()
             return
         before = self._text_before_cursor()
-        self._completion_prefix = before
-        completions = self._engine.complete(before)
-        if [c.value for c in completions] != [c.value for c in self._completions]:
-            self._completion_index = None
-        self._completions = completions
+        self._completions.update(before, self._engine.complete(before))
         self._paint_completions()
 
     def _paint_completions(self) -> None:
-        if not self._completions:
+        if not self._completions.visible:
             self.completions_pane.show(None)
             return
         self.completions_pane.show(
-            format_completion_rows(self._completions, self._completion_index, self.terminal_width)
+            format_completion_rows(self._completions.items, self._completions.index, self.terminal_width)
         )
 
     def completions_visible(self) -> bool:
-        return bool(self._completions)
+        return self._completions.visible
 
     def cycle_completion(self, delta: int) -> None:
-        if not self._completions:
-            return
-        count = len(self._completions)
-        if self._completion_index is None:
-            self._completion_index = 0 if delta > 0 else count - 1
-        else:
-            self._completion_index = (self._completion_index + delta) % count
+        self._completions.cycle(delta)
         self._paint_completions()
 
     def _close_completions(self) -> None:
-        self._completions = []
-        self._completion_index = None
+        self._completions.close()
         self.completions_pane.show(None)
 
     def apply_selected_completion(self) -> None:
-        if self._completion_index is None or not self._completions:
+        completion = self._completions.selected
+        if completion is None:
             return
-        completion = self._completions[self._completion_index]
         self._refresh_completions()
         # Recompute the prefix: the cursor may have moved since the popup opened.
         end = len(self._text_before_cursor())
         if completion.start > end:
             return
-        self._suppress_completions_until = time.monotonic() + 0.2
+        self._completions.suppress()
         start_loc = cast(Any, self.input.document).get_location_from_index(completion.start)
         end_loc = cast(Any, self.input.document).get_location_from_index(end)
         self.input.replace(completion.value, start_loc, end_loc)
@@ -537,27 +521,17 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._close_completions()
 
     def history_prev(self) -> bool:
-        entries = self._history.load()
-        if not entries:
+        entry = self._history.prev(self.input.text)
+        if entry is None:
             return False
-        if self._history_index < 0:
-            self._history_draft = self.input.text
-        next_index = min(self._history_index + 1, len(entries) - 1)
-        if next_index == self._history_index:
-            return True
-        self._history_index = next_index
-        self._load_history_entry(entries[next_index])
+        self._load_history_entry(entry)
         return True
 
     def history_next(self) -> bool:
-        if self._history_index < 0:
+        entry = self._history.next()
+        if entry is None:
             return False
-        entries = self._history.load()
-        self._history_index -= 1
-        if self._history_index < 0:
-            self._load_history_entry(self._history_draft)
-        else:
-            self._load_history_entry(entries[self._history_index])
+        self._load_history_entry(entry)
         return True
 
     def _load_history_entry(self, text: str) -> None:
@@ -572,8 +546,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     def _input_context(self) -> InputContext:
         return InputContext(
             turn_running=self.is_turn_running,
-            has_completions=bool(self._completions),
-            has_selected_completion=self._completion_index is not None,
+            has_completions=self._completions.visible,
+            has_selected_completion=self._completions.index is not None,
             draft=self.input.text,
         )
 
@@ -619,8 +593,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
                 self._history.append(text)
             self.input.clear()
             self._close_completions()
-            self._history_index = -1
-            self._history_draft = ""
+            self._history.reset()
         else:
             text = override_text.strip()
 
