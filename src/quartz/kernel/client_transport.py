@@ -20,6 +20,7 @@ from quartz.kernel.base import BaseKernel
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.types import KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
+from quartz.kernel.zygote import get_shared_zygote, zygote_supported
 
 logger = logging.getLogger(__name__)
 
@@ -278,8 +279,18 @@ class KernelClientTransport(BaseKernel):
         msg = f"Cell process exited unexpectedly (exit code {proc.returncode})"
         return {"type": "error", "error": f"{msg}:\n{tail_txt}" if tail_txt else msg}
 
-    async def _spawn_oneshot_proc(self) -> asyncio.subprocess.Process:
+    async def _spawn_oneshot_proc(self) -> Any:
         cmd, env = self._build_spawn_cmd_and_env()
+        if zygote_supported() and cmd == [sys.executable, "-m", "quartz.kernel.worker"]:
+            pkg_root = str(Path(__file__).resolve().parent.parent.parent)
+            try:
+                return await get_shared_zygote(pkg_root).spawn(
+                    cwd=str(self.cwd),
+                    env=env,
+                    limit=_STREAM_READER_LIMIT,
+                )
+            except Exception:
+                logger.debug("Zygote spawn failed; falling back to subprocess", exc_info=True)
         return await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
