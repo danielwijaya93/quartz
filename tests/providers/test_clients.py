@@ -584,19 +584,24 @@ def test_model_command_picker_uses_discovered_levels(
     captured: dict[str, Any] = {}
 
     async def _fake_pick(title: str, options: list[tuple[str, str]], current: str | None = None) -> str:
-        if title == "Provider":
-            return "openrouter"
-        if title.startswith("Reasoning Effort"):
-            captured["options"] = options
-            captured["current"] = current
-            return options[0][0]
-        return options[0][0]  # model
+        return "openrouter"
 
-    async def _fake_searchable(title: str, options: list[tuple[str, str]], **kw: object) -> str:
-        return options[0][0]
+    async def _fake_model(
+        title: str,
+        model_list: list[str],
+        *,
+        efforts_for: Any,
+        default_effort_for: Any,
+        **kw: object,
+    ) -> tuple[str, str]:
+        chosen = model_list[0]
+        efforts = efforts_for(chosen)
+        captured["options"] = [(e, e) for e in efforts]
+        captured["current"] = default_effort_for(chosen)
+        return (chosen, efforts[0])
 
     monkeypatch.setattr(command_modals, "_pick_option", _fake_pick)
-    monkeypatch.setattr(command_modals, "_pick_searchable_option", _fake_searchable)
+    monkeypatch.setattr(command_modals, "_pick_model_and_effort", _fake_model)
     monkeypatch.setattr(
         commands,
         "build_provider",

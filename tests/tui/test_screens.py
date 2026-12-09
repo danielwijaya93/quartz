@@ -16,7 +16,7 @@ from rich.color import Color
 from rich.style import Style
 from textual.app import App
 from textual.theme import BUILTIN_THEMES
-from textual.widgets import Button, DataTable, Input, OptionList, RichLog, Select, Switch, Tabs
+from textual.widgets import Button, DataTable, Input, OptionList, RichLog, Static
 
 from quartz.core.commands import COMMAND_REGISTRY
 from quartz.mcp.config import load_raw_mcp_config
@@ -24,6 +24,7 @@ from quartz.settings import DEFAULT_THEME, Settings, save_settings
 from quartz.tui.activity_screen import ActivityScreen, tail_body
 from quartz.tui.command_palette import SlashCommandProvider
 from quartz.tui.mcp_screen import McpAddScreen, McpScreen
+from quartz.tui.model_picker import ModelPicker
 from quartz.tui.palette import (
     ANSI_PALETTE,
     _rich_color,
@@ -79,31 +80,22 @@ def test_tail_body_accepts_the_kernel_tuple_and_plain_text() -> None:
     assert tail_body(None) == ""
 
 
-async def test_bash_tab_lists_only_shell_jobs_and_tails_the_first() -> None:
+async def test_activity_lists_all_jobs_and_tails_the_first() -> None:
     screen, _kernel = _screen(_jobs(), {11: "test output"})
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         table = screen.query_one(DataTable)
-        assert table.row_count == 1
+        assert table.row_count == 2
         assert str(table.get_cell_at((0, 0))) == "11"
+        assert str(table.get_cell_at((0, 1))) == "bash"
+        assert str(table.get_cell_at((1, 0))) == "22"
+        assert str(table.get_cell_at((1, 1))) == "worker"
         tail = screen.query_one(RichLog)
         assert "test output" in "\n".join(str(line) for line in tail.lines)
 
 
-async def test_the_workers_tab_shows_subagents_only() -> None:
-    screen, _kernel = _screen(_jobs())
-    app = screen_host(screen)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        screen.query_one(Tabs).active = "workers"
-        await pilot.pause()
-        table = screen.query_one(DataTable)
-        assert table.row_count == 1
-        assert str(table.get_cell_at((0, 0))) == "22"
-
-
-async def test_k_kills_the_highlighted_job() -> None:
+async def test_k_kills_the_highlighted_job_and_shows_inline_status() -> None:
     screen, kernel = _screen(_jobs())
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -111,7 +103,8 @@ async def test_k_kills_the_highlighted_job() -> None:
         await pilot.press("k")
         await pilot.pause()
         assert kernel.killed == [11]
-        assert screen.query_one(DataTable).row_count == 0
+        assert screen.query_one(DataTable).row_count == 1
+        assert "Killed job pid 11" in str(screen.query_one("#activity-status", Static).render())
 
 
 async def test_escape_closes_the_screen_test_settings_screen() -> None:
@@ -126,26 +119,15 @@ async def test_escape_closes_the_screen_test_settings_screen() -> None:
 
 
 async def test_the_title_counts_in_english() -> None:
-    from textual.widgets import Static
-
     screen, _kernel = _screen(_jobs())
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        assert "1 job" in str(screen.query_one("#activity-title", Static).render())
-        screen.query_one(Tabs).active = "workers"
-        await pilot.pause()
-        assert "1 worker" in str(screen.query_one("#activity-title", Static).render())
+        assert "2 running" in str(screen.query_one("#activity-title", Static).render())
 
 
 async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path: Path) -> None:
-    """Inline mode asks the screen how tall it is; zero means it draws nothing.
-
-    Textual's `Screen:inline { height: auto }` wins over a screen's own height, so
-    the screen must size itself from content the way the pickers do. Every dialog
-    widget must also fit inside that height: a `height: auto` tab strip measured
-    against the terminal pushed the table and tail below the fold.
-    """
+    """Inline mode asks the screen how tall it is; zero means it draws nothing."""
     from textual.geometry import Size
 
     screen, _kernel = _screen(_jobs())
@@ -156,7 +138,6 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
         assert height > 0
         for selector in (
             "#activity-title",
-            "#kinds",
             "#jobs",
             "#tail",
             "#activity-hint",
@@ -166,37 +147,8 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
             assert region.y + region.height <= height, selector
 
 
-async def test_one_tab_from_the_table_reaches_the_tabs() -> None:
-    """The read-only tail must not sit in the focus chain.
-
-    Focus starts on the job table; one Tab should land on the Bash/Workers
-    tabs so the user can switch kinds without an extra press through the
-    (keyboard-useless) output tail.
-    """
-    screen, _kernel = _screen(_jobs())
-    app = screen_host(screen)
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        await pilot.pause()
-        assert isinstance(screen.focused, DataTable)
-        await pilot.press("tab")
-        await pilot.pause()
-        assert isinstance(screen.focused, Tabs)
-        screen.focused.active = "workers"
-        await pilot.pause()
-        await pilot.pause()
-        table = screen.query_one(DataTable)
-        assert table.row_count == 1
-        assert str(table.get_cell_at((0, 0))) == "22"
-
-
 async def test_the_hint_survives_a_short_terminal() -> None:
-    """`max-height: 90%` on the dialog clips the last row in inline mode.
-
-    The percentage resolves against the negotiated inline height, so on a
-    short terminal the dialog capped below its natural content height and
-    the hint (`k kill` included) fell outside the clip region entirely.
-    """
+    """The hint (`k Kill` included) must survive a short terminal in inline mode."""
     screen, _kernel = _screen(_jobs())
     app = screen_host(screen)
     async with app.run_test(size=(120, 22)) as pilot:
@@ -206,7 +158,7 @@ async def test_the_hint_survives_a_short_terminal() -> None:
         assert any(widget is hint for widget in screen._compositor.visible_widgets)
         strips = screen._compositor.render_strips()
         joined = "\n".join("".join(seg.text for seg in strip) for strip in strips)
-        assert "k kill" in joined
+        assert "k Kill" in joined
 
 
 async def test_the_hint_keeps_a_visible_colour_in_the_ansi_themes() -> None:
@@ -257,11 +209,11 @@ async def test_servers_are_listed_with_their_state(tmp_path: Path, monkeypatch: 
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        table = screen.query_one(DataTable)
-        assert table.row_count == 2
-        assert str(table.get_cell_at((0, 0))) == "alpha"
-        assert str(table.get_cell_at((0, 1))) == "yes"
-        assert str(table.get_cell_at((1, 1))) == "no"
+        rendered = str(screen.query_one("#servers", Static).render())
+        assert "alpha" in rendered
+        assert "on" in rendered
+        assert "beta" in rendered
+        assert "off" in rendered
 
 
 async def test_toggle_disables_the_highlighted_server(
@@ -272,10 +224,10 @@ async def test_toggle_disables_the_highlighted_server(
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        await pilot.press("t")
+        await pilot.press("right")
         await pilot.pause()
         assert load_raw_mcp_config(cfg)["alpha"]["enabled"] is False
-        assert str(screen.query_one(DataTable).get_cell_at((0, 1))) == "no"
+        assert "off" in str(screen.query_one("#servers", Static).render())
 
 
 async def test_remove_deletes_the_highlighted_server(
@@ -289,7 +241,7 @@ async def test_remove_deletes_the_highlighted_server(
         await pilot.press("d")
         await pilot.pause()
         assert "alpha" not in load_raw_mcp_config(cfg)
-        assert screen.query_one(DataTable).row_count == 0
+        assert "No MCP servers" in str(screen.query_one("#servers", Static).render())
 
 
 async def test_add_pushes_a_form_and_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -309,7 +261,7 @@ async def test_add_pushes_a_form_and_saves(tmp_path: Path, monkeypatch: pytest.M
         saved = load_raw_mcp_config(cfg)
         assert saved["srv2"]["command"] == "npx"
         assert saved["srv2"]["args"] == ["-y", "thing"]
-        assert screen.query_one(DataTable).row_count == 1
+        assert "srv2" in str(screen.query_one("#servers", Static).render())
 
 
 async def test_the_form_requires_a_name_and_a_target(
@@ -353,10 +305,11 @@ async def test_fields_show_the_current_values(tmp_path: Path, monkeypatch: pytes
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        assert screen.query_one("#reserve", Input).value == "16384"
-        assert screen.query_one("#keep", Input).value == "32000"
-        assert screen.query_one("#progress", Input).value == "5"
-        assert screen.query_one("#notifications", Switch).value is True
+        rendered = str(screen.query_one("#settings-list", Static).render())
+        assert "16,384" in rendered
+        assert "32,000" in rendered
+        assert "5" in rendered
+        assert "on" in rendered
 
 
 async def test_submitting_a_field_persists_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,14 +319,18 @@ async def test_submitting_a_field_persists_it(tmp_path: Path, monkeypatch: pytes
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        field = screen.query_one("#reserve", Input)
-        field.value = "4096"
-        field.focus()
+        # Filter to Reserve Tokens, open inline edit, enter 4096
+        screen.query_one("#settings-search", Input).value = "reserve"
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        edit = screen.query_one("#edit-input", Input)
+        edit.value = "4096"
         await pilot.press("enter")
         await pilot.pause()
         assert rt.compact_reserve_tokens == 4096
         assert json.loads(cfg.read_text())["compact_reserve_tokens"] == 4096
-        assert "Saved" in str(screen.query_one("#settings-status").render())
+        assert "Saved" in str(screen.query_one("#settings-status", Static).render())
 
 
 async def test_invalid_value_is_rejected_and_the_field_restored(
@@ -385,17 +342,20 @@ async def test_invalid_value_is_rejected_and_the_field_restored(
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        field = screen.query_one("#reserve", Input)
-        field.value = "10"
-        field.focus()
+        screen.query_one("#settings-search", Input).value = "reserve"
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        edit = screen.query_one("#edit-input", Input)
+        edit.value = "10"
         await pilot.press("enter")
         await pilot.pause()
         assert rt.compact_reserve_tokens == 16_384
-        assert field.value == "16384"
-        assert "Invalid" in str(screen.query_one("#settings-status").render())
+        assert "16,384" in str(screen.query_one("#settings-list", Static).render())
+        assert "Invalid" in str(screen.query_one("#settings-status", Static).render())
 
 
-async def test_the_notifications_switch_saves_immediately(
+async def test_the_notifications_toggle_saves_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _store(tmp_path, monkeypatch)
@@ -404,13 +364,14 @@ async def test_the_notifications_switch_saves_immediately(
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        screen.query_one("#notifications", Switch).value = False
+        await pilot.press("down")  # Theme -> Notifications
+        await pilot.press("right")
         await pilot.pause()
         assert rt.notifications is False
         assert json.loads(cfg.read_text())["notifications"] is False
 
 
-async def test_choosing_a_theme_applies_and_persists_it(
+async def test_cycling_theme_applies_and_persists_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _store(tmp_path, monkeypatch)
@@ -418,22 +379,58 @@ async def test_choosing_a_theme_applies_and_persists_it(
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        screen.query_one("#theme", Select).value = "nord"
+        names = theme_names()
+        expected = names[(names.index(app.theme) + 1) % len(names)]
+        await pilot.press("right")  # Theme is row 0
         await pilot.pause()
-        assert app.theme == "nord"
-        assert json.loads(cfg.read_text())["theme"] == "nord"
+        assert app.theme == expected
+        assert json.loads(cfg.read_text())["theme"] == expected
 
 
-async def test_escape_closes_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_escape_clears_search_then_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _store(tmp_path, monkeypatch)
     screen = SettingsScreen(_rt())  # type: ignore[arg-type]
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, SettingsScreen)
+        screen.query_one("#settings-search", Input).value = "theme"
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert screen.query_one("#settings-search", Input).value == ""
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, SettingsScreen)
+
+
+async def test_model_picker_cycles_effort_with_arrows() -> None:
+    result_box: list[Any] = []
+
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            register_themes(self)
+            self.theme = DEFAULT_THEME
+            self.push_screen(
+                ModelPicker(
+                    "Model (OpenRouter)",
+                    ["model-a", "model-b"],
+                    efforts_for=lambda m: ["low", "medium", "high"],
+                    default_effort_for=lambda m: "medium",
+                    current_model="model-a",
+                ),
+                callback=result_box.append,
+            )
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")   # select model-b
+        await pilot.press("right")  # medium -> high
+        await pilot.press("enter")
+        await pilot.pause()
+    assert result_box == [("model-b", "high")]
 
 
 async def test_opening_the_screen_does_not_persist_the_theme(

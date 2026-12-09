@@ -8,9 +8,11 @@ path is only for the line REPL (Windows has no inline driver), which has no app.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from quartz import herdr
+from quartz.tui.model_picker import ModelPicker
 from quartz.tui.render import get_active_dock
 from quartz.tui.textual_modals import (
     OptionPicker,
@@ -31,7 +33,7 @@ def screen_title(screen: Any) -> str | None:
     return " ".join(name.split()) or None
 
 
-async def _ask(screen: Any) -> str | None:
+async def _ask(screen: Any) -> Any:
     """Await a modal inside the live dock, or spin up a throwaway app for it.
 
     A modal is quartz waiting on a person, which is exactly Herdr's ``blocked``.
@@ -76,3 +78,28 @@ async def _prompt_input(label: str, *, secret: bool = False, default: str = "") 
 async def _pick_theme(current: str) -> str | None:
     """Theme list with live preview; returns the chosen name, or None on cancel."""
     return await _ask(ThemePicker(current))
+
+
+async def _pick_model_and_effort(
+    title: str,
+    models: list[str],
+    *,
+    efforts_for: Callable[[str], list[str]],
+    default_effort_for: Callable[[str], str],
+    current_model: str | None = None,
+    allow_custom: bool = True,
+) -> tuple[str, str] | None:
+    """Searchable model picker with inline ←/→ reasoning effort cycling."""
+    result = await _ask(
+        ModelPicker(
+            title,
+            models,
+            efforts_for=efforts_for,
+            default_effort_for=default_effort_for,
+            current_model=current_model,
+            allow_custom=allow_custom,
+        )
+    )
+    if isinstance(result, tuple) and len(result) == 2:
+        return str(result[0]), str(result[1])
+    return None

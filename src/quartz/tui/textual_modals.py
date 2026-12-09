@@ -1,4 +1,4 @@
-"""Modal screens and the blocking bridge used by synchronous slash commands."""
+"""Borderless inline modal screens and standalone runner for slash commands."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
@@ -15,8 +15,8 @@ from quartz.tui.palette import palette_for, register_themes, set_active_palette,
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
 
 
-class _ModalBase(ModalScreen[str | None]):
-    """Common Esc/Ctrl+C cancel behavior and the dialog frame."""
+class _ModalBase(ModalScreen[Any]):
+    """Common Esc/Ctrl+C cancel behavior and borderless inline dialog frame."""
 
     BINDINGS: ClassVar[list[Any]] = [
         Binding("escape", "cancel", show=False, priority=True),
@@ -35,29 +35,37 @@ class OptionPicker(_ModalBase):
 
     DEFAULT_CSS = """
     OptionPicker {
-        align: center middle;
-        background: $surface;
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    OptionPicker:inline {
+        height: auto;
+        border: none;
     }
     OptionPicker #dialog {
-        width: 90%;
-        max-width: 76;
+        width: 100%;
         height: auto;
-        max-height: 90%;
-        border: round $accent;
-        background: $surface;
-        padding: 0 1;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
     }
     OptionPicker #dialog-title {
         text-style: bold;
         color: $accent;
+        margin-bottom: 1;
     }
     OptionPicker #dialog-hint {
         color: $text-muted;
+        margin-top: 1;
     }
     OptionPicker OptionList {
         height: auto;
         max-height: 14;
-        background: $surface;
+        border: none;
+        background: ansi_default;
+        color: ansi_default;
     }
     """
 
@@ -74,12 +82,12 @@ class OptionPicker(_ModalBase):
 
     def compose(self) -> ComposeResult:
         yield self._dialog(
-            Static(f" {self._title}", id="dialog-title"),
+            Static(self._title, id="dialog-title"),
             OptionList(
                 *[Option(label, id=value) for value, label in self._options],
                 id="dialog-options",
             ),
-            Static(" ↑/↓ to move · Enter to select · Esc to cancel", id="dialog-hint"),
+            Static("Keyboard: ↑/↓ Navigate  enter Select  esc Cancel", id="dialog-hint"),
         )
 
     def on_mount(self) -> None:
@@ -104,33 +112,53 @@ class SearchablePicker(_ModalBase):
 
     DEFAULT_CSS = """
     SearchablePicker {
-        align: center middle;
-        background: $surface;
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    SearchablePicker:inline {
+        height: auto;
+        border: none;
     }
     SearchablePicker #dialog {
-        width: 90%;
-        max-width: 76;
+        width: 100%;
         height: auto;
-        max-height: 90%;
-        border: round $accent;
-        background: $surface;
-        padding: 0 1;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
     }
     SearchablePicker #dialog-title {
         text-style: bold;
         color: $accent;
+        margin-bottom: 1;
+    }
+    SearchablePicker #search-row {
+        height: 1;
+        margin-bottom: 1;
+    }
+    SearchablePicker #search-label {
+        width: auto;
+        color: $text-muted;
+    }
+    SearchablePicker #dialog-filter {
+        width: 40;
+        height: 1;
+        border: none;
+        padding: 0;
+        background: ansi_default;
+        color: ansi_default;
     }
     SearchablePicker #dialog-hint {
         color: $text-muted;
+        margin-top: 1;
     }
     SearchablePicker OptionList {
         height: auto;
         max-height: 14;
-        background: $surface;
-    }
-    SearchablePicker Input {
         border: none;
-        background: $surface;
+        background: ansi_default;
+        color: ansi_default;
     }
     """
 
@@ -152,12 +180,13 @@ class SearchablePicker(_ModalBase):
         self._matches: list[tuple[str, str]] = list(options)
 
     def compose(self) -> ComposeResult:
-        yield self._dialog(
-            Static(f" {self._title}", id="dialog-title"),
-            Input(placeholder="Type to filter...", id="dialog-filter"),
-            OptionList(id="dialog-options"),
-            Static("", id="dialog-hint"),
-        )
+        with self._dialog():
+            yield Static(self._title, id="dialog-title")
+            with Horizontal(id="search-row"):
+                yield Static("Search: ", id="search-label")
+                yield Input(placeholder="", id="dialog-filter")
+            yield OptionList(id="dialog-options")
+            yield Static("", id="dialog-hint")
 
     def on_mount(self) -> None:
         self._refilter("")
@@ -195,11 +224,11 @@ class SearchablePicker(_ModalBase):
             option_list.highlighted = index
         hint = self.query_one("#dialog-hint", Static)
         if self._matches:
-            hint.update(" ↑/↓ to move · Enter to select · Esc to cancel")
+            hint.update("Keyboard: ↑/↓ Navigate  enter Select  esc Cancel")
         elif needle and self._allow_custom:
-            hint.update(f" Enter to use: {query.strip()}")
+            hint.update(f"Keyboard: enter Use '{query.strip()}'  esc Cancel")
         else:
-            hint.update(" No matching options · Esc to cancel")
+            hint.update("No matching options · esc Cancel")
 
     def _accept(self) -> None:
         option_list = self.query_one("#dialog-options", OptionList)
@@ -237,27 +266,36 @@ class TextPrompt(_ModalBase):
 
     DEFAULT_CSS = """
     TextPrompt {
-        align: center middle;
-        background: $surface;
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    TextPrompt:inline {
+        height: auto;
+        border: none;
     }
     TextPrompt #dialog {
-        width: 90%;
-        max-width: 76;
+        width: 100%;
         height: auto;
-        border: round $accent;
-        background: $surface;
-        padding: 0 1;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
     }
     TextPrompt #dialog-title {
         text-style: bold;
         color: $accent;
+        margin-bottom: 1;
     }
     TextPrompt #dialog-hint {
         color: $text-muted;
+        margin-top: 1;
     }
     TextPrompt Input {
         border: none;
-        background: $surface;
+        padding: 0;
+        background: ansi_default;
+        color: ansi_default;
     }
     """
 
@@ -269,9 +307,9 @@ class TextPrompt(_ModalBase):
 
     def compose(self) -> ComposeResult:
         yield self._dialog(
-            Static(f" {self._label}", id="dialog-title"),
+            Static(self._label, id="dialog-title"),
             Input(value=self._default, password=self._secret, id="dialog-value"),
-            Static(" Enter to confirm · Esc to cancel", id="dialog-hint"),
+            Static("Keyboard: enter Confirm  esc Cancel", id="dialog-hint"),
         )
 
     def on_mount(self) -> None:
@@ -289,29 +327,37 @@ class ThemePicker(_ModalBase):
 
     DEFAULT_CSS = """
     ThemePicker {
-        align: center middle;
-        background: $surface;
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    ThemePicker:inline {
+        height: auto;
+        border: none;
     }
     ThemePicker #dialog {
-        width: 90%;
-        max-width: 76;
+        width: 100%;
         height: auto;
-        max-height: 90%;
-        border: round $accent;
-        background: $surface;
-        padding: 0 1;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
     }
     ThemePicker #dialog-title {
         text-style: bold;
         color: $accent;
+        margin-bottom: 1;
     }
     ThemePicker #dialog-hint {
         color: $text-muted;
+        margin-top: 1;
     }
     ThemePicker OptionList {
         height: auto;
         max-height: 16;
-        background: $surface;
+        border: none;
+        background: ansi_default;
+        color: ansi_default;
     }
     """
 
@@ -323,7 +369,7 @@ class ThemePicker(_ModalBase):
 
     def compose(self) -> ComposeResult:
         yield self._dialog(
-            Static(" Theme", id="dialog-title"),
+            Static("Theme", id="dialog-title"),
             OptionList(
                 *[
                     Option(f"{name}  · terminal palette" if uses_terminal_palette(name) else name, id=name)
@@ -332,8 +378,7 @@ class ThemePicker(_ModalBase):
                 id="dialog-options",
             ),
             Static(
-                " ↑/↓ previews · Enter keeps · Esc reverts\n"
-                " quartz-ansi uses your terminal's palette; colour themes bring their own",
+                "Keyboard: ↑/↓ Preview  enter Select  esc Revert",
                 id="dialog-hint",
             ),
         )
@@ -357,28 +402,29 @@ class ThemePicker(_ModalBase):
         self.dismiss(None)
 
 
-class _ModalHost(StdoutInlineMixin, App[str | None]):
+class _ModalHost(StdoutInlineMixin, App[Any]):
     """Throwaway inline app used when no dock is running (e.g. the provider login prompt)."""
 
-    def __init__(self, screen: ModalScreen[str | None]) -> None:
+    def __init__(self, screen: ModalScreen[Any]) -> None:
         super().__init__()
         self._screen_obj = screen
         register_themes(self)
         self.theme = theme_name()
+        self.ansi_color = True
         set_active_palette(palette_for(self.current_theme))
 
     def on_mount(self) -> None:
         self.push_screen(self._screen_obj, callback=self._finished)
 
-    def _finished(self, value: str | None) -> None:
+    def _finished(self, value: Any) -> None:
         self.exit(value)
 
 
-def run_standalone(screen: ModalScreen[str | None]) -> str | None:
+def run_standalone(screen: ModalScreen[Any]) -> Any:
     """Run a modal in a throwaway inline app (sync callers)."""
     return _ModalHost(screen).run(inline=True, mouse=mouse_enabled())
 
 
-async def run_standalone_async(screen: ModalScreen[str | None]) -> str | None:
+async def run_standalone_async(screen: ModalScreen[Any]) -> Any:
     """Run a modal in a throwaway inline app from a running event loop (line REPL)."""
     return await _ModalHost(screen).run_async(inline=True, mouse=mouse_enabled())

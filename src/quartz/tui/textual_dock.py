@@ -429,19 +429,6 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         from quartz.tui.notify import notify_desktop
 
         notify_desktop(title, body, enabled=True)
-        if self._app_thread is not None:
-
-            def _toast() -> None:
-                with contextlib.suppress(Exception):
-                    self.notify(body or title, title=title, timeout=4)
-
-            try:
-                if self._on_app_thread():
-                    _toast()
-                else:
-                    self.call_from_thread(_toast)
-            except Exception:
-                logger.debug("Toast dropped", exc_info=True)
 
     # ------------------------------------------------------------------
     # Completions & history

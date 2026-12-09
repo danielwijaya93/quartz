@@ -1,22 +1,16 @@
-"""Live dashboard for background bash jobs and subagent workers.
-
-The old `/jobs` flow printed a snapshot and then re-opened a picker for every
-action, so the elapsed time was already stale by the time it rendered and the
-output tail was a moment in the past. This screen treats jobs as what they are:
-a small table that updates while it is open, with the tail of the selected job
-underneath and a kill binding that acts on the highlighted row.
-"""
+"""Live inline dashboard for background bash jobs and subagent workers."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, RichLog, Static, Tab, Tabs
+from textual.widgets import DataTable, RichLog, Static
 
 from quartz.kernel.intent import describe_job_label
 from quartz.tui.render import _fmt_stopwatch
@@ -24,7 +18,7 @@ from quartz.tui.render import _fmt_stopwatch
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-_HINT = " tabs switch · ↑/↓ select · k kill · esc close"
+_HINT = "Keyboard: ↑/↓ Navigate  k Kill  esc Close"
 _TAIL_LINES = 200
 
 
@@ -37,7 +31,7 @@ def tail_body(raw: Any) -> str:
 
 
 class ActivityScreen(ModalScreen[None]):
-    """Full-height table of running jobs plus the selected job's output tail."""
+    """Flat live table of all running jobs plus the selected job's output tail."""
 
     BINDINGS: ClassVar[list[Any]] = [
         Binding("escape", "close", "Close", priority=True),
@@ -47,30 +41,42 @@ class ActivityScreen(ModalScreen[None]):
 
     DEFAULT_CSS = """
     ActivityScreen {
-        align: center middle;
-        background: $background 60%;
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    ActivityScreen:inline {
+        height: auto;
+        border: none;
     }
     ActivityScreen #dialog {
-        width: 95%;
-        max-width: 120;
+        width: 100%;
         height: auto;
-        border: round $accent;
-        background: $surface;
-        padding: 0 1;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
     }
     ActivityScreen #activity-title {
         text-style: bold;
         color: $accent;
-    }
-    ActivityScreen #kinds {
-        height: 2;
+        margin-bottom: 1;
     }
     ActivityScreen #jobs {
-        height: 8;
+        height: 6;
+        background: ansi_default;
     }
     ActivityScreen #tail {
         height: 6;
         border-top: solid $panel;
+        background: ansi_default;
+    }
+    ActivityScreen #activity-status {
+        height: auto;
+        display: none;
+    }
+    ActivityScreen #activity-status.visible {
+        display: block;
     }
     ActivityScreen #activity-hint {
         color: $text-muted;
@@ -90,19 +96,18 @@ class ActivityScreen(ModalScreen[None]):
     # -- composition -----------------------------------------------------
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
-            yield Static(" Activity", id="activity-title")
-            yield Tabs(Tab("Bash", id="bash"), Tab("Workers", id="workers"), id="kinds")
-            yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)
-            # The tail is read-only display; keeping it out of the focus chain
-            # means one Tab goes table -> tabs, not table -> tail -> tabs.
+            yield Static("Activity", id="activity-title")
+            yield DataTable(id="jobs", cursor_type="row")
             tail = RichLog(id="tail", max_lines=400, wrap=True, markup=False)
             tail.can_focus = False
             yield tail
+            yield Static("", id="activity-status")
             yield Static(_HINT, id="activity-hint")
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
         table.add_column("pid", key="pid", width=8)
+        table.add_column("kind", key="kind", width=8)
         table.add_column("what", key="what")
         table.add_column("elapsed", key="elapsed", width=10)
         table.focus()
@@ -115,18 +120,12 @@ class ActivityScreen(ModalScreen[None]):
             self._timer = None
 
     # -- data ------------------------------------------------------------
-    def _kind(self) -> str:
-        active = self.query_one(Tabs).active
-        return "subagent" if active == "workers" else "bash"
-
     def _running_jobs(self) -> list[dict[str, Any]]:
         query = getattr(self._rt.kernel, "running_bash_jobs", None)
         try:
-            jobs = list(query()) if callable(query) else []
+            return list(query()) if callable(query) else []
         except Exception:
             return []
-        kind = self._kind()
-        return [job for job in jobs if str(job.get("kind", "bash")) == kind]
 
     def _table(self) -> DataTable:
         return self.query_one(DataTable)
@@ -138,8 +137,10 @@ class ActivityScreen(ModalScreen[None]):
         if force or pids != self._pids:
             table.clear()
             for job, pid in zip(jobs, pids, strict=True):
+                kind = "worker" if str(job.get("kind", "bash")) == "subagent" else "bash"
                 table.add_row(
                     str(pid),
+                    kind,
                     Text(describe_job_label(str(job.get("command", "")))),
                     _fmt_stopwatch(float(job.get("elapsed_s", 0.0) or 0.0)),
                     key=str(pid),
@@ -164,13 +165,24 @@ class ActivityScreen(ModalScreen[None]):
         return self._pids[row]
 
     def _update_title(self) -> None:
-        noun = "worker" if self._kind() == "subagent" else "job"
         count = len(self._pids)
         if not count:
-            label = " Activity · nothing running"
+            label = "Activity · nothing running"
+        elif count == 1:
+            label = "Activity · 1 running"
         else:
-            label = f" Activity · {count} {noun if count == 1 else noun + 's'}"
+            label = f"Activity · {count} running"
         self.query_one("#activity-title", Static).update(label)
+
+    def _set_status(self, message: str, *, warning: bool = False) -> None:
+        status = self.query_one("#activity-status", Static)
+        if not message:
+            status.update("")
+            status.remove_class("visible")
+            return
+        safe = escape(message)
+        status.update(f"[yellow]{safe}[/yellow]" if warning else f"[green]{safe}[/green]")
+        status.add_class("visible")
 
     def _refresh_tail(self) -> None:
         log = self.query_one(RichLog)
@@ -191,13 +203,6 @@ class ActivityScreen(ModalScreen[None]):
         log.write(Text(body or "(no output yet)"))
 
     # -- events ----------------------------------------------------------
-    def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
-        del event
-        self._pids = []
-        self._rows = {}
-        self._tail_pid = None
-        self._refresh(force=True)
-
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         del event
         self._tail_pid = None
@@ -216,11 +221,9 @@ class ActivityScreen(ModalScreen[None]):
             killed = bool(kill(pid)) if callable(kill) else False
         except Exception:
             killed = False
-        self.notify(
+        self._set_status(
             f"Killed job pid {pid}." if killed else f"Job pid {pid} is no longer running.",
-            title="Quartz",
-            severity="information" if killed else "warning",
-            timeout=3,
+            warning=not killed,
         )
         self._pids = []
         self._refresh(force=True)

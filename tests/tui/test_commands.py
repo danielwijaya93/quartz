@@ -224,15 +224,13 @@ def test_real_runtime_cmd_model_handles_credential_error(
     monkeypatch.setattr("quartz.tui.command_modals._provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["deepseek-chat"], None))
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
-        return "deepseek" if title == "Provider" else "high"
+        return "deepseek"
 
-    async def _pick_searchable(
-        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
-    ) -> str:
-        return "deepseek-chat"
+    async def _pick_model(title: str, models: list[str], **kwargs: object) -> tuple[str, str]:
+        return ("deepseek-chat", "high")
 
     monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
-    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_model_and_effort", _pick_model)
 
     def _raise_cred(*args, **kwargs):
         raise CredentialError("Missing key")
@@ -254,15 +252,13 @@ def test_real_runtime_cmd_model_switch_updates_max_context_tokens(
     monkeypatch.setattr("quartz.tui.command_modals._provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["meta/muse-ember"], None))
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
-        return "openrouter" if title == "Provider" else "high"
+        return "openrouter"
 
-    async def _pick_searchable(
-        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
-    ) -> str:
-        return "meta/muse-ember"
+    async def _pick_model(title: str, models: list[str], **kwargs: object) -> tuple[str, str]:
+        return ("meta/muse-ember", "high")
 
     monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
-    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_model_and_effort", _pick_model)
     monkeypatch.setattr("quartz.providers.registry.policy_efforts", lambda p, m: ["high"])
 
     new_client = SimpleNamespace()

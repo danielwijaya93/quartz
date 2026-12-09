@@ -167,17 +167,11 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     assert creds is not None
     assert creds.api_key == "sk-or-live-123"
 
-    # /model picks openrouter, picks discovered model, and saves config
-    async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
-        return "openrouter" if title == "Provider" else "high"
+    # /model auto-skips provider when only openrouter is ready, picks model+effort, and saves config
+    async def _pick_model(title: str, models: list[str], **kwargs: object) -> tuple[str, str]:
+        return ("qwen/qwen3-coder", "high")
 
-    async def _pick_searchable(
-        title: str, opts: list[tuple[str, str]], current: str | None = None, allow_custom: bool = True
-    ) -> str:
-        return "qwen/qwen3-coder"
-
-    monkeypatch.setattr("quartz.tui.command_modals._pick_option", _pick)
-    monkeypatch.setattr("quartz.tui.command_modals._pick_searchable_option", _pick_searchable)
+    monkeypatch.setattr("quartz.tui.command_modals._pick_model_and_effort", _pick_model)
 
     assert _handle_slash_command(rt, "/model") is False
     assert rt.provider_name == "openrouter"
