@@ -573,8 +573,7 @@ _CONTROL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, a
 _FILE_BUDGET: dict[str, int] = {
     "src/quartz/core/session.py": 684,
     "src/quartz/core/session_index.py": 815,
-    "src/quartz/kernel/helpers.py": 985,
-    "src/quartz/kernel/worker.py": 385,
+    "src/quartz/kernel/worker.py": 354,
     "src/quartz/mcp/client.py": 833,
     "src/quartz/providers/registry.py": 630,
     "src/quartz/storage/migrations.py": 543,

@@ -50,6 +50,8 @@ ignore = ["E501", "RUF001", "RUF002"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ASYNC221", "ASYNC251"]
+# Public re-export surface: names are imported for callers, not for local use.
+"src/quartz/kernel/helpers/__init__.py" = ["F401"]
 
 [tool.ty.environment]
 python-version = "3.14"
