@@ -18,6 +18,7 @@ from quartz.core.todo import (
     count_completed,
     format_todo_context,
     format_todo_progress_line,
+    merge_todos,
     normalize_todos,
     parse_todo_arguments,
     todo_items_from_messages,
@@ -120,6 +121,96 @@ def test_parse_todo_arguments_accepts_dict_and_json_string() -> None:
         parse_todo_arguments("{not json")
 
 
+def test_merge_todos_completed_is_sticky_when_omitted() -> None:
+    existing = normalize_todos(
+        [
+            {"text": "reproduce", "status": "pending"},
+            {"text": "fix", "status": "pending"},
+            {"text": "verify", "status": "pending"},
+        ]
+    )
+    step1 = merge_todos(existing, normalize_todos([
+        {"text": "reproduce", "status": "completed"},
+        {"text": "fix", "status": "active"},
+        {"text": "verify", "status": "pending"},
+    ]))
+    assert format_todo_progress_line(step1) == "1/3 steps"
+    # The model stops resending finished work — the screenshot bug.
+    step2 = merge_todos(step1, normalize_todos([
+        {"text": "fix", "status": "active"},
+        {"text": "verify", "status": "pending"},
+    ]))
+    assert step2 == [
+        {"text": "reproduce", "status": "completed"},
+        {"text": "fix", "status": "active"},
+        {"text": "verify", "status": "pending"},
+    ]
+
+
+def test_merge_todos_completed_cannot_regress() -> None:
+    existing = [{"text": "a", "status": "completed"}]
+    assert merge_todos(existing, [{"text": "a", "status": "active"}]) == [
+        {"text": "a", "status": "completed"}
+    ]
+    assert merge_todos(existing, [{"text": "a", "status": "pending"}]) == [
+        {"text": "a", "status": "completed"}
+    ]
+
+
+def test_merge_todos_empty_payload_is_explicit_clear() -> None:
+    assert merge_todos([{"text": "a", "status": "completed"}], []) == []
+
+
+def test_merge_todos_sheds_uncompleted_and_adds_new() -> None:
+    existing = normalize_todos([
+        {"text": "keep", "status": "active"},
+        {"text": "drop me", "status": "pending"},
+    ])
+    merged = merge_todos(existing, normalize_todos([
+        {"text": "keep", "status": "completed"},
+        {"text": "brand new", "status": "pending"},
+    ]))
+    assert merged == [
+        {"text": "keep", "status": "completed"},
+        {"text": "brand new", "status": "pending"},
+    ]
+
+
+def test_merge_todos_duplicate_text_matches_by_occurrence() -> None:
+    existing = normalize_todos([
+        {"text": "step", "status": "completed"},
+        {"text": "step", "status": "pending"},
+    ])
+    merged = merge_todos(existing, normalize_todos([{"text": "step", "status": "active"}]))
+    # First occurrence matched (sticky completed); second is an uncompleted
+    # item the payload no longer sends, so it drops out.
+    assert merged == [{"text": "step", "status": "completed"}]
+
+
+async def test_agent_loop_completed_steps_survive_omission() -> None:
+    store = _RecordingStore()
+    client = _ScriptedClient([
+        [_todo_call("tc-0", [{"text": "one", "status": "active"}, {"text": "two", "status": "pending"}, {"text": "three", "status": "pending"}])],
+        [_todo_call("tc-1", [{"text": "one", "status": "completed"}, {"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
+        [_todo_call("tc-2", [{"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
+        [TextDelta(text="Done.")],
+    ])
+    _, updated, _ = await agent_loop(
+        client, "fake-model", "sys",  # type: ignore[arg-type]
+        [{"role": "user", "content": "go"}],
+        _StubKernel(),  # type: ignore[arg-type]
+        todo_sink=store,
+    )
+    final = store.calls[-1]
+    assert final == [
+        {"text": "one", "status": "completed"},
+        {"text": "two", "status": "active"},
+        {"text": "three", "status": "pending"},
+    ]
+    results = [m["content"] for m in updated if m.get("role") == "tool"]
+    assert "1/3 steps" in results[-1]
+
+
 def test_counts_and_context_rendering() -> None:
     items = normalize_todos(
         [
@@ -136,7 +227,7 @@ def test_counts_and_context_rendering() -> None:
     assert format_todo_context([]) == ""
 
 
-def test_todo_items_from_messages_newest_wins_and_skips_garbage() -> None:
+def test_todo_items_from_messages_folds_and_skips_garbage() -> None:
     messages = [
         {
             "role": "assistant",
@@ -158,6 +249,8 @@ def test_todo_items_from_messages_newest_wins_and_skips_garbage() -> None:
             ],
         },
     ]
+    # Folded through merge_todos: "old" was never completed and the final
+    # payload omits it, so only the newest step remains.
     assert todo_items_from_messages(messages) == [{"text": "new", "status": "active"}]
     assert todo_items_from_messages([]) == []
 

@@ -60,6 +60,7 @@ def _replay_chunks(
 
             if role == "user":
                 cell_group.flush()
+                # One aggregated block per user turn (see below).
                 text = content_to_text(content)
                 if (
                     (text.startswith("[") and text.endswith("]")) or text.startswith(("[bash-done", "[bash-status", "[progress]", "[todo]", "[compaction-summary]", "[python-state"))
@@ -72,7 +73,12 @@ def _replay_chunks(
                     p.block(render_user_prompt(text))
             elif role == "assistant":
                 if content:
-                    cell_group.flush()
+                    # Do NOT flush buffered cells here: a user turn with
+                    # several narrated assistant segments must replay as
+                    # prose interleaved exactly as recorded, with its cells
+                    # aggregated once at the next user/terminal boundary.
+                    # Flushing per segment recreated the old per-narration
+                    # chunking in resumed sessions.
                     p.markdown(str(content))
                 for tc in msg.get("tool_calls") or []:
                     fn = tc.get("function", {})

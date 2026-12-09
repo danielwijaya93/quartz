@@ -38,6 +38,7 @@ from quartz.core.todo import (
     TodoStore,
     execute_todo_calls,
     format_todo_context,
+    merge_todos,
     normalize_todos,
     todo_items_from_messages,
     tool_calls_include_valid_todo,
@@ -90,12 +91,13 @@ TOOLS: list[ToolDef] = [
         "function": {
             "name": TODO_TOOL_NAME,
             "description": (
-                "Replace the current task list. Pass the WHOLE list every time, each item "
+                "Update the task list. Pass the WHOLE current list every time, each item "
                 "{text, status} with status pending|active|completed. Use it when the task has "
                 "3+ distinct steps: create the list up front, mark one item active while you "
-                "work it, and check items off as you finish. The user sees the list pinned "
-                "with an x/y steps counter, so updating it is how you report progress — "
-                "prefer it over narrating. Pass an empty list to clear."
+                "work it, and check items off as you finish. Completed steps are sticky: once "
+                "checked off they stay on the list even if you stop sending them, so the x/y "
+                "counter never shrinks. The user sees the list pinned, so updating it is how "
+                "you report progress — prefer it over narrating. Pass an empty list to clear."
             ),
             "parameters": {
                 "type": "object",
@@ -378,7 +380,7 @@ async def agent_loop(
     messages[:] = repair_dangling_tool_calls(messages)
     if initial_todos is not None:
         try:
-            current_todos: list[TodoItem] = [dict(item) for item in normalize_todos(list(initial_todos))]
+            current_todos: list[TodoItem] = merge_todos([], normalize_todos(list(initial_todos)))
         except ValueError:
             current_todos = []
     else:

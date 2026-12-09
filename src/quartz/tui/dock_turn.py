@@ -118,7 +118,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
     dock._invalidate()
 
     def _on_steering(msg: str) -> None:
-        tracker.flush()
+        tracker.refresh()
         tracker.clear_steering_messages()
         if hasattr(dock.rt.active_session, "record_steering") and dock.rt.messages:
             dock.rt.active_session.record_steering(len(dock.rt.messages) - 1)

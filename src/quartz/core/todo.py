@@ -1,10 +1,13 @@
 """Structured task list: model-owned steps the harness counts and renders.
 
-The todo list is state, not narration. The model replaces the whole list with
-each ``update_todo`` call; the harness validates it, persists it on the session,
-injects it back after a compaction, and pins it in the live dock so progress
-reads as ``done/total steps`` instead of prose the model is forced to write
-every N cells (see ``quartz.core.progress``).
+The todo list is state, not narration. The model sends the whole list with
+each ``update_todo`` call; the harness validates it, merges it monotonically
+against the canonical list (a completed step never disappears or regresses
+because a later payload omits it), persists it on the session, injects it back
+after a compaction, and pins it in the live dock so progress reads as
+``done/total steps`` instead of prose the model is forced to write every N
+cells (see ``quartz.core.progress``). An explicit empty list is the one clear
+operation.
 
 Validation is strict about shape and lenient about content: unknown statuses
 and blank items are rejected with an error the model can act on, while
@@ -35,6 +38,7 @@ __all__ = [
     "execute_todo_calls",
     "format_todo_context",
     "format_todo_progress_line",
+    "merge_todos",
     "normalize_todos",
     "parse_todo_arguments",
     "render_todo_lines",
@@ -65,7 +69,7 @@ class TodoStore(Protocol):
     """
 
     def set_todos(self, todos: list[TodoItem]) -> Any:
-        """Replace the stored list with `todos` (already validated/copied)."""
+        """Store the canonical (already merged/validated) list."""
 
 
 type TodoItem = dict[str, str]
@@ -122,6 +126,67 @@ def parse_todo_arguments(arguments: Any) -> list[TodoItem]:
     return normalize_todos(arguments.get("todos"))
 
 
+def merge_todos(existing: Sequence[TodoItem], incoming: Sequence[TodoItem]) -> list[TodoItem]:
+    """Merge one `update_todo` payload into the canonical list monotonically.
+
+    Completion is sticky: once a step is `completed` it stays completed and
+    stays in the list even when a later payload omits it or tries to move it
+    back to `active`/`pending`. Matching is by normalized text plus
+    occurrence order, so duplicate step texts merge deterministically. New
+    incoming items are appended in payload order; items the model stopped
+    sending (other than completed ones) drop out, which is how a revised
+    plan sheds pending steps. An empty *incoming* list is the explicit
+    clear and returns `[]`.
+
+    The canonical order is: incoming order first, with any retained
+    completed items the payload omitted reinserted at their previous
+    relative positions; the list is then capped at `MAX_TODO_ITEMS`
+    (completed items are retained preferentially when capping).
+    """
+    if not incoming:
+        return []
+
+    existing_items = [dict(item) for item in existing]
+    # Index existing items by normalized text -> queue of positions.
+    from collections import defaultdict, deque
+
+    queues: dict[str, deque[int]] = defaultdict(deque)
+    for pos, item in enumerate(existing_items):
+        queues[" ".join(item.get("text", "").split())].append(pos)
+
+    matched_existing: set[int] = set()
+    merged: list[TodoItem] = []
+    for item in incoming:
+        key = " ".join(item.get("text", "").split())
+        status = item.get("status", TodoStatus.PENDING.value)
+        if queues.get(key):
+            pos = queues[key].popleft()
+            matched_existing.add(pos)
+            if existing_items[pos].get("status") == TodoStatus.COMPLETED.value:
+                status = TodoStatus.COMPLETED.value
+        merged.append({"text": item.get("text", ""), "status": status})
+
+    # Retain completed items the payload omitted, at their prior positions.
+    retained = [
+        (pos, dict(item))
+        for pos, item in enumerate(existing_items)
+        if pos not in matched_existing and item.get("status") == TodoStatus.COMPLETED.value
+    ]
+    for pos, item in retained:
+        # Original index, clamped: payload items before it shift it right.
+        insert_at = min(pos, len(merged))
+        # Count retained/incoming items already placed that originally sat
+        # at or before pos is unknowable cheaply; clamp keeps order stable
+        # enough for display while guaranteeing presence.
+        merged.insert(insert_at, item)
+
+    if len(merged) > MAX_TODO_ITEMS:
+        completed = [item for item in merged if item.get("status") == TodoStatus.COMPLETED.value]
+        rest = [item for item in merged if item.get("status") != TodoStatus.COMPLETED.value]
+        merged = (completed + rest)[:MAX_TODO_ITEMS]
+    return merged
+
+
 def count_completed(items: Sequence[TodoItem]) -> int:
     """How many items are marked completed."""
     return sum(1 for item in items if item.get("status") == TodoStatus.COMPLETED.value)
@@ -163,9 +228,11 @@ def render_todo_lines(items: Sequence[TodoItem]) -> list[str]:
 def todo_items_from_messages(messages: Iterable[Any]) -> list[TodoItem]:
     """Recover the latest todo list from a transcript, or ``[]``.
 
-    Recovery reads the model's own ``update_todo`` tool calls (newest wins), so
-    a resumed session rebuilds its list from the log without trusting any
-    other stored copy. Malformed historical calls are skipped, not raised.
+    Recovery folds the model's ``update_todo`` calls through `merge_todos`
+    in log order, so a resumed session rebuilds the same canonical list the
+    live loop held (completed steps the model later stopped resending are
+    retained) without trusting any other stored copy. Malformed historical
+    calls are skipped, not raised.
     """
     latest: list[TodoItem] = []
     for message in messages:
@@ -178,7 +245,7 @@ def todo_items_from_messages(messages: Iterable[Any]) -> list[TodoItem]:
             if fn.get("name") != TODO_TOOL_NAME:
                 continue
             try:
-                latest = parse_todo_arguments(fn.get("arguments"))
+                latest = merge_todos(latest, parse_todo_arguments(fn.get("arguments")))
             except ValueError:
                 continue
     return latest
@@ -195,11 +262,12 @@ def execute_todo_calls(
 ) -> tuple[dict[int, str], bool]:
     """Validate and apply `update_todo` calls without a kernel round-trip.
 
-    Returns `(results_by_index, applied_any)`. A valid call replaces the whole
-    list through `todo_sink`, updates `current_todos`, notifies the observer,
-    and settles the progress checkpointer — the pinned list is itself the
-    progress update. Invalid calls and sink failures answer with an error the
-    model can act on and leave stored state untouched.
+    Returns `(results_by_index, applied_any)`. A valid call is merged
+    monotonically into `current_todos` (see `merge_todos`), persisted through
+    `todo_sink`, announced to the observer, and settles the progress
+    checkpointer — the pinned list is itself the progress update. Invalid
+    calls and sink failures answer with an error the model can act on and
+    leave stored state untouched.
     """
     results: dict[int, str] = {}
     applied = False
@@ -210,7 +278,7 @@ def execute_todo_calls(
         except ValueError as exc:
             results[i] = f"Error validating update_todo: {exc}"
             continue
-        stored = [dict(item) for item in items]
+        stored = merge_todos(current_todos, items)
         if todo_sink is not None:
             try:
                 if isinstance(todo_sink, TodoStore):

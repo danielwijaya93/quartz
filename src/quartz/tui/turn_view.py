@@ -76,7 +76,10 @@ class TuiTurnView(TurnView):
         self.turn_reasoning.append(text)
 
     def on_text_delta(self, text: str) -> None:
-        self._tracker.flush()
+        # Narration is permanent scrollback; progress is not. Refresh the
+        # live snapshot only — committing here (the old flush) printed one
+        # thought/tool block per narrated segment.
+        self._tracker.refresh()
         self.streamed_any[0] = True
         if self._rt.plain_output:
             sys.stdout.write(text)
@@ -95,7 +98,7 @@ class TuiTurnView(TurnView):
             self.streamed_any[0] = False
         self.pending_cells[tool_call_id] = (code, time.monotonic())
         if rt.verbose:
-            tracker.flush()
+            tracker.refresh()
             _render_tool_call(code)
         else:
             tracker.start_tool(code)
@@ -115,11 +118,11 @@ class TuiTurnView(TurnView):
             self._tracker.set_todos(todos)
 
     def on_compaction(self, result: CompactionResult) -> None:
-        self._tracker.flush()
+        self._tracker.refresh()
         _render_compaction(result)
 
     def on_bash_notice(self, notice: str) -> None:
-        self._tracker.flush()
+        self._tracker.refresh()
         _render_bash_notice(notice)
 
     def on_steering(self, text: str) -> None:
@@ -138,7 +141,11 @@ class TuiTurnView(TurnView):
         if self._owns_tracker:
             self._tracker.close()
         else:
-            self._tracker.flush()
+            # Dock owns the tracker (and clears the live pane in close()
+            # via execute_dock_turn's finally); commit the turn's one
+            # aggregated block now, before the final answer streams.
+            self._tracker.commit()
+            self._tracker.refresh()
         if self._rt.plain_output:
             if self.streamed_any[0]:
                 sys.stdout.write("\n")

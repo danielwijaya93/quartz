@@ -783,7 +783,10 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert "Thought for " in grp6.renderables[0].plain
     assert "Explored 1 file (agent/loop.py)" in grp6.renderables[1].renderables[0].plain
 
-    tracker.flush()
+    # Refresh (narration boundary) must not commit anything permanently.
+    tracker.refresh()
+    assert buf.getvalue() == ""
+    tracker.commit()
     test_printer.markdown("Final answer text.")
 
     raw_lines = buf.getvalue().splitlines()
@@ -804,7 +807,7 @@ def test_turn_progress_tracker_conversational_no_tools() -> None:
     tracker = ui.TurnProgressTracker(test_console, test_printer)
     tracker.start_thinking()
     tracker.stop_thinking()
-    tracker.flush()
+    tracker.commit()
     test_printer.markdown("Hello! How can I help?")
 
     raw_lines = buf.getvalue().splitlines()
@@ -823,7 +826,7 @@ def test_turn_progress_tracker_with_tool_failure() -> None:
     tracker.start_thinking()
     tracker.start_tool("1 / 0")
     tracker.add_tool_result(1, "1 / 0", CellResult(ok=False, stdout="", stderr="ZeroDivisionError", result=None), 0.02)
-    tracker.flush()
+    tracker.commit()
 
     raw_lines = buf.getvalue().splitlines()
     assert raw_lines[0].startswith("Thought for ")
@@ -832,9 +835,9 @@ def test_turn_progress_tracker_with_tool_failure() -> None:
 
 
 def test_turn_progress_tracker_chunking_every_five() -> None:
-    # Historical name kept: chunking is gone. A long turn buffers every cell
-    # and commits exactly one aggregated block (one thought line, one cells
-    # footer) at flush time, however many cells it ran.
+    # Historical name kept: neither chunking nor per-narration commits exist.
+    # A long turn buffers every cell, the live snapshot stays one rolling
+    # block, and exactly one aggregated block commits at turn end.
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
@@ -846,12 +849,12 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
         tracker.start_thinking()
         tracker.start_tool(f"x = {i}")
         tracker.add_tool_result(i, f"x = {i}", CellResult(ok=True, stdout="", stderr="", result=None), 0.05)
-        # Nothing is committed mid-turn anymore.
+        tracker.refresh()
         assert buf.getvalue() == ""
         assert len(tracker.tool_entries) == i
 
-    tracker.flush()
-    assert len(tracker.tool_entries) == 0 or tracker._printed_entries == len(tracker.tool_entries)
+    tracker.commit()
+    assert len(tracker.tool_entries) == 12
 
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
     thought_lines = [ln for ln in lines if ln.startswith("Thought for ")]
@@ -859,10 +862,46 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     assert any("Ran 12 commands" in ln for ln in lines)
     assert any(ln.strip().startswith("12 cells") for ln in lines)
 
-    # Repeated flush should do nothing (no duplicate blocks)
+    # Repeated commit/refresh must not duplicate the block.
     curr_len = len(buf.getvalue())
+    tracker.commit()
     tracker.flush()
     assert len(buf.getvalue()) == curr_len
+
+
+def test_narration_never_commits_progress_blocks() -> None:
+    # Regression for the expanding-scrollback bug: streamed narration used
+    # to flush (permanently print) a thought/tool block per segment. Under
+    # the snapshot model, text deltas only refresh the live dock; exactly
+    # one block commits at finish.
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    test_printer.reset()
+    live: list[Any] = []
+    tracker = ui.TurnProgressTracker(test_console, test_printer, live_renderer=lambda g: live.append(g))
+    view = _make_view(tracker)
+
+    for i in range(1, 6):
+        view.on_status("Thinking...")
+        view.on_tool_call(f"tc-{i}", f"x = {i}")
+        view.on_tool_result(
+            f"tc-{i}", CellResult(ok=True, stdout="", stderr="", result=None)
+        )
+        view.on_text_delta(f"narration {i} ")
+        # No permanent progress block may appear before finish.
+        assert "Thought for " not in buf.getvalue()
+        assert "cells ·" not in buf.getvalue()
+
+    view.finish()
+
+    out = buf.getvalue()
+    assert out.count("Thought for ") == 1
+    assert "Ran 5 commands" in out
+    assert "5 cells" in out
+    # Narration itself was streamed exactly once each.
+    for i in range(1, 6):
+        assert f"narration {i}" in out
 
 
 def test_turn_progress_tracker_interactive_steering() -> None:
@@ -1067,7 +1106,9 @@ def test_turn_reports_thought_duration_and_one_chip_per_cell() -> None:
     tracker.add_tool_result(
         1, "read('agent/loop.py')", CellResult(ok=True, stdout="content\n", stderr="", result=None), 0.05
     )
-    tracker.flush()
+    tracker.refresh()
+    assert buf.getvalue() == ""
+    tracker.commit()
     out = buf.getvalue()
     assert "Thought for " in out
     assert "· #1 · Read agent/loop.py" in out

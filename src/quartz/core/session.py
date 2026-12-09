@@ -116,11 +116,11 @@ class Session:
         self._update_meta_field("progress_every", value)
 
     def set_todos(self, todos: list[dict[str, str]]) -> list[dict[str, str]]:
-        """Replace the session's todo list and persist it as a meta field.
+        """Store the canonical todo list and persist it as a meta field.
 
         The list is the single source of truth for step state across turns and
-        compaction; normalization lives in `quartz.core.todo.normalize_todos`,
-        this setter only stores an already-validated copy.
+        compaction; monotonic merge + normalization live in
+        `quartz.core.todo.merge_todos`, this setter only stores the result.
         """
         self.todos = [dict(item) for item in todos]
         self._update_meta_field("todos", self.todos if self.todos else None)
