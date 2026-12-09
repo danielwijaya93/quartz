@@ -142,9 +142,9 @@ def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
     verb = "Enabled" if target_enabled else "Disabled"
     updated = [n for n in targets if n not in missing]
     if updated:
-        console.print(f"[green]{verb} MCP server(s): {', '.join(updated)}[/green]")
+        console.print(f"[green]{verb} MCP server(s): {escape(', '.join(updated))}[/green]")
     if missing:
-        console.print(f"[red]Not found in {cfg_path}: {', '.join(missing)}[/red]")
+        console.print(f"[red]Not found in {escape(str(cfg_path))}: {escape(', '.join(missing))}[/red]")
         sys.exit(1)
 
 
@@ -169,17 +169,17 @@ def _mcp_add(args: argparse.Namespace, cfg_path: Any) -> None:
     if args.disabled:
         spec["enabled"] = False
     saved_path = add_mcp_server(args.name, spec, cfg_path)
-    console.print(f"[green]Saved MCP server '{args.name}' to {saved_path}[/green]")
+    console.print(f"[green]Saved MCP server '{escape(args.name)}' to {escape(str(saved_path))}[/green]")
 
 
 def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
     servers = load_raw_mcp_config(cfg_path)
     target_spec = servers.get(args.name)
     if target_spec is None:
-        console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
+        console.print(f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}[/red]")
         sys.exit(1)
     if "url" not in target_spec:
-        console.print(f"[red]MCP server '{args.name}' is not an HTTP server.[/red]")
+        console.print(f"[red]MCP server '{escape(args.name)}' is not an HTTP server.[/red]")
         sys.exit(2)
     try:
         asyncio.run(
@@ -191,9 +191,9 @@ def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
             )
         )
     except Exception as exc:
-        console.print(f"[red]OAuth login failed for '{args.name}': {escape(str(exc))}[/red]")
+        console.print(f"[red]OAuth login failed for '{escape(args.name)}': {escape(str(exc))}[/red]")
         sys.exit(1)
-    console.print(f"[green]Logged in to MCP server '{args.name}'[/green]")
+    console.print(f"[green]Logged in to MCP server '{escape(args.name)}'[/green]")
 
 
 def _handle_mcp_cli(argv: list[str]) -> None:
@@ -205,9 +205,9 @@ def _handle_mcp_cli(argv: list[str]) -> None:
             _mcp_list(cfg_path)
         case "remove":
             if remove_mcp_server(args.name, cfg_path):
-                console.print(f"[green]Removed MCP server '{args.name}' from {cfg_path}[/green]")
+                console.print(f"[green]Removed MCP server '{escape(args.name)}' from {escape(str(cfg_path))}[/green]")
             else:
-                console.print(f"[red]MCP server '{args.name}' not found in {cfg_path}[/red]")
+                console.print(f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}[/red]")
                 sys.exit(1)
         case "enable" | "disable":
             _mcp_toggle(args, cfg_path)
@@ -217,6 +217,6 @@ def _handle_mcp_cli(argv: list[str]) -> None:
             _mcp_login(args, cfg_path)
         case "logout":
             if delete_mcp_auth(args.name):
-                console.print(f"[green]Logged out of MCP server '{args.name}'[/green]")
+                console.print(f"[green]Logged out of MCP server '{escape(args.name)}'[/green]")
             else:
-                console.print(f"[dim]No stored OAuth credentials for '{args.name}'[/dim]")
+                console.print(f"[dim]No stored OAuth credentials for '{escape(args.name)}'[/dim]")

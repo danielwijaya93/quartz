@@ -84,7 +84,9 @@ class McpAddScreen(ModalScreen[dict[str, Any] | None]):
         self.query_one("#name", Input).focus()
 
     def _fail(self, message: str) -> None:
-        self.query_one("#form-status", Static).update(f" [red]{message}[/red]")
+        from rich.markup import escape
+
+        self.query_one("#form-status", Static).update(f" [red]{escape(message)}[/red]")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "save":
@@ -109,7 +111,16 @@ class McpAddScreen(ModalScreen[dict[str, Any] | None]):
             spec["url"] = target
             kv_key = "headers"
         else:
-            parts = target.split()
+            import shlex
+
+            try:
+                parts = shlex.split(target)
+            except ValueError as exc:
+                self._fail(f"Invalid command syntax: {exc}")
+                return
+            if not parts:
+                self._fail("A command or URL is required.")
+                return
             spec["command"] = parts[0]
             if len(parts) > 1:
                 spec["args"] = parts[1:]
@@ -188,7 +199,7 @@ class McpScreen(ModalScreen[None]):
         self._reload()
 
     # -- data ------------------------------------------------------------
-    def _reload(self) -> None:
+    def _reload(self, *, clear_status: bool = True) -> None:
         self._servers = load_raw_mcp_config(self._cfg)
         table = self.query_one(DataTable)
         table.clear()
@@ -199,7 +210,8 @@ class McpScreen(ModalScreen[None]):
             table.add_row(name, "yes" if enabled else "no", format_mcp_detail(spec), key=name)
         if table.row_count:
             table.move_cursor(row=0)
-        self._set_status("")
+        if clear_status:
+            self._set_status("")
 
     def _set_status(self, message: str) -> None:
         self.query_one("#mcp-status", Static).update(f" {message}" if message else "")
@@ -216,9 +228,10 @@ class McpScreen(ModalScreen[None]):
     async def _apply(self, arg: str) -> None:
         raw = cmd_mcp(self._rt, arg)
         result = await raw if inspect.isawaitable(raw) else raw
-        if isinstance(result, CommandResult) and result.message:
-            self._set_status(result.message)
-        self._reload()
+        msg = result.message if isinstance(result, CommandResult) and result.message else ""
+        self._reload(clear_status=not msg)
+        if msg:
+            self._set_status(msg)
 
     # -- actions ---------------------------------------------------------
     async def action_toggle_server(self) -> None:
