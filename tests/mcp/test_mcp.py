@@ -15,7 +15,8 @@ import pytest
 from quartz.cli.subcommands import _handle_mcp_cli
 from quartz.core.prompt import build_system_prompt
 from quartz.kernel.client import KernelClient
-from quartz.mcp.client import HostMCPProxy, MCPManager, add_mcp_server, load_mcp_servers, remove_mcp_server
+from quartz.mcp.client import HostMCPProxy, MCPManager
+from quartz.mcp.config import add_mcp_server, load_mcp_servers, remove_mcp_server
 from quartz.mcp.pool import SharedHostMCPPool
 
 # --- from test_mcp.py ---
@@ -215,7 +216,7 @@ def test_project_mcp_config_merges_over_global(tmp_path: Path, monkeypatch) -> N
 def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     import stat
 
-    from quartz.mcp.client import load_mcp_tool_cache, save_mcp_tool_cache
+    from quartz.mcp.config import load_mcp_tool_cache, save_mcp_tool_cache
 
     cache = tmp_path / "sub" / "cache.json"
     save_mcp_tool_cache({"s": [{"name": "t", "args": []}]}, cache)
@@ -294,10 +295,11 @@ def test_call_tool_timeout_drops_session(tmp_path: Path) -> None:
 def test_search_tools_uses_cache_without_connecting(tmp_path: Path, monkeypatch) -> None:
     import asyncio
 
-    from quartz.mcp.client import MCPManager, save_mcp_tool_cache
+    from quartz.mcp.client import MCPManager
+    from quartz.mcp.config import save_mcp_tool_cache
 
     cache_path = tmp_path / "mcp_cache.json"
-    monkeypatch.setattr("quartz.mcp.client.default_mcp_cache_path", lambda: cache_path)
+    monkeypatch.setattr("quartz.mcp.config.default_mcp_cache_path", lambda: cache_path)
     save_mcp_tool_cache(
         {
             "cached_srv": [

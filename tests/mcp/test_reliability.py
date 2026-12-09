@@ -23,9 +23,8 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from quartz.asyncbridge import get_kernel_bridge
 from quartz.core.commands.mcp_cmds import cmd_mcp
 from quartz.kernel.client import KernelClient
-from quartz.mcp.client import (
-    MCPManager,
-    _build_retry_transport,
+from quartz.mcp.client import MCPManager, _build_retry_transport
+from quartz.mcp.config import (
     expand_env_vars,
     invalidate_mcp_tool_cache,
     load_mcp_tool_cache,

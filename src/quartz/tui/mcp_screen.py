@@ -20,7 +20,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 
 from quartz.core.commands import CommandResult, cmd_mcp, format_mcp_detail
 from quartz.core.commands.mcp_cmds import areload_runtime_mcp
-from quartz.mcp.client import add_mcp_server, default_mcp_config_path, load_raw_mcp_config
+from quartz.mcp.config import add_mcp_server, default_mcp_config_path, load_raw_mcp_config
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
