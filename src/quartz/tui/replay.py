@@ -10,8 +10,8 @@ from typing import Any
 
 from rich.text import Text
 
+from quartz.core.events import CellResult
 from quartz.core.images import content_to_text
-from quartz.kernel.client import CellResult
 from quartz.tui.render import (
     CellGroupBuffer,
     _active_printer,

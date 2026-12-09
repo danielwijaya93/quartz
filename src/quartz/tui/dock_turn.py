@@ -6,12 +6,21 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable, Iterable
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Protocol
 
 from rich.text import Text
 
 from quartz import herdr
+from quartz.core.background import (
+    drain_runtime_bash_events,
+    has_pending_kernel_events,
+    interrupt_kernel,
+    wait_kernel_event,
+)
+from quartz.core.background import (
+    query_running_bash as query_running_bash,
+)
 from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
@@ -193,10 +202,10 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
         if not busy:
             has_events = False
             try:
-                if dock.rt.kernel.has_pending_events():
+                if has_pending_kernel_events(dock.rt):
                     has_events = True
                 elif bg > 0:
-                    has_events = bool(await dock.rt.kernel.wait_event(timeout=0.25))
+                    has_events = await wait_kernel_event(dock.rt, timeout=0.25)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -205,9 +214,7 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
             if has_events and not stop_event.is_set():
                 if not dock._worker_lock.locked():
                     async with dock._worker_lock:
-                        from quartz.core.loop import drain_bash_events
-
-                        notice = drain_bash_events(dock.rt.kernel, dock.rt.messages)
+                        notice = drain_runtime_bash_events(dock.rt)
                         if notice:
                             dock._notify("Quartz: Background job finished", notice)
                             _render_bash_notice(notice)
@@ -232,20 +239,6 @@ def refresh_tick(dock: DockHost) -> None:
             dock._invalidate()
     elif has_status or has_jobs:
         dock._invalidate()
-
-
-def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
-    """Safely query running background bash job count and metadata from the kernel."""
-    try:
-        count = int(getattr(rt.kernel, "running_bash_count", lambda: 0)())
-    except Exception:
-        count = 0
-    try:
-        jobs_fn = getattr(rt.kernel, "running_bash_jobs", None)
-        jobs = list(cast(Iterable[dict[str, Any]], jobs_fn())) if callable(jobs_fn) else []
-    except Exception:
-        jobs = []
-    return count, jobs
 
 
 def signal_abort_turn(
@@ -274,10 +267,7 @@ def signal_abort_turn(
                 loop.call_soon_threadsafe(_signal)
     elif abort_event is not None:
         abort_event.set()
-    try:
-        rt.kernel.interrupt()
-    except Exception:
-        logger.debug("Kernel interrupt during abort_turn failed", exc_info=True)
+    interrupt_kernel(rt)
 
 
 async def run_slash_command_async(dock: DockHost, text: str) -> None:

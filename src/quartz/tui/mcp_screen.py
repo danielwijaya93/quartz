@@ -15,8 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
 from quartz.core.commands import CommandResult, cmd_mcp, format_mcp_detail
-from quartz.core.commands.mcp_cmds import areload_runtime_mcp
-from quartz.mcp.config import add_mcp_server, default_mcp_config_path, load_raw_mcp_config
+from quartz.core.commands.mcp_cmds import areload_runtime_mcp, list_mcp_servers, save_mcp_server
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -194,7 +193,6 @@ class McpScreen(ModalScreen[None]):
     def __init__(self, rt: AgentRuntime) -> None:
         super().__init__()
         self._rt = rt
-        self._cfg = default_mcp_config_path()
         self._servers: dict[str, Any] = {}
         self._names: list[str] = []
         self._cursor = 0
@@ -211,11 +209,7 @@ class McpScreen(ModalScreen[None]):
 
     # -- data & rendering ------------------------------------------------
     def _reload(self, *, clear_status: bool = True) -> None:
-        self._servers = {
-            name: spec
-            for name, spec in sorted(load_raw_mcp_config(self._cfg).items())
-            if isinstance(spec, dict)
-        }
+        self._servers = list_mcp_servers()
         self._names = list(self._servers.keys())
         if self._names:
             self._cursor = max(0, min(self._cursor, len(self._names) - 1))
@@ -322,7 +316,7 @@ class McpScreen(ModalScreen[None]):
     def _added(self, result: dict[str, Any] | None) -> None:
         if not result:
             return
-        add_mcp_server(result["name"], result["spec"], self._cfg)
+        save_mcp_server(result["name"], result["spec"])
         self._reload()
         self._set_status(f"Saved {result['name']}.")
         self.run_worker(areload_runtime_mcp(self._rt), group="mcp", exit_on_error=False)

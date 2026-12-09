@@ -9,35 +9,35 @@ dispatch in `asyncio.run` once, at the boundary.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from rich.markup import escape
 
-from quartz import herdr
 from quartz.core.commands import (
     COMMAND_REGISTRY,
     CommandHandler,
     CommandResult,
     SlashCommand,
+    apply_model_switch,
     cmd_jobs,
     cmd_mcp,
     cmd_settings,
+    resolve_model_arg,
+    switch_session,
 )
 from quartz.core.images import load_image_file
-from quartz.core.loop import TurnUsage
-from quartz.core.runtime import AgentRuntime
-from quartz.core.session import Session
-from quartz.errors import CredentialError, EndpointConfigError
-from quartz.providers.registry import (
+from quartz.core.providers_service import (
     PROVIDERS,
     discover_models,
-    resolve_context_tokens,
-    save_model_config,
+    is_provider_ready,
+    policy_efforts,
+    provider_status_label,
+    resolve_effort,
 )
-from quartz.providers.selection import _provider_ready, _provider_status_label, build_provider
+from quartz.core.runtime import AgentRuntime
+from quartz.core.session import Session
 from quartz.tui.command_render import (
     _RENDERERS,
     _render_jobs,
@@ -91,8 +91,6 @@ async def _discover_models_for_provider(picked_provider: str) -> list[str]:
 
 
 async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> tuple[str, str] | None:
-    from quartz.providers.registry import policy_efforts, resolve_effort
-
     pspec = PROVIDERS[picked_provider]
     models = await _discover_models_for_provider(picked_provider)
 
@@ -117,23 +115,10 @@ async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> tu
 def _apply_picked_model(
     rt: AgentRuntime, picked_provider: str, picked_model: str, picked_effort: str
 ) -> None:
-    old_client = rt.client
-    try:
-        rt.client, rt.provider_name, rt.model, rt.effort = build_provider(
-            provider=picked_provider,
-            model_override=picked_model,
-            effort_override=picked_effort,
-        )
-    except (CredentialError, EndpointConfigError) as exc:
-        console_print(f"[red]Error: {escape(str(exc))}[/red]")
+    ok, msg = apply_model_switch(rt, picked_provider, picked_model, picked_effort)
+    if not ok:
+        console_print(f"[red]Error: {escape(msg)}[/red]")
         return
-    if old_client is not None and old_client is not rt.client:
-        close_fn = getattr(old_client, "close", None)
-        if callable(close_fn):
-            with contextlib.suppress(Exception):
-                close_fn()
-    save_model_config(rt.provider_name, rt.model, rt.effort)
-    rt.max_context_tokens = resolve_context_tokens(rt.provider_name, rt.model, rt.client)
     console_print(
         f"[green]Switched to [bold]{rt.provider_name}[/bold] / [bold]{rt.model}[/bold] "
         f"(effort: [bold]{rt.effort}[/bold])[/green]"
@@ -143,26 +128,24 @@ def _apply_picked_model(
 async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
     trimmed = arg.strip()
     if trimmed:
-        from quartz.core.commands import apply_model_switch, resolve_model_arg
-
         provider, model, effort = resolve_model_arg(trimmed, rt.provider_name)
         ok, msg = apply_model_switch(rt, provider, model, effort)
         console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
         return
 
-    ready_providers = [pname for pname in PROVIDERS if _provider_ready(pname)]
+    ready_providers = [pname for pname in PROVIDERS if is_provider_ready(pname)]
     if len(ready_providers) == 1:
         picked_provider: str | None = ready_providers[0]
     else:
         provider_opts = [
-            (pname, f"{pspec.label} ({_provider_status_label(pname)})")
+            (pname, f"{pspec.label} ({provider_status_label(pname)})")
             for pname, pspec in PROVIDERS.items()
         ]
         picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
     if not picked_provider:
         console_print("[dim]Cancelled.[/dim]")
         return
-    if not _provider_ready(picked_provider):
+    if not is_provider_ready(picked_provider):
         console_print(
             f"[yellow]Provider '{escape(picked_provider)}' is not configured yet. "
             f"Run /login {escape(picked_provider)} first.[/yellow]"
@@ -251,19 +234,11 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         console_print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
         return
     try:
-        new_session, new_messages = Session.load(chosen_id)
+        await switch_session(rt, chosen_id)
     except FileNotFoundError as exc:
         console_print(f"[red]Error: {escape(str(exc))}[/red]")
         return
 
-    rt.active_session = new_session
-    herdr.session_changed(new_session.id)
-    rt.messages = new_messages
-    rt.cell_history.clear()
-    rt.total_elapsed_s = 0.0
-    rt.turn_count = 0
-    await asyncio.to_thread(rt.kernel.restart)
-    rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
     console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
     await _areplay_session(
         rt.messages,

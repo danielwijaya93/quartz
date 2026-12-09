@@ -335,7 +335,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         if status is not None:
             return status
         if jobs:
-            from quartz.kernel.intent import describe_job_label
+            from quartz.core.cell_summary import describe_job_label
 
             lines: list[Text] = []
             for job in jobs[:3]:

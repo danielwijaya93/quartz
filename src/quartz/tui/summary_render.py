@@ -8,12 +8,16 @@ from rich.console import Group
 from rich.style import Style
 from rich.text import Text
 
-from quartz.kernel.actions import classify_cell_actions
-from quartz.kernel.intent import cell_detail_labels, describe_cell_actions, describe_cell_intent
+from quartz.core.cell_summary import (
+    cell_detail_labels,
+    classify_cell_actions,
+    describe_cell_actions,
+    describe_cell_intent,
+)
 from quartz.tui.palette import active_palette
 
 if TYPE_CHECKING:
-    from quartz.kernel.client import CellResult
+    from quartz.core.events import CellResult
 
 _CATEGORY_TO_BUCKET: dict[str, str] = {
     "read": "explore",

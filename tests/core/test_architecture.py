@@ -193,7 +193,7 @@ def test_core_layer_boundaries() -> None:
 
 
 def test_tui_layer_boundaries() -> None:
-    assert _forbidden_edges("tui", ("cli", "fastapi")) == []
+    assert _forbidden_edges("tui", ("cli", "fastapi", "auth", "mcp", "providers", "kernel")) == []
 
 
 # --- from test_module_modularity.py ---

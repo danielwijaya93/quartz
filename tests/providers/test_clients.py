@@ -576,7 +576,7 @@ def test_model_command_picker_uses_discovered_levels(
     from quartz.core.loop import TurnUsage
     from quartz.core.runtime import AgentRuntime
 
-    monkeypatch.setattr(commands, "_provider_ready", lambda p: True)
+    monkeypatch.setattr(commands, "is_provider_ready", lambda p: True)
     monkeypatch.setattr(commands, "discover_models", lambda p: (["meta/muse-ember"], None))
     monkeypatch.setattr(
         models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh", "high"], "max")
@@ -603,11 +603,10 @@ def test_model_command_picker_uses_discovered_levels(
     monkeypatch.setattr(command_modals, "_pick_option", _fake_pick)
     monkeypatch.setattr(command_modals, "_pick_model_and_effort", _fake_model)
     monkeypatch.setattr(
-        commands,
-        "build_provider",
+        "quartz.providers.selection.build_provider",
         lambda **kw: (object(), "openrouter", kw["model_override"], kw["effort_override"]),
     )
-    monkeypatch.setattr(commands, "save_model_config", lambda *a, **kw: None)
+    monkeypatch.setattr("quartz.providers.registry.save_model_config", lambda *a, **kw: None)
 
     rt = AgentRuntime(
         cwd=tmp_path,
