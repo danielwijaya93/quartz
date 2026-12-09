@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from rich.console import Group
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
@@ -200,34 +201,89 @@ def format_divider_text(
     return text
 
 
-class CompletionsPane(Static):
+def _renderable_key(renderable: Any) -> Any:
+    """Structural identity for a pane renderable, comparable across ticks.
+
+    The dock rebuilds its panes' content on every 0.1 s tick and on every
+    invalidate, so identity checks never hit. Rich's own Text equality is not
+    enough either: it compares plain text and spans but ignores the base
+    style, so a style-only change (dim -> red) would read as equal. The key
+    therefore folds in plain text, base style, and span styles for Text, and
+    recurses into Group renderables. Anything unrecognised falls back to the
+    object itself, which only matches on identity.
+    """
+    if isinstance(renderable, Text):
+        return (
+            "text",
+            renderable.plain,
+            str(renderable.style),
+            tuple((span.start, span.end, str(span.style)) for span in renderable._spans),
+        )
+    if isinstance(renderable, Group):
+        return ("group", tuple(_renderable_key(child) for child in renderable.renderables))
+    if isinstance(renderable, str):
+        return ("str", renderable)
+    if renderable is None:
+        return None
+    return ("other", id(renderable))
+
+
+class _RenderableKeyMixin(Static):
+    """Skip Static.update() when the new content is structurally unchanged.
+
+    Static.update() repaints and can trigger layout; at the dock's 10 Hz tick
+    most banner/divider/completion updates carry identical content. Callers
+    funnel through show()/refresh_banner(), which now compare first.
+    """
+
+    _last_content_key: Any
+
+    def _update_if_changed(self, renderable: Any) -> None:
+        key = _renderable_key(renderable)
+        if key == self._last_content_key:
+            return
+        self._last_content_key = key
+        self.update(renderable)
+
+
+class CompletionsPane(_RenderableKeyMixin):
     """Completion popup, hidden (zero height) when there is nothing to show."""
 
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__("", **kwargs)
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._last_content_key: Any = _renderable_key("")
 
     def show(self, content: Text | None) -> None:
         self.display = content is not None
-        self.update(content if content is not None else "")
+        self._update_if_changed(content if content is not None else "")
 
 
-class ProgressPane(Static):
+class ProgressPane(_RenderableKeyMixin):
     """Live turn progress (thinking, tool steps, background jobs)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._last_content_key: Any = _renderable_key("")
 
     def show(self, renderable: Any | None) -> None:
         self.display = renderable is not None
-        self.update(renderable if renderable is not None else "")
+        self._update_if_changed(renderable if renderable is not None else "")
 
 
-class DividerPane(Static):
+class DividerPane(_RenderableKeyMixin):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._last_content_key: Any = _renderable_key("")
+
     def show(self, text: Text) -> None:
-        self.update(text)
+        self._update_if_changed(text)
 
 
-class BannerPane(Static):
-    def __init__(self, builder: Callable[[], Text], **kwargs: Any) -> None:
-        super().__init__("", **kwargs)
+class BannerPane(_RenderableKeyMixin):
+    def __init__(self, builder: Callable[[], Text], *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self._builder = builder
+        self._last_content_key: Any = _renderable_key("")
 
     def refresh_banner(self) -> None:
-        self.update(self._builder())
+        self._update_if_changed(self._builder())
