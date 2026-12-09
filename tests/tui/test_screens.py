@@ -166,6 +166,30 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
             assert region.y + region.height <= height, selector
 
 
+async def test_one_tab_from_the_table_reaches_the_tabs() -> None:
+    """The read-only tail must not sit in the focus chain.
+
+    Focus starts on the job table; one Tab should land on the Bash/Workers
+    tabs so the user can switch kinds without an extra press through the
+    (keyboard-useless) output tail.
+    """
+    screen, _kernel = _screen(_jobs())
+    app = screen_host(screen)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(screen.focused, DataTable)
+        await pilot.press("tab")
+        await pilot.pause()
+        assert isinstance(screen.focused, Tabs)
+        screen.focused.active = "workers"
+        await pilot.pause()
+        await pilot.pause()
+        table = screen.query_one(DataTable)
+        assert table.row_count == 1
+        assert str(table.get_cell_at((0, 0))) == "22"
+
+
 async def test_the_hint_survives_a_short_terminal() -> None:
     """`max-height: 90%` on the dialog clips the last row in inline mode.
 
