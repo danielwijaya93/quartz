@@ -57,6 +57,7 @@ def _ansi_theme(source: str, name: str) -> Theme:
         base,
         name=name,
         accent="ansi_cyan",
+        secondary="ansi_magenta",
         variables={**base.variables, **_MUTED_VARIABLES},
     )
 
@@ -70,6 +71,8 @@ THEME_NAMES: frozenset[str] = frozenset(BUILTIN_THEMES) | {theme.name for theme 
 
 
 _BRAND = Style(bold=True)
+_PRIMARY = Style(color="blue")
+_SECONDARY = Style(color="magenta")
 _ACCENT = Style(color="cyan", bold=True)
 _MUTED = Style(dim=True)
 _SUCCESS = Style(color="green")
@@ -82,6 +85,8 @@ class Palette:
     """Rich styles for transcript text, derived from the active Textual theme."""
 
     brand: Style = _BRAND
+    primary: Style = _PRIMARY
+    secondary: Style = _SECONDARY
     accent: Style = _ACCENT
     muted: Style = _MUTED
     success: Style = _SUCCESS
@@ -119,6 +124,8 @@ def palette_for(theme: Theme | None) -> Palette:
 
     return Palette(
         brand=Style(bold=True),
+        primary=style("primary"),
+        secondary=style("secondary"),
         accent=style("accent", bold=True),
         muted=Style(dim=True),
         success=style("success"),

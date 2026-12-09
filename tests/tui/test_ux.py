@@ -354,13 +354,18 @@ def test_tool_result_panel_keeps_literal_brackets(monkeypatch: pytest.MonkeyPatc
 
 
 def test_grouped_cell_summary_single_and_multi() -> None:
+    from quartz.tui.palette import active_palette
+
+    palette = active_palette()
     single = ui.format_grouped_cell_summary(
         [(1, "x = 1", CellResult(True, "", "", None), 0.02)]
     )
     assert [r.plain for r in single.renderables] == [
         "· #1 · Run Python · no output · 0.02s"
     ]
-    assert single.renderables[0].style == "dim"
+    single_spans = [(single.renderables[0].plain[s.start : s.end], s.style) for s in single.renderables[0].spans]
+    assert ("· ", palette.success) in single_spans
+    assert ("Run Python", palette.primary) in single_spans
 
     multi = ui.format_grouped_cell_summary(
         [
@@ -382,11 +387,25 @@ def test_grouped_cell_summary_single_and_multi() -> None:
             (3, "edit('c.py', 'x', 'y')", CellResult(True, "", "", None), 0.10),
         ]
     )
+    from rich.style import Style
+
     assert [r.plain for r in aggregated.renderables] == [
         "● Explored 2 files (a.py · b.py)",
         "● Edited 1 file (c.py)",
         "  3 cells · 0.30s",
     ]
+    explore_spans = [
+        (aggregated.renderables[0].plain[s.start : s.end], s.style)
+        for s in aggregated.renderables[0].spans
+    ]
+    edit_spans = [
+        (aggregated.renderables[1].plain[s.start : s.end], s.style)
+        for s in aggregated.renderables[1].spans
+    ]
+    assert ("● Explored 2 files", Style(color=palette.accent.color)) in explore_spans
+    assert (" (a.py · b.py)", "dim") in explore_spans
+    assert ("● Edited 1 file", palette.success) in edit_spans
+    assert (" (c.py)", "dim") in edit_spans
     # read, find, and list_dir merge into a single Explored bucket.
     merged_explore = ui.format_aggregated_cell_summary(
         [
@@ -402,6 +421,9 @@ def test_grouped_cell_summary_single_and_multi() -> None:
 
 
 def test_grouped_cell_summary_with_failure() -> None:
+    from quartz.tui.palette import active_palette
+
+    palette = active_palette()
     grouped = ui.format_grouped_cell_summary(
         [
             (1, "a = 1", CellResult(True, "", "", None), 0.10),
@@ -410,16 +432,23 @@ def test_grouped_cell_summary_with_failure() -> None:
         ]
     )
     plains = [r.plain for r in grouped.renderables]
-    # Footer-only failure signaling: bucket lines stay dim (never red);
-    # the count appears on the bucket and in the footer.
+    # Non-alarmist failure signaling: failure counts use warning (never red/error).
     assert plains == [
         "● Ran 3 commands 1 failed",
         "  3 cells · 0.20s · 1 failed",
     ]
-    assert [r.style for r in grouped.renderables] == ["dim", "dim"]
+    bucket_spans = [(grouped.renderables[0].plain[s.start : s.end], s.style) for s in grouped.renderables[0].spans]
+    footer_spans = [(grouped.renderables[1].plain[s.start : s.end], s.style) for s in grouped.renderables[1].spans]
+    assert ("● Ran 3 commands", palette.primary) in bucket_spans
+    assert (" 1 failed", palette.warning) in bucket_spans
+    assert ("1 failed", palette.warning) in footer_spans
+    assert all(style != palette.error for _, style in bucket_spans + footer_spans)
 
 
 def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None:
+    from quartz.tui.palette import active_palette
+
+    palette = active_palette()
     grouped = ui.format_grouped_cell_summary(
         [
             (1, "a = 1", CellResult(True, "", "", None), 0.10),
@@ -434,7 +463,11 @@ def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None
         "● Ran 5 commands 2 failed",
         "  5 cells · 0.30s · 2 failed",
     ]
-    assert [r.style for r in grouped.renderables] == ["dim", "dim"]
+    bucket_spans = [(grouped.renderables[0].plain[s.start : s.end], s.style) for s in grouped.renderables[0].spans]
+    footer_spans = [(grouped.renderables[1].plain[s.start : s.end], s.style) for s in grouped.renderables[1].spans]
+    assert (" 2 failed", palette.warning) in bucket_spans
+    assert ("2 failed", palette.warning) in footer_spans
+    assert all(style != palette.error for _, style in bucket_spans + footer_spans)
 
 
 def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -890,11 +923,31 @@ def test_todo_panel_renders_pinned_steps() -> None:
             {"text": "next step", "status": "pending"},
         ]
     )
-    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
+    from rich.style import Style
+
+    from quartz.tui.palette import active_palette
+
+    palette = active_palette()
+    renderables = list(tracker._render_group().renderables)
+    plains = [getattr(r, "plain", "") for r in renderables]
     assert "1/3 steps" in plains
     assert "  ✓ done step" in plains
     assert "  ● explore" in plains
     assert "  ○ next step" in plains
+
+    header, done_line, active_line, pending_line = renderables[:4]
+    assert [(header.plain[s.start : s.end], s.style) for s in header.spans] == [
+        ("1/3", Style(color=palette.accent.color)),
+        (" steps", "dim"),
+    ]
+    assert [(done_line.plain[s.start : s.end], s.style) for s in done_line.spans] == [
+        ("✓ ", palette.success),
+        ("done step", "dim"),
+    ]
+    assert active_line.style == palette.warning
+    assert [(pending_line.plain[s.start : s.end], s.style) for s in pending_line.spans] == [
+        ("○ ", "dim"),
+    ]
 
     tracker.set_todos([])
     plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
@@ -1038,6 +1091,8 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
     test_printer = BlockPrinter(test_console)
     monkeypatch.setattr(ui, "printer", test_printer)
 
+    from quartz.tui.palette import active_palette
+
     long_prompt = "Please inspect the repository structure and explain how the kernel worker communicates over IPC."
     rendered_prompt = render_user_prompt(long_prompt, width=52)
     prompt_lines = rendered_prompt.plain.splitlines()
@@ -1045,6 +1100,9 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
     for ln in prompt_lines:
         assert ln.startswith("▌ ")
         assert len(ln) <= 52
+    accent = active_palette().accent
+    assert rendered_prompt.spans
+    assert all(span.style == accent for span in rendered_prompt.spans)
 
     long_notice = "Background task finished with a very long diagnostic message that must wrap cleanly inside the gutter."
     _render_gutter_block("notice", long_notice, width=52)
