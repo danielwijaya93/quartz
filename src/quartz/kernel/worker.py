@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult, RemoteBashHandle
+from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashResult, RemoteBashHandle
 from quartz.kernel.exec_cell import MAX_REPR_CHARS, eval_cell
 from quartz.kernel.helpers import _record_cell_image, load_helpers
 from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
@@ -34,7 +34,6 @@ from quartz.kernel.jobs import JobOps
 __all__ = [
     "MAX_OUTPUT_CHARS",
     "MAX_REPR_CHARS",
-    "BashHandle",
     "BashResult",
     "KernelWorker",
     "RemoteBashHandle",
@@ -63,35 +62,25 @@ class _LazyMCPProxy:
 
 
 class KernelWorker:
-    """Stateless cell execution engine (used by one-shot subprocesses and InProcessKernel)."""
+    """Stateless cell execution engine for one-shot subprocesses."""
 
     def __init__(
         self,
         *,
         proto_out: Any | None = None,
         isolate_stdio: bool = False,
-        host_bash: bool = False,
         base_cwd: Path | None = None,
     ) -> None:
         self._channel = HostChannel(proto_out=proto_out, isolate_stdio=isolate_stdio)
         self._base_cwd = (base_cwd or Path.cwd()).resolve()
-        self._host_bash = host_bash
         self.headless = False
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
         self._active_cell_ids: set[str] = set()
-        self._handles: list[BashHandle] = []
         self._exec_lock = asyncio.Lock()
         self._use_host_mcp = os.environ.get("QUARTZ_HOST_MCP") == "1"
         self._mcp_servers_cache: list[str] | None = None
         self._mcp_impl: Any = None
-        self._jobs = JobOps(
-            channel=self._channel,
-            host_bash=host_bash,
-            base_cwd=self._base_cwd,
-            active_cell_ids=self._active_cell_ids,
-            handles=self._handles,
-            send=self._channel.send,
-        )
+        self._jobs = JobOps(channel=self._channel)
         install_stdio_shims()
         self._loaded_helpers = load_helpers(cwd=self._base_cwd, include_builtin_metadata=False)
 
@@ -130,7 +119,7 @@ class KernelWorker:
             "list_sessions": self._list_sessions,
             "search_history": self._search_history,
             "read_session": self._read_session,
-            "BashHandle": RemoteBashHandle if self._host_bash else BashHandle,
+            "BashHandle": RemoteBashHandle,
             "BashResult": BashResult,
             "mcp": _LazyMCPProxy(self),
             "gather": asyncio.gather,
@@ -168,7 +157,7 @@ class KernelWorker:
         provider: str | None = None,
         model: str | None = None,
         effort: str | None = None,
-    ) -> BashHandle | RemoteBashHandle:
+    ) -> RemoteBashHandle:
         """Launch a background Quartz worker as a bash job (headless mode refuses)."""
         return self._jobs.launch_worker(
             prompt_file,
@@ -184,44 +173,32 @@ class KernelWorker:
     def _list_sessions(
         self, limit: int = 20, offset: int = 0, cwd: str | None = None
     ) -> list[dict[str, Any]]:
-        if self._host_bash:
-            resp = self._channel.rpc_sync(
-                "history.list_sessions",
-                {"limit": int(limit), "offset": int(offset), "cwd": cwd},
-                15.0,
-            )
-            sessions = resp.get("sessions") if isinstance(resp, dict) else None
-            return list(sessions) if isinstance(sessions, list) else []
-        from quartz.kernel.history import list_sessions
-
-        return list_sessions(limit=int(limit), offset=int(offset), cwd=cwd)
+        resp = self._channel.rpc_sync(
+            "history.list_sessions",
+            {"limit": int(limit), "offset": int(offset), "cwd": cwd},
+            15.0,
+        )
+        sessions = resp.get("sessions") if isinstance(resp, dict) else None
+        return list(sessions) if isinstance(sessions, list) else []
 
     def _search_history(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        if self._host_bash:
-            resp = self._channel.rpc_sync(
-                "history.search",
-                {"query": str(query), "limit": int(limit)},
-                15.0,
-            )
-            results = resp.get("results") if isinstance(resp, dict) else None
-            return list(results) if isinstance(results, list) else []
-        from quartz.kernel.history import search_history
-
-        return search_history(str(query), limit=int(limit))
+        resp = self._channel.rpc_sync(
+            "history.search",
+            {"query": str(query), "limit": int(limit)},
+            15.0,
+        )
+        results = resp.get("results") if isinstance(resp, dict) else None
+        return list(results) if isinstance(results, list) else []
 
     def _read_session(
         self, session_id: str, limit: int = 40, offset: int = 0
     ) -> dict[str, Any]:
-        if self._host_bash:
-            resp = self._channel.rpc_sync(
-                "history.read_session",
-                {"session_id": str(session_id), "limit": int(limit), "offset": int(offset)},
-                15.0,
-            )
-            return dict(resp) if isinstance(resp, dict) else {}
-        from quartz.kernel.history import read_session
-
-        return read_session(str(session_id), limit=int(limit), offset=int(offset))
+        resp = self._channel.rpc_sync(
+            "history.read_session",
+            {"session_id": str(session_id), "limit": int(limit), "offset": int(offset)},
+            15.0,
+        )
+        return dict(resp) if isinstance(resp, dict) else {}
 
     async def _exec_cell(self, cell_id: str, code: str) -> dict[str, Any]:
         try:
@@ -232,10 +209,6 @@ class KernelWorker:
                     code=code,
                     namespace=namespace,
                     base_cwd=self._base_cwd,
-                    headless=self.headless,
-                    host_bash=self._host_bash,
-                    inline_wait_s=self.inline_wait_s,
-                    jobs=self._jobs,
                     on_enter=self._active_cell_ids.add,
                     on_exit=self._active_cell_ids.discard,
                 )
@@ -264,7 +237,7 @@ class KernelWorker:
             result_repr=result_repr,
             images=images,
             files=files or [],
-            running=self._jobs.running_count,
+            running=0,
         )
 
     def list_helpers(self) -> dict[str, Any]:
@@ -317,7 +290,7 @@ def _start_stdin_reader(
 
 async def _main_oneshot() -> None:
     """Execute a single cell frame from stdin, print exec_result, and exit."""
-    worker = KernelWorker(isolate_stdio=True, host_bash=True)
+    worker = KernelWorker(isolate_stdio=True)
     loop = asyncio.get_running_loop()
     exec_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     _start_stdin_reader(worker, loop, exec_queue)

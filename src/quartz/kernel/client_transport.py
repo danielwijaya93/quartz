@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from quartz.asyncbridge import get_kernel_bridge, run_on_loop
+from quartz.asyncbridge import get_kernel_bridge
 from quartz.kernel.base import BaseKernel
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.types import KernelRpcFrame
@@ -29,61 +29,10 @@ logger = logging.getLogger(__name__)
 _STREAM_READER_LIMIT = 64 * 1024 * 1024
 
 
-class _AsyncProcHandle:
-    """Thin Popen-compatible facade over ``asyncio.subprocess.Process``."""
-
-    def __init__(
-        self,
-        proc: asyncio.subprocess.Process,
-        io_loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        self._proc = proc
-        self._io_loop = io_loop
-        self.pid = proc.pid
-
-    @property
-    def returncode(self) -> int | None:
-        return self._proc.returncode
-
-    def poll(self) -> int | None:
-        return self._proc.returncode
-
-    def send_signal(self, sig: int) -> None:
-        self._proc.send_signal(sig)
-
-    def terminate(self) -> None:
-        self._proc.terminate()
-
-    def kill(self) -> None:
-        self._proc.kill()
-
-    def wait(self, timeout: float | None = None) -> int:
-        if self._proc.returncode is not None:
-            return self._proc.returncode
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if (
-            self._io_loop.is_running()
-            and not self._io_loop.is_closed()
-            and running is not self._io_loop
-        ):
-            return int(run_on_loop(self._io_loop, self._proc.wait(), timeout=timeout))
-        if self._proc.returncode is not None:
-            return self._proc.returncode
-        with contextlib.suppress(ChildProcessError):
-            _, status = os.waitpid(self._proc.pid, 0)
-            return os.waitstatus_to_exitcode(status)
-        return self._proc.returncode if self._proc.returncode is not None else 0
-
-
 class KernelClientTransport(BaseKernel):
     """Spawns fresh one-shot cell subprocesses and manages the shared host bridge."""
 
-    _active_proc: asyncio.subprocess.Process | None
     _active_procs: dict[str, asyncio.subprocess.Process]
-    _proc: _AsyncProcHandle | None
     _io_loop: asyncio.AbstractEventLoop | None
     _closed: bool
     _stderr_tail: deque[str]
@@ -232,9 +181,6 @@ class KernelClientTransport(BaseKernel):
     ) -> None:
         self._active_procs.pop(cell_id, None)
         self._interrupted_cells.discard(cell_id)
-        if self._active_proc is proc:
-            self._active_proc = None
-            self._proc = None
         for task in list(rpc_tasks):
             task.cancel()
         if proc.stdin is not None:
@@ -319,8 +265,6 @@ class KernelClientTransport(BaseKernel):
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         io_loop = asyncio.get_running_loop()
         self._active_procs[cell_id] = proc
-        self._active_proc = proc
-        self._proc = _AsyncProcHandle(proc, io_loop)
         stderr_tail: deque[str] = deque(maxlen=40)
         self._stderr_tail = stderr_tail
         result_fut: asyncio.Future[KernelRpcFrame] = io_loop.create_future()

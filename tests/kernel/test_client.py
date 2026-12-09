@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
-import io
 import sys
 import threading
 import time
@@ -31,7 +30,6 @@ from quartz.kernel.host_bash import (
     is_worker_command,
 )
 from quartz.kernel.host_rpc import HostRpcHandler
-from quartz.kernel.inprocess import InProcessKernel
 from quartz.kernel.intent import _describe_shell_command
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
@@ -48,12 +46,12 @@ class TestAsyncKernelClientNativeTransport:
             assert not any(t.name.startswith("quartz-") for t in new_threads)
             assert not hasattr(client, "_reader_thread")
             assert not hasattr(client, "_stderr_thread")
-            assert client._active_proc is None
+            assert not client._active_procs
 
             res = await client.exec_cell("val = 6 * 7; val")
             assert res.ok is True
             assert res.result == "42"
-            assert client._active_proc is None
+            assert not client._active_procs
         finally:
             await client.aclose()
             # Idempotent second close
@@ -189,7 +187,6 @@ class TestHostRpcHandler:
 
 def test_async_protocol_conformance(tmp_path: Path) -> None:
     assert isinstance(KernelClient(cwd=tmp_path), CellExecutor)
-    assert isinstance(InProcessKernel(cwd=tmp_path), CellExecutor)
     assert isinstance(FakeKernel(cwd=tmp_path), CellExecutor)
 
 
@@ -320,29 +317,6 @@ async def test_kernel_client_wait_event_bash_timeout_cancel(tmp_path: Path) -> N
         client.close()
 
 
-async def test_inprocess_kernel_async_methods(tmp_path: Path) -> None:
-    kernel = InProcessKernel(cwd=tmp_path)
-    try:
-        r1 = await kernel.exec_cell("val = 10 + 5; val")
-        assert r1.ok is True
-        assert r1.result == "15"
-
-        r_err = await kernel.exec_cell("raise ValueError('boom')")
-        assert r_err.ok is False
-        assert "ValueError: boom" in r_err.stderr
-
-        assert await kernel.wait_event(timeout=0.03) is False
-        assert kernel._event_waiters == []
-
-        r_bg = await kernel.exec_cell("h = bash('sleep 0.08 && echo inproc')")
-        assert r_bg.ok is True
-        assert await kernel.wait_event(timeout=3.0) is True
-        events = kernel.drain_events()
-        assert any(ev.get("event") == "bash_done" for ev in events)
-    finally:
-        kernel.close()
-
-
 # --- from test_kernel_protocol.py ---
 
 def test_kernel_client_conforms_to_protocols(tmp_path: Path) -> None:
@@ -375,29 +349,6 @@ async def test_fake_kernel_lifecycle(tmp_path: Path) -> None:
 
     fake.close()
     assert fake.closed is True
-
-
-# --- from test_inprocess_kernel.py ---
-
-async def test_inprocess_kernel_exec_await_and_stateless_isolation(tmp_path: Path) -> None:
-    k = InProcessKernel(cwd=tmp_path)
-    k.start()
-    try:
-        k.configure(headless=True)
-        r1 = await k.exec_cell("x = 21 * 2\nx")
-        assert r1.ok and r1.result == "42"
-
-        # Stateless: variables do not leak across cells
-        r2 = await k.exec_cell("await asyncio.sleep(0.01)\nprint('has_x', 'x' in globals())")
-        assert r2.ok and "has_x False" in r2.stdout
-
-        # Headless bash() runs inline and returns output
-        r3 = await k.exec_cell("res = await bash('echo hello-inprocess')\nprint(res.output.strip())")
-        assert r3.ok and "hello-inprocess" in r3.stdout
-
-        assert "helpers" in k.list_helpers()
-    finally:
-        k.close()
 
 
 # --- from test_stateless_kernel.py ---
@@ -580,21 +531,6 @@ async def test_cell_timeout_and_interrupt(tmp_path: Path) -> None:
         await kernel.aclose()
 
 
-async def test_inprocess_kernel_is_stateless(tmp_path: Path) -> None:
-    sub = tmp_path / "inner"
-    sub.mkdir()
-    kernel = InProcessKernel(cwd=tmp_path)
-    kernel.start()
-    try:
-        r1 = await kernel.exec_cell(f"v = 99\nos.chdir({str(sub)!r})\nprint(v, Path.cwd().name)")
-        assert r1.ok and "99 inner" in r1.stdout
-        r2 = await kernel.exec_cell("print('v' in globals(), Path.cwd().resolve())")
-        assert r2.ok
-        assert f"False {tmp_path.resolve()}" in r2.stdout
-    finally:
-        kernel.close()
-
-
 def test_snapshots_module_and_dill_removed(tmp_path: Path) -> None:
     assert importlib.util.find_spec("quartz.kernel.snapshots") is None
     root = Path(__file__).resolve().parents[2]
@@ -758,25 +694,10 @@ async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
 def test_launch_worker_uses_python_module_instead_of_uv_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.kernel.worker import KernelWorker
-
     # The shim path is chosen by the bridge env; pin it off so the assertion
     # describes the plain launch rather than whatever shell ran the tests.
     monkeypatch.delenv("QUARTZ_HOST_BRIDGE_SOCK", raising=False)
-    captured: list[str] = []
-
-    worker = KernelWorker(proto_out=io.StringIO(), base_cwd=tmp_path)
-    worker.headless = False
-
-    def _fake_start_bash(cmd: str, timeout: float | None = None) -> Any:
-        captured.append(cmd)
-        return "handle"
-
-    worker._jobs.start_bash = _fake_start_bash  # type: ignore[method-assign]
-    out = worker._launch_worker(str(tmp_path / "p.md"), str(tmp_path), "sess-123")
-    assert out == "handle"
-    assert len(captured) == 1
-    cmd = captured[0]
+    cmd = build_launch_worker_command(str(tmp_path / "p.md"), str(tmp_path), "sess-123")
     assert "uv run" not in cmd
     assert "-m quartz -p" in cmd
     assert "sess-123" in cmd

@@ -20,11 +20,8 @@ supply configuration another way) before calling `build_runtime`.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import logging
-import os
-import shutil
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -43,69 +40,13 @@ from quartz.core.runtime import (
 from quartz.core.session import Session
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.client import KernelClient
-from quartz.providers.base import ProviderCapabilities
 from quartz.providers.registry import resolve_context_tokens
-from quartz.providers.selection import build_provider, resolve_provider_selection
+from quartz.providers.selection import build_provider
 from quartz.settings import load_settings
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootstrapOptions", "LazyClient", "build_runtime"]
-
-
-class LazyClient:
-    """Delays provider resolution until the first call."""
-
-    def __init__(self, factory: Callable[[], tuple[Any, ...]]) -> None:
-        self._factory = factory
-        self._resolved: tuple[Any, ...] | None = None
-        self._lock = threading.Lock()
-
-    def resolve(self) -> tuple[Any, ...]:
-        with self._lock:
-            if self._resolved is None:
-                self._resolved = self._factory()
-            return self._resolved
-
-    @property
-    def client(self) -> Any:
-        return self.resolve()[0]
-
-    @property
-    def capabilities(self) -> ProviderCapabilities:
-        return self.client.capabilities
-
-    async def stream(self, *args: Any, **kwargs: Any) -> Any:
-        return await self.client.stream(*args, **kwargs)
-
-    async def complete(self, *args: Any, **kwargs: Any) -> Any:
-        return await self.client.complete(*args, **kwargs)
-
-    def list_models(self) -> list[str]:
-        return self.client.list_models()
-
-    def close(self) -> None:
-        with self._lock:
-            resolved = self._resolved
-            self._resolved = None
-        if resolved is not None:
-            c = resolved[0]
-            if hasattr(c, "close"):
-                with contextlib.suppress(Exception):
-                    c.close()
-
-    async def aclose(self) -> None:
-        with self._lock:
-            resolved = self._resolved
-            self._resolved = None
-        if resolved is not None:
-            c = resolved[0]
-            if hasattr(c, "aclose"):
-                with contextlib.suppress(Exception):
-                    await c.aclose()
-            elif hasattr(c, "close"):
-                with contextlib.suppress(Exception):
-                    c.close()
+__all__ = ["BootstrapOptions", "build_runtime"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -143,42 +84,9 @@ class BootstrapOptions:
     max_context_tokens: int | None = None
     client_factory: Callable[[], tuple[Any, ...]] | None = None
     kernel_factory: Any | None = None
-    lazy_provider: bool = False
-
-
-def _resolve_in_process_kernel(options: BootstrapOptions) -> bool:
-    """Use a single-process in-memory kernel. Opt-in via ``QUARTZ_IN_PROCESS_KERNEL=1``."""
-    if options.kernel_factory is not None:
-        return False
-    env_val = os.getenv("QUARTZ_IN_PROCESS_KERNEL")
-    if env_val is None:
-        return False
-    return env_val.strip().lower() in {"1", "true", "yes", "on"}
-
-
-_LEGACY_BOT_DIRS_PRUNED = False
-
-
-def _prune_legacy_bot_dirs() -> None:
-    """Delete the bot directories bot mode used to keep under ``~/.quartz``.
-
-    Runs once per process. Only the default locations are removed: an env override
-    pointed somewhere the user chose, and nothing here should follow it and wipe
-    an unrelated directory.
-    """
-    global _LEGACY_BOT_DIRS_PRUNED
-    if _LEGACY_BOT_DIRS_PRUNED:
-        return
-    _LEGACY_BOT_DIRS_PRUNED = True
-    for name in ("bots", "bot"):
-        shutil.rmtree(Path.home() / ".quartz" / name, ignore_errors=True)
 
 
 def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
-    if _resolve_in_process_kernel(options):
-        from quartz.kernel.inprocess import InProcessKernel
-
-        return InProcessKernel(cwd=cwd)
     kernel_cls = options.kernel_factory or KernelClient
     return kernel_cls(cwd=cwd)
 
@@ -186,34 +94,7 @@ def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
 def _resolve_provider_client(
     options: BootstrapOptions,
 ) -> tuple[Any, str, str, str, int]:
-    """Build or defer the provider client and return ``(client, provider, model, effort, max_ctx)``."""
-    if options.lazy_provider:
-        def _lazy_factory() -> tuple[Any, ...]:
-            if options.client_factory is not None:
-                return options.client_factory()
-            p_client, pname, p_model, p_effort = build_provider(
-                provider=options.provider or "auto",
-                model_override=options.model,
-                effort_override=options.effort,
-            )
-            ctx = resolve_context_tokens(pname, p_model, p_client)
-            return p_client, pname, p_model, p_effort, ctx
-
-        client: Any = LazyClient(_lazy_factory)
-        provider_name, model, effort = "", "", ""
-        max_context_tokens = options.max_context_tokens or 128_000
-        if options.client_factory is None:
-            with contextlib.suppress(Exception):
-                provider_name, model, effort = resolve_provider_selection(
-                    provider=options.provider or "auto",
-                    model_override=options.model,
-                    effort_override=options.effort,
-                    allow_network=False,
-                )
-                max_ctx = resolve_context_tokens(provider_name, model, client=None)
-                max_context_tokens = options.max_context_tokens or max_ctx
-        return client, provider_name, model, effort, max_context_tokens
-
+    """Build the provider client and return ``(client, provider, model, effort, max_ctx)``."""
     if options.client_factory is not None:
         factory_res = options.client_factory()
         if len(factory_res) == 5:
@@ -261,7 +142,7 @@ def _maybe_refresh_context_tokens(
     options: BootstrapOptions, runtime: AgentRuntime, client: Any, provider_name: str, model: str
 ) -> None:
     if (
-        options.lazy_provider
+        options.headless
         or options.client_factory is not None
         or options.max_context_tokens is not None
         or not (
@@ -288,7 +169,6 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     Starts the kernel on a thread *before* building the provider so startup overlaps
     the kernel handshake with provider setup. Closes the kernel on any failure.
     """
-    _prune_legacy_bot_dirs()
     cwd = options.cwd.resolve()
     settings = load_settings()
     kernel = _build_kernel(options, cwd)

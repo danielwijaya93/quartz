@@ -11,7 +11,7 @@ from quartz.core.commands import mcp_cmds as _mcp_cmds
 from quartz.core.commands import model_cmds as _model_cmds
 from quartz.core.commands import session_cmds as _session_cmds
 from quartz.core.commands import settings_cmds as _settings_cmds
-from quartz.core.commands.mcp_cmds import cmd_mcp, format_mcp_detail, reload_runtime_mcp
+from quartz.core.commands.mcp_cmds import areload_runtime_mcp, cmd_mcp, format_mcp_detail
 from quartz.core.commands.model_cmds import apply_model_switch, resolve_model_arg
 from quartz.core.commands.registry import (
     COMMAND_REGISTRY,
@@ -35,11 +35,11 @@ __all__ = [
     "CommandResult",
     "SlashCommand",
     "apply_model_switch",
+    "areload_runtime_mcp",
     "cmd_compact",
     "cmd_jobs",
     "cmd_mcp",
     "cmd_settings",
     "format_mcp_detail",
-    "reload_runtime_mcp",
     "resolve_model_arg",
 ]
