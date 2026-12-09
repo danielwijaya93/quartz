@@ -459,11 +459,17 @@ def main() -> None:
         _get_attr("_handle_auth_cli")(sys.argv[2:])
         return
 
+    received_sigterm = False
+
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        nonlocal received_sigterm
+        received_sigterm = True
         raise SystemExit(0)
 
     with contextlib.suppress(OSError, ValueError):
         signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    herdr.set_process_name()
 
     parser = _build_arg_parser()
     args = parser.parse_args()
@@ -482,5 +488,5 @@ def main() -> None:
         else:
             _run_interactive(rt, resumed)
     finally:
-        herdr.stop()
+        herdr.stop(clear_resume=not received_sigterm)
         _close_runtime_resources(rt)
