@@ -27,7 +27,7 @@ from typing import Any, cast
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult, RemoteBashHandle
 from quartz.kernel.exec_cell import MAX_REPR_CHARS, eval_cell
 from quartz.kernel.helpers import _record_cell_image, load_helpers
-from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET, build_launch_worker_command
+from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 from quartz.kernel.host_channel import HostChannel, install_stdio_shims
 from quartz.kernel.jobs import JobOps
 
@@ -102,7 +102,7 @@ class KernelWorker:
             from quartz.mcp.client import HostMCPProxy, MCPManager
 
             if self._use_host_mcp:
-                proxy = HostMCPProxy(self._host_rpc, on_image=_record_cell_image)
+                proxy = HostMCPProxy(self._channel.rpc, on_image=_record_cell_image)
                 if self._mcp_servers_cache is not None:
                     proxy.set_servers(self._mcp_servers_cache)
                 self._mcp_impl = proxy
@@ -121,7 +121,7 @@ class KernelWorker:
             "asyncio": asyncio,
             "time": time,
             "shutil": shutil,
-            "bash": lambda command, timeout=600: self._start_bash(command, timeout),
+            "bash": self._jobs.start_bash,
             "bash_jobs": self._jobs.bash_jobs,
             "job_output": self._jobs.job_output,
             "wait_job": self._jobs.wait_job,
@@ -143,19 +143,6 @@ class KernelWorker:
                     func_globals.setdefault(k, v)
         return {"__name__": "__main__", "__builtins__": __builtins__, **bindings}
 
-    def _send(self, payload: dict[str, Any]) -> None:
-        self._channel.send(payload)
-
-    async def _host_rpc(
-        self, method: str, params: dict[str, Any], timeout: float | None = 65.0
-    ) -> dict[str, Any]:
-        return await self._channel.rpc(method, params, timeout)
-
-    def _host_rpc_sync(
-        self, method: str, params: dict[str, Any], timeout: float | None = 30.0
-    ) -> dict[str, Any]:
-        return self._channel.rpc_sync(method, params, timeout)
-
     def configure(
         self,
         *,
@@ -172,10 +159,6 @@ class KernelWorker:
             if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):
                 self._mcp_impl.set_servers(mcp_servers)
 
-    def _start_bash(self, command: str, timeout: float | None = 600) -> BashHandle | RemoteBashHandle:
-        """Start a shell job (thin shim: `JobOps` owns the logic, tests patch this)."""
-        return self._jobs.start_bash(command, timeout)
-
     def _launch_worker(
         self,
         prompt_file: str,
@@ -186,31 +169,17 @@ class KernelWorker:
         model: str | None = None,
         effort: str | None = None,
     ) -> BashHandle | RemoteBashHandle:
-        # `getattr`: tests exercise this path on a `__new__`-built instance that
-        # patches `_start_bash` and never runs `__init__`.
-        if getattr(self, "_host_bash", False):
-            return self._jobs.launch_worker(
-                prompt_file,
-                cwd,
-                session_id,
-                timeout,
-                provider=provider,
-                model=model,
-                effort=effort,
-                headless=self.headless,
-            )
-        if self.headless:
-            # Same guard as JobOps, raised before building the command so the
-            # patched-`_start_bash` path cannot bypass it.
-            raise RuntimeError(
-                "launch_worker is not available in `-p` (headless) mode: a background "
-                "worker needs an interactive session to report back to. Run the command "
-                "inline with bash() instead."
-            )
-        command = build_launch_worker_command(
-            prompt_file, cwd, session_id, provider=provider, model=model, effort=effort
+        """Launch a background Quartz worker as a bash job (headless mode refuses)."""
+        return self._jobs.launch_worker(
+            prompt_file,
+            cwd,
+            session_id,
+            timeout,
+            provider=provider,
+            model=model,
+            effort=effort,
+            headless=self.headless,
         )
-        return self._start_bash(command, timeout)
 
     def _list_sessions(
         self, limit: int = 20, offset: int = 0, cwd: str | None = None
@@ -378,7 +347,7 @@ async def _main_oneshot() -> None:
         result = worker._cell_result(
             cell_id, False, "", "KeyboardInterrupt: cell execution interrupted\n", None, []
         )
-    worker._send(result)
+    worker._channel.send(result)
 
 
 if __name__ == "__main__":
