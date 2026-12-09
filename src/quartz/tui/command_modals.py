@@ -17,6 +17,7 @@ from pathlib import Path
 from rich.markup import escape
 from rich.text import Text
 
+from quartz import herdr
 from quartz.core.commands import (
     COMMAND_REGISTRY,
     CommandHandler,
@@ -45,7 +46,7 @@ from quartz.tui.command_render import (
     render_command_result,
 )
 from quartz.tui.images import show_image_preview
-from quartz.tui.modals import _pick_option, _pick_searchable_option, _pick_theme
+from quartz.tui.modals import _ask, _pick_option, _pick_searchable_option, _pick_theme
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import (
     _active_printer,
@@ -249,6 +250,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         return
 
     rt.active_session = new_session
+    herdr.session_changed(new_session.id)
     rt.messages = new_messages
     rt.cell_history.clear()
     rt.total_elapsed_s = 0.0
@@ -275,7 +277,7 @@ async def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
     if not trimmed and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
         from quartz.tui.settings_screen import SettingsScreen
 
-        await dock.ask(SettingsScreen(rt))
+        await _ask(SettingsScreen(rt))
         return
     result = await _run_core_handler("/settings", cmd_settings, rt, trimmed)
     if result is not None:
@@ -292,7 +294,7 @@ async def _terminal_jobs(rt: AgentRuntime, arg: str) -> None:
         return
     from quartz.tui.activity_screen import ActivityScreen
 
-    await dock.ask(ActivityScreen(rt))
+    await _ask(ActivityScreen(rt))
     dock._refresh_bg_count()
 
 
@@ -302,7 +304,7 @@ async def _terminal_mcp(rt: AgentRuntime, arg: str) -> None:
     if not arg.strip() and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
         from quartz.tui.mcp_screen import McpScreen
 
-        await dock.ask(McpScreen(rt))
+        await _ask(McpScreen(rt))
         return
     result = await _run_core_handler("/mcp", cmd_mcp, rt, arg.strip())
     if result is not None:

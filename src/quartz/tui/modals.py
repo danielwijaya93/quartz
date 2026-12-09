@@ -7,8 +7,10 @@ path is only for the line REPL (Windows has no inline driver), which has no app.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from quartz import herdr
 from quartz.tui.render import get_active_dock
 from quartz.tui.textual_modals import (
     OptionPicker,
@@ -19,10 +21,30 @@ from quartz.tui.textual_modals import (
 )
 
 
+def screen_title(screen: Any) -> str | None:
+    """One-line label for a modal, used for the Herdr ``blocked`` report."""
+    for attr in ("_title", "_label", "TITLE"):
+        value = getattr(screen, attr, None)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+    name = re.sub(r"(?<!^)(?=[A-Z])", " ", type(screen).__name__).strip()
+    return " ".join(name.split()) or None
+
+
 async def _ask(screen: Any) -> str | None:
-    """Await a modal inside the live dock, or spin up a throwaway app for it."""
+    """Await a modal inside the live dock, or spin up a throwaway app for it.
+
+    A modal is quartz waiting on a person, which is exactly Herdr's ``blocked``.
+    """
     dock = get_active_dock()
-    return await dock.ask(screen) if dock is not None else run_standalone(screen)
+    herdr.blocked(screen_title(screen))
+    try:
+        return await dock.ask(screen) if dock is not None else run_standalone(screen)
+    finally:
+        if dock is not None and getattr(dock, "_turn_running", False):
+            herdr.working()
+        else:
+            herdr.idle()
 
 
 async def _pick_option(
