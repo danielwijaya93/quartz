@@ -1,22 +1,10 @@
 """Structured task list: model-owned steps the harness counts and renders.
 
-The todo list serves two different jobs, and conflating them is what made
-the denominator shrink during exploration:
-
-- **Exploration (unconfirmed):** a fluid working set while the agent is
-  still discovering what the task is. The model rewrites it freely; nothing
-  is pinned and no counter is shown. It still persists and is re-injected
-  after compaction so the model keeps its bearings.
-- **Agreed plan (confirmed):** once the user has agreed to a plan, the
-  model resends the list with ``plan_confirmed=true``. From then on the
-  list is canonical: pinned in the dock with an ``x/y steps`` counter, and
-  completion is sticky/denominator-preserving.
-
-``plan_confirmed`` is model-attested (option A): the model sets it when the
-user has approved a presented plan — or immediately in headless runs, where
-there is no user to agree with. A harness-owned plan gate is the documented
-long-term direction, not built here. The flag lives on the session
-(``Session.plan_confirmed``), reset only by an explicit empty list.
+Every non-empty `update_todo` call pins in the dock with an ``x/y steps``
+counter, persists on the session (with transcript recovery as fallback),
+and re-injects after compaction. Completion is sticky/denominator-preserving
+once steps are marked completed; passing an explicit empty list clears the
+checklist.
 
 Validation is strict about shape and lenient about content: unknown statuses
 and blank items are rejected with an error the model can act on, while
@@ -26,7 +14,6 @@ wedge a turn.
 
 from __future__ import annotations
 
-import dataclasses
 import enum
 import json
 import logging
@@ -44,10 +31,8 @@ __all__ = [
     "MAX_TODO_TEXT_CHARS",
     "TODO_TOOL_NAME",
     "TodoItem",
-    "TodoState",
     "TodoStatus",
     "TodoStore",
-    "apply_todos",
     "count_completed",
     "execute_todo_calls",
     "format_todo_context",
@@ -82,20 +67,12 @@ class TodoStore(Protocol):
     parameters stays free of `Callable` annotations.
     """
 
-    def set_todos(self, todos: list[TodoItem], *, plan_confirmed: bool = False) -> Any:
-        """Store the list (and confirmation state) from one update_todo call."""
+    def set_todos(self, todos: list[TodoItem]) -> Any:
+        """Store the list from one update_todo call."""
 
 
 type TodoItem = dict[str, str]
 """One step: ``{"text": str, "status": TodoStatus value}``."""
-
-
-@dataclasses.dataclass(slots=True)
-class TodoState:
-    """In-turn mutable todo list plus plan-confirmation latch."""
-
-    items: list[TodoItem] = dataclasses.field(default_factory=list)
-    confirmed: bool = False
 
 
 def normalize_todos(raw: Any) -> list[TodoItem]:
@@ -129,13 +106,12 @@ def normalize_todos(raw: Any) -> list[TodoItem]:
     return items
 
 
-def parse_todo_arguments(arguments: Any) -> tuple[list[TodoItem], bool]:
-    """Normalize raw ``arguments`` into `(items, plan_confirmed)`.
+def parse_todo_arguments(arguments: Any) -> list[TodoItem]:
+    """Normalize raw ``arguments`` into a validated list of todo items.
 
     Accepts the decoded JSON object (the common case) or a raw JSON string;
     anything else raises ``ValueError`` so the loop can hand the model a
-    tool-result error instead of crashing the turn. ``plan_confirmed``
-    defaults to False and must be a real bool when present.
+    tool-result error instead of crashing the turn.
     """
     if isinstance(arguments, str):
         try:
@@ -144,29 +120,21 @@ def parse_todo_arguments(arguments: Any) -> tuple[list[TodoItem], bool]:
             raise ValueError("`update_todo` arguments are not valid JSON.") from exc
     if not isinstance(arguments, dict):
         raise ValueError("`update_todo` arguments must be a JSON object with a `todos` list.")
-    confirmed = arguments.get("plan_confirmed", False)
-    if not isinstance(confirmed, bool):
-        raise ValueError("`plan_confirmed` must be a boolean.")
-    return normalize_todos(arguments.get("todos")), confirmed
+    return normalize_todos(arguments.get("todos"))
 
 
-def merge_todos(existing: Sequence[TodoItem], incoming: Sequence[TodoItem], *, plan_confirmed: bool = False) -> list[TodoItem]:
-    """Merge one `update_todo` payload into the stored list.
+def merge_todos(existing: Sequence[TodoItem], incoming: Sequence[TodoItem]) -> list[TodoItem]:
+    """Merge one `update_todo` payload into the stored list monotonically.
 
-    Unconfirmed (exploration): plain replace — the payload *is* the new
-    working set, completed steps included only if resent.
+    Completion is sticky: a completed step stays completed and stays in the
+    list even when a later payload omits it or tries to move it back;
+    matching is by normalized text plus occurrence order. The denominator
+    therefore never shrinks mid-plan.
 
-    Confirmed (agreed plan): monotonic — completion is sticky. A completed
-    step stays completed and stays in the list even when a later payload
-    omits it or tries to move it back; matching is by normalized text plus
-    occurrence order. The denominator therefore never shrinks mid-plan.
-
-    An empty *incoming* list is the explicit clear in both modes.
+    An empty *incoming* list is the explicit clear.
     """
     if not incoming:
         return []
-    if not plan_confirmed:
-        return [dict(item) for item in incoming]
 
     existing_items = [dict(item) for item in existing]
     # Index existing items by normalized text -> queue of positions.
@@ -217,13 +185,12 @@ def format_todo_progress_line(items: Sequence[TodoItem]) -> str:
     return f"{count_completed(items)}/{len(items)} steps"
 
 
-def format_todo_context(items: Sequence[TodoItem], *, plan_confirmed: bool = False) -> str:
+def format_todo_context(items: Sequence[TodoItem]) -> str:
     """Render the list as model-visible context (post-compaction re-injection)."""
     if not items:
         return ""
     lines = render_todo_lines(items)
-    kind = "confirmed plan" if plan_confirmed else "unconfirmed working set"
-    return f"[todo] Current task list ({kind}):\n" + "\n".join(lines)
+    return "[todo] Current task list:\n" + "\n".join(lines)
 
 
 def render_todo_lines(items: Sequence[TodoItem]) -> list[str]:
@@ -246,19 +213,14 @@ def render_todo_lines(items: Sequence[TodoItem]) -> list[str]:
     return lines
 
 
-def todo_items_from_messages(messages: Iterable[Any]) -> tuple[list[TodoItem], bool]:
-    """Recover `(items, plan_confirmed)` from a transcript, or `([], False)`.
+def todo_items_from_messages(messages: Iterable[Any]) -> list[TodoItem]:
+    """Recover the latest task list from a transcript, or `[]`.
 
     Folds the model's ``update_todo`` calls through `merge_todos` in log
-    order — unconfirmed calls replace, confirmed calls merge stickily, and
-    confirmation latches on at the first confirmed call (an empty payload
-    clears items but keeps an already-latched confirmation only if a later
-    call reconfirms; simpler: confirmation is whatever the *last* applied
-    call's merged state says — see `apply_todos`). Malformed historical
+    order so omitted completed steps remain sticky. Malformed historical
     calls are skipped, not raised.
     """
     items: list[TodoItem] = []
-    confirmed = False
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
@@ -269,32 +231,11 @@ def todo_items_from_messages(messages: Iterable[Any]) -> tuple[list[TodoItem], b
             if fn.get("name") != TODO_TOOL_NAME:
                 continue
             try:
-                payload, call_confirmed = parse_todo_arguments(fn.get("arguments"))
+                payload = parse_todo_arguments(fn.get("arguments"))
             except ValueError:
                 continue
-            items, confirmed = apply_todos(items, confirmed, payload, call_confirmed)
-    return items, confirmed
-
-
-def apply_todos(
-    existing: Sequence[TodoItem],
-    existing_confirmed: bool,
-    incoming: Sequence[TodoItem],
-    incoming_confirmed: bool,
-) -> tuple[list[TodoItem], bool]:
-    """Advance `(items, confirmed)` by one update_todo payload.
-
-    Confirmation latches: once confirmed, a later unconfirmed payload does
-    not unconfirm the plan (the model would have to clear with an empty
-    list, which also unconfirms). Merging is sticky iff the plan was
-    already confirmed *before* this call — confirming in this very call
-    makes this payload the canonical plan verbatim so exploration items do
-    not leak into the agreed plan.
-    """
-    if not incoming:
-        return [], False
-    confirmed = existing_confirmed or incoming_confirmed
-    return merge_todos(existing, incoming, plan_confirmed=existing_confirmed), confirmed
+            items = merge_todos(items, payload)
+    return items
 
 
 def execute_todo_calls(
@@ -304,83 +245,61 @@ def execute_todo_calls(
     observer: Any,
     todo_sink: TodoStore | Callable[..., Any] | None,
     current_todos: list[TodoItem],
-    current_confirmed: bool = False,
     progress: Any,
-) -> tuple[dict[int, str], bool, bool]:
+) -> tuple[dict[int, str], bool]:
     """Validate and apply `update_todo` calls without a kernel round-trip.
 
-    Returns `(results_by_index, visible_update, confirmed)`. Each valid
-    call advances `(current_todos, current_confirmed)` via `apply_todos`,
-    persists through `todo_sink` (protocol stores take `plan_confirmed=`;
-    plain callables receive just the list), and notifies the observer with
-    both. Only user-visible updates (confirmed plans or clearing a
-    previously confirmed plan) settle the progress checkpointer. Invalid
+    Returns `(results_by_index, applied_any)`. Each valid call merges into
+    `current_todos` via `merge_todos`, persists through `todo_sink`,
+    notifies the observer, and settles the progress checkpointer. Invalid
     calls and sink failures answer with an error the model can act on and
     leave stored state untouched.
     """
     results: dict[int, str] = {}
-    visible_update = False
-    confirmed = current_confirmed
+    applied = False
     for i in todo_indices:
         _, _, raw_arguments = parsed_calls[i]
         try:
-            items, call_confirmed = parse_todo_arguments(raw_arguments or "")
+            items = parse_todo_arguments(raw_arguments or "")
         except ValueError as exc:
             results[i] = f"Error validating update_todo: {exc}"
             continue
-        was_visible = confirmed and bool(current_todos)
-        stored, new_confirmed = apply_todos(current_todos, confirmed, items, call_confirmed)
+        stored = merge_todos(current_todos, items)
         if todo_sink is not None:
             try:
                 if isinstance(todo_sink, TodoStore):
-                    todo_sink.set_todos([dict(item) for item in stored], plan_confirmed=new_confirmed)
+                    todo_sink.set_todos([dict(item) for item in stored])
                 else:
                     todo_sink([dict(item) for item in stored])  # type: ignore[operator]
             except Exception as exc:  # a broken store must not wedge the turn
                 results[i] = f"Error persisting todo list: {exc}"
                 continue
         current_todos[:] = stored
-        confirmed = new_confirmed
         try:
-            observer.on_todo([dict(item) for item in stored], plan_confirmed=confirmed)
+            observer.on_todo([dict(item) for item in stored])
         except Exception:
             logger.debug("TurnObserver.on_todo raised", exc_info=True)
-        is_visible = confirmed and bool(stored)
-        if was_visible or is_visible:
-            progress.note_todo_update()
-            visible_update = True
+        progress.note_todo_update()
+        applied = True
         if stored:
-            suffix = "" if confirmed else " (unconfirmed working set — not shown to the user yet)"
             results[i] = (
-                f"Todo list updated: {format_todo_progress_line(stored)} completed.{suffix} "
+                f"Todo list updated: {format_todo_progress_line(stored)} completed. "
                 "Keep this list current as steps finish."
             )
         else:
             results[i] = "Todo list cleared."
-    return results, visible_update, confirmed
+    return results, applied
 
 
-def tool_calls_include_valid_todo(
-    tool_calls: Sequence[ToolCallDict],
-    *,
-    plan_confirmed: bool = False,
-) -> bool:
-    """True when any `update_todo` call in this response is user-visible.
-
-    Unconfirmed working sets stay private and are not rendered to the user,
-    so they do not settle an owed `[progress]` checkpoint.
-    """
-    confirmed = plan_confirmed
+def tool_calls_include_valid_todo(tool_calls: Sequence[ToolCallDict]) -> bool:
+    """True when any `update_todo` call in this response carries a valid list."""
     for tc in tool_calls:
         fn = tc.get("function") or {}
         if fn.get("name") != TODO_TOOL_NAME:
             continue
         try:
-            items, call_confirmed = parse_todo_arguments(fn.get("arguments") or "")
+            parse_todo_arguments(fn.get("arguments") or "")
         except ValueError:
             continue
-        was_visible = confirmed
-        confirmed = bool(items) and (confirmed or call_confirmed)
-        if was_visible or confirmed:
-            return True
+        return True
     return False

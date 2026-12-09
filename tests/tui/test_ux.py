@@ -876,33 +876,29 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     assert len(buf.getvalue()) == curr_len
 
 
-def test_todo_panel_only_when_confirmed() -> None:
-    # Exploration working sets must not pin or show a counter; only an
-    # agreed (confirmed) plan renders the x/y panel.
+def test_todo_panel_renders_pinned_steps() -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
     test_printer.reset()
     tracker = ui.TurnProgressTracker(test_console, test_printer)
 
-    tracker.set_todos([{"text": "explore", "status": "active"}])
-    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
-    assert not any("steps" in p for p in plains)
-    assert not any("explore" in p for p in plains)
-
     tracker.set_todos(
         [
             {"text": "done step", "status": "completed"},
             {"text": "explore", "status": "active"},
             {"text": "next step", "status": "pending"},
-        ],
-        plan_confirmed=True,
+        ]
     )
     plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
     assert "1/3 steps" in plains
     assert "  ✓ done step" in plains
     assert "  ● explore" in plains
     assert "  ○ next step" in plains
+
+    tracker.set_todos([])
+    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
+    assert not any("steps" in p for p in plains)
 
 
 def test_tracker_tick_caches_summary_and_skips_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:

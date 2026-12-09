@@ -86,7 +86,6 @@ class TurnProgressTracker:
         self.steering_messages: list[str] = []
         self._committed = False
         self.todos: list[dict[str, str]] = []
-        self.plan_confirmed: bool = False
         self._cached_todo_panel: list[Text] | None = None
 
         if not self.plain_output and not self.verbose:
@@ -154,7 +153,7 @@ class TurnProgressTracker:
             action = self._active_tool_intent or "Run Python"
             items.append(Text(f"{_spinner_frame(elapsed_tool)} {action}... {_fmt_stopwatch(elapsed_tool)}", style="dim"))
 
-        if self.todos and self.plan_confirmed:
+        if self.todos:
             items.extend(self._get_todo_panel())
 
         for s_msg in self.steering_messages:
@@ -163,17 +162,12 @@ class TurnProgressTracker:
 
         return Group(*items)
 
-    def set_todos(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
-        """Store the todo state and re-render the live dock.
-
-        Unconfirmed lists are exploration working sets: stored (for
-        compaction context) but never pinned or counted.
-        """
+    def set_todos(self, todos: list[dict[str, str]]) -> None:
+        """Store the todo list and re-render the live dock."""
         if self.plain_output or self.verbose:
             return
         with self.lock:
             self.todos = [dict(item) for item in todos]
-            self.plan_confirmed = plan_confirmed
             self._cached_todo_panel = None
             self._render_current()
 
@@ -203,7 +197,6 @@ class TurnProgressTracker:
         self.commit()
         with self.lock:
             self.todos = []
-            self.plan_confirmed = False
             self._cached_todo_panel = None
             self.steering_messages.clear()
             if self._live_renderer is not None:
