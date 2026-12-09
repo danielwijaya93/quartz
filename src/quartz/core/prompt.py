@@ -114,13 +114,14 @@ def build_system_prompt(
     )
     sections.append(env_block)
 
-    workflow_block = (
-        "## Workflow\n\n"
-        "- Explore and analyze to understand the task\n"
-        "- Recommend an action plan\n"
-        "- Once the user has accepted your plan, always use the update_todo REPL function as you work through the plan"
-    )
-    sections.append(workflow_block)
+    if not headless:
+        workflow_block = (
+            "## Workflow\n\n"
+            "- Explore and analyze to understand the task\n"
+            "- Recommend an action plan\n"
+            "- Once the user has accepted your plan, always use the update_todo REPL function as you work through the plan"
+        )
+        sections.append(workflow_block)
 
     mcp_servers = load_mcp_servers(work_dir)
     if mcp_servers:

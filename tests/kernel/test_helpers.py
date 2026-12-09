@@ -1248,6 +1248,8 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     headless = build_system_prompt(tmp_path, headless=True)
     assert "## Headless Mode" not in interactive
     assert "## Headless Mode" in headless
+    assert "## Workflow" in interactive
+    assert "## Workflow" not in headless
     assert "launch_worker(" in interactive
     assert "launch_worker(" not in headless
 
