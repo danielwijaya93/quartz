@@ -90,6 +90,54 @@ def _dock_test_dock_status_wake(tmp_path: Path, **kwargs: object) -> TextualDock
     )
 
 
+async def test_resumed_dock_replays_async_and_drains_buffered_submit(tmp_path: Path) -> None:
+    """Resumed mount paints history via the replay worker, not inside on_mount.
+
+    A submit typed while replay is still painting must buffer and run only
+    after the restored history, never interleaved into it.
+    """
+    dock = _dock_test_dock_status_wake(tmp_path, resumed=True)
+    messages: list[dict[str, Any]] = []
+    for i in range(150):  # 600 messages: many slices; mount must not block on them
+        messages.append({"role": "user", "content": f"earlier question {i}"})
+        messages.append({"role": "assistant", "content": f"earlier answer {i} " + "word " * 40})
+        messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": f"tc{i}", "function": {"name": "ipython", "arguments": '{"code": "print(1)"}'}}],
+        })
+        messages.append({"role": "tool", "tool_call_id": f"tc{i}", "content": "1"})
+    dock.rt.messages = messages
+    dock.rt.cell_history = []
+
+    handled: list[str] = []
+
+    async def _fake_idle(text: str) -> None:
+        handled.append(text)
+
+    dock._handle_submitted_idle = _fake_idle  # type: ignore[method-assign]
+    async with dock.run_test(size=(100, 30)) as pilot:
+        # No settle pause yet: mount returned with replay still painting in
+        # its worker (a blocking on_mount would have finished it already
+        # only if replay were synchronous; either way _replaying gates the
+        # submit below until the drain flips it off).
+        assert dock._replaying is True
+        dock.input.insert("follow up please")
+        # Direct submit_input (the Enter path) buffers instead of dispatching.
+        dock.submit_input()
+        assert dock._replay_buffer == ["follow up please"]
+        assert handled == []
+        # Let replay finish; the buffered submit drains through the idle path.
+        for _ in range(200):
+            await pilot.pause()
+            if not dock._replaying and handled:
+                break
+        assert dock._replaying is False
+        assert handled == ["follow up please"]
+        assert dock._replay_buffer == []
+        dock.exit()
+
+
 async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
     dock = _dock_test_dock_status_wake(tmp_path)
     async with dock.run_test(size=(100, 30)) as pilot:
