@@ -93,7 +93,11 @@ class ActivityScreen(ModalScreen[None]):
             yield Static(" Activity", id="activity-title")
             yield Tabs(Tab("Bash", id="bash"), Tab("Workers", id="workers"), id="kinds")
             yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)
-            yield RichLog(id="tail", max_lines=400, wrap=True, markup=False)
+            # The tail is read-only display; keeping it out of the focus chain
+            # means one Tab goes table -> tabs, not table -> tail -> tabs.
+            tail = RichLog(id="tail", max_lines=400, wrap=True, markup=False)
+            tail.can_focus = False
+            yield tail
             yield Static(_HINT, id="activity-hint")
 
     def on_mount(self) -> None:
