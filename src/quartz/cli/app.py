@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from quartz import herdr
+
 if TYPE_CHECKING:
     from quartz.bootstrap import BootstrapOptions
     from quartz.core.runtime import AgentRuntime
@@ -111,7 +113,7 @@ class _HeadlessTurnView:
         sys.stdout.write(f"\n[steering] {text.strip()}\n")
         sys.stdout.flush()
 
-    def on_todo(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
         return None
 
     def reset(self) -> None:
@@ -163,10 +165,14 @@ async def _run_headless_async(
         _print_error(str(exc))
         return
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
-    if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False):
-        _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # ty: ignore[invalid-argument-type]
-    else:
-        _, rt.messages, _ = await _run_turn(rt)
+    herdr.working()
+    try:
+        if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False):
+            _, rt.messages, _ = await run_turn(rt, _HeadlessTurnView(rt))  # ty: ignore[invalid-argument-type]
+        else:
+            _, rt.messages, _ = await _run_turn(rt)
+    finally:
+        herdr.idle()
     rt.persist()
 
 
@@ -228,26 +234,30 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             )
 
     async def _run_one_turn() -> None:
-        outcome = await run_interactive_turn(rt, make_turn_view(rt))
-        if outcome.status is TurnStatus.ABORTED:
-            console.print("\n[yellow]Aborted (Esc).[/yellow]")
-        elif outcome.status is TurnStatus.INTERRUPTED:
-            console.print("\n[yellow]Interrupted.[/yellow]")
-        elif outcome.status is TurnStatus.ERROR:
-            console.print(f"[red]Error: {escape(str(outcome.error))}[/red]")
-        else:
-            timing = _format_turn_timing(
-                outcome.elapsed_s,
-                rt.total_elapsed_s,
-                rt.turn_count,
-                completion_tokens=outcome.completion_tokens,
-            )
-            footer = (
-                f"{timing} · {_format_turn_footer(rt.usage_stats, rt.max_context_tokens)}"
-                if outcome.tokens
-                else timing
-            )
-            _active_printer().block(Text(footer, style="dim"))
+        herdr.working()
+        try:
+            outcome = await run_interactive_turn(rt, make_turn_view(rt))
+            if outcome.status is TurnStatus.ABORTED:
+                console.print("\n[yellow]Aborted (Esc).[/yellow]")
+            elif outcome.status is TurnStatus.INTERRUPTED:
+                console.print("\n[yellow]Interrupted.[/yellow]")
+            elif outcome.status is TurnStatus.ERROR:
+                console.print(f"[red]Error: {escape(str(outcome.error))}[/red]")
+            else:
+                timing = _format_turn_timing(
+                    outcome.elapsed_s,
+                    rt.total_elapsed_s,
+                    rt.turn_count,
+                    completion_tokens=outcome.completion_tokens,
+                )
+                footer = (
+                    f"{timing} · {_format_turn_footer(rt.usage_stats, rt.max_context_tokens)}"
+                    if outcome.tokens
+                    else timing
+                )
+                _active_printer().block(Text(footer, style="dim"))
+        finally:
+            herdr.idle()
 
     async def _plain_loop() -> None:
         import asyncio
@@ -464,10 +474,13 @@ def main() -> None:
 
     configure_logging()
     rt, resumed = _build_runtime(args)
+    herdr.start(getattr(rt.active_session, "id", None))
+    herdr.idle()
     try:
         if args.prompt:
             _run_headless(rt, args.prompt, args.image)
         else:
             _run_interactive(rt, resumed)
     finally:
+        herdr.stop()
         _close_runtime_resources(rt)

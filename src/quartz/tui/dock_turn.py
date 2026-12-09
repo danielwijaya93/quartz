@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from rich.text import Text
 
+from quartz import herdr
 from quartz.core.images import build_user_content, extract_inline_image_mentions
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
@@ -115,6 +116,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         dock._aborting = False
         dock._active_tracker = tracker
         dock._turn_task = asyncio.current_task()
+    herdr.working()
     dock._invalidate()
 
     def _on_steering(msg: str) -> None:
@@ -163,6 +165,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._aborting = False
             dock._active_tracker = None
             dock._turn_task = None
+        herdr.idle()
         dock.set_live_renderable(None)
         dock._refresh_bg_count()
         combined_queued: str | None = None

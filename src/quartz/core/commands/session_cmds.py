@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
+from quartz import herdr
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.session import Session
@@ -179,6 +180,7 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
     rt.active_session = Session.create(
         rt.cwd, sessions_dir=rt.active_session.sessions_dir, origin=rt.active_session.origin
     )
+    herdr.session_changed(rt.active_session.id)
     return CommandResult.text("Conversation cleared, kernel restarted.")
 
 
