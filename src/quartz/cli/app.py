@@ -28,7 +28,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "build_provider": ("quartz.providers.selection", "build_provider"),
     "load_settings": ("quartz.settings", "load_settings"),
     "_active_printer": ("quartz.tui.render", "_active_printer"),
-    "_format_turn_footer": ("quartz.tui.render", "_format_turn_footer"),
     "_format_turn_timing": ("quartz.tui.render", "_format_turn_timing"),
     "_render_bash_notice": ("quartz.tui.render", "_render_bash_notice"),
     "_short_path": ("quartz.tui.render", "_short_path"),
@@ -211,7 +210,6 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
 
     console = _get_attr("console")
     _active_printer = _get_attr("_active_printer")
-    _format_turn_footer = _get_attr("_format_turn_footer")
     _format_turn_timing = _get_attr("_format_turn_timing")
     _render_bash_notice = _get_attr("_render_bash_notice")
     make_turn_view = _get_attr("make_turn_view")
@@ -229,10 +227,6 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             cell_meta=getattr(rt.active_session, "cell_meta", None),
             steering_indices=getattr(rt.active_session, "steering_indices", None),
         )
-        if rt.usage_stats.prompt_tokens > 0:
-            _active_printer().block(
-                Text(_format_turn_footer(rt.usage_stats, rt.max_context_tokens), style="dim")
-            )
 
     async def _run_one_turn() -> None:
         herdr.working()
@@ -251,12 +245,7 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
                     rt.turn_count,
                     completion_tokens=outcome.completion_tokens,
                 )
-                footer = (
-                    f"{timing} · {_format_turn_footer(rt.usage_stats, rt.max_context_tokens)}"
-                    if outcome.tokens
-                    else timing
-                )
-                _active_printer().block(Text(footer, style="dim"))
+                _active_printer().block(Text(timing, style="dim"))
         finally:
             herdr.idle()
 

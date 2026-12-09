@@ -684,7 +684,6 @@ def test_format_cost_usd() -> None:
 def test_turn_usage_tracks_and_roundtrips_cost() -> None:
     from quartz.core.loop import TurnUsage
     from quartz.providers.base import Usage
-    from quartz.tui.render import _format_turn_footer
 
     tu = TurnUsage()
     step = tu.update(
@@ -697,7 +696,6 @@ def test_turn_usage_tracks_and_roundtrips_cost() -> None:
 
     restored = TurnUsage.from_dict(tu.to_dict())
     assert restored.total_cost_usd == pytest.approx(expected, abs=1e-6)
-    assert "$2.43" in _format_turn_footer(restored, 128_000)
 
 
 def test_openai_parse_usage_extracts_provider_cost() -> None:

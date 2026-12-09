@@ -10,7 +10,6 @@ from rich.text import Text
 
 from quartz import get_version
 from quartz.core.loop import TurnUsage
-from quartz.core.pricing import format_cost_usd
 from quartz.tui.palette import ANSI_PALETTE, Palette
 
 _SEP = " · "
@@ -91,38 +90,13 @@ def _build_identity_groups(
     return [brand, model, cwd]
 
 
-def format_usage_metrics(usage: TurnUsage, max_context_tokens: int) -> tuple[str, str]:
-    """Return ``(ctx_value, cache_value)`` strings for banner and turn footer.
-
-    Shared by ``_build_metrics_groups`` and ``_format_turn_footer`` so the
-    compact banner and footer can never drift: ``ctx`` is the raw window
-    percentage plus a visible ``⚠ overflow`` suffix when the last prompt
-    exceeds the window; ``CH`` is one decimal so e.g. 64000/64230 (99.6%)
-    is not rounded to a misleading "100%".
-    """
-    pct = usage.context_pct(max_context_tokens) if max_context_tokens > 0 else 0.0
-    cache_pct = usage.cache_hit_rate * 100.0
-    ctx_value = f"{_fmt_k(max_context_tokens)} ({pct:.1f}%)"
-    if usage.is_overflowing(max_context_tokens):
-        ctx_value += " ⚠ overflow"
-    cache_value = f"{cache_pct:.1f}%"
-    return ctx_value, cache_value
-
-
 def _build_metrics_groups(state: BannerState, palette: Palette = ANSI_PALETTE) -> list[Text]:
-    ctx_value, cache_value = format_usage_metrics(state.usage, state.max_context_tokens)
-
-    ctx = Text()
-    ctx.append("ctx ", style=palette.muted)
-    ctx.append(ctx_value)
-    cache = Text()
-    cache.append("CH ", style=palette.muted)
-    cache.append(cache_value)
-    cost = Text(format_cost_usd(state.usage.total_cost_usd))
-    groups = [ctx, cache, cost]
+    # ctx / CH / cost intentionally absent from the pinned banner: /usage
+    # reports them on demand. Only the live background-job count stays,
+    # since no command surfaces it at a glance while idle.
     if state.bg_count > 0:
-        groups.append(Text(f"bg x{state.bg_count}", style=palette.warning))
-    return groups
+        return [Text(f"bg x{state.bg_count}", style=palette.warning)]
+    return []
 
 
 def _truncate_line(line: Text, max_width: int) -> Text:
@@ -144,10 +118,11 @@ def _banner_lines(state: BannerState, width: int, palette: Palette = ANSI_PALETT
     metrics_groups = _build_metrics_groups(state, palette)
 
     single_line = _join_groups(identity_groups + metrics_groups, palette)
-    if single_line.cell_len <= clamped_width:
-        return [single_line]
+    if single_line.cell_len <= clamped_width or not metrics_groups:
+        return [_truncate_line(single_line, clamped_width)]
 
-    # Narrow layout: wrap into 2 lines, truncating cwd first if line 1 overflows.
+    # Narrow layout with a bg indicator: wrap into 2 lines, truncating
+    # cwd first if line 1 overflows.
     prefix_line = _join_groups(identity_groups[:2], palette)
     avail_for_cwd = clamped_width - prefix_line.cell_len - len(_SEP)
     if avail_for_cwd >= 1 and len(cwd_text) > avail_for_cwd:

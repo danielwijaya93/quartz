@@ -206,7 +206,15 @@ class ScrollbackOutput:
 
         from textual.geometry import Offset
 
+        # The clear above moved the cursor to the top of the viewport and the
+        # rebuilt transcript ends there; it is no longer at the dock's old
+        # cursor offset. Reset Textual's bookkeeping to match: the next frame
+        # must paint from here, not step back by the stale offset (which
+        # strands a copy of the dock above the live region). Also clear the
+        # previous inline height so the shrink path below the new transcript
+        # is re-armed for the repainted dock.
         self._previous_cursor_position = Offset(0, 0)
+        self._previous_inline_height = None
         self._painted_width = columns
         return True
 

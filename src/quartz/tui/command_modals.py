@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from rich.markup import escape
-from rich.text import Text
 
 from quartz import herdr
 from quartz.core.commands import (
@@ -55,8 +54,6 @@ from quartz.tui.modals import (
 )
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import (
-    _active_printer,
-    _format_turn_footer,
     _short_path,
     console_print,
     dock_status,
@@ -275,10 +272,6 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         cell_meta=getattr(rt.active_session, "cell_meta", None),
         steering_indices=getattr(rt.active_session, "steering_indices", None),
     )
-    if rt.usage_stats.prompt_tokens > 0:
-        _active_printer().block(
-            Text(_format_turn_footer(rt.usage_stats, rt.max_context_tokens), style="dim")
-        )
 
 
 async def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
