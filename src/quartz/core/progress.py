@@ -16,6 +16,12 @@ the same turn carries on.
 The notice is a ``[progress]``-prefixed user message -- the same channel the
 harness already uses for ``[bash-done]`` notices, and the convention the system
 prompt documents ("messages starting with ``[<kind>]`` come from the harness").
+
+A model that maintains a structured todo list (``quartz.core.todo``) shows its
+progress continuously, so the checkpointer is demoted to a fallback for it:
+``todo_activity`` resets the count whenever the list changes, and a list update
+also settles an owed checkpoint. Prose is still forced after a long silent
+stretch, but a model keeping its list current is never nagged mid-step.
 """
 
 from __future__ import annotations
@@ -100,10 +106,23 @@ class ProgressCheckpointer:
         """Tool calls executed since the last update (or the start of the turn)."""
         return self._since
 
-    def record(self, calls: int = 1) -> None:
-        """Count ``calls`` executed tool calls."""
+    def record(self, calls: int = 1, *, todo_activity: bool = False) -> None:
+        """Count ``calls`` executed tool cells since the user was last shown progress.
+
+        ``todo_activity`` marks an ``update_todo`` call: the pinned list already
+        told the user where things stand, so the count restarts exactly as it
+        does when the model narrates unprompted.
+        """
+        if todo_activity:
+            self._since = 0
+            return
         if self._every and calls > 0:
             self._since += calls
+
+    def note_todo_update(self) -> None:
+        """Settle an owed checkpoint because the todo list moved (see :meth:`record`)."""
+        self._since = 0
+        self.settle(updated=True)
 
     def take(self, *, user_was_told: bool) -> dict[str, str] | None:
         """Return the notice to inject, or ``None`` when no update is owed.

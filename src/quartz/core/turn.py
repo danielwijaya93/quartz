@@ -144,6 +144,15 @@ async def run_turn(
     prev_recorder = rt.usage_stats.recorder
     rt.usage_stats.recorder = _record_usage
     effective_loop = loop_fn if loop_fn is not None else agent_loop
+
+    loop_kwargs: dict[str, Any] = {}
+    if "todo_sink" in inspect.signature(effective_loop).parameters:
+        session = rt.active_session
+        if hasattr(session, "set_todos"):
+            loop_kwargs["todo_sink"] = session
+    if "initial_todos" in inspect.signature(effective_loop).parameters:
+        session_todos = getattr(rt.active_session, "todos", None)
+        loop_kwargs["initial_todos"] = list(session_todos) if session_todos else None
     try:
         call_res = effective_loop(
             rt.client,
@@ -161,6 +170,7 @@ async def run_turn(
             abort_event=abort_event,
             steering_queue=steering_queue,
             progress_every=rt.progress_every,
+            **loop_kwargs,
         )
         if inspect.isawaitable(call_res):
             answer, updated_msgs, tokens = await call_res

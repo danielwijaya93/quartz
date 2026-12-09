@@ -110,6 +110,10 @@ class TuiTurnView(TurnView):
         else:
             tracker.add_tool_result(len(rt.cell_history), code, cell, duration)
 
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        if not self._rt.plain_output and not self._rt.verbose:
+            self._tracker.set_todos(todos)
+
     def on_compaction(self, result: CompactionResult) -> None:
         self._tracker.flush()
         _render_compaction(result)
@@ -125,6 +129,9 @@ class TuiTurnView(TurnView):
     def reset(self) -> None:
         if self._owns_tracker:
             render._active_printer().reset()
+        persisted = getattr(self._rt.active_session, "todos", None)
+        if persisted:
+            self._tracker.set_todos(list(persisted))
 
     def finish(self) -> None:
         self._turn_stop.set()

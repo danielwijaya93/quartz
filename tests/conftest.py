@@ -63,6 +63,7 @@ class RecordingObserver(TurnObserver):
         self.compactions: list[CompactionResult] = []
         self.bash_notices: list[str] = []
         self.steering: list[str] = []
+        self.todos: list[list[dict[str, str]]] = []
 
     def on_status(self, label: str | None) -> None:
         self.log.append(("status", label))
@@ -95,6 +96,11 @@ class RecordingObserver(TurnObserver):
     def on_steering(self, text: str) -> None:
         self.log.append(("steering", text))
         self.steering.append(text)
+
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        snapshot = [dict(item) for item in todos]
+        self.log.append(("todo", snapshot))
+        self.todos.append(snapshot)
 
 
 @pytest.fixture(autouse=True)

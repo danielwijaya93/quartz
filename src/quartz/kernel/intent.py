@@ -292,6 +292,19 @@ def _intents_from_source(code: str) -> list[str]:
     return labels if labels else (["Check date/time"] if saw_now else [])
 
 
+def cell_detail_labels(code: str) -> list[str]:
+    """Ordered, deduped intent labels for one cell (the parts `describe_cell_intent` joins).
+
+    The aggregated turn summary groups cells by category but quotes these
+    labels as evidence (`Explored 2 files (SKILL.md, session.py)`), so they
+    must stay concrete: file names for reads, command heads for runs.
+    """
+    try:
+        return _intents_from_source(code or "")
+    except Exception:
+        return []
+
+
 def describe_cell_intent(code: str) -> str:
     """Return a short "what is this cell doing" label for one ipython cell (never raises)."""
     try:

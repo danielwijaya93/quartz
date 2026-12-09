@@ -50,6 +50,9 @@ class TurnObserver:
     def on_bash_notice(self, notice: str) -> None:
         """Report a formatted background ``bash_done`` notice injected into the turn."""
 
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        """Report a validated ``update_todo`` list replacing the previous one."""
+
     def on_steering(self, text: str) -> None:
         """Report a mid-turn user steering message that was injected into messages."""
 
