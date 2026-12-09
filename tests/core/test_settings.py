@@ -103,6 +103,7 @@ def test_settings_as_dict() -> None:
         "headless_inline_wait_s": 120,
         "notifications": True,
         "theme": "quartz-ansi",
+        "agents_profile": "default",
     }
 
 
@@ -345,3 +346,56 @@ def test_tui_settings_command_updates_cadence_and_tokens(
     assert load_settings(path=cfg).compact_reserve_tokens == 8189
 
     save_settings(load_settings(path=cfg), path=cfg)
+
+
+def test_agents_profile_discovery_resolution_and_settings_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.core.prompt import (
+        build_system_prompt,
+        list_global_agents_profiles,
+        resolve_global_agents_path,
+    )
+
+    home = tmp_path / "home"
+    qdir = home / ".quartz"
+    qdir.mkdir(parents=True)
+    (qdir / "AGENTS.md").write_text("DEFAULT_STYLE_RULE", encoding="utf-8")
+    (qdir / "AGENTS.frontier.md").write_text("FRONTIER_STYLE_RULE", encoding="utf-8")
+    (qdir / "AGENTS.minimal.md").write_text("MINIMAL_STYLE_RULE", encoding="utf-8")
+
+    cfg = qdir / "config.json"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    monkeypatch.delenv("QUARTZ_AGENTS_FILE", raising=False)
+
+    assert list_global_agents_profiles() == ["default", "frontier", "minimal", "off"]
+    assert resolve_global_agents_path() == (qdir / "AGENTS.md").resolve()
+    assert resolve_global_agents_path(profile="frontier") == (qdir / "AGENTS.frontier.md").resolve()
+    assert resolve_global_agents_path(profile="off") is None
+
+    work = tmp_path / "work"
+    work.mkdir()
+    rt = _fake_runtime(cwd=work)
+    rt.system_prompt = build_system_prompt(work)
+    assert "DEFAULT_STYLE_RULE" in rt.system_prompt
+
+    res = cmd_settings(rt, "agents frontier")
+    assert res is not None and res.kind != "error"
+    assert load_settings(path=cfg).agents_profile == "frontier"
+    assert "FRONTIER_STYLE_RULE" in rt.system_prompt
+    assert "DEFAULT_STYLE_RULE" not in rt.system_prompt
+
+    res_off = cmd_settings(rt, "agents off")
+    assert res_off is not None and res_off.kind != "error"
+    assert load_settings(path=cfg).agents_profile == "off"
+    assert "FRONTIER_STYLE_RULE" not in rt.system_prompt
+    assert "DEFAULT_STYLE_RULE" not in rt.system_prompt
+
+    res_bad = cmd_settings(rt, "agents nope")
+    assert res_bad is not None and res_bad.kind == "error"
+
+    res_reset = cmd_settings(rt, "reset")
+    assert res_reset is not None and res_reset.kind != "error"
+    assert load_settings(path=cfg).agents_profile == "default"
+    assert "DEFAULT_STYLE_RULE" in rt.system_prompt

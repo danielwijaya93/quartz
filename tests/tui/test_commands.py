@@ -607,6 +607,7 @@ def test_settings_progress_edit_preserves_compaction_values(
         "headless_inline_wait_s": 120,
         "notifications": True,
         "theme": "quartz-ansi",
+        "agents_profile": "default",
     }
 
 

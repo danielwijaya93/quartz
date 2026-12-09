@@ -9,6 +9,7 @@ from pathlib import Path
 
 from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, load_helpers
 from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
+from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
 
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 
@@ -35,13 +36,40 @@ def _ancestor_dirs(cwd: Path) -> list[Path]:
     return trimmed
 
 
-def resolve_global_agents_path(global_agents_path: Path | None = None) -> Path:
-    """Return the resolved path to global ~/.quartz/AGENTS.md (or QUARTZ_AGENTS_FILE)."""
+def list_global_agents_profiles(agents_dir: Path | None = None) -> list[str]:
+    """Return selectable global AGENTS.md profiles: `default`, any `AGENTS.<name>.md`, and `off`."""
+    base_dir = (agents_dir or (Path.home() / ".quartz")).expanduser()
+    extras: list[str] = []
+    if base_dir.is_dir():
+        for entry in sorted(base_dir.iterdir()):
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if name.startswith("AGENTS.") and name.endswith(".md") and len(name) > len("AGENTS..md"):
+                profile = name[len("AGENTS.") : -len(".md")]
+                if profile.lower() not in ("default", "off"):
+                    extras.append(profile)
+    return [DEFAULT_AGENTS_PROFILE, *extras, "off"]
+
+
+def resolve_global_agents_path(
+    global_agents_path: Path | None = None,
+    *,
+    profile: str | None = None,
+) -> Path | None:
+    """Return the resolved path to the active global AGENTS.md profile, or `None` when disabled."""
+    if global_agents_path is not None:
+        return global_agents_path.resolve()
     env_global = os.getenv("QUARTZ_AGENTS_FILE")
-    return (
-        global_agents_path
-        or (Path(env_global).expanduser() if env_global else Path.home() / ".quartz" / "AGENTS.md")
-    ).resolve()
+    if env_global:
+        return Path(env_global).expanduser().resolve()
+    active = (profile if profile is not None else load_settings().agents_profile).strip()
+    if active.lower() == "off":
+        return None
+    base_dir = Path.home() / ".quartz"
+    if not active or active.lower() == DEFAULT_AGENTS_PROFILE:
+        return (base_dir / "AGENTS.md").resolve()
+    return (base_dir / f"AGENTS.{active}.md").resolve()
 
 
 def discover_context_files(
@@ -52,7 +80,7 @@ def discover_context_files(
     seen: set[Path] = set()
 
     g_path = resolve_global_agents_path(global_agents_path)
-    if g_path.is_file():
+    if g_path is not None and g_path.is_file():
         seen.add(g_path)
         try:
             text = g_path.read_text(encoding="utf-8").strip()

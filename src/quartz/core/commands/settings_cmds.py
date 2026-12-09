@@ -8,7 +8,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
+from quartz.core.prompt import build_system_prompt, list_global_agents_profiles
 from quartz.settings import (
+    DEFAULT_AGENTS_PROFILE,
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
     DEFAULT_PROGRESS_EVERY,
@@ -32,11 +34,12 @@ _SETTING_ALIASES: dict[str, str] = {
     "progress": "progress", "progress_every": "progress",
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
     "theme": "theme",
+    "agents": "agents", "agents_profile": "agents",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | "
-    "notifications <on|off> | theme <name> | reset | list"
+    "notifications <on|off> | theme <name> | agents <default|name|off> | reset | list"
 )
 
 
@@ -77,14 +80,21 @@ _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
 }
 
 
+def _rebuild_system_prompt(rt: AgentRuntime) -> None:
+    cwd = getattr(rt, "cwd", None)
+    if cwd is not None:
+        rt.system_prompt = build_system_prompt(cwd, headless=bool(getattr(rt, "headless", False)))
+
+
 def _format_settings_overview(current: Settings, cfg_path: str) -> str:
     return (
         "Session & UI:\n"
         f"  reserve_tokens: {current.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})\n"
         f"  keep_recent_tokens: {current.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})\n"
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
-        f"  notifications: {'on' if current.notifications else 'off'} (default on)\n\n"
-        f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}" 
+        f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
+        f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n\n"
+        f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
     )
 
 
@@ -127,6 +137,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(defaults)
         for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "notifications"):
             setattr(rt, attr, getattr(defaults, attr))
+        _rebuild_system_prompt(rt)
         return CommandResult.text(
             f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,})."
         )
@@ -154,6 +165,18 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
             return CommandResult.error("Theme name cannot be empty.", body="Usage: /theme [name]")
         save_settings(dataclasses.replace(current, theme=name))
         return CommandResult.text(f"Saved. theme = {name}.")
+
+    if len(parts) == 2 and parts[0] == "agents":
+        name = parts[1].strip()
+        available = list_global_agents_profiles()
+        if not name or name not in available:
+            return CommandResult.error(
+                f"Unknown agents profile {name!r}. Available: {', '.join(available)}.",
+                body="Usage: /settings agents <default|name|off>",
+            )
+        save_settings(dataclasses.replace(current, agents_profile=name))
+        _rebuild_system_prompt(rt)
+        return CommandResult.text(f"Saved. agents_profile = {name}. Applies from your next message.")
 
     if len(parts) == 2 and parts[0] in _BOOL_SETTINGS:
         field_name, rt_attr = _BOOL_SETTINGS[parts[0]]
