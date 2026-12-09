@@ -170,10 +170,8 @@ class JobOps:
             if not (isinstance(info, dict) and info.get("found")):
                 raise KeyError(f"Unknown bash job pid: {target}")
             res = await asyncio.wait_for(
-                self._channel.rpc(
-                    "bash.wait", {"pid": target}, None if timeout is None else timeout + 30
-                ),
-                timeout=None if timeout is None else timeout + 30,
+                self._channel.rpc("bash.wait", {"pid": target}, timeout),
+                timeout=timeout,
             )
             return BashResult(
                 exit_code=int(res.get("exit_code", -1)),

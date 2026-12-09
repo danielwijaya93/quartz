@@ -17,7 +17,7 @@ from quartz.tui.textual_modals import (
     SearchablePicker,
     TextPrompt,
     ThemePicker,
-    run_standalone,
+    run_standalone_async,
 )
 
 
@@ -39,7 +39,7 @@ async def _ask(screen: Any) -> str | None:
     dock = get_active_dock()
     herdr.blocked(screen_title(screen))
     try:
-        return await dock.ask(screen) if dock is not None else run_standalone(screen)
+        return await dock.ask(screen) if dock is not None else await run_standalone_async(screen)
     finally:
         if dock is not None and getattr(dock, "_turn_running", False):
             herdr.working()

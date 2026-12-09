@@ -156,15 +156,13 @@ def _drain_steering(
     return injected
 
 
-def _parse_tool_calls(tool_calls: Sequence[ToolCallDict]) -> list[tuple[str, str, str | None]]:
-    """Parse tool calls into `(id, name, payload)` triples.
-
-    For `ipython` the payload is the cell source; for `update_todo` it is the
-    raw arguments string (validated by `_execute_todo_calls`); other tools get
-    `None` and are answered as unknown by `_append_tool_results`.
-    """
+def _parse_tool_calls(
+    tool_calls: Sequence[ToolCallDict],
+) -> tuple[list[tuple[str, str, str | None]], dict[int, str]]:
+    """Parse tool calls into `(id, name, payload)` triples plus validation errors."""
     parsed: list[tuple[str, str, str | None]] = []
-    for tc in tool_calls:
+    errors: dict[int, str] = {}
+    for idx, tc in enumerate(tool_calls):
         fn_name = tc["function"]["name"]
         tc_id = tc["id"]
         if fn_name == TODO_TOOL_NAME:
@@ -175,11 +173,16 @@ def _parse_tool_calls(tool_calls: Sequence[ToolCallDict]) -> list[tuple[str, str
             continue
         try:
             args = json.loads(tc["function"]["arguments"] or "{}")
-            code = args.get("code", "")
-        except json.JSONDecodeError:
-            code = tc["function"]["arguments"] or ""
-        parsed.append((tc_id, fn_name, code))
-    return parsed
+        except json.JSONDecodeError as exc:
+            errors[idx] = f"Invalid JSON arguments for ipython: {exc}. Pass a JSON object with a 'code' string."
+            parsed.append((tc_id, fn_name, None))
+            continue
+        if not isinstance(args, dict) or not isinstance(args.get("code", ""), str):
+            errors[idx] = "Invalid arguments for ipython: expected a JSON object with a string 'code' field."
+            parsed.append((tc_id, fn_name, None))
+            continue
+        parsed.append((tc_id, fn_name, args.get("code", "")))
+    return parsed, errors
 
 
 async def _execute_ipython_calls(
@@ -192,6 +195,8 @@ async def _execute_ipython_calls(
     *,
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
+    todo_results: dict[int, str] | None = None,
+    parse_errors: dict[int, str] | None = None,
 ) -> dict[int, CellResult]:
     results_by_idx: dict[int, CellResult] = {}
     if not ipython_indices:
@@ -214,8 +219,15 @@ async def _execute_ipython_calls(
         observer.on_status(None)
         kernel.interrupt()
         marker = _abort_marker(exc, abort_event)
-        for rem_tc in tool_calls:
-            messages.append({"role": "tool", "tool_call_id": rem_tc["id"], "content": marker})
+        for idx, rem_tc in enumerate(tool_calls):
+            content = (
+                todo_results[idx]
+                if todo_results is not None and idx in todo_results
+                else parse_errors[idx]
+                if parse_errors is not None and idx in parse_errors
+                else marker
+            )
+            messages.append({"role": "tool", "tool_call_id": rem_tc["id"], "content": content})
         if isinstance(exc, asyncio.CancelledError) and abort_event is not None and abort_event.is_set():
             raise TurnAborted() from None
         raise
@@ -234,12 +246,15 @@ def _append_tool_results(
     messages: _MessageList,
     observer: TurnObserver,
     todo_results: dict[int, str] | None = None,
+    parse_errors: dict[int, str] | None = None,
 ) -> None:
     step_images: list[dict[str, str]] = []
     for i, (tc_id, fn_name, _) in enumerate(parsed_calls):
-        if fn_name != "ipython":
+        if fn_name != "ipython" or (parse_errors is not None and i in parse_errors):
             if todo_results is not None and i in todo_results:
                 content = todo_results[i]
+            elif parse_errors is not None and i in parse_errors:
+                content = parse_errors[i]
             else:
                 content = f"Unknown tool: {fn_name}. Available tools: ipython, update_todo."
             messages.append(
@@ -354,10 +369,13 @@ async def _run_tool_step(
     before any interpreter work keeps a failing or aborted cell from losing a
     step transition the user has already seen. `ipython` cells follow.
     """
-    parsed_calls = _parse_tool_calls(tool_calls)
+    parsed_calls, parse_errors = _parse_tool_calls(tool_calls)
     todo_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == TODO_TOOL_NAME]
-    ipython_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython"]
+    ipython_indices = [
+        i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors
+    ]
     local_todos: list[TodoItem] = current_todos if current_todos is not None else []
+    prev_todos = list(local_todos)
     todo_results, todo_applied = execute_todo_calls(
         parsed_calls,
         todo_indices,
@@ -366,11 +384,19 @@ async def _run_tool_step(
         current_todos=local_todos,
         progress=progress,
     )
-    results_by_idx = await _execute_ipython_calls(
-        kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
-        observer=observer, abort_event=abort_event,
-    )
-    _append_tool_results(parsed_calls, results_by_idx, messages, observer, todo_results)
+    try:
+        results_by_idx = await _execute_ipython_calls(
+            kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
+            observer=observer, abort_event=abort_event,
+            todo_results=todo_results, parse_errors=parse_errors,
+        )
+    except Exception as exc:
+        if not isinstance(exc, (KeyboardInterrupt, TurnAborted, asyncio.CancelledError)) and todo_applied:
+            local_todos[:] = prev_todos
+            if todo_sink is not None:
+                todo_sink(prev_todos) if callable(todo_sink) else todo_sink.set_todos(prev_todos)
+        raise
+    _append_tool_results(parsed_calls, results_by_idx, messages, observer, todo_results, parse_errors)
     progress.record(len(ipython_indices), todo_activity=todo_applied)
     if abort_event is not None and abort_event.is_set():
         raise TurnAborted()
