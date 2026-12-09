@@ -83,7 +83,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     if not result.items:
         _active_printer().block(Text(result.body, style="dim"))
         return
-    from quartz.kernel.actions import describe_job_label
+    from quartz.kernel.intent import describe_job_label
     from quartz.tui.render import _fmt_stopwatch
 
     for job in result.items:

@@ -483,7 +483,7 @@ def test_cell_group_buffer_chunking_every_five(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_action_classifier_single_and_combined() -> None:
-    from quartz.kernel.actions import describe_cell_actions, describe_group_actions
+    from quartz.kernel.intent import describe_cell_actions, describe_group_actions
 
     assert describe_cell_actions("import os\nos.listdir('.')") == "List directory and files"
     assert describe_cell_actions("bash('rg -n foo agent/')") == "Find files"
@@ -511,7 +511,7 @@ def test_action_classifier_single_and_combined() -> None:
 
 
 def test_cell_intent_sh_bash() -> None:
-    from quartz.kernel.actions import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_intent
 
     assert describe_cell_intent("print(sh('uv run pytest -q'))") == "Run pytest"
     assert describe_cell_intent("bash('pytest -q')") == "Run pytest"
@@ -529,7 +529,7 @@ def test_cell_intent_sh_bash() -> None:
 
 
 def test_cell_intent_read_edit_write_helpers() -> None:
-    from quartz.kernel.actions import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_intent
 
     assert describe_cell_intent("read('agent/ui.py', 200, 400)") == "Read agent/ui.py (200-400)"
     assert describe_cell_intent("read('agent/ui.py', start=200, end=400)") == "Read agent/ui.py (200-400)"
@@ -550,7 +550,7 @@ def test_cell_intent_read_edit_write_helpers() -> None:
 
 
 def test_cell_intent_mcp_and_now() -> None:
-    from quartz.kernel.actions import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_intent
 
     assert (
         describe_cell_intent("await mcp.exa.web_search_exa(query='S&P 500 level')")
@@ -566,7 +566,7 @@ def test_cell_intent_mcp_and_now() -> None:
 
 
 def test_cell_intent_boilerplate_and_combination() -> None:
-    from quartz.kernel.actions import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_intent
 
     # Boilerplate only: imports, assignments, print wrappers, comments.
     assert describe_cell_intent("import subprocess") == "Run Python"
@@ -591,7 +591,7 @@ def test_cell_intent_boilerplate_and_combination() -> None:
 
 
 def test_cell_intent_never_raises_and_truncates() -> None:
-    from quartz.kernel.actions import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_intent
 
     for bad in ["", " ", "(((", "\x00\x01", "read(", "sh(unclosed", "mcp.."]:
         assert isinstance(describe_cell_intent(bad), str)

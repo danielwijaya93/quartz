@@ -604,9 +604,7 @@ _FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
 _NESTING_BUDGET = 6
 # Pre-existing deep functions; the ratchet forbids new ones but permits these.
 _NESTING_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("src/quartz/kernel/actions.py", "classify_cell_actions"): 10,
     ("src/quartz/kernel/history.py", "_format_message_text"): 7,
-    ("src/quartz/kernel/actions.py", "_classify_bash_command"): 7,
     ("src/quartz/core/turn.py", "_record_cell_meta"): 7,
 }
 

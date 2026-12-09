@@ -18,7 +18,7 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, RichLog, Static, Tab, Tabs
 
-from quartz.kernel.actions import describe_job_label
+from quartz.kernel.intent import describe_job_label
 from quartz.tui.render import _fmt_stopwatch
 
 if TYPE_CHECKING:

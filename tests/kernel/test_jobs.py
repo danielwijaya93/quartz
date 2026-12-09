@@ -19,10 +19,11 @@ from rich.console import Console
 import quartz.tui.render as ui
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
-from quartz.kernel.actions import classify_cell_actions, describe_cell_intent, describe_job_label
+from quartz.kernel.actions import classify_cell_actions
 from quartz.kernel.bash_jobs import BashResult
 from quartz.kernel.client import KernelClient
 from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, HostBashManager
+from quartz.kernel.intent import describe_cell_intent, describe_job_label
 from quartz.tui.banner import BannerState, format_banner_plain
 from quartz.tui.command_modals import _handle_slash_command_async
 from quartz.tui.render import BlockPrinter
