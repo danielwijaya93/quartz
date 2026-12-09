@@ -40,9 +40,30 @@ __all__ = [
 
 # Ansi themes carry the terminal-native look; only the accent differs from
 # Textual's stock pair so the prompt marker and the banner agree on one colour.
+# Muted text needs a real ANSI colour too: Textual's ANSI default for
+# `text-muted` is `ansi_default 50%`, and the alpha cannot composite over the
+# terminal palette, so hints render as plain default text and disappear.
+_MUTED_VARIABLES = {
+    "text-muted": "ansi_bright_black",
+    "text-disabled": "ansi_bright_black",
+    "foreground-muted": "ansi_bright_black",
+    "background-muted": "ansi_bright_black",
+}
+
+
+def _ansi_theme(source: str, name: str) -> Theme:
+    base = BUILTIN_THEMES[source]
+    return dataclasses.replace(
+        base,
+        name=name,
+        accent="ansi_cyan",
+        variables={**base.variables, **_MUTED_VARIABLES},
+    )
+
+
 QUARTZ_THEMES: tuple[Theme, ...] = (
-    dataclasses.replace(BUILTIN_THEMES["ansi-dark"], name=DEFAULT_THEME, accent="ansi_cyan"),
-    dataclasses.replace(BUILTIN_THEMES["ansi-light"], name=f"{DEFAULT_THEME}-light", accent="ansi_cyan"),
+    _ansi_theme("ansi-dark", DEFAULT_THEME),
+    _ansi_theme("ansi-light", f"{DEFAULT_THEME}-light"),
 )
 
 THEME_NAMES: frozenset[str] = frozenset(BUILTIN_THEMES) | {theme.name for theme in QUARTZ_THEMES}
