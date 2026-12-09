@@ -39,6 +39,7 @@ from quartz.tui.dock_turn import (
     handle_submitted_idle,
     query_running_bash,
     refresh_tick,
+    replay_and_drain,
     run_bg_watcher_loop,
     run_slash_command_async,
     signal_abort_turn,
@@ -63,7 +64,6 @@ from quartz.tui.render import (
     _spinner_frame,
     set_active_dock,
 )
-from quartz.tui.replay import _replay_session
 from quartz.tui.textual_output import ScrollbackOutput
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, terminal_size, theme_name
 from quartz.tui.textual_widgets import (
@@ -179,9 +179,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._steering_queue: asyncio.Queue[str] | None = None
         self._submit_mode: str = "steer"
         self._queued_prompts: list[str] = []
-
-        self._turn_running = False
-        self._aborting = False
+        self._replaying, self._turn_running, self._aborting = False, False, False
+        self._replay_buffer: list[str] = []
         self._bg_count = 0
         self._bg_jobs: list[dict[str, Any]] = []
         self._live_renderable: Any | None = None
@@ -253,13 +252,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._invalidate()
 
         if self.resumed:
-            _replay_session(
-                self.rt.messages,
-                self.rt.cell_history,
-                verbose=self.rt.verbose,
-                cell_meta=getattr(self.rt.active_session, "cell_meta", None),
-                steering_indices=getattr(self.rt.active_session, "steering_indices", None),
-            )
+            self._replaying = True
+            self.run_worker(self._replay_and_drain(), group="replay", exclusive=False, exit_on_error=False)
 
         self._engine.prewarm()  # warm the @file cache off-loop; first "@" must not stall
         self.run_worker(
@@ -274,7 +268,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         if self._stop_event is not None:
             self._stop_event.set()
         set_active_dock(None)
-        for group in ("bg", "turn", "command", "modal"):
+        for group in ("bg", "turn", "command", "modal", "replay"):
             self.workers.cancel_group(self, group)
         self._loop = None
         if self._previous_sigwinch is not None:
@@ -320,24 +314,20 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     def _banner_text(self) -> Text:
         with self._lock:
             bg_count = self._bg_count
-        state = BannerState(
-            model=self.rt.model,
-            effort=self.rt.effort,
-            cwd=self.rt.cwd,
-            usage=self.rt.usage_stats,
-            max_context_tokens=self.rt.max_context_tokens,
-            bg_count=bg_count,
-        )
+        state = BannerState(model=self.rt.model, effort=self.rt.effort, cwd=self.rt.cwd,
+                            usage=self.rt.usage_stats, max_context_tokens=self.rt.max_context_tokens, bg_count=bg_count)
         return format_banner_text(state, self.terminal_width, palette_for(self.current_theme))
 
     def _progress_renderable(self) -> Any | None:
         with self._lock:
-            aborting = self._aborting
-            live = self._live_renderable
-            status = self._transient_status
-            jobs = list(self._bg_jobs)
+            aborting, live, status = self._aborting, self._live_renderable, self._transient_status
+            jobs, replaying = list(self._bg_jobs), getattr(self, "_replaying", False)
+            buf = getattr(self, "_replay_buffer", [])
+            suffix = f" · {len(buf)} queued" if buf else ""
         if aborting:
             return Text("Aborting...", style="dim")
+        if replaying:
+            return Text(f"Restoring session...{suffix}", style="dim")
         if live is not None:
             return live
         if status is not None:
@@ -349,13 +339,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             for job in jobs[:3]:
                 label = describe_job_label(str(job.get("command", "")))
                 elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-                lines.append(
-                    Text(
-                        f"{_spinner_frame(elapsed_s)} {label}... {_fmt_stopwatch(elapsed_s)}"
-                        f" (pid {job.get('pid', '?')})",
-                        style="dim",
-                    )
-                )
+                spin = f"{_spinner_frame(elapsed_s)} {label}... {_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')})"
+                lines.append(Text(spin, style="dim"))
             return Group(*lines)
         return None
 
@@ -365,13 +350,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             aborting = self._aborting
             submit_mode = self._submit_mode
             queued_count = len(self._queued_prompts)
-        return format_divider_text(
-            width=self.terminal_width,
-            running=running,
-            aborting=aborting,
-            submit_mode=submit_mode,
-            queued_count=queued_count,
-        )
+        return format_divider_text(width=self.terminal_width, running=running, aborting=aborting,
+                                   submit_mode=submit_mode, queued_count=queued_count)
 
     def _invalidate(self) -> None:
         def _do() -> None:
@@ -587,6 +567,16 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             return
         self.submit_input()
 
+    def _buffer_replay_submit(self, text: str) -> bool:
+        """During replay, hold submits so they drain after the restored history."""
+        with self._lock:
+            # getattr: bare docks built without __init__ (tests) have no replay state.
+            if not getattr(self, "_replaying", False) or not text:
+                return False
+            self._replay_buffer.append(text)
+        self._invalidate()
+        return True
+
     def submit_input(self, override_text: str | None = None) -> None:
         if override_text is None:
             text = self.input.text.strip()
@@ -598,6 +588,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         else:
             text = override_text.strip()
 
+        if self._buffer_replay_submit(text):
+            return
         with self._lock:
             submit_mode = self._submit_mode
         action = decide_submit(text, turn_running=self.is_turn_running, submit_mode=submit_mode)
@@ -639,6 +631,8 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     def run_command_text(self, text: str) -> None:
         """Run a slash command chosen from the command palette."""
+        if self._buffer_replay_submit(text):
+            return
         if self.modal_open:
             return
         self._launch_immediate(lambda: self._run_slash_command_async(text))
@@ -692,6 +686,9 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
             raise
         except Exception:
             logger.exception("Dock worker failed")
+
+    async def _replay_and_drain(self) -> None:
+        await replay_and_drain(cast("DockHost", self))  # logic in dock_turn
 
     async def _handle_submitted_idle(self, text: str) -> None:
         await handle_submitted_idle(cast("DockHost", self), text, active_printer=_active_printer())
