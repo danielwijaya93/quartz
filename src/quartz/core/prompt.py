@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, load_helpers
-from quartz.mcp.client import load_mcp_servers, load_mcp_tool_cache
+from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
 
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 

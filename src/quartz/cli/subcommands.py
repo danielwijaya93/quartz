@@ -14,7 +14,7 @@ from typing import Any
 
 from rich.markup import escape
 
-from quartz.mcp.client import (
+from quartz.mcp.config import (
     add_mcp_server,
     default_mcp_config_path,
     load_raw_mcp_config,

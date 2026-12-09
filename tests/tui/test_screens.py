@@ -19,7 +19,7 @@ from textual.theme import BUILTIN_THEMES
 from textual.widgets import Button, DataTable, Input, OptionList, RichLog, Select, Switch, Tabs
 
 from quartz.core.commands import COMMAND_REGISTRY
-from quartz.mcp.client import load_raw_mcp_config
+from quartz.mcp.config import load_raw_mcp_config
 from quartz.settings import DEFAULT_THEME, Settings, save_settings
 from quartz.tui.activity_screen import ActivityScreen, tail_body
 from quartz.tui.command_palette import SlashCommandProvider
