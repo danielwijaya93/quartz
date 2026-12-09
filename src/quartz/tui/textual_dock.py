@@ -29,6 +29,7 @@ from textual.geometry import Size
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Static
 
+from quartz.core.loop_model import SteeringQueue
 from quartz.tui.banner import BannerState, format_banner_text
 from quartz.tui.command_palette import SlashCommandProvider
 from quartz.tui.completion import CompletionEngine
@@ -238,7 +239,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         self._app_thread = threading.get_ident()
         self._stop_event = asyncio.Event()
         self._abort_event = asyncio.Event()
-        self._steering_queue = asyncio.Queue()
+        self._steering_queue = SteeringQueue()
         self._worker_lock = asyncio.Lock()
         self.input.host = self
         self.input.focus()
@@ -775,7 +776,6 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     def on_text_area_changed(self, event: DockInput.Changed) -> None:
         if event.text_area is self.input:
             self._refresh_completions()
-
     def on_text_area_selection_changed(self, event: DockInput.SelectionChanged) -> None:
         if event.text_area is self.input:
             self._refresh_completions()

@@ -218,7 +218,6 @@ class KernelClient(KernelClientTransport):
     def close(self) -> None:
         self._closed = True
         self._unregister_atexit()
-        self._warm_pool.discard()
         self.interrupt()
         for proc in list(self._active_procs.values()):
             if proc.returncode is None:
@@ -231,17 +230,20 @@ class KernelClient(KernelClientTransport):
             except RuntimeError:
                 running = None
             if running is io_loop:
+                self._warm_pool.discard()
                 self._bash_manager.close_all()
             else:
                 with contextlib.suppress(Exception):
                     run_on_loop(io_loop, self._aclose_on_loop(), timeout=4.0)
                     mcp_closed = True
         else:
+            self._warm_pool.discard()
             self._bash_manager.close_all()
         if not mcp_closed:
             self._host_rpc.close_mcp()
         self.wake_event_waiters(result=False)
 
     async def _aclose_on_loop(self) -> None:
+        self._warm_pool.discard()
         self._bash_manager.close_all()
         await self._host_rpc.aclose()

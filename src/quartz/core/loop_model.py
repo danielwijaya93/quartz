@@ -75,19 +75,60 @@ def _completion_to_dict(result: CompletionResult) -> ChatMessage:
     return out
 
 
+class SteeringQueue(asyncio.Queue[str]):
+    """``asyncio.Queue[str]`` that exposes an event-driven ``wait_nonempty()``."""
+
+    def __init__(self, maxsize: int = 0) -> None:
+        super().__init__(maxsize)
+        self._nonempty = asyncio.Event()
+
+    def put_nowait(self, item: str) -> None:
+        super().put_nowait(item)
+        self._nonempty.set()
+
+    def get_nowait(self) -> str:
+        item = super().get_nowait()
+        if self.empty():
+            self._nonempty.clear()
+        return item
+
+    async def wait_nonempty(self) -> None:
+        if not self.empty():
+            return
+        await self._nonempty.wait()
+
+
 async def _wait_preempt(
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
 ) -> str:
     """Wait until either abort_event is set or steering_queue becomes non-empty."""
+    if abort_event is not None and abort_event.is_set():
+        return "abort"
+    if steering_queue is not None and not steering_queue.empty():
+        return "steer"
+    if abort_event is not None and steering_queue is None:
+        await abort_event.wait()
+        return "abort"
+    wait_fn = getattr(steering_queue, "wait_nonempty", None)
+    if callable(wait_fn):
+        steer_task: asyncio.Task[Any] = asyncio.create_task(wait_fn())  # type: ignore[arg-type]
+        abort_task: asyncio.Task[Any] | None = (
+            asyncio.create_task(abort_event.wait()) if abort_event is not None else None
+        )
+        waiters = {steer_task, abort_task} if abort_task is not None else {steer_task}
+        try:
+            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            return "abort" if (abort_task is not None and abort_task in done) else "steer"
+        finally:
+            for t in waiters:
+                if not t.done():
+                    t.cancel()
     while True:
         if abort_event is not None and abort_event.is_set():
             return "abort"
         if steering_queue is not None and not steering_queue.empty():
             return "steer"
-        if abort_event is not None and steering_queue is None:
-            await abort_event.wait()
-            return "abort"
         await asyncio.sleep(0.05)
 
 

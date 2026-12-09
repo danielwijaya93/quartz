@@ -9,7 +9,6 @@ import logging
 import os
 import signal
 import sys
-import time
 from collections import deque
 from collections.abc import Mapping
 from pathlib import Path
@@ -151,25 +150,26 @@ class KernelClientTransport(BaseKernel):
         proc: asyncio.subprocess.Process,
         timeout: float | None,
     ) -> KernelRpcFrame | None:
-        remaining = timeout
-        while not result_fut.done():
-            if proc.returncode is not None and result_fut.done():
-                break
-            if remaining is not None and remaining <= 0:
-                return None
-            step = 0.05 if remaining is None else min(max(remaining, 0.01), 0.05)
-            t0 = time.monotonic()
-            try:
-                return await asyncio.wait_for(asyncio.shield(result_fut), timeout=step)
-            except TimeoutError:
-                if remaining is not None:
-                    remaining -= time.monotonic() - t0
-                if proc.returncode is not None and not result_fut.done():
-                    # Wait briefly for stdout reader to flush final frame.
-                    with contextlib.suppress(TimeoutError):
-                        return await asyncio.wait_for(asyncio.shield(result_fut), timeout=0.2)
-                    break
-        return result_fut.result() if result_fut.done() else None
+        if result_fut.done():
+            return result_fut.result()
+        wait_task = asyncio.create_task(proc.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {result_fut, wait_task},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if result_fut in done:
+                return result_fut.result()
+            if wait_task in done:
+                with contextlib.suppress(TimeoutError):
+                    return await asyncio.wait_for(asyncio.shield(result_fut), timeout=0.2)
+            return None
+        finally:
+            if not wait_task.done():
+                wait_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await wait_task
 
     async def _cleanup_oneshot_proc(
         self,
@@ -275,7 +275,7 @@ class KernelClientTransport(BaseKernel):
         stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr, stderr_tail))
         try:
             mcp_servers = (
-                self._host_rpc.get_host_mcp().list_servers() if self._host_mcp_enabled() else None
+                self._host_rpc.list_allowed_mcp_servers() if self._host_mcp_enabled() else None
             )
             self._write_stdin_frame(
                 proc,

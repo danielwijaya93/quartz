@@ -29,6 +29,14 @@ def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
 
     spill_dir = Path(tempfile.gettempdir()) / "quartz_outputs"
     spill_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(spill_dir, 0o700)
+    # Prune stale spill files (> 24h old) so /tmp/quartz_outputs stays bounded.
+    cutoff = time.time() - 86_400
+    with contextlib.suppress(OSError):
+        for old in spill_dir.iterdir():
+            if old.is_file() and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
     spill_path = spill_dir / f"{safe_id}_{kind}.txt"
     spill_path.write_text(text, encoding="utf-8")
     return (
@@ -159,14 +167,17 @@ class BashHandle:
         self._lines.append(line)
 
     def _feed(self, text: str) -> None:
-        """Split decoded text into complete lines, keeping any trailing partial line."""
-        pieces = (self._partial + text).splitlines(keepends=True)
+        """Split decoded text into complete newline-delimited lines, keeping any trailing partial."""
+        buf = (self._partial + text).replace("\r\n", "\n")
         self._partial = ""
-        for piece in pieces:
-            if piece.endswith(("\n", "\r")):
-                self._append_line(piece)
-            else:
-                self._partial = piece
+        parts = buf.split("\n")
+        for line in parts[:-1]:
+            if "\r" in line:
+                line = line.rsplit("\r", 1)[-1]
+            self._append_line(line + "\n")
+        tail = parts[-1]
+        if tail:
+            self._partial = tail.rsplit("\r", 1)[-1] if "\r" in tail else tail
 
     def _flush_partial(self) -> None:
         if self._partial:

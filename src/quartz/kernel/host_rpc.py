@@ -32,7 +32,7 @@ class HostRpcHandler:
         allowed_mcps: set[str] | None = None,
     ) -> None:
         self.cwd = cwd
-        self._cancel_events: dict[str, threading.Event] = {}
+        self._inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]] = {}
         self._cancel_lock = threading.Lock()
         self.shared_host_mcp = shared_host_mcp
         self._host_mcp: Any = None
@@ -65,15 +65,23 @@ class HostRpcHandler:
         if not req_id:
             return
         with self._cancel_lock:
-            ev = self._cancel_events.get(req_id)
-        if ev is not None:
-            ev.set()
+            entry = self._inflight.get(req_id)
+        if entry is not None:
+            loop, task = entry
+            if not loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(task.cancel)
 
     def cancel_all(self) -> None:
         with self._cancel_lock:
-            events = list(self._cancel_events.values())
-        for ev in events:
-            ev.set()
+            entries = list(self._inflight.values())
+        for loop, task in entries:
+            if not loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(task.cancel)
+
+    def list_allowed_mcp_servers(self) -> list[str]:
+        return list(self._filter_mcp_servers(self.get_host_mcp().list_servers()))
 
     async def _handle_history_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         from quartz.kernel.history import list_sessions, read_session, search_history
@@ -150,6 +158,24 @@ class HostRpcHandler:
         write_frame: Callable[[dict[str, Any]], None],
     ) -> None:
         req_id = str(msg.get("id") or "")
+        task = asyncio.current_task()
+        if req_id and task is not None:
+            loop = asyncio.get_running_loop()
+            with self._cancel_lock:
+                self._inflight[req_id] = (loop, task)
+        try:
+            await self._dispatch_request(req_id, msg, write_frame)
+        finally:
+            if req_id:
+                with self._cancel_lock:
+                    self._inflight.pop(req_id, None)
+
+    async def _dispatch_request(
+        self,
+        req_id: str,
+        msg: Mapping[str, Any],
+        write_frame: Callable[[dict[str, Any]], None],
+    ) -> None:
         method = str(msg.get("method") or "")
         params = msg.get("params") or {}
         if method.startswith(("bash.", "history.")):
