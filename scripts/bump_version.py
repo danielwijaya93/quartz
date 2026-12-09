@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,7 +33,12 @@ def main() -> int:
         return 1
     pyproject.write_text(updated, encoding="utf-8")
 
-    print(f"Updated Quartz version to {new_version} in pyproject.toml")
+    result = subprocess.run(["uv", "lock"], cwd=root, check=False)
+    if result.returncode != 0:
+        print("Failed to update uv.lock", file=sys.stderr)
+        return 1
+
+    print(f"Updated Quartz version to {new_version} in pyproject.toml and uv.lock")
     return 0
 
 
