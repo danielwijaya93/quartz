@@ -2074,6 +2074,6 @@ async def test_kernel_crash_leaves_next_cell_clean(tmp_path: Path) -> None:
 def test_kernel_close_is_idempotent(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
-    assert kernel._active_proc is None
+    assert not kernel._active_procs
     kernel.close()
     kernel.close()

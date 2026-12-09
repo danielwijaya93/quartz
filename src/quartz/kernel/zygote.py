@@ -215,7 +215,8 @@ class ZygoteClient:
         stderr_r, stderr_w = os.pipe()
         status_r, status_w = os.pipe()
         try:
-            pid = self._request_fork(
+            pid = await asyncio.to_thread(
+                self._request_fork,
                 cwd=cwd,
                 env=env,
                 pass_fds=(stdin_r, stdout_w, stderr_w, status_w),
