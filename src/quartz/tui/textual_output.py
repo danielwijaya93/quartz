@@ -13,6 +13,8 @@ import contextlib
 import io
 import logging
 import threading
+from collections import deque
+from dataclasses import dataclass
 from typing import Any, cast
 
 from rich.console import Console
@@ -22,6 +24,23 @@ from quartz.tui.textual_support import terminal_size
 
 logger = logging.getLogger(__name__)
 
+_MAX_SCROLLBACK_ENTRIES = 500
+
+
+@dataclass(frozen=True, slots=True)
+class _RenderableEntry:
+    objects: tuple[Any, ...]
+    leading_newline: bool
+    kwargs: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _RawEntry:
+    text: str
+
+
+type _ScrollbackEntry = _RenderableEntry | _RawEntry
+
 
 def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> str:
     """Render Rich object(s) to an ANSI string at ``width`` columns."""
@@ -29,6 +48,7 @@ def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **k
     offscreen = Console(
         file=buf,
         width=width,
+        height=25,
         force_terminal=True,
         color_system="truecolor",
         legacy_windows=False,
@@ -46,14 +66,22 @@ class ScrollbackOutput:
 
     _pending_output: list[str]
     _pending_lock: threading.Lock
+    _scrollback_history: deque[_ScrollbackEntry]
     _app_thread: int | None
     _previous_cursor_position: Any
-    _painted_size: tuple[int, int] | None
+    _painted_width: int | None
     _driver: Any
     refresh: Any
     call_from_thread: Any
     is_running: bool
     size: Any
+
+    def _history_buffer(self) -> deque[_ScrollbackEntry]:
+        buf = getattr(self, "_scrollback_history", None)
+        if buf is None:
+            buf = deque(maxlen=_MAX_SCROLLBACK_ENTRIES)
+            self._scrollback_history = buf
+        return buf
 
     # -- app hooks --------------------------------------------------------
     def _on_app_thread(self) -> bool:
@@ -68,10 +96,12 @@ class ScrollbackOutput:
         except Exception:
             logger.debug("Dock paint request dropped (app not running)", exc_info=True)
 
-    def _queue_output(self, text: str) -> None:
+    def _queue_output(self, text: str, entry: _ScrollbackEntry | None = None) -> None:
         if not text:
             return
         with self._pending_lock:
+            if entry is not None:
+                self._history_buffer().append(entry)
             self._pending_output.append(text)
         self._request_paint()
 
@@ -117,6 +147,8 @@ class ScrollbackOutput:
             return True
 
     def _display(self, screen: Any, renderable: Any) -> None:
+        if renderable is not None and not self._frame_matches_terminal(screen):
+            return
         if (
             self._pending_output
             and getattr(self, "_driver", None) is not None
@@ -124,48 +156,66 @@ class ScrollbackOutput:
             and getattr(self._driver, "is_inline", False)
         ):
             self._flush_pending_above()
-        if renderable is not None and not self._frame_matches_terminal(screen):
-            self._request_paint()
-            return
         cast(Any, super())._display(screen, renderable)
-        self._painted_size = (screen.outer_size.width, screen.outer_size.height)
+        if renderable is not None:
+            self._painted_width = screen.outer_size.width
 
-    def erase_reflowed_region(self, columns: int) -> None:
-        """Erase the rows the previous frame reflowed into when the width changed.
+    def rebuild_scrollback_for_width(self, columns: int) -> bool:
+        """Clear and re-render scrollback at ``columns`` when the terminal width changes.
 
-        A shrink re-wraps the frame already on screen into more rows than it was
-        painted with, so the terminal keeps a copy of the dock above the live
-        region. The cursor sits at the live region's top, so stepping back over
-        the reflowed height and erasing downward removes the copy while leaving
-        the transcript above it untouched.
+        Trying to step back over terminal-reflowed rows above the dock is
+        inherently fragile: terminals disagree on trailing-space wrapping and
+        reflow behavior, and overshooting erases the transcript. Clearing the
+        viewport + scrollback and re-rendering the buffered Rich blocks at the
+        new width avoids cursor-position guesswork and re-wraps markdown,
+        tables, and panels cleanly for desktop and mobile widths alike.
         """
         driver = getattr(self, "_driver", None)
-        painted = getattr(self, "_painted_size", None)
-        if driver is None or painted is None or not getattr(driver, "is_inline", False):
-            return
-        old_columns, rows = painted
-        if columns <= 0 or old_columns == columns:
-            return
-        wrapped = max(1, -(-old_columns // columns))
-        stale = rows * wrapped - 1
-        if stale <= 0:
-            return
-        try:
-            limit = terminal_size()[1]
-        except Exception:
-            limit = 0
-        stale = min(stale, max(0, limit - 1))
-        if stale <= 0:
-            return
+        painted_width = getattr(self, "_painted_width", None)
+        if driver is None or painted_width is None or not getattr(driver, "is_inline", False):
+            return False
+        if columns <= 0 or painted_width == columns:
+            return False
+
+        with self._pending_lock:
+            entries = list(self._history_buffer())
+            self._pending_output.clear()
+
+        render_width = max(20, columns)
+        chunks: list[str] = []
+        for entry in entries:
+            if isinstance(entry, _RenderableEntry):
+                chunks.append(
+                    render_to_ansi(
+                        *entry.objects,
+                        width=render_width,
+                        leading_newline=entry.leading_newline,
+                        **entry.kwargs,
+                    )
+                )
+            else:
+                chunks.append(entry.text)
+
+        body = "".join(chunks)
+        if body and not body.endswith("\n"):
+            body += "\n"
+
         with contextlib.suppress(Exception):
-            driver.write(f"\x1b[{stale}A\r\x1b[J")
+            driver.write("\x1b[3J\x1b[2J\x1b[H" + body)
             driver.flush()
+
+        from textual.geometry import Offset
+
+        self._previous_cursor_position = Offset(0, 0)
+        self._painted_width = columns
+        return True
 
     def _print(self, text: str, stderr: bool = False) -> None:
         """Route captured stdout/stderr writes into scrollback, like patch_stdout did."""
         driver = getattr(self, "_driver", None)
         if driver is not None and getattr(driver, "is_inline", False):
-            self._queue_output(text if text.endswith("\n") else text + "\n")
+            normalized = text if text.endswith("\n") else text + "\n"
+            self._queue_output(normalized, entry=_RawEntry(text=normalized))
             return
         cast(Any, super())._print(text, stderr=stderr)
 
@@ -187,4 +237,5 @@ class ScrollbackOutput:
             leading_newline=leading_newline,
             **kwargs,
         )
-        self._queue_output(text)
+        entry = _RenderableEntry(objects=objects, leading_newline=leading_newline, kwargs=dict(kwargs))
+        self._queue_output(text, entry=entry)

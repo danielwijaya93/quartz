@@ -140,20 +140,20 @@ def test_textual_tui_renders_and_quits(tmp_path: Path) -> None:
 
 
 def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
-    """A narrower terminal must not strand copies of the dock or clip its chrome.
+    """Resizing narrower, repeatedly, or wider must preserve the transcript and never strand the dock.
 
     A pty cannot test this: the app anchors its inline region on cursor-position
     reports, and nothing answers those without a real terminal. tmux is a real
-    terminal emulator that also reflows on resize, so it reproduces the case the
-    unit tests cannot -- a frame painted at the old width wrapping into rows the
-    compositor never accounts for.
+    terminal emulator that also reflows on resize, so it reproduces both failure
+    modes -- stranded duplicate docks and erased conversation replies.
     """
     tmux = shutil.which("tmux")
     if tmux is None:
         pytest.skip("tmux is required to drive a real terminal")
 
     session = f"quartz-e2e-{os.getpid()}"
-    with StubProvider([text_turn("hi")]) as stub:
+    reply = "First item in the list.\n\nSecond item that must survive resize."
+    with StubProvider([text_turn(reply)]) as stub:
         env = _env(tmp_path, stub, TERM="xterm-256color")
         command = f"cd {tmp_path} && {sys.executable} -m quartz --provider openai --model gpt-4.1"
         subprocess.run([tmux, "kill-session", "-t", session], capture_output=True)
@@ -167,25 +167,42 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
                 [tmux, "capture-pane", "-p", "-t", session], capture_output=True, text=True, timeout=30
             ).stdout
 
+        def wait_for(predicate, timeout: float = 40.0) -> str:
+            deadline = time.monotonic() + timeout
+            latest = ""
+            while time.monotonic() < deadline:
+                latest = capture()
+                if predicate(latest):
+                    return latest
+                time.sleep(0.25)
+            return latest
+
         try:
-            deadline = time.monotonic() + 40.0
-            screen = ""
-            while time.monotonic() < deadline and "quartz v" not in screen:
-                time.sleep(0.5)
-                screen = capture()
+            screen = wait_for(lambda s: "quartz v" in s)
             assert screen.count("quartz v") == 1, screen
 
-            subprocess.run([tmux, "resize-window", "-t", session, "-x", "44", "-y", "34"], check=True)
-            deadline = time.monotonic() + 40.0
-            while time.monotonic() < deadline:
-                time.sleep(0.5)
-                screen = capture()
-                if all(len(line) <= 44 for line in screen.splitlines()) and "quartz v" in screen:
-                    break
+            # Send a prompt and wait for the full reply to land in scrollback above the dock.
+            subprocess.run([tmux, "send-keys", "-t", session, "What can you do?", "Enter"], check=True)
+            screen = wait_for(lambda s: "Second item that must survive resize." in s)
+            assert "What can you do?" in screen, screen
+            assert "First item in the list." in screen, screen
+            assert "Second item that must survive resize." in screen, screen
 
-            headers = screen.count("quartz v")
-            widest = max((len(line) for line in screen.splitlines()), default=0)
-            assert widest <= 44, f"a line still overflows the 44-column terminal:\n{screen}"
-            assert headers == 1, f"the dock was stranded {headers} times after resize:\n{screen}"
+            # Resize narrower twice (like collapsing/expanding a sidebar or switching to mobile), then wider.
+            for width, height in ((60, 32), (44, 34), (90, 32)):
+                subprocess.run([tmux, "resize-window", "-t", session, "-x", str(width), "-y", str(height)], check=True)
+                screen = wait_for(
+                    lambda s, w=width: (
+                        "quartz v" in s
+                        and "Second item that must survive resize." in s
+                        and all(len(line) <= w for line in s.splitlines())
+                    )
+                )
+                widest = max((len(line) for line in screen.splitlines()), default=0)
+                assert widest <= width, f"a line overflows the {width}-column terminal:\n{screen}"
+                assert screen.count("quartz v") == 1, f"dock stranded at {width} cols:\n{screen}"
+                assert "What can you do?" in screen, f"prompt lost at {width} cols:\n{screen}"
+                assert "First item in the list." in screen, f"reply start lost at {width} cols:\n{screen}"
+                assert "Second item that must survive resize." in screen, f"reply end lost at {width} cols:\n{screen}"
         finally:
             subprocess.run([tmux, "kill-session", "-t", session], capture_output=True)
