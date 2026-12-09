@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from quartz.asyncbridge import get_kernel_bridge, run_on_loop
 from quartz.kernel.base import CellResult
-from quartz.kernel.client_transport import KernelClientTransport, _AsyncProcHandle
+from quartz.kernel.client_transport import KernelClientTransport
 from quartz.kernel.helpers import load_helpers
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
 from quartz.kernel.host_rpc import _HOST_IMAGE_SINK, HostRpcHandler
@@ -28,7 +28,6 @@ __all__ = [
     "_HOST_IMAGE_SINK",
     "CellResult",
     "KernelClient",
-    "_AsyncProcHandle",
 ]
 
 
@@ -51,9 +50,7 @@ class KernelClient(KernelClientTransport):
         warm_idle_ttl: float = 30.0,
     ) -> None:
         super().__init__(cwd)
-        self._active_proc = None
         self._active_procs = {}
-        self._proc = None
         self._io_loop = None
         self._closed = False
         self._interrupted_cells = set()

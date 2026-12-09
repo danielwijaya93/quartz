@@ -24,7 +24,6 @@ from quartz.core.session import Session
 from quartz.errors import CredentialError, SessionNotFoundError
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
-from quartz.kernel.inprocess import InProcessKernel
 from quartz.settings import DEFAULT_PROGRESS_EVERY
 
 # --- from test_bootstrap.py ---
@@ -405,28 +404,12 @@ def test_resuming_session_replays_messages_without_snapshots(
 
 # --- from test_bootstrap_perf.py ---
 
-async def test_bootstrap_selects_inprocess_kernel_when_opted_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_bootstrap_selects_kernel_client(
+    tmp_path: Path,
 ) -> None:
     def _fake_client():
         return object(), "stub", "stub-model", "high", 128_000
 
-    monkeypatch.setenv("QUARTZ_IN_PROCESS_KERNEL", "1")
-    rt_inproc, _ = build_runtime(
-        BootstrapOptions(
-            cwd=tmp_path,
-            headless=True,
-            client_factory=_fake_client,
-        )
-    )
-    try:
-        assert isinstance(rt_inproc.kernel, InProcessKernel)
-        res = await rt_inproc.kernel.exec_cell("2 + 2")
-        assert res.ok and res.result == "4"
-    finally:
-        rt_inproc.kernel.close()
-
-    monkeypatch.delenv("QUARTZ_IN_PROCESS_KERNEL", raising=False)
     rt_interactive, _ = build_runtime(
         BootstrapOptions(
             cwd=tmp_path,
@@ -463,7 +446,7 @@ def test_build_runtime_does_not_block_on_slow_model_discovery(tmp_path: Path, mo
     rt, _ = build_runtime(
         BootstrapOptions(
             cwd=tmp_path,
-            headless=True,
+            headless=False,
             kernel_factory=_FakeKernel,
         )
     )

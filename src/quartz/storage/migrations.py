@@ -413,6 +413,18 @@ def _apply_v10_remove_push_tables(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V11_DROP_DEAD_TABLES: tuple[str, ...] = (
+    "DROP TABLE IF EXISTS sidebar_state",
+    "DROP TABLE IF EXISTS attached_files",
+    "DROP TABLE IF EXISTS audit_log",
+)
+
+
+def _apply_v11_drop_dead_tables(conn: sqlite3.Connection) -> None:
+    for stmt in _V11_DROP_DEAD_TABLES:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="core_operational_schema", up=_apply_v1_core_schema),
     Migration(version=2, name="governance_usage_and_audit", up=_apply_v2_governance_schema),
@@ -424,6 +436,7 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=8, name="remove_bots", up=_apply_v8_remove_bots),
     Migration(version=9, name="remove_bot_columns", up=_apply_v9_drop_bot_columns),
     Migration(version=10, name="remove_push_tables", up=_apply_v10_remove_push_tables),
+    Migration(version=11, name="drop_dead_legacy_tables", up=_apply_v11_drop_dead_tables),
 )
 
 
@@ -496,6 +509,18 @@ def apply_migrations(
     """
     validate_migrations(migrations)
     max_known = migrations[-1].version if migrations else 0
+    # Fast-path read check avoids taking a write lock on every DB open once up to date.
+    try:
+        cur = current_schema_version(conn)
+        if cur == max_known:
+            return cur
+        if cur > max_known:
+            raise MigrationError(
+                f"Database schema version {cur} is newer than supported version {max_known}; "
+                "upgrade Quartz before opening this database."
+            )
+    except sqlite3.OperationalError:
+        pass
 
     conn.execute("BEGIN IMMEDIATE")
     try:

@@ -21,7 +21,7 @@ import sys
 import warnings
 from collections.abc import Awaitable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS
 from quartz.kernel.bash_jobs import spill_or_truncate as _spill_or_truncate
@@ -39,9 +39,6 @@ from quartz.kernel.pycheck import (
 from quartz.kernel.pycheck import (
     unresolved_global_names,
 )
-
-if TYPE_CHECKING:
-    from quartz.kernel.jobs import JobOps
 
 MAX_REPR_CHARS = 24_000
 
@@ -133,10 +130,6 @@ async def eval_cell(
     code: str,
     namespace: dict[str, Any],
     base_cwd: Path,
-    headless: bool,
-    host_bash: bool,
-    inline_wait_s: float | None,
-    jobs: JobOps,
     on_enter: Any = None,
     on_exit: Any = None,
 ) -> dict[str, Any]:
@@ -166,8 +159,6 @@ async def eval_cell(
                     val = namespace.pop(last_expr_key)
                     if val is not None:
                         result_repr = _spill_or_truncate(repr(val), MAX_REPR_CHARS, "result", cell_id)
-                if headless and not host_bash:
-                    await jobs.run_cell_jobs_inline(cell_id, stdout_buf, inline_wait_s)
             finally:
                 unbind_cell_scope(tok_cid)
                 unbind_cell_output(tok)
@@ -205,5 +196,5 @@ async def eval_cell(
         result_repr=result_repr,
         images=cell_images,
         files=cell_files,
-        running=jobs.running_count,
+        running=0,
     )

@@ -67,13 +67,18 @@ class TestQuartzDbLifecycle:
                 "meta",
                 "sessions_index",
                 "sessions_fts",
-                "sidebar_state",
-                "attached_files",
+                "usage_events",
             }
             assert expected_tables.issubset(tables)
-            # The web push transport is gone; v10 drops the tables v1 used to create.
-            assert {"push_subscriptions", "push_config"}.isdisjoint(tables)
-            assert db.schema_version >= 10
+            # Legacy web push & dead tables are dropped by v10/v11.
+            assert {
+                "push_subscriptions",
+                "push_config",
+                "sidebar_state",
+                "attached_files",
+                "audit_log",
+            }.isdisjoint(tables)
+            assert db.schema_version >= 11
             assert db.health_check() is True
 
     def test_fts5_search_works_on_sessions_fts(self, tmp_path: Path) -> None:
@@ -407,14 +412,20 @@ class TestMigrations:
             assert db.schema_version == 9
 
         with QuartzDB(db_path) as db:
-            assert db.schema_version == 10
+            assert db.schema_version == 11
             tables = {
                 r[0]
                 for r in db.read_connection().execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            assert {"push_subscriptions", "push_config"}.isdisjoint(tables)
+            assert {
+                "push_subscriptions",
+                "push_config",
+                "sidebar_state",
+                "attached_files",
+                "audit_log",
+            }.isdisjoint(tables)
 
     def test_newer_database_schema_version_fails_closed(self, tmp_path: Path) -> None:
         db_path = tmp_path / "future.db"

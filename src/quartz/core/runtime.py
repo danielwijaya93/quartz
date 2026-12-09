@@ -16,6 +16,7 @@ from quartz.core.compact import (
 from quartz.core.images import ImageAttachment
 from quartz.core.loop import TurnUsage
 from quartz.core.session import Session
+from quartz.core.todo import format_todo_context
 from quartz.kernel.base import CellResult, Kernel
 from quartz.providers.base import LLMProvider
 
@@ -249,8 +250,11 @@ class AgentRuntime:
         )
         self.messages = result.messages
         if result.changed:
+            todos = getattr(self.active_session, "todos", None)
+            if todos and (notice := format_todo_context(todos)):
+                self.messages.append({"role": "user", "content": notice})
             self.usage_stats.prompt_tokens = (
-                estimate_context_tokens(result.messages) + estimate_text_tokens(self.system_prompt)
+                estimate_context_tokens(self.messages) + estimate_text_tokens(self.system_prompt)
             )
             self.persist(compacted=True)
         return result

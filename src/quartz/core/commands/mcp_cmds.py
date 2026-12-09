@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import logging
 import shlex
@@ -23,7 +22,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["cmd_mcp", "format_mcp_detail", "reload_runtime_mcp"]
+__all__ = ["areload_runtime_mcp", "cmd_mcp", "format_mcp_detail"]
 
 
 async def areload_runtime_mcp(rt: AgentRuntime) -> None:
@@ -39,14 +38,9 @@ async def areload_runtime_mcp(rt: AgentRuntime) -> None:
     try:
         from quartz.core.prompt import build_system_prompt
 
-        rt.system_prompt = build_system_prompt(rt.cwd)
+        rt.system_prompt = build_system_prompt(rt.cwd, headless=rt.headless)
     except Exception:
         logger.debug("Failed to rebuild system prompt", exc_info=True)
-
-
-def reload_runtime_mcp(rt: AgentRuntime) -> None:
-    """Sync wrapper around :func:`areload_runtime_mcp` for legacy sync callers."""
-    asyncio.run(areload_runtime_mcp(rt))
 
 
 def format_mcp_detail(spec: dict[str, Any]) -> str:

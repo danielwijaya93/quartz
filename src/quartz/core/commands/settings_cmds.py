@@ -35,7 +35,7 @@ _SETTING_ALIASES: dict[str, str] = {
 }
 
 _SETTINGS_USAGE = (
-    "Usage: /settings reserve|keep <tokens> | progress <n> | idle <hours> | "
+    "Usage: /settings reserve|keep <tokens> | progress <n> | "
     "notifications <on|off> | theme <name> | reset | list"
 )
 
