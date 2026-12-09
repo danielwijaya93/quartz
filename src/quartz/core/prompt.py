@@ -145,9 +145,9 @@ def build_system_prompt(
     if not headless:
         workflow_block = (
             "## Workflow\n\n"
-            "- Explore and analyze to understand the task\n"
-            "- Recommend an action plan\n"
-            "- Once the user has accepted your plan, always use the update_todo REPL function as you work through the plan"
+            "Explore and Analyze > Plan > Wait for Approval > Work\n"
+            "- **ALWAYS** use the update_todo function as you work through the plan\n"
+            "- Even if the task is simple, if it is multi-step, use the update_todo function"
         )
         sections.append(workflow_block)
 
