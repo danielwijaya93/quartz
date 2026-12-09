@@ -1243,9 +1243,7 @@ def test_action_classifier_recognizes_kernel_helpers() -> None:
 
 
 def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
-    # The harness-owned update_todo tool joined ipython; the headless-prompt
-    # assertions below (launch_worker gating) are unchanged.
-    assert [t["function"]["name"] for t in TOOLS] == ["ipython", "update_todo"]
+    assert [t["function"]["name"] for t in TOOLS] == ["ipython"]
     interactive = build_system_prompt(tmp_path, headless=False)
     headless = build_system_prompt(tmp_path, headless=True)
     assert "## Headless Mode" not in interactive

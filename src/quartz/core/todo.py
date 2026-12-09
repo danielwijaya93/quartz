@@ -1,15 +1,13 @@
 """Structured task list: model-owned steps the harness counts and renders.
 
-Every non-empty `update_todo` call pins in the dock with an ``x/y steps``
-counter, persists on the session (with transcript recovery as fallback),
-and re-injects after compaction. Completion is sticky/denominator-preserving
-once steps are marked completed; passing an explicit empty list clears the
-checklist.
+Every non-empty `update_todo(todos)` call from an `ipython` cell pins in the
+dock with an ``x/y steps`` counter and persists on the session. Completion is
+sticky/denominator-preserving once steps are marked completed; passing an
+explicit empty list clears the checklist.
 
 Validation is strict about shape and lenient about content: unknown statuses
-and blank items are rejected with an error the model can act on, while
-oversized lists are truncated rather than refused so a runaway list can never
-wedge a turn.
+and blank items raise ``ValueError`` with an actionable message, while
+oversized lists are truncated rather than refused.
 """
 
 from __future__ import annotations
@@ -19,10 +17,7 @@ import json
 import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
-
-if TYPE_CHECKING:
-    from quartz.providers.types import ToolCallDict
+from typing import Any, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +28,15 @@ __all__ = [
     "TodoItem",
     "TodoStatus",
     "TodoStore",
+    "apply_todo_update",
     "count_completed",
-    "execute_todo_calls",
-    "format_todo_context",
     "format_todo_progress_line",
     "is_todo_complete",
     "merge_todos",
     "normalize_todos",
     "parse_todo_arguments",
     "render_todo_lines",
-    "tool_calls_include_valid_todo",
+    "todo_items_from_messages",
 ]
 
 TODO_TOOL_NAME = "update_todo"
@@ -57,6 +51,21 @@ class TodoStatus(enum.StrEnum):
     PENDING = "pending"
     ACTIVE = "active"
     COMPLETED = "completed"
+
+
+_STATUS_ALIASES: dict[str, TodoStatus] = {
+    "in_progress": TodoStatus.ACTIVE,
+    "in-progress": TodoStatus.ACTIVE,
+    "doing": TodoStatus.ACTIVE,
+    "started": TodoStatus.ACTIVE,
+    "running": TodoStatus.ACTIVE,
+    "done": TodoStatus.COMPLETED,
+    "complete": TodoStatus.COMPLETED,
+    "finished": TodoStatus.COMPLETED,
+    "todo": TodoStatus.PENDING,
+    "not_started": TodoStatus.PENDING,
+    "queued": TodoStatus.PENDING,
+}
 
 
 @runtime_checkable
@@ -92,17 +101,20 @@ def normalize_todos(raw: Any) -> list[TodoItem]:
     for position, entry in enumerate(raw[:MAX_TODO_ITEMS]):
         if not isinstance(entry, dict):
             raise ValueError(f"todos[{position}] must be an object with text and status.")
-        text = entry.get("text")
+        text = next((entry.get(k) for k in ("text", "content", "title") if k in entry), None)
         if not isinstance(text, str) or not text.strip():
             raise ValueError(f"todos[{position}] needs non-empty text.")
         raw_status = entry.get("status", TodoStatus.PENDING.value)
-        try:
-            status = TodoStatus(str(raw_status))
-        except ValueError:
-            raise ValueError(
-                f"todos[{position}] has unknown status {raw_status!r}; "
-                f"use one of: {', '.join(s.value for s in TodoStatus)}."
-            ) from None
+        status_key = str(raw_status).strip().lower()
+        status = _STATUS_ALIASES.get(status_key)
+        if status is None:
+            try:
+                status = TodoStatus(status_key)
+            except ValueError:
+                raise ValueError(
+                    f"todos[{position}] has unknown status {raw_status!r}; "
+                    f"use one of: pending, in_progress, completed."
+                ) from None
         items.append({"text": " ".join(text.split())[:MAX_TODO_TEXT_CHARS], "status": status.value})
     return items
 
@@ -194,14 +206,6 @@ def format_todo_progress_line(items: Sequence[TodoItem]) -> str:
     return f"{count_completed(items)}/{len(items)} steps"
 
 
-def format_todo_context(items: Sequence[TodoItem]) -> str:
-    """Render the list as model-visible context (post-compaction re-injection)."""
-    if not items or is_todo_complete(items):
-        return ""
-    lines = render_todo_lines(items)
-    return "[todo] Current task list:\n" + "\n".join(lines)
-
-
 def render_todo_lines(items: Sequence[TodoItem]) -> list[str]:
     """Render items as plain-text lines for model-visible context.
 
@@ -247,68 +251,40 @@ def todo_items_from_messages(messages: Iterable[Any]) -> list[TodoItem]:
     return items
 
 
-def execute_todo_calls(
-    parsed_calls: list[tuple[str, str, str | None]],
-    todo_indices: list[int],
+def apply_todo_update(
+    raw_todos: Any,
     *,
-    observer: Any,
-    todo_sink: TodoStore | Callable[..., Any] | None,
     current_todos: list[TodoItem],
-    progress: Any,
-) -> tuple[dict[int, str], bool]:
-    """Validate and apply `update_todo` calls without a kernel round-trip.
+    observer: Any = None,
+    todo_sink: TodoStore | Callable[..., Any] | None = None,
+    progress: Any = None,
+) -> tuple[list[TodoItem], str]:
+    """Validate, merge, persist, and broadcast one `update_todo(todos)` call.
 
-    Returns `(results_by_index, applied_any)`. Each valid call merges into
-    `current_todos` via `merge_todos`, persists through `todo_sink`,
-    notifies the observer, and settles the progress checkpointer. Invalid
-    calls and sink failures answer with an error the model can act on and
-    leave stored state untouched.
+    Raises ``ValueError`` for malformed payloads and ``RuntimeError`` if the
+    persistence sink fails (leaving ``current_todos`` untouched).
     """
-    results: dict[int, str] = {}
-    applied = False
-    for i in todo_indices:
-        _, _, raw_arguments = parsed_calls[i]
+    items = normalize_todos(raw_todos)
+    stored = merge_todos(current_todos, items)
+    if todo_sink is not None:
         try:
-            items = parse_todo_arguments(raw_arguments or "")
-        except ValueError as exc:
-            results[i] = f"Error validating update_todo: {exc}"
-            continue
-        stored = merge_todos(current_todos, items)
-        if todo_sink is not None:
-            try:
-                if isinstance(todo_sink, TodoStore):
-                    todo_sink.set_todos([dict(item) for item in stored])
-                else:
-                    todo_sink([dict(item) for item in stored])  # type: ignore[operator]
-            except Exception as exc:  # a broken store must not wedge the turn
-                results[i] = f"Error persisting todo list: {exc}"
-                continue
-        current_todos[:] = stored
+            if isinstance(todo_sink, TodoStore):
+                todo_sink.set_todos([dict(item) for item in stored])
+            else:
+                todo_sink([dict(item) for item in stored])  # type: ignore[operator]
+        except Exception as exc:
+            raise RuntimeError(f"Error persisting todo list: {exc}") from exc
+    current_todos[:] = stored
+    if observer is not None:
         try:
             observer.on_todo([dict(item) for item in stored])
         except Exception:
             logger.debug("TurnObserver.on_todo raised", exc_info=True)
+    if progress is not None:
         progress.note_todo_update()
-        applied = True
-        if stored:
-            results[i] = (
-                f"Todo list updated: {format_todo_progress_line(stored)} completed. "
-                "Keep this list current as steps finish."
-            )
-        else:
-            results[i] = "Todo list cleared."
-    return results, applied
-
-
-def tool_calls_include_valid_todo(tool_calls: Sequence[ToolCallDict]) -> bool:
-    """True when any `update_todo` call in this response carries a valid list."""
-    for tc in tool_calls:
-        fn = tc.get("function") or {}
-        if fn.get("name") != TODO_TOOL_NAME:
-            continue
-        try:
-            parse_todo_arguments(fn.get("arguments") or "")
-        except ValueError:
-            continue
-        return True
-    return False
+    message = (
+        f"Todo list updated: {format_todo_progress_line(stored)} completed."
+        if stored
+        else "Todo list cleared."
+    )
+    return stored, message

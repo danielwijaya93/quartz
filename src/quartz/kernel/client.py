@@ -83,6 +83,10 @@ class KernelClient(KernelClientTransport):
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
 
+    def set_todo_handler(self, handler: Any) -> None:
+        """Register (or clear) the host handler for `todo.update` RPCs."""
+        self._host_rpc.set_todo_handler(handler)
+
     def _ensure_host_loop(self) -> asyncio.AbstractEventLoop:
         return self._ensure_io_loop()
 

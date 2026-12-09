@@ -15,6 +15,7 @@ from .fs import edit, find, ls, outline, read, write
 from .media import attach_file, view_image
 from .search import rg
 from .skills import find_skills
+from .todo import update_todo
 
 # --- Registry and Extensibility ---
 
@@ -50,6 +51,7 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
     "attach_file": attach_file,
     "find_skills": find_skills,
     "env_info": env_info,
+    "update_todo": update_todo,
 }
 
 
@@ -236,7 +238,8 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "check `docs/` or the repo index before broad searches)",
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (batch paths; `raw=True` for `edit()`), "
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
-        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `gather(*coros)`",
+        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, "
+        "`update_todo(todos)` (`[{text, status}]` with `pending`|`in_progress`|`completed`, or `[]` to clear), `gather(*coros)`",
         "- Stdlib modules (`Path`, `os`, `json`, `re`, etc.) auto-import in `<ipython>` cells; use explicit imports in `.py` files.",
     ]
 
