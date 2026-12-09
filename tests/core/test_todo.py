@@ -63,19 +63,17 @@ class _RecordingStore:
 
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-        self.confirmed: list[bool] = []
 
-    def set_todos(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
+    def set_todos(self, todos: list[dict[str, str]]) -> None:
         self.calls.append([dict(t) for t in todos])
-        self.confirmed.append(plan_confirmed)
 
 
-def _todo_call(call_id: str, todos: Any, *, plan_confirmed: bool = False) -> ToolCallDelta:
+def _todo_call(call_id: str, todos: Any) -> ToolCallDelta:
     return ToolCallDelta(
         index=0,
         id=call_id,
         name=TODO_TOOL_NAME,
-        arguments_delta=json.dumps({"todos": todos, "plan_confirmed": plan_confirmed}),
+        arguments_delta=json.dumps({"todos": todos}),
     )
 
 
@@ -117,14 +115,14 @@ def test_normalize_todos_truncates_long_lists_and_text() -> None:
 
 def test_parse_todo_arguments_accepts_dict_and_json_string() -> None:
     payload = {"todos": [{"text": "a", "status": "completed"}]}
-    assert parse_todo_arguments(payload) == ([{"text": "a", "status": "completed"}], False)
-    assert parse_todo_arguments(json.dumps(payload)) == ([{"text": "a", "status": "completed"}], False)
-    confirmed = {"todos": [{"text": "a", "status": "active"}], "plan_confirmed": True}
-    assert parse_todo_arguments(confirmed) == ([{"text": "a", "status": "active"}], True)
+    assert parse_todo_arguments(payload) == [{"text": "a", "status": "completed"}]
+    assert parse_todo_arguments(json.dumps(payload)) == [{"text": "a", "status": "completed"}]
+    # Extra legacy keys (like plan_confirmed) are ignored cleanly.
+    assert parse_todo_arguments({"todos": [{"text": "a", "status": "active"}], "plan_confirmed": True}) == [
+        {"text": "a", "status": "active"}
+    ]
     with pytest.raises(ValueError, match="not valid JSON"):
         parse_todo_arguments("{not json")
-    with pytest.raises(ValueError, match="must be a boolean"):
-        parse_todo_arguments({"todos": [], "plan_confirmed": "yes"})
 
 
 def test_merge_todos_completed_is_sticky_when_omitted() -> None:
@@ -139,13 +137,13 @@ def test_merge_todos_completed_is_sticky_when_omitted() -> None:
         {"text": "reproduce", "status": "completed"},
         {"text": "fix", "status": "active"},
         {"text": "verify", "status": "pending"},
-    ]), plan_confirmed=True)
+    ]))
     assert format_todo_progress_line(step1) == "1/3 steps"
-    # Confirmed plan: the model stops resending finished work — the bug.
+    # The model stops resending finished work — completed steps stick.
     step2 = merge_todos(step1, normalize_todos([
         {"text": "fix", "status": "active"},
         {"text": "verify", "status": "pending"},
-    ]), plan_confirmed=True)
+    ]))
     assert step2 == [
         {"text": "reproduce", "status": "completed"},
         {"text": "fix", "status": "active"},
@@ -155,23 +153,12 @@ def test_merge_todos_completed_is_sticky_when_omitted() -> None:
 
 def test_merge_todos_completed_cannot_regress() -> None:
     existing = [{"text": "a", "status": "completed"}]
-    assert merge_todos(existing, [{"text": "a", "status": "active"}], plan_confirmed=True) == [
+    assert merge_todos(existing, [{"text": "a", "status": "active"}]) == [
         {"text": "a", "status": "completed"}
     ]
-    assert merge_todos(existing, [{"text": "a", "status": "pending"}], plan_confirmed=True) == [
+    assert merge_todos(existing, [{"text": "a", "status": "pending"}]) == [
         {"text": "a", "status": "completed"}
     ]
-
-
-def test_merge_todos_unconfirmed_is_plain_replace() -> None:
-    # Exploration working set: payload is the whole truth, completed items
-    # the model stops sending simply drop out (no pin, no counter shown).
-    existing = normalize_todos([
-        {"text": "scratch one", "status": "completed"},
-        {"text": "scratch two", "status": "active"},
-    ])
-    merged = merge_todos(existing, normalize_todos([{"text": "scratch two", "status": "active"}]))
-    assert merged == [{"text": "scratch two", "status": "active"}]
 
 
 def test_merge_todos_empty_payload_is_explicit_clear() -> None:
@@ -198,7 +185,7 @@ def test_merge_todos_duplicate_text_matches_by_occurrence() -> None:
         {"text": "step", "status": "completed"},
         {"text": "step", "status": "pending"},
     ])
-    merged = merge_todos(existing, normalize_todos([{"text": "step", "status": "active"}]), plan_confirmed=True)
+    merged = merge_todos(existing, normalize_todos([{"text": "step", "status": "active"}]))
     # First occurrence matched (sticky completed); second is an uncompleted
     # item the payload no longer sends, so it drops out.
     assert merged == [{"text": "step", "status": "completed"}]
@@ -207,7 +194,7 @@ def test_merge_todos_duplicate_text_matches_by_occurrence() -> None:
 async def test_agent_loop_completed_steps_survive_omission() -> None:
     store = _RecordingStore()
     client = _ScriptedClient([
-        [_todo_call("tc-0", [{"text": "one", "status": "active"}, {"text": "two", "status": "pending"}, {"text": "three", "status": "pending"}], plan_confirmed=True)],
+        [_todo_call("tc-0", [{"text": "one", "status": "active"}, {"text": "two", "status": "pending"}, {"text": "three", "status": "pending"}])],
         [_todo_call("tc-1", [{"text": "one", "status": "completed"}, {"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
         [_todo_call("tc-2", [{"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
         [TextDelta(text="Done.")],
@@ -239,10 +226,8 @@ def test_counts_and_context_rendering() -> None:
     assert count_completed(items) == 1
     assert format_todo_progress_line(items) == "1/3 steps"
     context = format_todo_context(items)
-    assert context.startswith("[todo] Current task list (unconfirmed working set):")
+    assert context.startswith("[todo] Current task list:")
     assert "[x] one" in context and "[>] two" in context and "[ ] three" in context
-    confirmed_context = format_todo_context(items, plan_confirmed=True)
-    assert confirmed_context.startswith("[todo] Current task list (confirmed plan):")
     assert format_todo_context([]) == ""
 
 
@@ -268,10 +253,10 @@ def test_todo_items_from_messages_folds_and_skips_garbage() -> None:
             ],
         },
     ]
-    # Folded through apply_todos: "old" was never completed and the final
-    # payload omits it, so only the newest step remains; never confirmed.
-    assert todo_items_from_messages(messages) == ([{"text": "new", "status": "active"}], False)
-    assert todo_items_from_messages([]) == ([], False)
+    # Folded through merge_todos: "old" was never completed and the final
+    # payload omits it, so only the newest step remains.
+    assert todo_items_from_messages(messages) == [{"text": "new", "status": "active"}]
+    assert todo_items_from_messages([]) == []
 
 
 async def test_agent_loop_executes_update_todo_and_persists_via_sink() -> None:
@@ -327,11 +312,11 @@ async def test_agent_loop_invalid_todo_is_a_tool_error_not_a_crash() -> None:
 
 async def test_todo_update_settles_an_owed_progress_checkpoint() -> None:
     # progress_every=1: the first silent cell owes an update; answering with a
-    # confirmed (user-visible) update_todo settles it instead of being refused.
+    # valid update_todo (and no prose) settles it instead of being refused.
     client = _ScriptedClient(
         [
             [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "step", "status": "active"}], plan_confirmed=True)],
+            [_todo_call("tc-1", [{"text": "step", "status": "active"}])],
             [_cell_call("tc-2")],
             [TextDelta(text="Done.")],
         ]
@@ -350,42 +335,15 @@ async def test_todo_update_settles_an_owed_progress_checkpoint() -> None:
         m for m in updated
         if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")
     ]
-    # Checkpoint #1 was settled by the confirmed todo (its calls ran, see refusals above).
-    # The following silent cell legitimately raises checkpoint #2 — the todo
-    # demotes forced prose, it does not disable the fallback.
     assert len(notices) == 2
 
 
-async def test_unconfirmed_todo_does_not_settle_progress_checkpoint() -> None:
-    # Unconfirmed working sets are hidden from the user, so they must not
-    # settle an owed [progress] checkpoint.
-    client = _ScriptedClient(
-        [
-            [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "private note", "status": "active"}], plan_confirmed=False)],
-            [TextDelta(text="Still exploring..."), _cell_call("tc-2")],
-            [TextDelta(text="Done.")],
-        ]
-    )
-    _, updated, _ = await agent_loop(
-        client,  # type: ignore[arg-type]
-        "fake-model",
-        "sys",
-        [{"role": "user", "content": "go"}],
-        _StubKernel(),  # type: ignore[arg-type]
-        progress_every=1,
-    )
-    refusals = [m for m in updated if m.get("role") == "tool" and "Update the user first" in str(m.get("content"))]
-    assert len(refusals) == 1
-    assert refusals[0]["tool_call_id"] == "tc-1"
-
-
 async def test_todo_activity_delays_the_next_checkpoint() -> None:
-    # Cells, then a confirmed todo update, then more cells: only the post-todo stretch counts.
+    # Cells, then a todo update, then more cells: only the post-todo stretch counts.
     client = _ScriptedClient(
         [
             [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "step", "status": "completed"}], plan_confirmed=True)],
+            [_todo_call("tc-1", [{"text": "step", "status": "completed"}])],
             [_cell_call("tc-2")],
             [_cell_call("tc-3")],
             [TextDelta(text="Done.")],
@@ -434,85 +392,16 @@ def test_session_todos_round_trip_through_jsonl(tmp_path: Path) -> None:
     assert reloaded.todos == []
 
 
-def test_session_plan_confirmed_round_trips_and_clears(tmp_path: Path) -> None:
-    session = Session.create(tmp_path)
-    session._ensure_meta_written()
-    session.set_todos(
-        normalize_todos([{"text": "one", "status": "active"}]), plan_confirmed=True
-    )
-    assert session.plan_confirmed is True
-
-    loaded, _ = Session.load(session.id, sessions_dir=session.sessions_dir)
-    assert loaded.plan_confirmed is True
-    assert loaded.todos == [{"text": "one", "status": "active"}]
-
-    # Explicit clear unconfirms.
-    session.set_todos([])
-    assert session.plan_confirmed is False
-    reloaded, _ = Session.load(session.id, sessions_dir=session.sessions_dir)
-    assert reloaded.plan_confirmed is False
-
-
-def test_apply_todos_confirmation_latches_until_clear() -> None:
-    from quartz.core.todo import apply_todos
-
-    items, confirmed = apply_todos([], False, [{"text": "a", "status": "pending"}], False)
-    assert (items, confirmed) == ([{"text": "a", "status": "pending"}], False)
-    items, confirmed = apply_todos(
-        items, confirmed, [{"text": "a", "status": "active"}], True
-    )
-    assert confirmed is True
-    # Later unconfirmed payloads stay confirmed (and sticky).
-    items, confirmed = apply_todos(items, confirmed, [{"text": "a", "status": "completed"}], False)
-    assert (items, confirmed) == ([{"text": "a", "status": "completed"}], True)
-    items, confirmed = apply_todos(items, confirmed, [], False)
-    assert (items, confirmed) == ([], False)
-
-
-def test_apply_todos_first_confirmation_replaces_exploration_verbatim() -> None:
-    from quartz.core.todo import apply_todos
-
-    exploration = [
-        {"text": "read old files", "status": "completed"},
-        {"text": "check logs", "status": "active"},
-    ]
-    agreed = [
-        {"text": "implement fix", "status": "active"},
-        {"text": "run tests", "status": "pending"},
-    ]
-    items, confirmed = apply_todos(exploration, False, agreed, True)
-    assert confirmed is True
-    assert items == agreed
-
-
 def test_session_set_todos_writes_single_atomic_meta_patch(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     session._ensure_meta_written()
     before_lines = session.jsonl_path.read_text(encoding="utf-8").splitlines()
-    session.set_todos(normalize_todos([{"text": "ship", "status": "active"}]), plan_confirmed=True)
+    session.set_todos(normalize_todos([{"text": "ship", "status": "active"}]))
     after_lines = session.jsonl_path.read_text(encoding="utf-8").splitlines()
     assert len(after_lines) == len(before_lines) + 1
     patch_rec = json.loads(after_lines[-1])
     assert patch_rec["type"] == "meta_patch"
-    assert patch_rec["patch"]["plan_confirmed"] is True
     assert patch_rec["patch"]["todos"] == [{"text": "ship", "status": "active"}]
-
-
-async def test_agent_loop_unconfirmed_working_set_is_replaceable() -> None:
-    store = _RecordingStore()
-    client = _ScriptedClient([
-        [_todo_call("tc-0", [{"text": "explore a", "status": "active"}, {"text": "explore b", "status": "pending"}])],
-        [_todo_call("tc-1", [{"text": "explore b", "status": "active"}])],
-        [TextDelta(text="Done.")],
-    ])
-    _, _, _ = await agent_loop(
-        client, "fake-model", "sys",  # type: ignore[arg-type]
-        [{"role": "user", "content": "go"}],
-        _StubKernel(),  # type: ignore[arg-type]
-        todo_sink=store,
-    )
-    assert store.calls[-1] == [{"text": "explore b", "status": "active"}]
-    assert store.confirmed == [False, False]
 
 
 def test_session_todos_recover_from_transcript_when_meta_absent(tmp_path: Path) -> None:

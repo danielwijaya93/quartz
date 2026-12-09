@@ -113,9 +113,9 @@ class TuiTurnView(TurnView):
         else:
             tracker.add_tool_result(len(rt.cell_history), code, cell, duration)
 
-    def on_todo(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
         if not self._rt.plain_output and not self._rt.verbose:
-            self._tracker.set_todos(todos, plan_confirmed=plan_confirmed)
+            self._tracker.set_todos(todos)
 
     def on_compaction(self, result: CompactionResult) -> None:
         self._tracker.refresh()
@@ -134,10 +134,7 @@ class TuiTurnView(TurnView):
             render._active_printer().reset()
         persisted = getattr(self._rt.active_session, "todos", None)
         if persisted:
-            self._tracker.set_todos(
-                list(persisted),
-                plan_confirmed=bool(getattr(self._rt.active_session, "plan_confirmed", False)),
-            )
+            self._tracker.set_todos(list(persisted))
 
     def finish(self) -> None:
         self._turn_stop.set()

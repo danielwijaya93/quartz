@@ -505,11 +505,11 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # The budgets are a tripwire on turn configuration accumulating, not a target.
     # They count plain knob parameters too (`progress_every` was the last raise),
     # which is the point: adding one is a decision to make deliberately.
-    # Raised 16 -> 19 deliberately for todo_sink + initial_todos +
-    # initial_plan_confirmed: todo state is core turn state (persisted on
-    # Session), like progress_every, not a new knob per transport.
+    # Raised 16 -> 18 deliberately for todo_sink + initial_todos: todo state
+    # is core turn state (persisted on Session), like progress_every, not a
+    # new knob per transport.
     for module, name, limit in (
-        (loop_mod, "agent_loop", 19),
+        (loop_mod, "agent_loop", 18),
         (loop_model, "_call_model", 9),
     ):
         params = _params(_function(_loop_ast(module), name))

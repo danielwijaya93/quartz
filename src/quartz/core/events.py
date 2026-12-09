@@ -50,13 +50,8 @@ class TurnObserver:
     def on_bash_notice(self, notice: str) -> None:
         """Report a formatted background ``bash_done`` notice injected into the turn."""
 
-    def on_todo(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
-        """Report a validated ``update_todo`` state after one call.
-
-        `plan_confirmed` is False while the list is still an exploration
-        working set (render nothing pinned); True once the model attests
-        the user agreed to this plan.
-        """
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        """Report a validated ``update_todo`` state after one call."""
 
     def on_steering(self, text: str) -> None:
         """Report a mid-turn user steering message that was injected into messages."""
