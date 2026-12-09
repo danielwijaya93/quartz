@@ -147,11 +147,17 @@ class TurnProgressTracker:
 
         if self.active_thinking_start is not None:
             elapsed = time.monotonic() - self.active_thinking_start
-            items.append(Text(f"{_spinner_frame(elapsed)} Thinking... {_fmt_stopwatch(elapsed)}", style="dim"))
+            spinner = Text()
+            spinner.append(f"{_spinner_frame(elapsed)} ", style=active_palette().accent)
+            spinner.append(f"Thinking... {_fmt_stopwatch(elapsed)}", style="dim")
+            items.append(spinner)
         elif self.active_tool_code is not None:
             elapsed_tool = time.monotonic() - self.active_tool_start if self.active_tool_start is not None else 0.0
             action = self._active_tool_intent or "Run Python"
-            items.append(Text(f"{_spinner_frame(elapsed_tool)} {action}... {_fmt_stopwatch(elapsed_tool)}", style="dim"))
+            spinner = Text()
+            spinner.append(f"{_spinner_frame(elapsed_tool)} ", style=active_palette().accent)
+            spinner.append(f"{action}... {_fmt_stopwatch(elapsed_tool)}", style="dim")
+            items.append(spinner)
 
         if self.todos:
             items.extend(self._get_todo_panel())

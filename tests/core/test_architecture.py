@@ -504,10 +504,6 @@ _FILE_BUDGET: dict[str, int] = {
     "src/quartz/core/session_index.py": 541,
     "src/quartz/storage/migrations.py": 570,
     "src/quartz/tui/textual_dock.py": 781,
-    # Raised 500 -> 571 deliberately for the todo/aggregated-progress work:
-    # format_aggregated_cell_summary + render_todo_panel belong with the
-    # other render.py summaries. Budgets are tripwires, not hard rules.
-    "src/quartz/tui/render.py": 571,
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100
