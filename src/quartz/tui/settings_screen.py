@@ -173,7 +173,15 @@ class SettingsScreen(ModalScreen[None]):
         name = str(event.value)
         if name == self._theme_at_open:
             return
-        self.app.theme = name
+        self._theme_at_open = name
+        apply_fn = getattr(self.app, "apply_theme", None)
+        if callable(apply_fn):
+            apply_fn(name)
+        else:
+            self.app.theme = name
+            from quartz.tui.palette import palette_for, set_active_palette
+
+            set_active_palette(palette_for(self.app.current_theme))
         self._apply(f"theme {name}")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

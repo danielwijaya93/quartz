@@ -52,12 +52,11 @@ from quartz.tui.render import (
     _active_printer,
     _format_turn_footer,
     _short_path,
-    console,
     console_print,
     dock_status,
     get_active_dock,
 )
-from quartz.tui.replay import _replay_session
+from quartz.tui.replay import _areplay_session
 
 
 async def _run_core_handler(
@@ -78,13 +77,13 @@ async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> st
     pspec = PROVIDERS[picked_provider]
     if pspec.backend == "openai":
         with dock_status(f"[dim]Discovering models from {picked_provider}...[/dim]"):
-            models, err = discover_models(picked_provider)
+            models, err = await asyncio.to_thread(discover_models, picked_provider)
         if err:
             console_print(
                 f"[yellow]Model discovery warning ({escape(err)}); showing fallback/custom options.[/yellow]"
             )
     else:
-        models, _ = discover_models(picked_provider)
+        models, _ = await asyncio.to_thread(discover_models, picked_provider)
 
     if pspec.backend == "openai" or len(models) > 10:
         return await _pick_searchable_option(
@@ -213,7 +212,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     if arg:
         resolved = Session.resolve_resume_target(arg, rt.cwd)
         if not resolved:
-            console.print(
+            console_print(
                 f"[red]No session found matching '{escape(arg)}' in {escape(_short_path(rt.cwd))}.[/red]"
             )
             return
@@ -221,7 +220,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     else:
         sessions_list = Session.list_for_cwd(rt.cwd)
         if not sessions_list:
-            console.print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
+            console_print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
             return
         session_opts = [
             (
@@ -237,16 +236,16 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             "Select a session", session_opts, current=rt.active_session.id, allow_custom=False
         )
         if not chosen_id:
-            console.print("[dim]Cancelled.[/dim]")
+            console_print("[dim]Cancelled.[/dim]")
             return
 
     if chosen_id == rt.active_session.id:
-        console.print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
+        console_print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
         return
     try:
         new_session, new_messages = Session.load(chosen_id)
     except FileNotFoundError as exc:
-        console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        console_print(f"[red]Error: {escape(str(exc))}[/red]")
         return
 
     rt.active_session = new_session
@@ -255,10 +254,10 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     rt.cell_history.clear()
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
-    rt.kernel.restart()
+    await asyncio.to_thread(rt.kernel.restart)
     rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
     console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
-    _replay_session(
+    await _areplay_session(
         rt.messages,
         rt.cell_history,
         verbose=rt.verbose,

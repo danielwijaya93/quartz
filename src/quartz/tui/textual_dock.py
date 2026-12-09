@@ -489,7 +489,6 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         completion = self._completions.selected
         if completion is None:
             return
-        self._refresh_completions()
         # Recompute the prefix: the cursor may have moved since the popup opened.
         end = len(self._text_before_cursor())
         if completion.start > end:

@@ -150,4 +150,5 @@ _RENDERERS: dict[str, Callable[[AgentRuntime, CommandResult], None]] = {
     "/settings": _render_settings,
     "/reset": _render_reset,
     "/help": _render_help,
+    "/mcp": _render_mcp,
 }

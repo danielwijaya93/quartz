@@ -187,13 +187,6 @@ def make_turn_view(
         )
     turn_stop = threading.Event()
 
-    def _tick_tracker() -> None:
-        while not turn_stop.wait(0.1):
-            tracker.tick()
-
-    if not rt.plain_output and not rt.verbose and getattr(tracker, "_live_renderer", None) is None:
-        threading.Thread(target=_tick_tracker, daemon=True).start()
-
     return TuiTurnView(
         rt,
         tracker,
