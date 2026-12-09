@@ -8,9 +8,28 @@ the ``[bash-done]`` harness notice the model reads on its next turn.
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, cast
 
-__all__ = ["format_bash_events"]
+if TYPE_CHECKING:
+    from quartz.core.runtime import AgentRuntime
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "drain_runtime_bash_events",
+    "format_bash_events",
+    "has_pending_kernel_events",
+    "interrupt_kernel",
+    "kill_bash_job",
+    "normalize_tail_body",
+    "query_running_bash",
+    "read_bash_tail",
+    "running_bash_count",
+    "running_bash_jobs",
+    "wait_kernel_event",
+]
 
 
 def _notice(header: str, command: str, tail: str) -> str:
@@ -36,3 +55,78 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
         header += "]"
         notices.append(_notice(header, ev.get("command", ""), ev.get("tail") or ""))
     return "\n\n".join(notices) if notices else None
+
+
+def normalize_tail_body(raw: Any) -> str:
+    """Normalise ``bash_tail``: kernels answer ``(ok, text)``, tests may pass text."""
+    if isinstance(raw, tuple):
+        ok, text = raw if len(raw) == 2 else (False, "")
+        return str(text) if ok and text else ""
+    return str(raw) if raw else ""
+
+
+def running_bash_count(rt: AgentRuntime) -> int:
+    """Safely return the number of running background bash jobs."""
+    try:
+        return int(getattr(rt.kernel, "running_bash_count", lambda: 0)())
+    except Exception:
+        return 0
+
+
+def running_bash_jobs(rt: AgentRuntime) -> list[dict[str, Any]]:
+    """Safely return metadata dicts for running background bash jobs."""
+    try:
+        jobs_fn = getattr(rt.kernel, "running_bash_jobs", None)
+        return list(cast(Iterable[dict[str, Any]], jobs_fn())) if callable(jobs_fn) else []
+    except Exception:
+        return []
+
+
+def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
+    """Return ``(count, jobs)`` for running background bash jobs."""
+    return running_bash_count(rt), running_bash_jobs(rt)
+
+
+def read_bash_tail(rt: AgentRuntime, pid: int, lines: int = 200) -> str:
+    """Read and normalise the output tail for a background bash job."""
+    query = getattr(rt.kernel, "bash_tail", None)
+    if not callable(query):
+        return ""
+    try:
+        return normalize_tail_body(query(pid, lines))
+    except Exception:
+        return ""
+
+
+def kill_bash_job(rt: AgentRuntime, pid: int) -> bool:
+    """Terminate a running background bash job by PID."""
+    kill = getattr(rt.kernel, "kill_bash", None)
+    try:
+        return bool(kill(pid)) if callable(kill) else False
+    except Exception:
+        return False
+
+
+def interrupt_kernel(rt: AgentRuntime) -> None:
+    """Send an interrupt signal to the runtime's active kernel."""
+    try:
+        rt.kernel.interrupt()
+    except Exception:
+        logger.debug("Kernel interrupt failed", exc_info=True)
+
+
+def has_pending_kernel_events(rt: AgentRuntime) -> bool:
+    """Return True if the kernel has unread background events."""
+    return bool(rt.kernel.has_pending_events())
+
+
+async def wait_kernel_event(rt: AgentRuntime, timeout: float = 0.25) -> bool:
+    """Wait up to *timeout* seconds for a background kernel event."""
+    return bool(await rt.kernel.wait_event(timeout=timeout))
+
+
+def drain_runtime_bash_events(rt: AgentRuntime) -> str | None:
+    """Drain completed background bash events from the runtime kernel into messages."""
+    from quartz.core.loop import drain_bash_events
+
+    return drain_bash_events(rt.kernel, rt.messages)

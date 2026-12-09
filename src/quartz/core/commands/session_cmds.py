@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, cast
+import asyncio
+from typing import TYPE_CHECKING
 
 from quartz import herdr
+from quartz.core.background import running_bash_jobs
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
@@ -15,7 +16,21 @@ from quartz.core.todo import format_todo_progress_line, is_todo_complete, render
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-__all__ = ["cmd_compact", "cmd_jobs"]
+__all__ = ["cmd_compact", "cmd_jobs", "switch_session"]
+
+
+async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
+    """Load *session_id*, reset runtime counters, restart the kernel, and restore usage."""
+    new_session, new_messages = Session.load(session_id)
+    rt.active_session = new_session
+    herdr.session_changed(new_session.id)
+    rt.messages = new_messages
+    rt.cell_history.clear()
+    rt.total_elapsed_s = 0.0
+    rt.turn_count = 0
+    await asyncio.to_thread(rt.kernel.restart)
+    rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
+    return new_session
 
 
 @COMMAND_REGISTRY.register(
@@ -195,11 +210,7 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
 def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
     """List running background bash jobs from the active kernel."""
     del arg
-    try:
-        jobs_fn = getattr(rt.kernel, "running_bash_jobs", None)
-        jobs = list(cast(Iterable[dict[str, Any]], jobs_fn())) if callable(jobs_fn) else []
-    except Exception:
-        jobs = []
+    jobs = running_bash_jobs(rt)
     if not jobs:
         return CommandResult.text("No background jobs running.")
     return CommandResult.listing(

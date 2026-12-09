@@ -35,7 +35,7 @@ from quartz.tui.turn_progress import (
 
 if TYPE_CHECKING:
     from quartz.core.compact import CompactionResult
-    from quartz.kernel.client import CellResult
+    from quartz.core.events import CellResult
 
 console = Console()
 

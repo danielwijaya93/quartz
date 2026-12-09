@@ -22,7 +22,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["areload_runtime_mcp", "cmd_mcp", "format_mcp_detail"]
+__all__ = [
+    "areload_runtime_mcp",
+    "cmd_mcp",
+    "format_mcp_detail",
+    "list_mcp_servers",
+    "save_mcp_server",
+]
+
+
+def list_mcp_servers() -> dict[str, dict[str, Any]]:
+    """Load configured MCP servers from the default config path, sorted by name."""
+    cfg_path = default_mcp_config_path()
+    return {
+        name: spec
+        for name, spec in sorted(load_raw_mcp_config(cfg_path).items())
+        if isinstance(spec, dict)
+    }
+
+
+def save_mcp_server(name: str, spec: dict[str, Any]) -> None:
+    """Persist one MCP server specification to the default config path."""
+    add_mcp_server(name, spec, default_mcp_config_path())
 
 
 async def areload_runtime_mcp(rt: AgentRuntime) -> None:

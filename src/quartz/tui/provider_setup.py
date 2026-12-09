@@ -12,15 +12,15 @@ import asyncio
 
 from rich.markup import escape
 
-from quartz.auth.store import auth_file_path
-from quartz.providers.registry import (
+from quartz.core.providers_service import (
     PROVIDERS,
+    auth_file_path,
     delete_provider_auth,
     discover_models,
     list_logged_in_providers,
+    provider_status_label,
     save_provider_auth,
 )
-from quartz.providers.selection import _provider_status_label
 from quartz.tui.modals import _pick_option, _prompt_input
 from quartz.tui.render import console, console_print, dock_status
 
@@ -30,7 +30,7 @@ __all__ = ["_login_provider", "_logout_provider", "show_auth_status"]
 async def _login_provider(target_provider: str | None = None) -> str | None:
     """Interactive login flow for API-key providers."""
     if target_provider is None:
-        opts = [(pname, f"{pspec.label} ({_provider_status_label(pname)})") for pname, pspec in PROVIDERS.items()]
+        opts = [(pname, f"{pspec.label} ({provider_status_label(pname)})") for pname, pspec in PROVIDERS.items()]
         target_provider = await _pick_option("Log in to Provider", opts)
         if not target_provider:
             console_print("[dim]Cancelled.[/dim]")
@@ -101,4 +101,4 @@ async def _logout_provider(target_provider: str | None = None) -> bool:
 def show_auth_status() -> None:
     """Print the api-key status of every provider (`quartz auth status`)."""
     for pname in PROVIDERS:
-        console.print(f"  [cyan]{pname}[/cyan]: {_provider_status_label(pname)}")
+        console.print(f"  [cyan]{pname}[/cyan]: {provider_status_label(pname)}")

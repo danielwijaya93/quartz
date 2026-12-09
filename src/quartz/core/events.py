@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from quartz.kernel.base import CellResult
+
 if TYPE_CHECKING:
     from quartz.core.compact import CompactionResult
-    from quartz.kernel.base import CellResult
 
-__all__ = ["NO_OBSERVER", "TurnObserver"]
+__all__ = ["NO_OBSERVER", "CellResult", "TurnObserver"]
 
 
 class TurnObserver:

@@ -12,22 +12,24 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, RichLog, Static
 
-from quartz.kernel.intent import describe_job_label
+from quartz.core.background import (
+    kill_bash_job,
+    read_bash_tail,
+    running_bash_jobs,
+)
+from quartz.core.background import (
+    normalize_tail_body as tail_body,
+)
+from quartz.core.cell_summary import describe_job_label
 from quartz.tui.render import _fmt_stopwatch
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
+__all__ = ["ActivityScreen", "tail_body"]
+
 _HINT = "Keyboard: ↑/↓ Navigate  k Kill  esc Close"
 _TAIL_LINES = 200
-
-
-def tail_body(raw: Any) -> str:
-    """Normalise ``bash_tail``: kernels answer ``(ok, text)``, tests may pass text."""
-    if isinstance(raw, tuple):
-        ok, text = raw if len(raw) == 2 else (False, "")
-        return str(text) if ok and text else ""
-    return str(raw) if raw else ""
 
 
 class ActivityScreen(ModalScreen[None]):
@@ -121,11 +123,7 @@ class ActivityScreen(ModalScreen[None]):
 
     # -- data ------------------------------------------------------------
     def _running_jobs(self) -> list[dict[str, Any]]:
-        query = getattr(self._rt.kernel, "running_bash_jobs", None)
-        try:
-            return list(query()) if callable(query) else []
-        except Exception:
-            return []
+        return running_bash_jobs(self._rt)
 
     def _table(self) -> DataTable:
         return self.query_one(DataTable)
@@ -193,8 +191,7 @@ class ActivityScreen(ModalScreen[None]):
                 self._tail_pid = None
                 self._tail_body = ""
             return
-        query = getattr(self._rt.kernel, "bash_tail", None)
-        body = tail_body(query(pid, _TAIL_LINES)) if callable(query) else ""
+        body = read_bash_tail(self._rt, pid, _TAIL_LINES)
         if pid == self._tail_pid and body == self._tail_body:
             return
         self._tail_pid = pid
@@ -216,11 +213,7 @@ class ActivityScreen(ModalScreen[None]):
         pid = self._selected_pid()
         if pid is None:
             return
-        kill = getattr(self._rt.kernel, "kill_bash", None)
-        try:
-            killed = bool(kill(pid)) if callable(kill) else False
-        except Exception:
-            killed = False
+        killed = kill_bash_job(self._rt, pid)
         self._set_status(
             f"Killed job pid {pid}." if killed else f"Job pid {pid} is no longer running.",
             warning=not killed,

@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any
 from rich.console import Console, Group
 from rich.text import Text
 
-from quartz.kernel.intent import describe_cell_intent
+from quartz.core.cell_summary import describe_cell_intent
 from quartz.tui.palette import active_palette
 
 if TYPE_CHECKING:
-    from quartz.kernel.client import CellResult
+    from quartz.core.events import CellResult
     from quartz.tui.render import BlockPrinter
 
 

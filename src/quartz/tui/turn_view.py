@@ -16,9 +16,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from quartz.core.compact import CompactionResult
+from quartz.core.events import CellResult
 from quartz.core.todo import is_todo_complete
 from quartz.core.turn import TurnView
-from quartz.kernel.client import CellResult
 from quartz.tui import render
 from quartz.tui.render import (
     MarkdownBlockStreamer,
