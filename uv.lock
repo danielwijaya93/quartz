@@ -615,7 +615,7 @@ wheels = [
 
 [[package]]
 name = "quartz-agent"
-version = "0.64.1"
+version = "0.64.2"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
