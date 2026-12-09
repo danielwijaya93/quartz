@@ -1037,3 +1037,24 @@ def test_erase_reflowed_region_needs_a_previous_frame() -> None:
     dock.erase_reflowed_region(44)
 
     assert driver.written == []
+
+
+async def test_progress_pane_does_not_clip_todo_list_at_ten_rows(tmp_path: Path) -> None:
+    from rich.console import Group
+    from rich.text import Text
+
+    dock = _dock_test_dock_status_wake(tmp_path)
+    async with dock.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        lines = [Text(f"summary {i}") for i in range(7)] + [
+            Text("0/4 steps"),
+            Text("  ● step 1"),
+            Text("  ○ step 2"),
+            Text("  ○ step 3"),
+            Text("  ○ step 4"),
+        ]
+        dock.set_live_renderable(Group(*lines))
+        await pilot.pause()
+        assert dock.progress_pane.display is True
+        assert dock.progress_pane.size.height == 12
+        dock.exit()

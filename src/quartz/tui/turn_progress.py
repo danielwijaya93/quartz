@@ -159,12 +159,12 @@ class TurnProgressTracker:
             spinner.append(f"{action}... {_fmt_stopwatch(elapsed_tool)}", style="dim")
             items.append(spinner)
 
-        if self.todos:
-            items.extend(self._get_todo_panel())
-
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
             items.append(Text(f"[steering · pending] {preview}", style=active_palette().accent))
+
+        if self.todos:
+            items.extend(self._get_todo_panel())
 
         return Group(*items)
 

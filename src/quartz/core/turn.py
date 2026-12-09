@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from quartz.core.events import TurnObserver
 from quartz.core.loop import TurnAborted, agent_loop
+from quartz.core.todo import is_todo_complete
 from quartz.storage.usage import UsageRecord, record_usage_event
 
 if TYPE_CHECKING:
@@ -197,7 +198,12 @@ async def run_turn(
             loop_kwargs["todo_sink"] = session
     if "initial_todos" in loop_params:
         session_todos = getattr(rt.active_session, "todos", None)
-        loop_kwargs["initial_todos"] = list(session_todos) if session_todos else None
+        if session_todos is not None:
+            loop_kwargs["initial_todos"] = (
+                list(session_todos) if session_todos and not is_todo_complete(session_todos) else []
+            )
+        else:
+            loop_kwargs["initial_todos"] = None
     meta_observer = _CellMetaObserver(view, rt.active_session)
     try:
         call_res = effective_loop(
@@ -243,6 +249,7 @@ async def run_interactive_turn(
     """Run one turn and keep the session's bookkeeping in step, then report how it ended."""
     started = time.monotonic()
     before_messages = list(rt.messages)
+    before_todos = [dict(item) for item in (getattr(rt.active_session, "todos", None) or ())]
     start_completion_tokens = rt.usage_stats.total_completion_tokens
     try:
         _, rt.messages, tokens = await run_turn(
@@ -267,6 +274,9 @@ async def run_interactive_turn(
         return TurnOutcome(TurnStatus.INTERRUPTED, elapsed_s=time.monotonic() - started)
     except Exception as exc:
         rt.messages[:] = before_messages
+        session = rt.active_session
+        if hasattr(session, "set_todos") and getattr(session, "todos", None) != before_todos:
+            session.set_todos(before_todos)
         return TurnOutcome(TurnStatus.ERROR, elapsed_s=time.monotonic() - started, error=exc)
     elapsed = time.monotonic() - started
     completion_tokens = max(0, rt.usage_stats.total_completion_tokens - start_completion_tokens)

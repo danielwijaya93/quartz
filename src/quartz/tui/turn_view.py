@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from quartz.core.compact import CompactionResult
+from quartz.core.todo import is_todo_complete
 from quartz.core.turn import TurnView
 from quartz.kernel.client import CellResult
 from quartz.tui import render
@@ -133,7 +134,7 @@ class TuiTurnView(TurnView):
         if self._owns_tracker:
             render._active_printer().reset()
         persisted = getattr(self._rt.active_session, "todos", None)
-        if persisted:
+        if persisted and not is_todo_complete(persisted):
             self._tracker.set_todos(list(persisted))
 
     def finish(self) -> None:

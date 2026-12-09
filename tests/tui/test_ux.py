@@ -954,6 +954,58 @@ def test_todo_panel_renders_pinned_steps() -> None:
     assert not any("steps" in p for p in plains)
 
 
+def test_turn_progress_renders_steering_above_todos() -> None:
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    tracker = ui.TurnProgressTracker(test_console, test_printer)
+    tracker.set_todos([{"text": "step 1", "status": "active"}])
+    tracker.add_steering_message("pivot now")
+    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
+    steer_idx = next(i for i, p in enumerate(plains) if "[steering · pending]" in p)
+    todo_idx = next(i for i, p in enumerate(plains) if "0/1 steps" in p)
+    assert steer_idx < todo_idx
+
+
+def test_turn_view_reset_skips_completed_persisted_todos() -> None:
+    from types import SimpleNamespace
+
+    from quartz.tui.turn_view import make_turn_view
+
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    tracker = ui.TurnProgressTracker(test_console, test_printer)
+
+    done_rt = SimpleNamespace(
+        plain_output=False,
+        verbose=False,
+        active_session=SimpleNamespace(
+            todos=[
+                {"text": "a", "status": "completed"},
+                {"text": "b", "status": "completed"},
+            ]
+        ),
+    )
+    view = make_turn_view(done_rt, tracker=tracker)  # type: ignore[arg-type]
+    view.reset()
+    assert tracker.todos == []
+
+    partial_rt = SimpleNamespace(
+        plain_output=False,
+        verbose=False,
+        active_session=SimpleNamespace(
+            todos=[
+                {"text": "a", "status": "completed"},
+                {"text": "b", "status": "active"},
+            ]
+        ),
+    )
+    view2 = make_turn_view(partial_rt, tracker=tracker)  # type: ignore[arg-type]
+    view2.reset()
+    assert len(tracker.todos) == 2
+
+
 def test_tracker_tick_caches_summary_and_skips_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)

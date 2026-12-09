@@ -120,7 +120,7 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
     CSS = """
     #progress {
         height: auto;
-        max-height: 10;
+        max-height: 70vh;
     }
     #divider {
         height: 1;
