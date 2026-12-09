@@ -1,23 +1,32 @@
-"""Top banner formatting for Quartz's interactive prompt/TUI."""
+"""Bottom banner formatting for Quartz's interactive prompt/TUI.
+
+One line: cwd (+ git branch) left-aligned, model (+ effort) right-aligned.
+"""
 
 from __future__ import annotations
 
 import dataclasses
 import os
+import time
 from pathlib import Path
 
 from rich.text import Text
 
-from quartz import get_version
 from quartz.core.loop import TurnUsage
 from quartz.tui.palette import ANSI_PALETTE, Palette
 
 _SEP = " · "
+_BRANCH_CACHE: dict[str, tuple[float, str]] = {}
+_BRANCH_CACHE_MAX = 8
+_BRANCH_TTL = 5.0
 
 
 @dataclasses.dataclass(frozen=True)
 class BannerState:
-    """Snapshot of session state rendered into the pinned top banner."""
+    """Snapshot rendered into the pinned bottom banner.
+
+    ``branch=None`` auto-detects from ``cwd``; pass ``""`` to force none.
+    """
 
     model: str
     effort: str | None
@@ -26,7 +35,7 @@ class BannerState:
     max_context_tokens: int
     bg_count: int = 0
     bg_jobs: tuple[str, ...] = ()
-    version: str = dataclasses.field(default_factory=get_version)
+    branch: str | None = None
 
 
 def _fmt_k(n: int) -> str:
@@ -67,6 +76,68 @@ def _truncate_cwd(cwd: str, max_len: int) -> str:
     return "…" + cwd[-(max_len - 1) :]
 
 
+def _sanitize_branch(branch: str | None) -> str | None:
+    """Return a one-line branch name, or ``None`` when unusable for display."""
+    if branch is None:
+        return None
+    text = branch.strip()
+    if not text:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return None
+    return text
+
+
+def _git_branch(cwd: str | Path) -> str | None:
+    """Branch of the repo containing ``cwd``, read from ``.git/HEAD`` directly.
+
+    No subprocess: the banner rebuilds on a 0.1 s tick. Detached HEAD, an
+    unborn branch, a non-repo, and an unreadable ``.git`` all yield ``None``.
+    """
+    try:
+        start = Path(cwd)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for directory in (start, *start.parents):
+        dot_git = directory / ".git"
+        try:
+            if dot_git.is_dir():
+                head_path = dot_git / "HEAD"
+            elif dot_git.is_file():
+                # Linked worktree: .git is a file pointing at the real git dir.
+                pointer = dot_git.read_text(encoding="utf-8").strip()
+                if not pointer.startswith("gitdir:"):
+                    return None
+                target = Path(pointer[len("gitdir:") :].strip())
+                git_dir = target if target.is_absolute() else directory / target
+                head_path = git_dir / "HEAD"
+            else:
+                continue
+            head = head_path.read_text(encoding="utf-8").strip()
+        except (OSError, RuntimeError, UnicodeDecodeError, ValueError):
+            return None
+        if head.startswith("ref:"):
+            ref = head[len("ref:") :].strip()
+            if ref.startswith("refs/heads/"):
+                return _sanitize_branch(ref[len("refs/heads/") :])
+        return None
+    return None
+
+
+def branch_for(cwd: str | Path) -> str:
+    """Branch for the banner (``""`` when none); re-reads every 5 s per cwd."""
+    key = str(cwd)
+    now = time.monotonic()
+    hit = _BRANCH_CACHE.get(key)
+    if hit is not None and now - hit[0] < _BRANCH_TTL:
+        return hit[1]
+    branch = _git_branch(cwd) or ""
+    if len(_BRANCH_CACHE) >= _BRANCH_CACHE_MAX and key not in _BRANCH_CACHE:
+        _BRANCH_CACHE.pop(next(iter(_BRANCH_CACHE)))
+    _BRANCH_CACHE[key] = (now, branch)
+    return branch
+
+
 def _join_groups(groups: list[Text], palette: Palette = ANSI_PALETTE) -> Text:
     """Join styled groups with the banner separator."""
     joined = Text()
@@ -77,26 +148,39 @@ def _join_groups(groups: list[Text], palette: Palette = ANSI_PALETTE) -> Text:
     return joined
 
 
-def _build_identity_groups(
-    state: BannerState, cwd_text: str, palette: Palette = ANSI_PALETTE
-) -> list[Text]:
-    brand = Text()
-    brand.append("quartz", style=palette.brand)
-    brand.append(f" v{state.version}", style=palette.muted)
+def _model_label(state: BannerState) -> str:
     show_effort = bool(state.effort) and not state.model.lower().endswith(f"-{state.effort.lower()}")
-    model_label = f"{state.model} ({state.effort})" if show_effort else state.model
-    model = Text(model_label, style=palette.accent)
-    cwd = Text(cwd_text)
-    return [brand, model, cwd]
+    return f"{state.model} · {state.effort}" if show_effort else state.model
 
 
-def _build_metrics_groups(state: BannerState, palette: Palette = ANSI_PALETTE) -> list[Text]:
+def _build_left_groups(
+    cwd_text: str, branch: str | None, palette: Palette = ANSI_PALETTE
+) -> list[Text]:
+    groups = [Text(cwd_text)]
+    if branch:
+        groups.append(Text(branch, style=palette.brand))
+    return groups
+
+
+def _build_right_groups(state: BannerState, palette: Palette = ANSI_PALETTE) -> list[Text]:
     # ctx / CH / cost intentionally absent from the pinned banner: /usage
     # reports them on demand. Only the live background-job count stays,
     # since no command surfaces it at a glance while idle.
+    groups = [Text(_model_label(state), style=palette.accent)]
     if state.bg_count > 0:
-        return [Text(f"bg x{state.bg_count}", style=palette.warning)]
-    return []
+        groups.append(Text(f"bg x{state.bg_count}", style=palette.warning))
+    return groups
+
+
+def _pad_between(left: Text, right: Text, width: int) -> Text:
+    """One line: ``left`` at column 0, ``right`` flush to ``width``."""
+    gap = width - left.cell_len - right.cell_len
+    line = Text()
+    line.append_text(left)
+    if gap > 0:
+        line.append(" " * gap)
+    line.append_text(right)
+    return line
 
 
 def _truncate_line(line: Text, max_width: int) -> Text:
@@ -113,26 +197,34 @@ def _truncate_line(line: Text, max_width: int) -> Text:
 def _banner_lines(state: BannerState, width: int, palette: Palette = ANSI_PALETTE) -> list[Text]:
     clamped_width = max(1, int(width))
     cwd_text = _short_path(state.cwd)
+    branch = _sanitize_branch(state.branch) if state.branch is not None else _git_branch(state.cwd)
 
-    identity_groups = _build_identity_groups(state, cwd_text, palette)
-    metrics_groups = _build_metrics_groups(state, palette)
+    left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
+    right = _join_groups(_build_right_groups(state, palette), palette)
+    if not right.plain:
+        return [_truncate_line(left, clamped_width)]
+    if left.cell_len + right.cell_len + 1 <= clamped_width:
+        return [_pad_between(left, right, clamped_width)]
 
-    single_line = _join_groups(identity_groups + metrics_groups, palette)
-    if single_line.cell_len <= clamped_width or not metrics_groups:
-        return [_truncate_line(single_line, clamped_width)]
+    # Narrow terminal: still one line. Drop the branch first, then the
+    # cwd gives up its head, before anything else is cut.
+    avail = clamped_width - right.cell_len - 1
+    if avail >= 1:
+        room_for_cwd = avail - (len(_SEP) + len(branch) if branch else 0)
+        if branch and room_for_cwd < 4:
+            branch = None
+            left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
+            room_for_cwd = avail
+        if room_for_cwd >= 1 and len(cwd_text) > room_for_cwd:
+            cwd_text = _truncate_cwd(cwd_text, room_for_cwd)
+            left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
+        if left.cell_len + right.cell_len + 1 <= clamped_width:
+            return [_pad_between(left, right, clamped_width)]
 
-    # Narrow layout with a bg indicator: wrap into 2 lines, truncating
-    # cwd first if line 1 overflows.
-    prefix_line = _join_groups(identity_groups[:2], palette)
-    avail_for_cwd = clamped_width - prefix_line.cell_len - len(_SEP)
-    if avail_for_cwd >= 1 and len(cwd_text) > avail_for_cwd:
-        cwd_text = _truncate_cwd(cwd_text, avail_for_cwd)
-        identity_groups = _build_identity_groups(state, cwd_text, palette)
-
-    return [
-        _truncate_line(_join_groups(identity_groups, palette), clamped_width),
-        _truncate_line(_join_groups(metrics_groups, palette), clamped_width),
-    ]
+    # Even a 1-cell cwd plus the right side overflows: keep the tail
+    # (the model end) and cut the joined plain text from the left.
+    plain = f"{left.plain} {right.plain}"
+    return [Text(_truncate_cwd(plain, clamped_width), style=palette.accent)]
 
 
 def format_banner_text(state: BannerState, width: int, palette: Palette = ANSI_PALETTE) -> Text:

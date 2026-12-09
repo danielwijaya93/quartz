@@ -24,7 +24,7 @@ from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.core.runtime import AgentRuntime as _CLIRuntime
 from quartz.kernel.client import KernelClient
-from quartz.tui.banner import BannerState, _fmt_k, format_banner_plain, format_banner_text
+from quartz.tui.banner import BannerState, _fmt_k, _git_branch, format_banner_plain, format_banner_text
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.history import FileHistory
 from quartz.tui.images import (
@@ -146,10 +146,8 @@ async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
         assert not dock.input.placeholder
         assert 3 <= dock._get_inline_height() <= 4
         banner = str(dock.banner_pane.render())
-        from quartz import __version__
-
-        assert f"quartz v{__version__}" in banner
-        assert "gpt-5 (high)" in banner
+        assert "quartz v" not in banner
+        assert "gpt-5 · high" in banner
         divider = str(dock.divider_pane.render())
         assert "/help for commands" not in divider
         # Empty panes collapse instead of reserving a row.
@@ -389,7 +387,7 @@ def test_panes_skip_update_when_content_unchanged() -> None:
 
 
 def test_banner_pane_skips_refresh_when_banner_unchanged() -> None:
-    pane = BannerPane(lambda: Text("quartz v1", style="dim"))
+    pane = BannerPane(lambda: Text("banner follows branch", style="dim"))
     calls: list[Any] = []
     pane.update = lambda renderable="", **kw: calls.append(renderable)  # type: ignore[method-assign]
     pane.refresh_banner()
@@ -776,7 +774,7 @@ def _make_state(
     max_context_tokens: int = 128_000,
     total_cost_usd: float = 0.0,
     bg_count: int = 0,
-    version: str = "0.1.0",
+    branch: str | None = "",
 ) -> BannerState:
     usage = TurnUsage(prompt_tokens=prompt_tokens, cached_tokens=cached_tokens, total_cost_usd=total_cost_usd)
     return BannerState(
@@ -786,7 +784,7 @@ def _make_state(
         usage=usage,
         max_context_tokens=max_context_tokens,
         bg_count=bg_count,
-        version=version,
+        branch=branch,
     )
 
 
@@ -796,9 +794,9 @@ def test_wide_one_line_layout():
 
     assert len(lines) == 1
     line = lines[0]
-    assert "quartz v0.1.0" in line
-    assert "gpt-5.4 (high)" in line
-    assert "~/workspace/quartz" in line
+    assert "quartz v" not in line
+    assert line.startswith("~/workspace/quartz")
+    assert line.rstrip().endswith("gpt-5.4 · high")
     assert "ctx " not in line
     assert "CH " not in line
     assert "$" not in line
@@ -806,31 +804,44 @@ def test_wide_one_line_layout():
     assert len(line) <= 140
 
 
-def test_narrow_two_line_wrap():
-    # Narrow wrap still happens when there is a bg indicator to place.
-    # Identity alone is 51 cols; with " · bg x2" it is 59, so width 55 wraps.
+def test_left_right_alignment():
+    line = format_banner_plain(_make_state(branch="main"), width=140)[0]
+    # cwd + branch flush left, model flush right, blank gap between.
+    assert line.startswith("~/workspace/quartz · main")
+    assert line.rstrip().endswith("gpt-5.4 · high")
+    assert "  " in line
+
+
+def test_branch_shown_after_cwd():
+    line = format_banner_plain(_make_state(branch="feature/x"), width=140)[0]
+    assert line.startswith("~/workspace/quartz · feature/x")
+
+
+def test_narrow_stays_one_line():
+    # Narrow terminals keep a single line: the cwd head gives way first.
     state = _make_state(bg_count=2)
     lines = format_banner_plain(state, width=55)
 
-    assert len(lines) == 2
-    assert lines[0] == "quartz v0.1.0 · gpt-5.4 (high) · ~/workspace/quartz"
-    assert lines[1] == "bg x2"
-    assert all(len(line) <= 55 for line in lines)
+    assert len(lines) == 1
+    assert lines[0].startswith("~/workspace/quartz")
+    assert lines[0].rstrip().endswith("· bg x2")
+    assert len(lines[0]) <= 55
 
 
 def test_narrow_without_bg_stays_one_line():
-    state = _make_state(bg_count=0)
-    lines = format_banner_plain(state, width=70)
+    lines = format_banner_plain(_make_state(bg_count=0), width=70)
 
-    assert lines == ["quartz v0.1.0 · gpt-5.4 (high) · ~/workspace/quartz"]
+    assert len(lines) == 1
+    assert lines[0].startswith("~/workspace/quartz")
+    assert lines[0].rstrip().endswith("gpt-5.4 · high")
 
 
-def test_effort_absent_omits_parentheses():
+def test_effort_absent_omits_separator():
     for effort in (None, ""):
         state = _make_state(effort=effort)
         lines = format_banner_plain(state, width=140)
         assert len(lines) == 1
-        assert "gpt-5.4 ·" in lines[0]
+        assert lines[0].rstrip().endswith("gpt-5.4")
         assert "()" not in lines[0]
 
 
@@ -838,12 +849,12 @@ def test_effort_not_duplicated_when_model_name_ends_with_effort():
     state = _make_state(model="gemini-3.8-flash-high", effort="high")
     lines = format_banner_plain(state, width=140)
     assert len(lines) == 1
-    assert "gemini-3.8-flash-high ·" in lines[0]
-    assert "(high)" not in lines[0]
+    assert lines[0].rstrip().endswith("gemini-3.8-flash-high")
+    assert "· high" not in lines[0].rstrip().removesuffix("gemini-3.8-flash-high")
 
     state_diff = _make_state(model="gemini-3.8-flash-high", effort="medium")
     lines_diff = format_banner_plain(state_diff, width=140)
-    assert "gemini-3.8-flash-high (medium)" in lines_diff[0]
+    assert lines_diff[0].rstrip().endswith("gemini-3.8-flash-high · medium")
 
 
 def test_banner_hides_total_cost():
@@ -852,7 +863,7 @@ def test_banner_hides_total_cost():
     assert len(lines) == 1
     assert "$" not in lines[0]
     assert "CH " not in lines[0]
-    assert lines[0].endswith("· bg x2")
+    assert lines[0].rstrip().endswith("· bg x2")
 
 
 def test_bg_count_shown_when_positive_on_both_layouts():
@@ -860,25 +871,41 @@ def test_bg_count_shown_when_positive_on_both_layouts():
 
     wide = format_banner_plain(state, width=140)
     assert len(wide) == 1
-    assert wide[0].endswith("· bg x3")
+    assert wide[0].rstrip().endswith("· bg x3")
 
     narrow = format_banner_plain(state, width=55)
-    assert len(narrow) == 2
-    assert "bg x3" not in narrow[0]
-    assert narrow[1] == "bg x3"
+    assert len(narrow) == 1
+    assert narrow[0].rstrip().endswith("· bg x3")
 
 
 def test_home_path_collapse():
     home = Path.home()
 
     at_home = format_banner_plain(_make_state(cwd=home), width=140)[0]
-    assert at_home.endswith(" · ~")
+    assert at_home.startswith("~")
+    assert " · ~" not in at_home.split("gpt-5.4")[0].removeprefix("~")
 
     under_home = format_banner_plain(_make_state(cwd=home / "projects" / "app"), width=140)[0]
-    assert " · ~/projects/app" in under_home
+    assert under_home.startswith("~/projects/app")
 
     outside_home = format_banner_plain(_make_state(cwd="/tmp/quartz-demo"), width=140)[0]
-    assert " · /tmp/quartz-demo" in outside_home
+    assert outside_home.startswith("/tmp/quartz-demo")
+
+
+def test_branch_dropped_before_cwd_on_narrow():
+    # Width 30 cannot fit cwd + branch + model: the branch goes, the
+    # model end stays intact.
+    state = _make_state(branch="main", bg_count=2)
+    line = format_banner_plain(state, width=30)[0]
+    assert len(line) <= 30
+    assert "main" not in line
+    assert line.rstrip().endswith("· bg x2")
+
+
+def test_branch_with_control_chars_is_hidden():
+    line = format_banner_plain(_make_state(branch="evil\x1b[31m"), width=140)[0]
+    assert line.startswith("~/workspace/quartz")
+    assert "[" not in line.split("gpt-5.4")[0].removeprefix("~/workspace/quartz").strip(" ·")
 
 
 def test_zero_tokens_and_zero_max_context():
@@ -897,15 +924,14 @@ def test_extreme_narrow_widths_truncate_gracefully():
     for width in (40, 25, 10, 1, 0):
         expected_max = max(1, width)
         lines = format_banner_plain(state, width=width)
-        assert 1 <= len(lines) <= 2
+        assert len(lines) == 1
         for line in lines:
             assert len(line) <= expected_max
 
     lines_40 = format_banner_plain(state, width=40)
-    assert len(lines_40) == 2
     assert "…" in lines_40[0]
 
-    # Without bg jobs there is nothing to wrap onto a second line.
+    # Without bg jobs the banner is still a single (truncated) line.
     plain_lines = format_banner_plain(_make_state(cwd=long_cwd, bg_count=0), width=40)
     assert len(plain_lines) == 1
     assert "…" in plain_lines[0]
@@ -955,17 +981,17 @@ def test_bg_count_only_even_when_bg_jobs_present():
         max_context_tokens=128_000,
         bg_count=4,
         bg_jobs=("Run pytest 2m", "git log 5s", "Run sleep 1m"),
-        version="0.1.0",
+        branch="",
     )
     lines = format_banner_plain(state, width=140)
     assert len(lines) == 1
-    assert lines[0].endswith("· bg x4")
+    assert lines[0].rstrip().endswith("· bg x4")
     assert "Run pytest" not in lines[0]
     assert "git log" not in lines[0]
 
     narrow = format_banner_plain(state, width=55)
-    assert len(narrow) == 2
-    assert narrow[1] == "bg x4"
+    assert len(narrow) == 1
+    assert "bg x4" in narrow[0]
     assert "Run pytest" not in " ".join(narrow)
 
 
@@ -975,6 +1001,40 @@ def test_banner_overflow_not_shown():
     line = format_banner_plain(state, width=140)[0]
     assert "overflow" not in line
     assert "ctx " not in line
+
+
+def test_git_branch_reads_head(tmp_path: Path) -> None:
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    assert _git_branch(nested) == "main"
+
+
+def test_git_branch_detached_and_missing(tmp_path: Path) -> None:
+    assert _git_branch(tmp_path) is None
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
+    assert _git_branch(tmp_path) is None
+
+
+def test_git_branch_unborn_branch_still_named(tmp_path: Path) -> None:
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/trunk\n", encoding="utf-8")
+    assert _git_branch(tmp_path) == "trunk"
+
+
+def test_git_branch_worktree_pointer(tmp_path: Path) -> None:
+    real = tmp_path / "main-wt"
+    (real / "worktrees" / "wt1").mkdir(parents=True)
+    (real / "worktrees" / "wt1" / "HEAD").write_text("ref: refs/heads/wt1\n", encoding="utf-8")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {real / 'worktrees' / 'wt1'}\n", encoding="utf-8")
+    assert _git_branch(linked) == "wt1"
 
 
 # --- resize: the dock must never strand copies of itself ---
