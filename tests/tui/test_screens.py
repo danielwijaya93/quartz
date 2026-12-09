@@ -364,7 +364,8 @@ async def test_the_notifications_toggle_saves_immediately(
     app = screen_host(screen)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        await pilot.press("down")  # Theme -> Notifications
+        await pilot.press("down")  # Theme -> Agents Profile
+        await pilot.press("down")  # Agents Profile -> Notifications
         await pilot.press("right")
         await pilot.pause()
         assert rt.notifications is False

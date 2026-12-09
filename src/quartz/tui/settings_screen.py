@@ -16,13 +16,14 @@ from textual.widgets import Input, Static
 
 from quartz.core.commands import CommandResult
 from quartz.core.commands.settings_cmds import cmd_settings
-from quartz.settings import DEFAULT_THEME
+from quartz.core.prompt import list_global_agents_profiles
+from quartz.settings import DEFAULT_THEME, load_settings
 from quartz.tui.palette import palette_for, set_active_palette, theme_names, uses_terminal_palette
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-SettingKind = Literal["theme", "bool", "int", "action"]
+SettingKind = Literal["theme", "agents", "bool", "int", "action"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -40,6 +41,12 @@ _ITEMS: tuple[_SettingItem, ...] = (
         label="Theme",
         description="Color theme for the dock and transcript. Terminal-palette themes inherit your terminal colors.",
         kind="theme",
+    ),
+    _SettingItem(
+        key="agents",
+        label="Agents Profile",
+        description="Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off). Applies immediately.",
+        kind="agents",
     ),
     _SettingItem(
         key="notifications",
@@ -234,6 +241,8 @@ class SettingsScreen(ModalScreen[None]):
         if item.kind == "theme":
             name = self.app.theme
             return f"{name} (terminal)" if uses_terminal_palette(name) else name
+        if item.kind == "agents":
+            return load_settings().agents_profile
         if item.kind == "bool":
             return "on" if bool(getattr(self._rt, "notifications", True)) else "off"
         if item.kind == "int":
@@ -325,6 +334,12 @@ class SettingsScreen(ModalScreen[None]):
             nxt = names[(idx + delta) % len(names)]
             self._apply_theme_to_app(nxt)
             self._apply(f"theme {nxt}")
+        elif item.kind == "agents":
+            profiles = list_global_agents_profiles()
+            cur = load_settings().agents_profile
+            idx = profiles.index(cur) if cur in profiles else 0
+            nxt = profiles[(idx + delta) % len(profiles)]
+            self._apply(f"agents {nxt}")
         elif item.kind == "bool":
             new_val = not bool(getattr(self._rt, "notifications", True))
             self._apply(f"notifications {'on' if new_val else 'off'}")
@@ -354,7 +369,7 @@ class SettingsScreen(ModalScreen[None]):
         item = self._current_item()
         if item is None:
             return
-        if item.kind in ("theme", "bool"):
+        if item.kind in ("theme", "agents", "bool"):
             self._change_current(1)
         elif item.kind == "int":
             self._begin_int_edit(item)

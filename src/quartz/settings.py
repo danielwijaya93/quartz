@@ -22,6 +22,7 @@ DEFAULT_KEEP_RECENT_TOKENS = 32_000
 DEFAULT_PROGRESS_EVERY = 0
 DEFAULT_NOTIFICATIONS_ENABLED = True
 DEFAULT_THEME = "quartz-ansi"
+DEFAULT_AGENTS_PROFILE = "default"
 
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
@@ -37,6 +38,7 @@ _PERSISTED_FIELDS = (
     "headless_inline_wait_s",
     "notifications",
     "theme",
+    "agents_profile",
 )
 
 
@@ -50,6 +52,7 @@ class Settings:
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
     theme: str = DEFAULT_THEME
+    agents_profile: str = DEFAULT_AGENTS_PROFILE
 
 
 def config_file_path() -> Path:
@@ -219,6 +222,7 @@ def load_settings(path: Path | None = None) -> Settings:
         headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
         theme=_coerce_text(raw.get("theme"), DEFAULT_THEME),
+        agents_profile=_coerce_text(raw.get("agents_profile"), DEFAULT_AGENTS_PROFILE),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.
