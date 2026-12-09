@@ -85,20 +85,31 @@ def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any
             self._inner = inner
 
         async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            body = getattr(request, "content", b"") or b""
+            is_tool_call = request.method.upper() == "POST" and b'"tools/call"' in body
             for attempt in range(max_retries + 1):
                 try:
                     response = await self._inner.handle_async_request(request)
-                except (httpx2.ConnectError, httpx2.ReadTimeout):
+                except httpx2.ConnectError:
                     if attempt >= max_retries:
                         raise
                     await asyncio.sleep(base_delay * (2**attempt))
                     continue
+                except httpx2.ReadTimeout:
+                    if is_tool_call or attempt >= max_retries:
+                        raise
+                    await asyncio.sleep(base_delay * (2**attempt))
+                    continue
 
-                if response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= max_retries:
+                if (
+                    is_tool_call
+                    or response.status_code not in _RETRYABLE_STATUS_CODES
+                    or attempt >= max_retries
+                ):
                     return response
                 await response.aclose()
                 await asyncio.sleep(base_delay * (2**attempt))
-            return await self._inner.handle_async_request(request)
+            raise AssertionError("unreachable")
 
         async def aclose(self) -> None:
             await self._inner.aclose()

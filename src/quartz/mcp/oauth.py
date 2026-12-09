@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import json
 import logging
 import os
@@ -190,7 +191,12 @@ class _LocalOAuthCallbackServer:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            raw_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
+            try:
+                raw_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
+            except TimeoutError:
+                return
+            if not raw_line:
+                return
             parts = raw_line.decode("utf-8", errors="replace").split()
             target = parts[1] if len(parts) >= 2 else "/"
             parsed = urllib.parse.urlparse(target)
@@ -199,8 +205,9 @@ class _LocalOAuthCallbackServer:
             if "error" in params:
                 err = params["error"][0]
                 desc = params.get("error_description", [""])[0]
-                body = f"<h1>Authorization failed</h1><p>{err}: {desc}</p>"
+                body = f"<h1>Authorization failed</h1><p>{html.escape(err)}: {html.escape(desc)}</p>"
                 self._send_html(writer, 400, body)
+                await writer.drain()
                 if self._future and not self._future.done():
                     self._future.set_exception(RuntimeError(f"MCP OAuth error: {err} {desc}".strip()))
             elif "code" in params:
@@ -209,12 +216,14 @@ class _LocalOAuthCallbackServer:
                 iss = params.get("iss", [None])[0]
                 body = "<h1>Quartz MCP Authorized</h1><p>You can close this tab and return to Quartz.</p>"
                 self._send_html(writer, 200, body)
+                await writer.drain()
                 if self._future and not self._future.done():
                     from mcp.shared.auth import AuthorizationCodeResult
 
                     self._future.set_result(AuthorizationCodeResult(code=code, state=state, iss=iss))
             else:
                 self._send_html(writer, 404, "<p>Waiting for OAuth callback...</p>")
+                await writer.drain()
         except Exception as exc:
             if self._future and not self._future.done():
                 self._future.set_exception(exc)
@@ -324,9 +333,13 @@ async def login_mcp_server(
             redirect_handler=_redirect,
             callback_handler=cb.wait_for_code,
         )
+        from quartz.mcp.config import expand_env_vars
+
         headers: dict[str, str] = {}
         if isinstance(spec.get("headers"), dict):
-            headers.update({str(k): str(v) for k, v in spec["headers"].items()})
+            expanded = expand_env_vars(spec["headers"])
+            if isinstance(expanded, dict):
+                headers.update({str(k): str(v) for k, v in expanded.items()})
 
         async with (
             httpx2.AsyncClient(

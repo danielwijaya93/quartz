@@ -50,6 +50,17 @@ MODEL_PRICING: dict[str, ModelPricing] = {
     "deepseek-v4-flash": ModelPricing(input_per_m=0.3, cached_input_per_m=0.006, output_per_m=1.2),
     "deepseek-v4-flash-vision-exp": ModelPricing(input_per_m=0.3, cached_input_per_m=0.006, output_per_m=1.2),
     "deepseek-v4-pro": ModelPricing(input_per_m=1.32, cached_input_per_m=0.044, output_per_m=3.96),
+    # OpenAI
+    "gpt-5": ModelPricing(input_per_m=1.25, cached_input_per_m=0.125, output_per_m=10.0),
+    "gpt-4.1": ModelPricing(input_per_m=2.0, cached_input_per_m=0.5, output_per_m=8.0),
+    "gpt-4.1-mini": ModelPricing(input_per_m=0.4, cached_input_per_m=0.1, output_per_m=1.6),
+    "gpt-4o": ModelPricing(input_per_m=2.5, cached_input_per_m=1.25, output_per_m=10.0),
+    "o3": ModelPricing(input_per_m=2.0, cached_input_per_m=0.5, output_per_m=8.0),
+    "o4-mini": ModelPricing(input_per_m=1.1, cached_input_per_m=0.275, output_per_m=4.4),
+    # Anthropic
+    "claude-opus-4": ModelPricing(input_per_m=15.0, cached_input_per_m=1.5, output_per_m=75.0),
+    "claude-sonnet-4": ModelPricing(input_per_m=3.0, cached_input_per_m=0.3, output_per_m=15.0),
+    "claude-haiku-4": ModelPricing(input_per_m=0.8, cached_input_per_m=0.08, output_per_m=4.0),
 }
 
 

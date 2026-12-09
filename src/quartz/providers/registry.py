@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import sys
@@ -101,9 +100,20 @@ def _extract_item_context(item: Any) -> int | None:
     return _coerce_context_length(getattr(item, "context_length", None))
 
 
-def _discovered_context_length(client: Any, model: str) -> int | None:
-    """Best-effort discovered ``context_length`` for ``model`` via ``client``."""
-    if client is None or not model:
+def _discovered_context_length(client: Any, model: str, provider: str = "") -> int | None:
+    """Best-effort discovered ``context_length`` for ``model`` via cache or ``client``."""
+    if not model:
+        return None
+    if provider:
+        base_url = getattr(client, "base_url", None) or ""
+        with _EFFORT_CACHE_LOCK:
+            cached = _MODEL_DETAILS_CACHE.get((provider, base_url))
+        if cached:
+            for item in cached:
+                item_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
+                if item_id == model and (coerced := _extract_item_context(item)) is not None:
+                    return coerced
+    if client is None:
         return None
     try:
         for attr in ("list_model_details", "list_models"):
@@ -136,7 +146,7 @@ def resolve_context_tokens(provider: str, model: str, client: Any = None) -> int
     /models fetch the effort discovery performs; failures fall through
     silently to the static table.
     """
-    discovered = _discovered_context_length(client, model)
+    discovered = _discovered_context_length(client, model, provider=provider)
     if discovered is not None:
         return discovered
     if model in MODEL_CONTEXT_TOKENS:
@@ -220,7 +230,12 @@ def discover_models(
                 return list(cached), None
         from quartz.providers.openai import OpenAIProvider
 
-        owned_client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
+        owned_client = OpenAIProvider(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout_s,
+            extra_headers=provider_request_headers(provider),
+        )
         client = owned_client
 
     raw_items: list[Any] = []
@@ -241,12 +256,6 @@ def discover_models(
             raw_items = list(client.list_models() or [])
     except Exception as exc:
         return fallback, str(exc)
-    finally:
-        if owned_client is not None:
-            close_fn = getattr(owned_client, "close", None)
-            if callable(close_fn):
-                with contextlib.suppress(Exception):
-                    close_fn()
 
     discovered: list[str] = []
     seen: set[str] = set()
@@ -284,7 +293,9 @@ def discover_models(
 #   effort: {supported_levels: [...], default_level: "..."}
 # in GET /models. We parse both shapes and cache the result per (provider, model).
 
-_EFFORT_CACHE: dict[tuple[str, str], tuple[list[str] | None, str | None]] = {}
+_EFFORT_CACHE: TTLCache[tuple[str, str], tuple[list[str] | None, str | None]] = TTLCache(
+    maxsize=256, ttl=_MODELS_CACHE_TTL_S
+)
 _EFFORT_CACHE_LOCK = threading.Lock()
 
 
@@ -344,7 +355,12 @@ def discover_model_efforts(
                 try:
                     # `list_model_details` opens and closes its own sync httpx client,
                     # so the provider holds no resource that needs releasing here.
-                    provider_client = OpenAIProvider(api_key=api_key, base_url=base_url, timeout=timeout_s)
+                    provider_client = OpenAIProvider(
+                        api_key=api_key,
+                        base_url=base_url,
+                        timeout=timeout_s,
+                        extra_headers=provider_request_headers(provider),
+                    )
                     details_list = list(provider_client.list_model_details())
                     if use_cache:
                         with _EFFORT_CACHE_LOCK:
@@ -362,10 +378,9 @@ def discover_model_efforts(
                             )
                     if details.id == model:
                         result = (details.supported_efforts, details.default_effort)
-
-    if use_cache:
-        with _EFFORT_CACHE_LOCK:
-            _EFFORT_CACHE[key] = result
+                if use_cache:
+                    with _EFFORT_CACHE_LOCK:
+                        _EFFORT_CACHE[key] = result
     return result
 
 

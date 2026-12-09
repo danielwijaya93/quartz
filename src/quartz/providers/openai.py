@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, cast
 
 import httpx2
 
-from quartz.errors import parse_retry_after, provider_error
+from quartz.errors import ProviderError, parse_retry_after, provider_error
 from quartz.providers.base import (
     CompletionResult,
     ProviderCapabilities,
@@ -339,7 +340,10 @@ class OpenAIProvider:
                 effort=effort,
             )
             ctx = client.stream("POST", url, json=body, headers=headers)
-            resp = await ctx.__aenter__()
+            try:
+                resp = await ctx.__aenter__()
+            except httpx2.HTTPError as exc:
+                raise ProviderError(f"{self.base_url} request failed: {exc}") from exc
             if resp.status_code < 400:
                 return SSEStreamHandle(
                     ctx, resp, provider=self.base_url, parse=_openai_events
@@ -357,7 +361,7 @@ class OpenAIProvider:
                 err_text,
                 retry_after=parse_retry_after(getattr(resp, "headers", None)),
             )
-        raise AssertionError("unreachable")
+        raise ProviderError(f"{self.base_url} request failed after capability downgrade retries")
 
     async def complete(
         self,
@@ -371,6 +375,7 @@ class OpenAIProvider:
         headers = self._headers()
         client = self._get_async_http()
         resp = None
+        last_err_text = ""
         for _ in range(3):
             body = self._build_body(
                 model=model,
@@ -379,21 +384,35 @@ class OpenAIProvider:
                 stream=False,
                 effort=effort,
             )
-            resp = await client.post(url, json=body, headers=headers)
+            try:
+                resp = await client.post(url, json=body, headers=headers)
+            except httpx2.HTTPError as exc:
+                raise ProviderError(f"{self.base_url} request failed: {exc}") from exc
             if resp.status_code < 400:
                 break
-            err_text = resp.text
-            if self._maybe_downgrade_capabilities(resp.status_code, err_text, body):
+            last_err_text = resp.text
+            if self._maybe_downgrade_capabilities(resp.status_code, last_err_text, body):
                 continue
             raise provider_error(
                 self.base_url,
                 resp.status_code,
-                err_text,
+                last_err_text,
                 retry_after=parse_retry_after(getattr(resp, "headers", None)),
             )
 
         assert resp is not None
-        return _parse_completion_payload(resp.json())
+        if resp.status_code >= 400:
+            raise provider_error(
+                self.base_url,
+                resp.status_code,
+                last_err_text or resp.text,
+                retry_after=parse_retry_after(getattr(resp, "headers", None)),
+            )
+        try:
+            payload = resp.json()
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ProviderError(f"{self.base_url} returned invalid JSON: {exc}") from exc
+        return _parse_completion_payload(payload)
 
     def _fetch_raw_models(self) -> list[Any]:
         url = f"{self.base_url}/models"

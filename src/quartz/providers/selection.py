@@ -122,6 +122,10 @@ def build_provider(
             f"No credentials found for '{chosen_provider}'. "
             f"Run `/login {chosen_provider}` or `quartz auth login {chosen_provider}`."
         )
+    if chosen_provider == "custom" and not base_url:
+        raise EndpointConfigError(
+            "Custom provider requires a base_url. Re-run `/login custom` or `quartz auth login custom`."
+        )
     from quartz.providers.openai import OpenAIProvider
 
     client = OpenAIProvider(

@@ -104,6 +104,26 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.progress_every = None
 
 
+def _safe_int_set(items: list[Any]) -> set[int]:
+    out: set[int] = set()
+    for item in items:
+        try:
+            out.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _safe_int_dict(mapping: dict[Any, Any]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for k, v in mapping.items():
+        try:
+            out[str(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _absorb_ui_meta(
     session: Session,
     ui_meta: Any,
@@ -121,10 +141,11 @@ def _absorb_ui_meta(
         session.cell_meta.update(cell_meta)
     steering = ui_meta.get("steering_indices")
     if isinstance(steering, list):
+        parsed = _safe_int_set(steering)
         if replace_steering:
-            session.steering_indices = {int(i) for i in steering}
+            session.steering_indices = parsed
         else:
-            session.steering_indices.update(int(i) for i in steering)
+            session.steering_indices.update(parsed)
 
 
 @dataclasses.dataclass
@@ -273,7 +294,7 @@ def _absorb_load_record(
                 if isinstance(ui_meta.get("cell_meta"), dict):
                     session.cell_meta.update(ui_meta["cell_meta"])
                 if isinstance(ui_meta.get("steering_indices"), list):
-                    session.steering_indices = {int(i) for i in ui_meta["steering_indices"]}
+                    session.steering_indices = _safe_int_set(ui_meta["steering_indices"])
                 else:
                     session.steering_indices.clear()
             else:
@@ -283,4 +304,4 @@ def _absorb_load_record(
         _absorb_ui_meta(session, record, replace_steering=False, clear_first=False)
         return
     if rec_type == USAGE and isinstance(record.get("usage"), dict):
-        session.last_usage = {k: int(v) for k, v in record["usage"].items()}
+        session.last_usage = _safe_int_dict(record["usage"])
