@@ -142,7 +142,9 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
     """Inline mode asks the screen how tall it is; zero means it draws nothing.
 
     Textual's `Screen:inline { height: auto }` wins over a screen's own height, so
-    the screen must size itself from content the way the pickers do.
+    the screen must size itself from content the way the pickers do. Every dialog
+    widget must also fit inside that height: a `height: auto` tab strip measured
+    against the terminal pushed the table and tail below the fold.
     """
     from textual.geometry import Size
 
@@ -150,7 +152,18 @@ async def test_the_screen_fills_the_inline_region_test_settings_screen(tmp_path:
     app = screen_host(screen)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        assert screen._get_inline_height(Size(100, 30)) > 0
+        height = screen._get_inline_height(Size(100, 30))
+        assert height > 0
+        for selector in (
+            "#activity-title",
+            "#kinds",
+            "#jobs",
+            "#tail",
+            "#activity-hint",
+            "#dialog",
+        ):
+            region = screen.query_one(selector).region
+            assert region.y + region.height <= height, selector
 
 
 # --- from test_mcp_screen.py ---

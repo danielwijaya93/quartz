@@ -64,7 +64,7 @@ class ActivityScreen(ModalScreen[None]):
         color: $accent;
     }
     ActivityScreen #kinds {
-        height: auto;
+        height: 2;
     }
     ActivityScreen #jobs {
         height: 8;
