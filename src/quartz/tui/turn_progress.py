@@ -85,6 +85,7 @@ class TurnProgressTracker:
         self.steering_messages: list[str] = []
         self._committed = False
         self.todos: list[dict[str, str]] = []
+        self.plan_confirmed: bool = False
 
         if not self.plain_output and not self.verbose:
             self.printer.before_print = self._before_print
@@ -135,7 +136,7 @@ class TurnProgressTracker:
             action = describe_cell_intent(self.active_tool_code) if self.active_tool_code else "Run Python"
             items.append(Text(f"{_spinner_frame(elapsed_tool)} {action}... {_fmt_stopwatch(elapsed_tool)}", style="dim"))
 
-        if self.todos:
+        if self.todos and self.plan_confirmed:
             footer, *todo_lines = render_todo_panel(self.todos)
             items.append(footer)
             items.extend(todo_lines)
@@ -146,12 +147,17 @@ class TurnProgressTracker:
 
         return Group(*items)
 
-    def set_todos(self, todos: list[dict[str, str]]) -> None:
-        """Replace the pinned task list and re-render the live dock."""
+    def set_todos(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
+        """Store the todo state and re-render the live dock.
+
+        Unconfirmed lists are exploration working sets: stored (for
+        compaction context) but never pinned or counted.
+        """
         if self.plain_output or self.verbose:
             return
         with self.lock:
             self.todos = [dict(item) for item in todos]
+            self.plan_confirmed = plan_confirmed
             self._render_current()
 
     def tick(self) -> None:
@@ -180,6 +186,7 @@ class TurnProgressTracker:
         self.commit()
         with self.lock:
             self.todos = []
+            self.plan_confirmed = False
             self.steering_messages.clear()
             if self._live_renderer is not None:
                 self._live_renderer(None)

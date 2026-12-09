@@ -36,9 +36,9 @@ from quartz.core.todo import (
     TODO_TOOL_NAME,
     TodoItem,
     TodoStore,
+    apply_todos,
     execute_todo_calls,
     format_todo_context,
-    merge_todos,
     normalize_todos,
     todo_items_from_messages,
     tool_calls_include_valid_todo,
@@ -92,16 +92,26 @@ TOOLS: list[ToolDef] = [
             "name": TODO_TOOL_NAME,
             "description": (
                 "Update the task list. Pass the WHOLE current list every time, each item "
-                "{text, status} with status pending|active|completed. Use it when the task has "
-                "3+ distinct steps: create the list up front, mark one item active while you "
-                "work it, and check items off as you finish. Completed steps are sticky: once "
-                "checked off they stay on the list even if you stop sending them, so the x/y "
-                "counter never shrinks. The user sees the list pinned, so updating it is how "
-                "you report progress — prefer it over narrating. Pass an empty list to clear."
+                "{text, status} with status pending|active|completed. While you are still "
+                "exploring what the task involves, use it freely as a private working set — "
+                "the user does not see it yet, and you may rewrite or drop items freely. "
+                "Once the user has agreed to a plan (they approved it, or this is a headless "
+                "run with nobody to ask), resend the agreed list with plan_confirmed=true: "
+                "from then on it is pinned for the user with an x/y steps counter, completed "
+                "steps stick even if you stop sending them, and the denominator never "
+                "shrinks. Pass an empty list to clear everything, confirmation included."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "plan_confirmed": {
+                        "type": "boolean",
+                        "description": (
+                            "True only once the user has agreed to this plan (or immediately "
+                            "in headless runs). Pins the list for the user and makes "
+                            "completion sticky."
+                        ),
+                    },
                     "todos": {
                         "type": "array",
                         "items": {
@@ -330,6 +340,8 @@ async def _run_tool_step(
     steering_queue: asyncio.Queue[str] | None,
     todo_sink: TodoStore | None = None,
     current_todos: list[TodoItem] | None = None,
+    current_confirmed: bool = False,
+    confirmed_out: list[bool] | None = None,
 ) -> None:
     """Execute one assistant tool-call step and append every tool result.
 
@@ -342,14 +354,17 @@ async def _run_tool_step(
     todo_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == TODO_TOOL_NAME]
     ipython_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython"]
     local_todos: list[TodoItem] = current_todos if current_todos is not None else []
-    todo_results, todo_applied = execute_todo_calls(
+    todo_results, todo_applied, new_confirmed = execute_todo_calls(
         parsed_calls,
         todo_indices,
         observer=observer,
         todo_sink=todo_sink,
         current_todos=local_todos,
+        current_confirmed=current_confirmed,
         progress=progress,
     )
+    if confirmed_out is not None:
+        confirmed_out[:] = [new_confirmed]
     results_by_idx = await _execute_ipython_calls(
         kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
         observer=observer, abort_event=abort_event,
@@ -370,21 +385,25 @@ async def agent_loop(
     steering_queue: asyncio.Queue[str] | None = None, progress_every: int = 0,
     todo_sink: TodoStore | None = None,
     initial_todos: Sequence[TodoItem] | None = None,
+    initial_plan_confirmed: bool = False,
 ) -> tuple[str, _MessageList, int]:
     """Run the agent loop (`ipython` cells plus harness-owned `update_todo`).
 
-    `todo_sink` persists each validated task list (the runtime passes
-    `Session.set_todos`); `initial_todos` seeds the in-turn list and defaults
-    to the latest `update_todo` call recoverable from `messages`.
+    `todo_sink` persists each validated task list (the runtime passes the
+    session); `initial_todos`/`initial_plan_confirmed` seed the in-turn
+    state, defaulting to whatever is recoverable from `messages`.
     """
     messages[:] = repair_dangling_tool_calls(messages)
     if initial_todos is not None:
         try:
-            current_todos: list[TodoItem] = merge_todos([], normalize_todos(list(initial_todos)))
+            current_todos, plan_confirmed = apply_todos(
+                [], False, normalize_todos(list(initial_todos)), initial_plan_confirmed
+            )
         except ValueError:
-            current_todos = []
+            current_todos, plan_confirmed = [], False
     else:
-        current_todos = todo_items_from_messages(messages)
+        current_todos, plan_confirmed = todo_items_from_messages(messages)
+    confirmed_holder: list[bool] = [plan_confirmed]
     progress = ProgressCheckpointer(progress_every)
     last_prompt_tokens = initial_prompt_tokens
     measured_count = max(0, len(messages) - 1) if initial_prompt_tokens > 0 else 0
@@ -455,4 +474,5 @@ async def agent_loop(
             kernel, tool_calls, assistant_dict, messages, progress,
             observer=observer, abort_event=abort_event, steering_queue=steering_queue,
             todo_sink=todo_sink, current_todos=current_todos,
+            current_confirmed=confirmed_holder[0], confirmed_out=confirmed_holder,
         )
