@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import inspect
 import logging
 import threading
 from collections.abc import Callable, Mapping
@@ -38,6 +39,10 @@ class HostRpcHandler:
         self._host_mcp: Any = None
         self.bash_manager: Any | None = bash_manager
         self.allowed_mcps: set[str] | None = set(allowed_mcps) if allowed_mcps is not None else None
+        self._todo_handler: Callable[[Any], Any] | None = None
+
+    def set_todo_handler(self, handler: Callable[[Any], Any] | None) -> None:
+        self._todo_handler = handler
 
     @staticmethod
     def _dispatch_host_image(img: dict[str, str]) -> None:
@@ -109,6 +114,16 @@ class HostRpcHandler:
             return await asyncio.to_thread(read_session, session_id, limit=limit, offset=offset)
         raise ValueError(f"Unknown history RPC method: {method!r}")
 
+    async def _handle_todo_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        if method != "todo.update":
+            raise ValueError(f"Unknown todo RPC method: {method!r}")
+        if self._todo_handler is None:
+            raise RuntimeError("Todo handler is not configured")
+        res = self._todo_handler(params.get("todos"))
+        if inspect.isawaitable(res):
+            res = await res
+        return res if isinstance(res, dict) else {"message": str(res)}
+
     async def _handle_bash_rpc(self, method: str, params: Mapping[str, Any]) -> Any:
         bm = self.bash_manager
         if bm is None:
@@ -178,12 +193,14 @@ class HostRpcHandler:
     ) -> None:
         method = str(msg.get("method") or "")
         params = msg.get("params") or {}
-        if method.startswith(("bash.", "history.")):
+        if method.startswith(("bash.", "history.", "todo.")):
             try:
                 if method.startswith("bash."):
                     result = await self._handle_bash_rpc(method, params)
-                else:
+                elif method.startswith("history."):
                     result = await self._handle_history_rpc(method, params)
+                else:
+                    result = await self._handle_todo_rpc(method, params)
                 write_frame({"type": "host_response", "id": req_id, "ok": True, "result": result})
             except Exception as exc:
                 write_frame(

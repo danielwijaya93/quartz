@@ -14,14 +14,13 @@ from quartz.core.loop import agent_loop
 from quartz.core.progress import ProgressCheckpointer
 from quartz.core.session import Session
 from quartz.core.todo import (
-    TODO_TOOL_NAME,
     count_completed,
-    format_todo_context,
     format_todo_progress_line,
     is_todo_complete,
     merge_todos,
     normalize_todos,
     parse_todo_arguments,
+    render_todo_lines,
     todo_items_from_messages,
 )
 from quartz.kernel.base import CellResult
@@ -31,12 +30,24 @@ from quartz.providers.base import TextDelta, ToolCallDelta, Usage, UsageEvent
 class _StubKernel:
     def __init__(self) -> None:
         self.executed: list[str] = []
+        self._todo_handler: Any = None
+
+    def set_todo_handler(self, handler: Any) -> None:
+        self._todo_handler = handler
 
     def drain_events(self) -> list[dict[str, Any]]:
         return []
 
     async def exec_cell(self, code: str) -> CellResult:
         self.executed.append(code)
+        if code.startswith("TODO:"):
+            payload = json.loads(code.removeprefix("TODO:"))
+            assert self._todo_handler is not None
+            try:
+                res = await self._todo_handler(payload)
+            except Exception as exc:
+                return CellResult(ok=False, stdout="", stderr=f"{type(exc).__name__}: {exc}", result=None)
+            return CellResult(ok=True, stdout="", stderr="", result=res.get("message", ""))
         return CellResult(ok=True, stdout="", stderr="", result="2")
 
     def interrupt(self) -> None:
@@ -73,8 +84,8 @@ def _todo_call(call_id: str, todos: Any) -> ToolCallDelta:
     return ToolCallDelta(
         index=0,
         id=call_id,
-        name=TODO_TOOL_NAME,
-        arguments_delta=json.dumps({"todos": todos}),
+        name="ipython",
+        arguments_delta=json.dumps({"code": "TODO:" + json.dumps(todos)}),
     )
 
 
@@ -95,6 +106,27 @@ def test_normalize_todos_defaults_status_and_collapses_whitespace() -> None:
     ]
     assert normalize_todos(None) == []
     assert normalize_todos([]) == []
+
+
+def test_normalize_todos_accepts_status_and_text_aliases() -> None:
+    items = normalize_todos(
+        [
+            {"text": "a", "status": "in_progress"},
+            {"content": "b", "status": "IN-PROGRESS"},
+            {"title": "c", "status": "done"},
+            {"text": "d", "status": "complete"},
+            {"text": "e", "status": "todo"},
+            {"text": "f", "status": "doing"},
+        ]
+    )
+    assert items == [
+        {"text": "a", "status": "active"},
+        {"text": "b", "status": "active"},
+        {"text": "c", "status": "completed"},
+        {"text": "d", "status": "completed"},
+        {"text": "e", "status": "pending"},
+        {"text": "f", "status": "active"},
+    ]
 
 
 def test_normalize_todos_rejects_malformed_payloads() -> None:
@@ -216,7 +248,7 @@ async def test_agent_loop_completed_steps_survive_omission() -> None:
     assert "1/3 steps" in results[-1]
 
 
-def test_counts_and_context_rendering() -> None:
+def test_counts_and_line_rendering() -> None:
     items = normalize_todos(
         [
             {"text": "one", "status": "completed"},
@@ -226,10 +258,9 @@ def test_counts_and_context_rendering() -> None:
     )
     assert count_completed(items) == 1
     assert format_todo_progress_line(items) == "1/3 steps"
-    context = format_todo_context(items)
-    assert context.startswith("[todo] Current task list:")
-    assert "[x] one" in context and "[>] two" in context and "[ ] three" in context
-    assert format_todo_context([]) == ""
+    lines = render_todo_lines(items)
+    assert lines == ["[x] one", "[>] two", "[ ] three"]
+    assert render_todo_lines([]) == []
 
 
 def test_todo_items_from_messages_folds_and_skips_garbage() -> None:
@@ -307,36 +338,48 @@ async def test_agent_loop_invalid_todo_is_a_tool_error_not_a_crash() -> None:
         todo_sink=store,
     )
     errors = [m["content"] for m in updated if m.get("role") == "tool"]
-    assert errors and errors[0].startswith("Error validating update_todo:")
+    assert errors and "ValueError" in errors[0] and "non-empty text" in errors[0]
     assert store.calls == []
 
 
-async def test_todo_update_settles_an_owed_progress_checkpoint() -> None:
-    # progress_every=1: the first silent cell owes an update; answering with a
-    # valid update_todo (and no prose) settles it instead of being refused.
-    client = _ScriptedClient(
-        [
-            [_cell_call("tc-0")],
-            [_todo_call("tc-1", [{"text": "step", "status": "active"}])],
-            [_cell_call("tc-2")],
-            [TextDelta(text="Done.")],
+async def test_todo_helper_over_real_kernel_rpc(tmp_path: Path) -> None:
+    from quartz.kernel.client import KernelClient
+
+    store = _RecordingStore()
+    observer = RecordingObserver()
+    kernel = KernelClient(cwd=tmp_path, prewarm=False)
+    await kernel.astart()
+    try:
+        client = _ScriptedClient(
+            [
+                [_cell_call("tc-1", 'update_todo([{"text": "step 1", "status": "active"}, {"text": "step 2", "status": "pending"}])')],
+                [_cell_call("tc-2", 'update_todo([{"text": "step 1", "status": "completed"}, {"text": "step 2", "status": "active"}])')],
+                [_cell_call("tc-3", 'update_todo([])')],
+                [TextDelta(text="Done.")],
+            ]
+        )
+        answer, updated, _ = await agent_loop(
+            client,  # type: ignore[arg-type]
+            "fake-model",
+            "sys",
+            [{"role": "user", "content": "go"}],
+            kernel,
+            observer=observer,
+            todo_sink=store,
+        )
+        assert answer == "Done."
+        assert store.calls == [
+            [{"text": "step 1", "status": "active"}, {"text": "step 2", "status": "pending"}],
+            [{"text": "step 1", "status": "completed"}, {"text": "step 2", "status": "active"}],
+            [],
         ]
-    )
-    _, updated, _ = await agent_loop(
-        client,  # type: ignore[arg-type]
-        "fake-model",
-        "sys",
-        [{"role": "user", "content": "go"}],
-        _StubKernel(),  # type: ignore[arg-type]
-        progress_every=1,
-    )
-    refusals = [m for m in updated if m.get("role") == "tool" and "Update the user first" in str(m.get("content"))]
-    assert refusals == []
-    notices = [
-        m for m in updated
-        if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")
-    ]
-    assert len(notices) == 2
+        assert observer.todos == store.calls
+        tool_results = [m["content"] for m in updated if m.get("role") == "tool"]
+        assert "0/2 steps" in tool_results[0]
+        assert "1/2 steps" in tool_results[1]
+        assert "Todo list cleared." in tool_results[2]
+    finally:
+        await kernel.aclose()
 
 
 async def test_todo_activity_delays_the_next_checkpoint() -> None:
@@ -436,12 +479,11 @@ def test_base_observer_on_todo_is_a_no_op() -> None:
     assert TurnObserver().on_todo([{"text": "x", "status": "pending"}]) is None
 
 
-def test_is_todo_complete_and_context_skips_completed() -> None:
+def test_is_todo_complete() -> None:
     assert is_todo_complete([]) is False
     assert is_todo_complete([{"text": "a", "status": "completed"}, {"text": "b", "status": "pending"}]) is False
     done = [{"text": "a", "status": "completed"}, {"text": "b", "status": "completed"}]
     assert is_todo_complete(done) is True
-    assert format_todo_context(done) == ""
 
 
 def test_merge_todos_starts_fresh_after_all_completed() -> None:

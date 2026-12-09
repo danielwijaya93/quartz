@@ -12,9 +12,7 @@ from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
 
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 
-You have two tools: ipython (a stateless Python 3.14 REPL with top-level await; each cell is fresh — variables, chdir, and env do not persist, so write files to keep state) and update_todo (pins a live x/y checklist for the user). Harness messages start with [kind].
-
-For multi-step tasks (3+ distinct steps): do not call `update_todo` during open-ended exploration. Once you have a concrete plan and are ready to execute (immediately after the user approves your plan, or right away in headless runs), your FIRST tool call MUST be `update_todo` with the full ordered step list (first step `active`), and call it again as each step finishes. Skip `update_todo` for one-shot questions.
+You have one tool: ipython, a stateless Python 3.14 REPL with top-level await. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind].
 
 Chain aggressively in ONE cell: batch sequential reads/edits and parallel calls with await gather(...). One call per step wastes a full turn and re-sends context — prefer 1 big cell over 5 small ones.
 
@@ -115,6 +113,14 @@ def build_system_prompt(
         f"Cwd: `{work_dir}` | {platform.system()} {platform.release()} | Python {sys.version.split()[0]}"
     )
     sections.append(env_block)
+
+    workflow_block = (
+        "## Workflow\n\n"
+        "- Explore and analyze to understand the task\n"
+        "- Recommend an action plan\n"
+        "- Once the user has accepted your plan, always use the update_todo REPL function as you work through the plan"
+    )
+    sections.append(workflow_block)
 
     mcp_servers = load_mcp_servers(work_dir)
     if mcp_servers:

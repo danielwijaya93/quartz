@@ -20,6 +20,10 @@ class FakeKernel:
         self.cells: list[tuple[str, CellResult]] = []
         self.restart_notice: str | None = None
         self.helpers: dict[str, Any] = {}
+        self._todo_handler: Any = None
+
+    def set_todo_handler(self, handler: Any) -> None:
+        self._todo_handler = handler
 
     def start(self, timeout: float = 10.0) -> None:
         self.started = True

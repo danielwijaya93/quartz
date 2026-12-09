@@ -26,7 +26,7 @@ from typing import Any, cast
 
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashResult, RemoteBashHandle
 from quartz.kernel.exec_cell import MAX_REPR_CHARS, eval_cell
-from quartz.kernel.helpers import _record_cell_image, load_helpers
+from quartz.kernel.helpers import _record_cell_image, _set_todo_rpc, load_helpers
 from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 from quartz.kernel.host_channel import HostChannel, install_stdio_shims
 from quartz.kernel.jobs import JobOps
@@ -82,6 +82,7 @@ class KernelWorker:
         self._mcp_impl: Any = None
         self._jobs = JobOps(channel=self._channel)
         install_stdio_shims()
+        _set_todo_rpc(self._update_todo)
         self._loaded_helpers = load_helpers(cwd=self._base_cwd, include_builtin_metadata=False)
 
     @property
@@ -199,6 +200,12 @@ class KernelWorker:
             15.0,
         )
         return dict(resp) if isinstance(resp, dict) else {}
+
+    def _update_todo(self, todos: list[dict[str, str]]) -> str:
+        """Update the user-visible task checklist for multi-step plans (3+ steps)."""
+        resp = self._channel.rpc_sync("todo.update", {"todos": todos}, 15.0)
+        msg = resp.get("message") if isinstance(resp, dict) else None
+        return str(msg) if msg else "Todo list updated."
 
     async def _exec_cell(self, cell_id: str, code: str) -> dict[str, Any]:
         try:

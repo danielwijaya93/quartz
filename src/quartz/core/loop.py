@@ -1,11 +1,12 @@
-"""Core agent loop: `ipython` cells plus the harness-owned `update_todo` tool."""
+"""Core agent loop: single-tool `ipython` execution with context compaction."""
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from quartz.core.background import format_bash_events
@@ -33,14 +34,11 @@ from quartz.core.pricing import TurnUsage
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
 from quartz.core.session import repair_dangling_tool_calls
 from quartz.core.todo import (
-    TODO_TOOL_NAME,
     TodoItem,
     TodoStore,
-    execute_todo_calls,
-    format_todo_context,
+    apply_todo_update,
     normalize_todos,
     todo_items_from_messages,
-    tool_calls_include_valid_todo,
 )
 from quartz.errors import ContextOverflowError
 from quartz.kernel.base import CellExecutor, CellResult, Kernel
@@ -85,40 +83,6 @@ TOOLS: list[ToolDef] = [
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": TODO_TOOL_NAME,
-            "description": (
-                "Pin and update the user-visible task checklist (x/y steps). Only call this "
-                "once you have a concrete multi-step plan (3+ steps) and are ready to execute "
-                "— e.g. as your FIRST tool call after the user approves a plan, or immediately "
-                "in headless runs. Do not use it during open-ended exploration. Pass the FULL "
-                "list every time ({text, status} where status is pending|active|completed); "
-                "completed steps stick automatically. Pass an empty list to clear."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "todos": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "text": {"type": "string", "description": "Short step description."},
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["pending", "active", "completed"],
-                                },
-                            },
-                            "required": ["text", "status"],
-                        },
-                    }
-                },
-                "required": ["todos"],
-            },
-        },
-    }
 ]
 
 
@@ -165,9 +129,6 @@ def _parse_tool_calls(
     for idx, tc in enumerate(tool_calls):
         fn_name = tc["function"]["name"]
         tc_id = tc["id"]
-        if fn_name == TODO_TOOL_NAME:
-            parsed.append((tc_id, fn_name, tc["function"].get("arguments") or ""))
-            continue
         if fn_name != "ipython":
             parsed.append((tc_id, fn_name, None))
             continue
@@ -195,7 +156,6 @@ async def _execute_ipython_calls(
     *,
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
-    todo_results: dict[int, str] | None = None,
     parse_errors: dict[int, str] | None = None,
 ) -> dict[int, CellResult]:
     results_by_idx: dict[int, CellResult] = {}
@@ -221,9 +181,7 @@ async def _execute_ipython_calls(
         marker = _abort_marker(exc, abort_event)
         for idx, rem_tc in enumerate(tool_calls):
             content = (
-                todo_results[idx]
-                if todo_results is not None and idx in todo_results
-                else parse_errors[idx]
+                parse_errors[idx]
                 if parse_errors is not None and idx in parse_errors
                 else marker
             )
@@ -245,18 +203,15 @@ def _append_tool_results(
     results_by_idx: dict[int, CellResult],
     messages: _MessageList,
     observer: TurnObserver,
-    todo_results: dict[int, str] | None = None,
     parse_errors: dict[int, str] | None = None,
 ) -> None:
     step_images: list[dict[str, str]] = []
     for i, (tc_id, fn_name, _) in enumerate(parsed_calls):
         if fn_name != "ipython" or (parse_errors is not None and i in parse_errors):
-            if todo_results is not None and i in todo_results:
-                content = todo_results[i]
-            elif parse_errors is not None and i in parse_errors:
+            if parse_errors is not None and i in parse_errors:
                 content = parse_errors[i]
             else:
-                content = f"Unknown tool: {fn_name}. Available tools: ipython, update_todo."
+                content = f"Unknown tool: {fn_name}. Available tool: ipython."
             messages.append(
                 {
                     "role": "tool",
@@ -311,12 +266,6 @@ async def _compact_and_update(
     return result, None
 
 
-def _reinject_todo_context(messages: _MessageList, current_todos: list[TodoItem]) -> None:
-    """Append the current todo context after compaction so the model keeps its bearings."""
-    if current_todos and (todo_context := format_todo_context(current_todos)):
-        messages.append({"role": "user", "content": todo_context})
-
-
 def _seed_todos(
     messages: _MessageList,
     initial_todos: Sequence[TodoItem] | None,
@@ -329,6 +278,49 @@ def _seed_todos(
     return todo_items_from_messages(messages)
 
 
+def _bind_todo_handler(
+    kernel: Kernel,
+    current_todos: list[TodoItem],
+    observer: TurnObserver,
+    todo_sink: TodoStore | None,
+    progress: ProgressCheckpointer,
+    step_todo_applied: list[bool],
+) -> Callable[[], None]:
+    """Attach the per-turn `todo.update` RPC handler to *kernel*; return an unbind callback."""
+    setter = getattr(kernel, "set_todo_handler", None)
+    if not callable(setter):
+        return lambda: None
+    caller_loop = asyncio.get_running_loop()
+
+    def _apply_on_caller(raw_todos: Any) -> dict[str, Any]:
+        stored, message = apply_todo_update(
+            raw_todos,
+            current_todos=current_todos,
+            observer=observer,
+            todo_sink=todo_sink,
+            progress=progress,
+        )
+        step_todo_applied[0] = True
+        return {"todos": stored, "message": message}
+
+    async def _handle_todo_rpc(raw_todos: Any) -> dict[str, Any]:
+        if asyncio.get_running_loop() is caller_loop:
+            return _apply_on_caller(raw_todos)
+        cfut: concurrent.futures.Future[dict[str, Any]] = concurrent.futures.Future()
+
+        def _run() -> None:
+            try:
+                cfut.set_result(_apply_on_caller(raw_todos))
+            except BaseException as exc:
+                cfut.set_exception(exc)
+
+        caller_loop.call_soon_threadsafe(_run)
+        return await asyncio.wrap_future(cfut)
+
+    setter(_handle_todo_rpc)
+    return lambda: setter(None)
+
+
 def _handle_progress_refusal(
     progress: ProgressCheckpointer,
     assistant_dict: ChatMessage,
@@ -336,7 +328,7 @@ def _handle_progress_refusal(
     messages: _MessageList,
     text_content: str,
 ) -> bool:
-    answered = bool(text_content.strip()) or tool_calls_include_valid_todo(tool_calls)
+    answered = bool(text_content.strip())
     progress.settle(updated=answered)
     if answered or (refusal := progress.refuse()) is None:
         return False
@@ -359,45 +351,21 @@ async def _run_tool_step(
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
-    todo_sink: TodoStore | None = None,
-    current_todos: list[TodoItem] | None = None,
+    step_todo_applied: list[bool],
 ) -> None:
-    """Execute one assistant tool-call step and append every tool result.
-
-    `update_todo` calls run first — they are harness-owned, already validated
-    by the refusal gate, and cheap: settling progress and persisting the list
-    before any interpreter work keeps a failing or aborted cell from losing a
-    step transition the user has already seen. `ipython` cells follow.
-    """
+    """Execute one assistant tool-call step and append every tool result."""
     parsed_calls, parse_errors = _parse_tool_calls(tool_calls)
-    todo_indices = [i for i, (_, fn, _) in enumerate(parsed_calls) if fn == TODO_TOOL_NAME]
     ipython_indices = [
         i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors
     ]
-    local_todos: list[TodoItem] = current_todos if current_todos is not None else []
-    prev_todos = list(local_todos)
-    todo_results, todo_applied = execute_todo_calls(
-        parsed_calls,
-        todo_indices,
-        observer=observer,
-        todo_sink=todo_sink,
-        current_todos=local_todos,
-        progress=progress,
+    step_todo_applied[0] = False
+    results_by_idx = await _execute_ipython_calls(
+        kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
+        observer=observer, abort_event=abort_event,
+        parse_errors=parse_errors,
     )
-    try:
-        results_by_idx = await _execute_ipython_calls(
-            kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
-            observer=observer, abort_event=abort_event,
-            todo_results=todo_results, parse_errors=parse_errors,
-        )
-    except Exception as exc:
-        if not isinstance(exc, (KeyboardInterrupt, TurnAborted, asyncio.CancelledError)) and todo_applied:
-            local_todos[:] = prev_todos
-            if todo_sink is not None:
-                todo_sink(prev_todos) if callable(todo_sink) else todo_sink.set_todos(prev_todos)
-        raise
-    _append_tool_results(parsed_calls, results_by_idx, messages, observer, todo_results, parse_errors)
-    progress.record(len(ipython_indices), todo_activity=todo_applied)
+    _append_tool_results(parsed_calls, results_by_idx, messages, observer, parse_errors)
+    progress.record(len(ipython_indices), todo_activity=step_todo_applied[0])
     if abort_event is not None and abort_event.is_set():
         raise TurnAborted()
     _drain_steering(steering_queue, messages, observer)
@@ -413,7 +381,7 @@ async def agent_loop(
     todo_sink: TodoStore | None = None,
     initial_todos: Sequence[TodoItem] | None = None,
 ) -> tuple[str, _MessageList, int]:
-    """Run the agent loop (`ipython` cells plus harness-owned `update_todo`).
+    """Run the agent loop (`ipython` cells with host-delegated `update_todo` helper).
 
     `todo_sink` persists each validated task list (the runtime passes the
     session); `initial_todos` seeds the in-turn list, defaulting to whatever
@@ -422,71 +390,74 @@ async def agent_loop(
     messages[:] = repair_dangling_tool_calls(messages)
     current_todos = _seed_todos(messages, initial_todos)
     progress = ProgressCheckpointer(progress_every)
+    step_todo_applied = [False]
+    unbind_todo = _bind_todo_handler(kernel, current_todos, observer, todo_sink, progress, step_todo_applied)
     last_prompt_tokens = initial_prompt_tokens
     measured_count = max(0, len(messages) - 1) if initial_prompt_tokens > 0 else 0
     system_tokens = estimate_context_tokens([{"role": "system", "content": system_prompt}])
     compact_threshold = max(4096, max_context_tokens - compact_reserve_tokens)
     overflow_recoveries = 0
 
-    while True:
-        if abort_event is not None and abort_event.is_set():
-            raise TurnAborted()
-        if notice := drain_bash_events(kernel, messages):
-            observer.on_bash_notice(notice)
-        if last_prompt_tokens + estimate_context_tokens(messages[measured_count:]) >= compact_threshold and len(messages) > 1:
-            _, new_tokens = await _compact_and_update(
-                client, model, messages, kernel, budget=compact_threshold,
-                keep_tokens=keep_recent_tokens, system_tokens=system_tokens, observer=observer,
-            )
-            if new_tokens is not None:
-                last_prompt_tokens, measured_count = new_tokens, len(messages)
-                _reinject_todo_context(messages, current_todos)
-        if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
-            messages.append(update_request)
+    try:
+        while True:
+            if abort_event is not None and abort_event.is_set():
+                raise TurnAborted()
+            if notice := drain_bash_events(kernel, messages):
+                observer.on_bash_notice(notice)
+            if last_prompt_tokens + estimate_context_tokens(messages[measured_count:]) >= compact_threshold and len(messages) > 1:
+                _, new_tokens = await _compact_and_update(
+                    client, model, messages, kernel, budget=compact_threshold,
+                    keep_tokens=keep_recent_tokens, system_tokens=system_tokens, observer=observer,
+                )
+                if new_tokens is not None:
+                    last_prompt_tokens, measured_count = new_tokens, len(messages)
+            if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
+                messages.append(update_request)
 
-        full_messages = [{"role": "system", "content": system_prompt}, *prune_old_images(messages)]
-        try:
-            assistant_dict, usage = await _model_call(
-                client, model, full_messages, tools=TOOLS, stream=stream, observer=observer,
-                effort=effort, abort_event=abort_event, steering_queue=steering_queue,
-            )
-        except ContextOverflowError:
-            if overflow_recoveries >= 1:
-                raise
-            overflow_recoveries += 1
-            forced, new_tokens = await _compact_and_update(
-                client, model, messages, kernel, budget=None,
-                keep_tokens=max(4_000, keep_recent_tokens // 2), system_tokens=system_tokens, observer=observer,
-            )
-            if new_tokens is not None:
-                last_prompt_tokens, measured_count = new_tokens, len(messages)
-                _reinject_todo_context(messages, current_todos)
-            if forced.reason is not CompactionReason.SUMMARIZED:
-                raise
-            continue
-
-        if usage and usage.input_tokens:
-            last_prompt_tokens = int(usage.input_tokens)
-        measured_count = len(messages)
-        if usage_stats is not None and usage is not None:
-            usage_stats.update(usage, model=model)
-
-        tool_calls = assistant_dict.get("tool_calls") or []
-        if not tool_calls and assistant_dict.get("content") is None and _drain_steering(steering_queue, messages, observer):
-            continue
-        raw_content = assistant_dict.get("content")
-        text_content = raw_content if isinstance(raw_content, str) else ""
-        if _handle_progress_refusal(progress, assistant_dict, tool_calls, messages, text_content):
-            continue
-
-        messages.append(cast(Any, assistant_dict))
-        if not tool_calls:
-            if _drain_steering(steering_queue, messages, observer):
+            full_messages = [{"role": "system", "content": system_prompt}, *prune_old_images(messages)]
+            try:
+                assistant_dict, usage = await _model_call(
+                    client, model, full_messages, tools=TOOLS, stream=stream, observer=observer,
+                    effort=effort, abort_event=abort_event, steering_queue=steering_queue,
+                )
+            except ContextOverflowError:
+                if overflow_recoveries >= 1:
+                    raise
+                overflow_recoveries += 1
+                forced, new_tokens = await _compact_and_update(
+                    client, model, messages, kernel, budget=None,
+                    keep_tokens=max(4_000, keep_recent_tokens // 2), system_tokens=system_tokens, observer=observer,
+                )
+                if new_tokens is not None:
+                    last_prompt_tokens, measured_count = new_tokens, len(messages)
+                if forced.reason is not CompactionReason.SUMMARIZED:
+                    raise
                 continue
-            return text_content.strip(), messages, last_prompt_tokens
 
-        await _run_tool_step(
-            kernel, tool_calls, assistant_dict, messages, progress,
-            observer=observer, abort_event=abort_event, steering_queue=steering_queue,
-            todo_sink=todo_sink, current_todos=current_todos,
-        )
+            if usage and usage.input_tokens:
+                last_prompt_tokens = int(usage.input_tokens)
+            measured_count = len(messages)
+            if usage_stats is not None and usage is not None:
+                usage_stats.update(usage, model=model)
+
+            tool_calls = assistant_dict.get("tool_calls") or []
+            if not tool_calls and assistant_dict.get("content") is None and _drain_steering(steering_queue, messages, observer):
+                continue
+            raw_content = assistant_dict.get("content")
+            text_content = raw_content if isinstance(raw_content, str) else ""
+            if _handle_progress_refusal(progress, assistant_dict, tool_calls, messages, text_content):
+                continue
+
+            messages.append(cast(Any, assistant_dict))
+            if not tool_calls:
+                if _drain_steering(steering_queue, messages, observer):
+                    continue
+                return text_content.strip(), messages, last_prompt_tokens
+
+            await _run_tool_step(
+                kernel, tool_calls, assistant_dict, messages, progress,
+                observer=observer, abort_event=abort_event, steering_queue=steering_queue,
+                step_todo_applied=step_todo_applied,
+            )
+    finally:
+        unbind_todo()
