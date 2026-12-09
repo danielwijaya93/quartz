@@ -61,6 +61,7 @@ class Session:
         self.name: str | None = None
         self.progress_every: int | None = None
         self.todos: list[dict[str, str]] = []
+        self.plan_confirmed: bool = False
         self._persisted_count = 0
         self._persisted_hashes: list[bytes] = []
         self._pending_meta: dict[str, Any] | None = None
@@ -115,15 +116,19 @@ class Session:
         self.progress_every = value
         self._update_meta_field("progress_every", value)
 
-    def set_todos(self, todos: list[dict[str, str]]) -> list[dict[str, str]]:
-        """Store the canonical todo list and persist it as a meta field.
+    def set_todos(
+        self, todos: list[dict[str, str]], *, plan_confirmed: bool = False
+    ) -> list[dict[str, str]]:
+        """Store the todo list + confirmation state and persist both in meta.
 
-        The list is the single source of truth for step state across turns and
-        compaction; monotonic merge + normalization live in
-        `quartz.core.todo.merge_todos`, this setter only stores the result.
+        Merge/normalization live in `quartz.core.todo.apply_todos`; this
+        setter only stores the canonical result. An empty list clears both
+        items and confirmation (explicit clear).
         """
         self.todos = [dict(item) for item in todos]
+        self.plan_confirmed = bool(plan_confirmed) and bool(self.todos)
         self._update_meta_field("todos", self.todos if self.todos else None)
+        self._update_meta_field("plan_confirmed", True if self.plan_confirmed else None)
         return self.todos
 
     def set_name(self, name: str) -> str | None:
@@ -317,7 +322,7 @@ class Session:
         if not getattr(session, "todos", None):
             from quartz.core.todo import todo_items_from_messages
 
-            session.todos = todo_items_from_messages(messages)
+            session.todos, session.plan_confirmed = todo_items_from_messages(messages)
         session._persisted_count = len(messages)
         session._persisted_hashes = [_message_fingerprint(m) for m in messages]
         session._persisted_ui_meta = (
@@ -336,7 +341,7 @@ class Session:
         if src.progress_every is not None:
             forked.set_progress_every(src.progress_every)
         if getattr(src, "todos", None):
-            forked.set_todos(src.todos)
+            forked.set_todos(src.todos, plan_confirmed=getattr(src, "plan_confirmed", False))
         if messages:
             forked._ensure_meta_written()
             rec: dict[str, Any] = {"type": "compaction", "messages": messages}

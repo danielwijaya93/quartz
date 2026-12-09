@@ -111,7 +111,7 @@ class _HeadlessTurnView:
         sys.stdout.write(f"\n[steering] {text.strip()}\n")
         sys.stdout.flush()
 
-    def on_todo(self, todos: list[dict[str, str]]) -> None:
+    def on_todo(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
         return None
 
     def reset(self) -> None:

@@ -97,7 +97,7 @@ class RecordingObserver(TurnObserver):
         self.log.append(("steering", text))
         self.steering.append(text)
 
-    def on_todo(self, todos: list[dict[str, str]]) -> None:
+    def on_todo(self, todos: list[dict[str, str]], *, plan_confirmed: bool = False) -> None:
         snapshot = [dict(item) for item in todos]
         self.log.append(("todo", snapshot))
         self.todos.append(snapshot)

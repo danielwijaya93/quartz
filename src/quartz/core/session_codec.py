@@ -93,6 +93,10 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.todos = normalize_todos(rec.get("todos"))
         except ValueError:
             session.todos = []
+        if not session.todos:
+            session.plan_confirmed = False
+    if "plan_confirmed" in rec:
+        session.plan_confirmed = rec.get("plan_confirmed") is True and bool(session.todos)
     if "progress_every" in rec:
         raw_progress = rec.get("progress_every")
         if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):

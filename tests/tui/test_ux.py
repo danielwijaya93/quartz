@@ -398,16 +398,13 @@ def test_grouped_cell_summary_with_failure() -> None:
         ]
     )
     plains = [r.plain for r in grouped.renderables]
-    # Failures surface as a count (+ first message) on the bucket line and in
-    # the footer; the bucket takes the palette's error colour.
+    # Footer-only failure signaling: bucket lines stay dim (never red);
+    # the count appears on the bucket and in the footer.
     assert plains == [
-        "● Ran 3 commands 1 failed: ZeroDivisionError: division by zero",
+        "● Ran 3 commands 1 failed",
         "  3 cells · 0.20s · 1 failed",
     ]
-    from quartz.tui.palette import active_palette
-
-    assert grouped.renderables[0].style == active_palette().error
-    assert grouped.renderables[1].style == "dim"
+    assert [r.style for r in grouped.renderables] == ["dim", "dim"]
 
 
 def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None:
@@ -425,9 +422,7 @@ def test_grouped_cell_summary_two_failures_count_reports_first_failure() -> None
         "● Ran 5 commands 2 failed",
         "  5 cells · 0.30s · 2 failed",
     ]
-    from quartz.tui.palette import active_palette
-
-    assert [r.style for r in grouped.renderables] == [active_palette().error, "dim"]
+    assert [r.style for r in grouped.renderables] == ["dim", "dim"]
 
 
 def test_cell_group_buffer_flushes_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -867,6 +862,28 @@ def test_turn_progress_tracker_chunking_every_five() -> None:
     tracker.commit()
     tracker.flush()
     assert len(buf.getvalue()) == curr_len
+
+
+def test_todo_panel_only_when_confirmed() -> None:
+    # Exploration working sets must not pin or show a counter; only an
+    # agreed (confirmed) plan renders the x/y panel.
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
+    test_printer = BlockPrinter(test_console)
+    test_printer.reset()
+    tracker = ui.TurnProgressTracker(test_console, test_printer)
+
+    tracker.set_todos([{"text": "explore", "status": "active"}])
+    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
+    assert not any("steps" in p for p in plains)
+    assert not any("explore" in p for p in plains)
+
+    tracker.set_todos(
+        [{"text": "explore", "status": "active"}], plan_confirmed=True
+    )
+    plains = [getattr(r, "plain", "") for r in tracker._render_group().renderables]
+    assert "0/1 steps" in plains
+    assert any("explore" in p for p in plains)
 
 
 def test_narration_never_commits_progress_blocks() -> None:

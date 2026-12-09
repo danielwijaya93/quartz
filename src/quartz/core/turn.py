@@ -153,6 +153,10 @@ async def run_turn(
     if "initial_todos" in inspect.signature(effective_loop).parameters:
         session_todos = getattr(rt.active_session, "todos", None)
         loop_kwargs["initial_todos"] = list(session_todos) if session_todos else None
+    if "initial_plan_confirmed" in inspect.signature(effective_loop).parameters:
+        loop_kwargs["initial_plan_confirmed"] = bool(
+            getattr(rt.active_session, "plan_confirmed", False)
+        )
     try:
         call_res = effective_loop(
             rt.client,

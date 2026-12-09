@@ -502,12 +502,14 @@ def _format_aggregated_entries(entries: list[tuple[int, str, CellResult, float]]
                 joined = joined[:_MAX_EVIDENCE_CHARS].rstrip() + "\u2026"
             parts.append(f"({joined})")
         if bucket.failures:
-            preview = bucket.failures[0]
-            suffix = f": {preview}" if len(bucket.failures) == 1 else ""
-            parts.append(f"{len(bucket.failures)} failed{suffix}")
+            # Footer-only failure signaling: a bucket with one failed read
+            # among many successes must not paint the whole line red —
+            # that reads as an alarm for routine exploratory errors the
+            # model routinely absorbs. The count lives in the footer (and
+            # per-bucket below, dim); red is never used here.
+            parts.append(f"{len(bucket.failures)} failed")
         line = head + (f" {' '.join(parts)}" if parts else "")
-        style = active_palette().error if bucket.failures else "dim"
-        lines.append(Text(f"\u25cf {line}", style=style))
+        lines.append(Text(f"\u25cf {line}", style="dim"))
 
     overflow = order[_MAX_BUCKET_LINES:]
     if overflow:
