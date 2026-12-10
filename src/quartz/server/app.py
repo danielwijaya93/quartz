@@ -319,6 +319,7 @@ def create_app(
         try:
             yield
         finally:
+            broker.close()
             await terminals.close_all()
 
     routes = [

@@ -27,7 +27,18 @@ class EventBroker:
 
     def __init__(self, *, max_queue_size: int = 512) -> None:
         self._max_queue_size = max_queue_size
-        self._notification_subs: set[asyncio.Queue[tuple[str, dict[str, Any], str]]] = set()
+        self._closed = False
+        self._notification_subs: set[asyncio.Queue[tuple[str, dict[str, Any], str] | None]] = set()
+
+    def close(self) -> None:
+        """Signal all active notification SSE subscribers to exit cleanly."""
+        self._closed = True
+        for q in list(self._notification_subs):
+            if q.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    q.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(None)
 
     def publish_notification(self, event: str, data: dict[str, Any]) -> str:
         ev_id = uuid.uuid4().hex[:12]
@@ -42,13 +53,18 @@ class EventBroker:
         return ev_id
 
     async def subscribe_notifications(self, *, ping_interval_s: float = 20.0) -> AsyncIterator[str]:
-        q: asyncio.Queue[tuple[str, dict[str, Any], str]] = asyncio.Queue(maxsize=self._max_queue_size)
+        if self._closed:
+            return
+        q: asyncio.Queue[tuple[str, dict[str, Any], str] | None] = asyncio.Queue(maxsize=self._max_queue_size)
         self._notification_subs.add(q)
         try:
             yield format_sse("connected", {"ok": True, "timestamp": time.time()})
-            while True:
+            while not self._closed:
                 try:
-                    event, data, ev_id = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
+                    item = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
+                    if item is None:
+                        break
+                    event, data, ev_id = item
                     yield format_sse(event, data, event_id=ev_id)
                 except TimeoutError:
                     yield ": ping\n\n"
