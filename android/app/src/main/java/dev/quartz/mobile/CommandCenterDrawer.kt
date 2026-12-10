@@ -375,46 +375,8 @@ class CommandCenterDrawer(
         }.start()
     }
 
-    private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot {
-        fun getJson(path: String): Pair<Int, JSONObject?> {
-            val req = Request.Builder()
-                .url("${machine.url}$path")
-                .header("Connection", "close")
-                .apply {
-                    if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-                }
-                .build()
-            pollClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return resp.code to null
-                return resp.code to JSONObject(resp.body?.string().orEmpty())
-            }
-        }
-
-        val (statusCode, termsJson) = getJson("/api/terminals")
-        if (termsJson == null) {
-            return MachineSnapshot(
-                machine = machine,
-                online = false,
-                homeDir = "",
-                terminals = emptyList(),
-                errorDetail = "HTTP $statusCode",
-            )
-        }
-        val infoJson = runCatching { getJson("/api/info").second }.getOrNull()
-        val homeDir = infoJson?.optString("home").orEmpty()
-        val arr = termsJson.optJSONArray("terminals")
-        val list = mutableListOf<RemoteTerminal>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                if (!item.optBoolean("alive", false)) continue
-                val id = item.optString("term_id")
-                val cwd = item.optString("cwd")
-                if (id.isNotBlank()) list.add(RemoteTerminal(termId = id, cwd = cwd, alive = true))
-            }
-        }
-        return MachineSnapshot(machine = machine, online = true, homeDir = homeDir, terminals = list)
-    }
+    private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot =
+        QuartzApiClient.fetchMachineSnapshot(pollClient, machine)
 
     private fun renderSnapshots(snapshots: List<MachineSnapshot>) {
         val total = snapshots.sumOf { it.terminals.size }
@@ -730,17 +692,7 @@ class CommandCenterDrawer(
 
     private fun killTerminal(machine: MachineProfile, termId: String) {
         Thread {
-            try {
-                val req = Request.Builder()
-                    .url("${machine.url}/api/terminals/$termId")
-                    .delete()
-                    .apply {
-                        if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-                    }
-                    .build()
-                pollClient.newCall(req).execute().close()
-            } catch (_: Exception) {
-            }
+            QuartzApiClient.deleteTerminal(pollClient, machine, termId)
             mainHandler.post {
                 listener?.onSessionClosed(machine, termId)
                 refreshAllMachines()
@@ -751,17 +703,7 @@ class CommandCenterDrawer(
     private fun killMany(machine: MachineProfile, termIds: List<String>) {
         Thread {
             for (tid in termIds) {
-                try {
-                    val req = Request.Builder()
-                        .url("${machine.url}/api/terminals/$tid")
-                        .delete()
-                        .apply {
-                            if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-                        }
-                        .build()
-                    pollClient.newCall(req).execute().close()
-                } catch (_: Exception) {
-                }
+                QuartzApiClient.deleteTerminal(pollClient, machine, tid)
             }
             mainHandler.post {
                 for (tid in termIds) listener?.onSessionClosed(machine, tid)
@@ -814,25 +756,8 @@ class CommandCenterDrawer(
         notifyToggleBtn.background = sharpDrawable(surface, if (notifyOn) okColor else border, 4f)
     }
 
-    private fun shortPath(p: String, home: String): String {
-        if (home.isNotEmpty() && p == home) return "~"
-        if (home.isNotEmpty() && p.startsWith("$home/")) return "~" + p.substring(home.length)
-        return p
-    }
+    private fun shortPath(p: String, home: String): String = QuartzFormat.shortPath(p, home)
 
-    private fun sharpDrawable(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(radiusDp)
-            setColor(fill)
-            if (stroke != null) setStroke(dp(1), stroke)
-        }
-    }
-
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+    private fun sharpDrawable(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable =
+        sharpBox(fill, stroke, radiusDp)
 }

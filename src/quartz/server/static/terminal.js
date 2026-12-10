@@ -1,35 +1,15 @@
-const XTERM_THEMES = {
-  dark: {
-    background: '#0c0e11',
-    foreground: '#e4e7ec',
-    cursor: '#2dd4bf',
-    selectionBackground: '#264f78',
-    black: '#111419',
-    red: '#f87171',
-    green: '#34d399',
-    yellow: '#eab308',
-    blue: '#60a5fa',
-    magenta: '#c084fc',
-    cyan: '#2dd4bf',
-    white: '#e4e7ec',
-    brightBlack: '#6b7280',
-  },
-  light: {
-    background: '#f7f7f5',
-    foreground: '#141619',
-    cursor: '#0a7e8c',
-    selectionBackground: '#bfdbfe',
-    black: '#141619',
-    red: '#c62828',
-    green: '#157a3c',
-    yellow: '#a16207',
-    blue: '#2563eb',
-    magenta: '#9333ea',
-    cyan: '#0a7e8c',
-    white: '#eeefe9',
-    brightBlack: '#555b65',
-  },
-};
+import {
+  XTERM_THEMES,
+  applyModifiersToInput,
+  buildRailItems,
+  buildStreamUrl,
+  decodeB64Bytes,
+  filterTerminals,
+  isValidFontSize,
+  shortPath as formatShortPath,
+  terminalDisplayTitle,
+  updateMruOrder,
+} from './terminal_protocol.js';
 
 const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -78,14 +58,6 @@ function saveWebPinned(set) {
   try {
     localStorage.setItem('quartz_pinned_terms', JSON.stringify([...set]));
   } catch {}
-}
-
-function sessionCode(cwd, fallback = 'QZ') {
-  const base = (cwd || '').replace(/\/+$/, '').split('/').at(-1) || '';
-  if (!base || base === '~') return 'HM';
-  const parts = base.split(/[-_.\s]+/).filter(Boolean);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return base.slice(0, 2).toUpperCase() || fallback;
 }
 
 const state = {
@@ -157,10 +129,7 @@ const els = {
 };
 
 function shortPath(p) {
-  if (!p) return '';
-  if (state.homeDir && p === state.homeDir) return '~';
-  if (state.homeDir && p.startsWith(state.homeDir + '/')) return '~' + p.slice(state.homeDir.length);
-  return p;
+  return formatShortPath(p, state.homeDir);
 }
 
 let toastTimer = null;
@@ -188,16 +157,8 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
-function decodeB64Bytes(b64) {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
-
 function touchMru(termId) {
-  if (!termId) return;
-  state.mruOrder = [termId, ...state.mruOrder.filter((id) => id !== termId)].slice(0, 64);
+  state.mruOrder = updateMruOrder(state.mruOrder, termId);
 }
 
 /* Smart Working-Set Rail (max 5 slots: Active > Pinned > MRU) */
@@ -212,26 +173,12 @@ function renderRail() {
     totalCount = state.androidRailSessions.length;
     items = state.androidRailSessions.slice(0, 5);
   } else {
-    const alive = state.localTerminals.filter((t) => t.alive);
-    totalCount = alive.length;
-    const rank = (t) => {
-      const mruIdx = state.mruOrder.indexOf(t.term_id);
-      const mruScore = mruIdx >= 0 ? (100 - mruIdx) : 0;
-      return (t.term_id === state.termId ? 4000 : 0)
-        + (state.webPinned.has(t.term_id) ? 2000 : 0)
-        + mruScore;
-    };
-    items = [...alive]
-      .sort((a, b) => rank(b) - rank(a))
-      .slice(0, 5)
-      .map((t) => ({
-        termId: t.term_id,
-        machineId: null,
-        code: sessionCode(t.title || shortPath(t.cwd)),
-        label: t.title || shortPath(t.cwd),
-        active: t.term_id === state.termId,
-        pinned: state.webPinned.has(t.term_id),
-      }));
+    ({ items, totalCount } = buildRailItems(state.localTerminals, {
+      activeTermId: state.termId,
+      pinnedIds: state.webPinned,
+      mruOrder: state.mruOrder,
+      homeDir: state.homeDir,
+    }));
   }
 
   for (const item of items) {
@@ -389,17 +336,6 @@ function notifyAndroidModifiers() {
   }
 }
 
-function toCtrlChar(ch) {
-  if (!ch) return ch;
-  const code = ch.charCodeAt(0);
-  if (code >= 0x61 && code <= 0x7a) return String.fromCharCode(code - 0x60);
-  if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code - 0x40);
-  if (ch === ' ') return '\x00';
-  if (ch === '-') return '\x1f';
-  if (ch === '?') return '\x7f';
-  return ch;
-}
-
 function applyArmedModifiers(data) {
   if (!data || (!state.ctrlArmed && !state.altArmed)) return data;
   const useCtrl = state.ctrlArmed;
@@ -407,12 +343,7 @@ function applyArmedModifiers(data) {
   state.ctrlArmed = false;
   state.altArmed = false;
   notifyAndroidModifiers();
-
-  let head = data[0];
-  const rest = data.slice(1);
-  if (useCtrl) head = toCtrlChar(head);
-  if (useAlt) head = '\x1b' + head;
-  return head + rest;
+  return applyModifiersToInput(data, useCtrl, useAlt);
 }
 
 async function sendInput(data) {
@@ -506,8 +437,7 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   if (window.AndroidQuartz && typeof window.AndroidQuartz.onActiveTerminalChanged === 'function') {
     window.AndroidQuartz.onActiveTerminalChanged(termId);
   }
-  const qs = afterSeq !== null ? `?after_seq=${encodeURIComponent(String(afterSeq))}` : '';
-  const es = new EventSource(`/api/terminals/${encodeURIComponent(termId)}/stream${qs}`);
+  const es = new EventSource(buildStreamUrl(termId, afterSeq));
   state.es = es;
 
   es.addEventListener('connected', (ev) => {
@@ -650,9 +580,7 @@ function renderActiveTerminals(terminals) {
     els.btnCloseIdle.textContent = `close ${unpinnedIdle.length} others`;
   }
 
-  const filtered = q
-    ? alive.filter((t) => shortPath(t.cwd).toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q))
-    : alive;
+  const filtered = filterTerminals(alive, q, state.homeDir);
 
   if (!filtered.length) {
     const li = document.createElement('li');
@@ -670,7 +598,7 @@ function renderActiveTerminals(terminals) {
     btn.className = 'ListBtn';
     const title = document.createElement('span');
     title.className = 'ListBtn-title';
-    title.textContent = t.title || (t.cwd.split('/').at(-1) || t.cwd);
+    title.textContent = terminalDisplayTitle(t);
     const sub = document.createElement('span');
     sub.className = 'ListBtn-sub';
     sub.textContent = shortPath(t.cwd);
@@ -938,8 +866,8 @@ window.QuartzBridge = {
     }
   },
   setFontSize(size) {
+    if (!isValidFontSize(size)) return;
     const n = Number(size);
-    if (!Number.isFinite(n) || n < 9 || n > 24) return;
     state.fontSize = n;
     try { localStorage.setItem('quartz_term_font', String(n)); } catch {}
     if (state.term) {

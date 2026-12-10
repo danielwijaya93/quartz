@@ -69,19 +69,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: QuartzWebView
     private lateinit var accessoryBar: TerminalAccessoryBar
     private lateinit var homeHub: HomeHubView
-    private lateinit var offlineOverlay: LinearLayout
-    private lateinit var offlineInboxBtn: ImageView
-    private lateinit var offlineSettingsBtn: ImageView
-    private lateinit var offlineCard: LinearLayout
-    private lateinit var offlineStatusDot: View
-    private lateinit var offlineStatusBadge: TextView
-    private lateinit var offlineTitle: TextView
-    private lateinit var offlineSub: TextView
-    private lateinit var offlineCmdBox: LinearLayout
-    private lateinit var offlineCmdLabel: TextView
-    private lateinit var offlineCmdText: TextView
-    private lateinit var offlineRetryBtn: TextView
-    private lateinit var offlineSwitchBtn: TextView
+    private lateinit var offlineOverlay: OfflineOverlayView
     private var mainFrameFailed: Boolean = false
 
     private var activeMachine: MachineProfile? = null
@@ -386,7 +374,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        offlineOverlay = buildOfflineOverlay()
+        offlineOverlay = OfflineOverlayView(
+            context = this,
+            onOpenInbox = { homeHub.open("inbox") },
+            onOpenSettings = { openCentralSettings() },
+            onRetry = {
+                val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
+                if (m != null) loadMachine(m, activeTermId)
+            },
+        )
 
         outerContainer.addView(
             rootLayout,
@@ -669,77 +665,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent == null) return
-        val uris = mutableListOf<Uri>()
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                if (uri != null) uris.add(uri)
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                if (list != null) uris.addAll(list)
-            }
-            else -> return
-        }
-        if (uris.isEmpty()) return
-
-        val machine = activeMachine ?: Prefs.getActiveMachine(this) ?: return
-        val baseUrl = machine.url
-        val token = machine.token
-
-        Toast.makeText(this, "Uploading ${uris.size} file(s) to ${machine.name}…", Toast.LENGTH_SHORT).show()
-        Thread {
-            try {
-                val termId = activeTermId ?: resolveActiveTerminalId(baseUrl, token)
-                if (termId == null) {
-                    runOnUiThread { Toast.makeText(this, "No active Quartz terminal yet", Toast.LENGTH_SHORT).show() }
-                    return@Thread
-                }
-                val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-                for (uri in uris) {
-                    val name = queryDisplayName(uri) ?: "shared_file.bin"
-                    val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
-                    multipart.addFormDataPart("files", name, bytes.toRequestBody(mime.toMediaTypeOrNull()))
-                }
-                val reqBuilder = Request.Builder()
-                    .url("$baseUrl/api/terminals/$termId/upload?inject=1")
-                    .post(multipart.build())
-                if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    val msg = if (resp.isSuccessful) "Attached to Quartz prompt" else "Upload failed (${resp.code})"
-                    runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
-                }
-            } catch (exc: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Share upload failed: ${exc.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
-    }
-
-    private fun resolveActiveTerminalId(baseUrl: String, token: String): String? {
-        val reqBuilder = Request.Builder().url("$baseUrl/api/terminals")
-        if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("terminals") ?: return null
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                if (item.optBoolean("alive", false)) return item.optString("term_id")
-            }
-        }
-        return null
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) return c.getString(0)
-        }
-        return uri.lastPathSegment
+        ShareUploadHelper.handleIncomingShareIntent(
+            activity = this,
+            intent = intent,
+            machine = activeMachine,
+            activeTermId = activeTermId,
+            httpClient = httpClient,
+        )
     }
 
     private fun sendToTerminal(data: String) {
@@ -750,172 +682,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun buildOfflineOverlay(): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            isClickable = true
-            isFocusable = true
-        }
-
-        // Top Bar matching Inbox / Spaces header
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(10))
-        }
-        offlineInboxBtn = ImageView(this).apply {
-            setImageResource(R.drawable.ic_inbox)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Inbox"
-            setOnClickListener { homeHub.open("inbox") }
-        }
-        offlineSettingsBtn = ImageView(this).apply {
-            setImageResource(R.drawable.ic_settings)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Settings"
-            setOnClickListener { openCentralSettings() }
-        }
-        topBar.addView(offlineInboxBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
-        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        topBar.addView(offlineSettingsBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
-        root.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        // Centered sharp Ink + Teal card
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(20), dp(12), dp(20), dp(48))
-        }
-        offlineCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-        }
-
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        offlineStatusDot = View(this)
-        offlineStatusBadge = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        statusRow.addView(offlineStatusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
-        statusRow.addView(offlineStatusBadge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        offlineTitle = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        offlineSub = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(6), 0, dp(16))
-        }
-
-        offlineCmdBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        offlineCmdLabel = TextView(this).apply {
-            text = "START ON HOST"
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setPadding(0, 0, 0, dp(4))
-        }
-        offlineCmdText = TextView(this).apply {
-            text = "quartz serve --tailscale"
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        }
-        offlineCmdBox.addView(offlineCmdLabel)
-        offlineCmdBox.addView(offlineCmdText)
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(18), 0, 0)
-        }
-        offlineRetryBtn = TextView(this).apply {
-            text = "Retry"
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(11), dp(16), dp(11))
-            setOnClickListener {
-                val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
-                if (m != null) loadMachine(m, activeTermId)
-            }
-        }
-        offlineSwitchBtn = TextView(this).apply {
-            text = "Inbox"
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(11), dp(16), dp(11))
-            setOnClickListener { homeHub.open("inbox") }
-        }
-        btnRow.addView(offlineRetryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        btnRow.addView(
-            offlineSwitchBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) },
-        )
-
-        offlineCard.addView(statusRow)
-        offlineCard.addView(offlineTitle)
-        offlineCard.addView(offlineSub)
-        offlineCard.addView(offlineCmdBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        offlineCard.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        body.addView(offlineCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        return root
-    }
-
-    private fun friendlyOfflineReason(raw: String): String = when {
-        raw.contains("ERR_CONNECTION_REFUSED", ignoreCase = true) -> "Connection refused"
-        raw.contains("ERR_CONNECTION_TIMED_OUT", ignoreCase = true) || raw.contains("TIMED_OUT", ignoreCase = true) -> "Connection timed out"
-        raw.contains("ERR_NAME_NOT_RESOLVED", ignoreCase = true) -> "Host unreachable"
-        raw.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) -> "No network connection"
-        raw.contains("ERR_ADDRESS_UNREACHABLE", ignoreCase = true) -> "Address unreachable"
-        else -> raw.removePrefix("net::").ifBlank { "Connection failed" }
-    }
-
     private fun setOfflineConnecting(machine: MachineProfile) {
-        val cleanHost = machine.url.removePrefix("http://").removePrefix("https://")
-        offlineStatusBadge.text = "CONNECTING · ${machine.name.uppercase()}"
-        offlineTitle.text = "Connecting to ${machine.name}…"
-        offlineSub.text = cleanHost
-        offlineRetryBtn.text = "Connecting…"
-        offlineRetryBtn.isEnabled = false
-        offlineRetryBtn.alpha = 0.65f
+        offlineOverlay.setConnecting(machine)
     }
 
     private fun showOfflineOverlay(reason: String) {
         overlayMode = "offline"
-        val m = activeMachine
-        val cleanHost = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
-        val isLocal = cleanHost.startsWith("127.0.0.1") || cleanHost.startsWith("localhost")
-        offlineStatusBadge.text = if (m != null) "OFFLINE · ${m.name.uppercase()}" else "OFFLINE"
-        offlineTitle.text = if (m != null) "Cannot reach ${m.name}" else "Server offline"
-        offlineSub.text = if (cleanHost.isNotEmpty()) "$cleanHost · ${friendlyOfflineReason(reason)}" else friendlyOfflineReason(reason)
-        offlineCmdText.text = if (isLocal) "quartz serve" else "quartz serve --tailscale"
-        offlineRetryBtn.text = "Retry"
-        offlineRetryBtn.isEnabled = true
-        offlineRetryBtn.alpha = 1f
-        offlineOverlay.visibility = View.VISIBLE
+        offlineOverlay.showOffline(activeMachine, reason)
         hideSoftKeyboard()
     }
 
@@ -983,45 +756,7 @@ class MainActivity : AppCompatActivity() {
         filesBtn.imageTintList = ColorStateList.valueOf(textMuted)
         moreBtn.imageTintList = ColorStateList.valueOf(textMuted)
 
-        offlineOverlay.setBackgroundColor(bgColor)
-        offlineInboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
-        offlineSettingsBtn.imageTintList = ColorStateList.valueOf(textMuted)
-        offlineCard.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(6f)
-            setColor(surface)
-            setStroke(dp(1), border)
-        }
-        offlineStatusDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(1.5f)
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(1), textMuted)
-        }
-        offlineStatusBadge.setTextColor(textMuted)
-        offlineTitle.setTextColor(textPrimary)
-        offlineSub.setTextColor(textMuted)
-        offlineCmdBox.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(4f)
-            setColor(surface2)
-            setStroke(dp(1), border)
-        }
-        offlineCmdLabel.setTextColor(textMuted)
-        offlineCmdText.setTextColor(accent)
-        offlineRetryBtn.setTextColor(accentFg)
-        offlineRetryBtn.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(6f)
-            setColor(accent)
-        }
-        offlineSwitchBtn.setTextColor(textPrimary)
-        offlineSwitchBtn.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(6f)
-            setColor(surface2)
-            setStroke(dp(1), border)
-        }
+        offlineOverlay.applyTheme(dark)
         accessoryBar.applyTheme(dark)
         homeHub.applyTheme(dark)
         val controller = WindowInsetsControllerCompat(window, window.decorView)

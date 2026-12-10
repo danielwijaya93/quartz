@@ -35,6 +35,7 @@ from quartz.tui.command_palette import SlashCommandProvider
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.dock_completions import CompletionPopup
 from quartz.tui.dock_history import HistoryNavigator
+from quartz.tui.dock_input_flow import DockInputFlowMixin
 from quartz.tui.dock_turn import (
     execute_dock_turn,
     handle_submitted_idle,
@@ -42,21 +43,7 @@ from quartz.tui.dock_turn import (
     refresh_tick,
     replay_and_drain,
     run_bg_watcher_loop,
-    run_slash_command_async,
     signal_abort_turn,
-)
-from quartz.tui.input_actions import (
-    CtrlCAction,
-    CtrlDAction,
-    EnterAction,
-    EscapeAction,
-    InputContext,
-    SubmitAction,
-    decide_ctrl_c,
-    decide_ctrl_d,
-    decide_enter,
-    decide_escape,
-    decide_submit,
 )
 from quartz.tui.palette import palette_for, register_themes, set_active_palette
 from quartz.tui.render import (
@@ -73,7 +60,6 @@ from quartz.tui.textual_widgets import (
     DividerPane,
     DockInput,
     ProgressPane,
-    format_completion_rows,
     format_divider_text,
 )
 
@@ -106,7 +92,7 @@ class DockScreen(Screen[None]):
     """
 
 
-class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
+class TextualDock(DockInputFlowMixin, ScrollbackOutput, StdoutInlineMixin, App[None]):
     """Inline Textual dock with scrollback output, completions, and modal screens."""
 
     # Ctrl+P is history in the input, so the palette gets its own chord.
@@ -426,206 +412,6 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
         from quartz.tui.notify import notify_desktop
 
         notify_desktop(title, body, enabled=True)
-
-    # ------------------------------------------------------------------
-    # Completions & history
-    # ------------------------------------------------------------------
-
-    def _text_before_cursor(self) -> str:
-        text = self.input.text
-        row, col = self.input.cursor_location
-        lines = text.split("\n")
-        if row <= 0:
-            return lines[0][:col] if lines else ""
-        before = "\n".join(lines[:row])
-        if row < len(lines):
-            before += "\n" + lines[row][:col]
-        return before
-
-    def _refresh_completions(self) -> None:
-        if self.modal_open or self._completions.is_suppressed():
-            self._close_completions()
-            return
-        before = self._text_before_cursor()
-        self._completions.update(before, self._engine.complete(before))
-        self._paint_completions()
-
-    def _paint_completions(self) -> None:
-        if not self._completions.visible:
-            self.completions_pane.show(None)
-            return
-        self.completions_pane.show(
-            format_completion_rows(self._completions.items, self._completions.index, self.terminal_width)
-        )
-
-    def completions_visible(self) -> bool:
-        return self._completions.visible
-
-    def cycle_completion(self, delta: int) -> None:
-        self._completions.cycle(delta)
-        self._paint_completions()
-
-    def _close_completions(self) -> None:
-        self._completions.close()
-        self.completions_pane.show(None)
-
-    def apply_selected_completion(self) -> None:
-        completion = self._completions.selected
-        if completion is None:
-            return
-        # Recompute the prefix: the cursor may have moved since the popup opened.
-        end = len(self._text_before_cursor())
-        if completion.start > end:
-            return
-        self._completions.suppress()
-        start_loc = cast(Any, self.input.document).get_location_from_index(completion.start)
-        end_loc = cast(Any, self.input.document).get_location_from_index(end)
-        self.input.replace(completion.value, start_loc, end_loc)
-        new_cursor = completion.start + len(completion.value)
-        self.input.move_cursor(cast(Any, self.input.document).get_location_from_index(new_cursor))
-        self._close_completions()
-
-    def history_prev(self) -> bool:
-        entry = self._history.prev(self.input.text)
-        if entry is None:
-            return False
-        self._load_history_entry(entry)
-        return True
-
-    def history_next(self) -> bool:
-        entry = self._history.next()
-        if entry is None:
-            return False
-        self._load_history_entry(entry)
-        return True
-
-    def _load_history_entry(self, text: str) -> None:
-        self.input.load_text(text)
-        self.input.move_cursor(cast(Any, self.input.document).end)
-        self._refresh_completions()
-
-    # ------------------------------------------------------------------
-    # Input actions & turn execution
-    # ------------------------------------------------------------------
-
-    def _input_context(self) -> InputContext:
-        return InputContext(
-            turn_running=self.is_turn_running,
-            has_completions=self._completions.visible,
-            has_selected_completion=self._completions.index is not None,
-            draft=self.input.text,
-        )
-
-    def handle_escape(self) -> None:
-        action = decide_escape(self._input_context())
-        if action is EscapeAction.CANCEL_COMPLETION:
-            self._close_completions()
-        elif action is EscapeAction.ABORT_TURN:
-            self.abort_turn()
-
-    def handle_ctrl_c(self) -> None:
-        action = decide_ctrl_c(self._input_context())
-        if action is CtrlCAction.ABORT_TURN:
-            self.abort_turn()
-        elif action is CtrlCAction.CLEAR_DRAFT:
-            self.input.clear()
-            self._close_completions()
-            self._invalidate()
-        else:
-            self.exit()
-
-    def handle_ctrl_d(self) -> None:
-        if decide_ctrl_d(self._input_context()) is CtrlDAction.EXIT:
-            self.exit()
-
-    def input_submit(self) -> None:
-        text_before = self._text_before_cursor()
-        action = decide_enter(self._input_context(), text_before)
-        if action is EnterAction.APPLY_COMPLETION:
-            self.apply_selected_completion()
-            return
-        if action is EnterAction.INSERT_NEWLINE:
-            row, col = self.input.cursor_location
-            if col > 0:
-                self.input.replace("\n", (row, col - 1), (row, col))
-            return
-        self.submit_input()
-
-    def _buffer_replay_submit(self, text: str) -> bool:
-        """During replay, hold submits so they drain after the restored history."""
-        with self._lock:
-            # getattr: bare docks built without __init__ (tests) have no replay state.
-            if not getattr(self, "_replaying", False) or not text:
-                return False
-            self._replay_buffer.append(text)
-        self._invalidate()
-        return True
-
-    def submit_input(self, override_text: str | None = None) -> None:
-        if override_text is None:
-            text = self.input.text.strip()
-            if text:
-                self._history.append(text)
-            self.input.clear()
-            self._close_completions()
-            self._history.reset()
-        else:
-            text = override_text.strip()
-
-        if self._buffer_replay_submit(text):
-            return
-        with self._lock:
-            submit_mode = self._submit_mode
-        action = decide_submit(text, turn_running=self.is_turn_running, submit_mode=submit_mode)
-        if action is SubmitAction.IGNORE:
-            self._invalidate()
-        elif action is SubmitAction.STEER:
-            if self._steering_queue is not None:
-                self._steering_queue.put_nowait(text)
-            with self._lock:
-                tracker = self._active_tracker
-            if tracker is not None:
-                tracker.add_steering_message(text)
-        elif action is SubmitAction.QUEUE:
-            with self._lock:
-                self._queued_prompts.append(text)
-                count = len(self._queued_prompts)
-            preview = text[:60] + ("..." if len(text) > 60 else "")
-            with contextlib.suppress(Exception):
-                _active_printer().block(Text(f"[queued #{count}] {preview}", style="dim"))
-            self._invalidate()
-        elif action is SubmitAction.RUN_LOCAL_COMMAND:
-            self._handle_local_command(text)
-        else:
-            self._launch_worker(lambda: self._handle_submitted_idle(text))
-
-    def _handle_local_command(self, text: str) -> None:
-        """Handle a slash command typed while a turn is running."""
-        from quartz.core.commands import COMMAND_REGISTRY
-
-        cmd = COMMAND_REGISTRY.lookup(text)
-        if cmd is not None and cmd.immediate:
-            self._launch_immediate(lambda: self._run_slash_command_async(text))
-            return
-        self._announce_queued(cmd.name if cmd is not None else text.split()[0])
-        self._launch_worker(lambda: self._handle_submitted_idle(text))
-
-    async def _run_slash_command_async(self, text: str) -> None:
-        await run_slash_command_async(cast("DockHost", self), text)
-
-    def run_command_text(self, text: str) -> None:
-        """Run a slash command chosen from the command palette."""
-        if self._buffer_replay_submit(text):
-            return
-        if self.modal_open:
-            return
-        self._launch_immediate(lambda: self._run_slash_command_async(text))
-
-    def _announce_queued(self, name: str) -> None:
-        with contextlib.suppress(Exception):
-            _active_printer().block(
-                Text(f"{name} queued — runs when this turn finishes.", style="dim")
-            )
 
     def _get_worker_lock(self) -> asyncio.Lock:
         if self._worker_lock is None:
