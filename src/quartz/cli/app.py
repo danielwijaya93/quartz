@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from quartz import herdr
+from quartz.core.session_naming import emit_session_title
 
 if TYPE_CHECKING:
     from quartz.bootstrap import BootstrapOptions
@@ -165,6 +166,7 @@ async def _run_headless_async(
         _print_error(str(exc))
         return 1
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
+    emit_session_title(rt.active_session, rt.messages)
     herdr.working()
     try:
         if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False):
@@ -283,6 +285,7 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             attached_images = [*rt.pending_images, *inline_images]
             rt.pending_images.clear()
             rt.messages.append({"role": "user", "content": build_user_content(user_input, attached_images)})
+            emit_session_title(rt.active_session, rt.messages)
             await _run_one_turn()
 
         from quartz.core.session_naming import auto_name_session
@@ -479,6 +482,7 @@ def main() -> None:
     configure_logging()
     rt, resumed = _build_runtime(args)
     herdr.start(getattr(rt.active_session, "id", None))
+    emit_session_title(rt.active_session, rt.messages)
     herdr.idle()
     try:
         if args.prompt:

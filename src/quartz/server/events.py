@@ -28,6 +28,7 @@ class EventBroker:
     def __init__(self, *, max_queue_size: int = 512) -> None:
         self._max_queue_size = max_queue_size
         self._closed = False
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._notification_subs: set[asyncio.Queue[tuple[str, dict[str, Any], str] | None]] = set()
 
     def close(self) -> None:
@@ -39,6 +40,16 @@ class EventBroker:
                     q.get_nowait()
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(None)
+
+    def close_threadsafe(self) -> None:
+        """Wake and close all notification SSE streams safely from a signal handler."""
+        self._closed = True
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self.close)
+                return
+        self.close()
 
     def publish_notification(self, event: str, data: dict[str, Any]) -> str:
         ev_id = uuid.uuid4().hex[:12]
@@ -55,6 +66,7 @@ class EventBroker:
     async def subscribe_notifications(self, *, ping_interval_s: float = 20.0) -> AsyncIterator[str]:
         if self._closed:
             return
+        self._loop = asyncio.get_running_loop()
         q: asyncio.Queue[tuple[str, dict[str, Any], str] | None] = asyncio.Queue(maxsize=self._max_queue_size)
         self._notification_subs.add(q)
         try:

@@ -35,6 +35,8 @@ data class RemoteTerminal(
     val termId: String,
     val cwd: String,
     val alive: Boolean,
+    val title: String? = null,
+    val sessionId: String? = null,
 )
 
 data class MachineSnapshot(

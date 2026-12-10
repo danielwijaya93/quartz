@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import logging
+import os
 import re
-from typing import TYPE_CHECKING, Any, cast
+import sys
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from quartz.core.images import prune_old_images
 from quartz.core.loop import TOOLS
@@ -23,9 +26,85 @@ __all__ = [
     "MAX_SESSION_NAME_CHARS",
     "auto_name_session",
     "auto_name_session_sync",
+    "emit_session_title",
+    "format_osc7501_session",
+    "resolve_session_title",
     "sanitize_session_name",
     "should_auto_name",
 ]
+
+_LAST_EMITTED_SESSION_META: tuple[str | None, str | None] | None = None
+
+
+def format_osc7501_session(session_id: str | None = None, *, title: str | None = None) -> str:
+    """Build an OSC 7501 session metadata sequence for Quartz server/mobile."""
+    parts = ["state=session", "app=quartz"]
+    if session_id:
+        parts.append(f"session_id={session_id}")
+    cleaned = " ".join(title.split()) if isinstance(title, str) and title.strip() else ""
+    if cleaned:
+        encoded = base64.b64encode(cleaned.encode("utf-8")[:192]).decode("ascii")
+        parts.append(f"title_b64={encoded}")
+    else:
+        parts.append("title_b64=")
+    return f"\x1b]7501;{';'.join(parts)}\x1b\\"
+
+
+def emit_session_title(
+    session: object,
+    messages: Any = None,
+    *,
+    stream: TextIO | None = None,
+    force: bool = False,
+) -> bool:
+    """Emit OSC 7501 session metadata when running under `quartz serve` (`QUARTZ_OSC7501=1`)."""
+    global _LAST_EMITTED_SESSION_META
+    if os.environ.get("QUARTZ_OSC7501") != "1":
+        return False
+    session_id = getattr(session, "id", None)
+    sid = session_id if isinstance(session_id, str) and session_id else None
+    title = resolve_session_title(session, messages)
+    meta = (sid, title)
+    if not force and meta == _LAST_EMITTED_SESSION_META:
+        return False
+    target = stream if stream is not None else (sys.__stdout__ if sys.__stdout__ is not None else sys.stdout)
+    try:
+        if target is None or (stream is None and not target.isatty()):
+            return False
+        target.write(format_osc7501_session(sid, title=title))
+        target.flush()
+    except Exception:
+        return False
+    _LAST_EMITTED_SESSION_META = meta
+    return True
+
+
+def resolve_session_title(session: object, messages: Any = None, *, max_chars: int = 50) -> str | None:
+    """Return explicit session name, else truncated first user prompt, else None."""
+    name = getattr(session, "name", None)
+    if isinstance(name, str) and name.strip():
+        return " ".join(name.split())
+    if not messages:
+        return None
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = " ".join(
+                str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"
+            )
+        else:
+            text = ""
+        collapsed = " ".join(text.split())
+        if collapsed and not collapsed.startswith("["):
+            if len(collapsed) > max_chars:
+                cut = collapsed[:max_chars].rsplit(" ", 1)[0].strip()
+                return (cut or collapsed[:max_chars].strip()) + "…"
+            return collapsed
+    return None
 
 AUTO_NAME_PROMPT = (
     "[session-name] Give this session a short, specific title (3–6 words, plain text, "

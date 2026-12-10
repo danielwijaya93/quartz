@@ -59,6 +59,8 @@ class LiveTerminal:
     master_fd: int
     cols: int = 80
     rows: int = 24
+    session_id: str | None = None
+    title: str | None = None
     created_at: float = dataclasses.field(default_factory=time.time)
     last_activity: float = dataclasses.field(default_factory=time.time)
     alive: bool = True
@@ -128,6 +130,8 @@ class TerminalManager:
             {
                 "term_id": t.term_id,
                 "cwd": str(t.cwd),
+                "session_id": t.session_id,
+                "title": t.title,
                 "cols": t.cols,
                 "rows": t.rows,
                 "alive": t.alive,
@@ -135,7 +139,7 @@ class TerminalManager:
                 "created_at": t.created_at,
                 "last_activity": t.last_activity,
             }
-            for t in sorted(self._terminals.values(), key=lambda x: x.last_activity, reverse=True)
+            for t in sorted(self._terminals.values(), key=lambda x: x.created_at)
         ]
 
     def get(self, term_id: str) -> LiveTerminal | None:
@@ -221,8 +225,21 @@ class TerminalManager:
         for match in _OSC7501_RE.finditer(chunk):
             fields = _parse_osc7501_payload(match.group(1))
             state = fields.get("state", "")
-            if state in {"done", "error", "blocked"}:
-                title = fields.get("title") or f"Quartz terminal ({term.cwd.name})"
+            if state == "session":
+                if "session_id" in fields:
+                    term.session_id = fields["session_id"] or None
+                if "title_b64" in fields:
+                    raw_b64 = fields["title_b64"]
+                    if not raw_b64:
+                        term.title = None
+                    else:
+                        with contextlib.suppress(Exception):
+                            decoded = base64.b64decode(raw_b64.encode("ascii")).decode("utf-8", errors="replace").strip()
+                            term.title = decoded or None
+                elif "title" in fields:
+                    term.title = fields["title"] or None
+            elif state in {"done", "error", "blocked"}:
+                title = fields.get("title") or term.title or f"Quartz terminal ({term.cwd.name})"
                 body = fields.get("msg") or f"Terminal state: {state}"
                 ev_name = "turn_error" if state == "error" else "turn_done"
                 self.broker.publish_notification(
@@ -346,6 +363,8 @@ class TerminalManager:
                 {
                     "term_id": term.term_id,
                     "cwd": str(term.cwd),
+                    "session_id": term.session_id,
+                    "title": term.title,
                     "alive": term.alive,
                     "seq": term.seq,
                     "replay_mode": replay_mode,
@@ -364,9 +383,21 @@ class TerminalManager:
         finally:
             term.subscribers.discard(q)
 
-    async def close_all(self) -> None:
+    def _kill_all_now(self) -> None:
         for term_id in list(self._terminals.keys()):
             self.kill(term_id, force=True)
+
+    def initiate_shutdown(self) -> None:
+        """Close active PTYs and wake SSE streams safely from a signal handler."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._kill_all_now)
+                return
+        self._kill_all_now()
+
+    async def close_all(self) -> None:
+        self._kill_all_now()
         for task in list(self._closing_tasks):
             task.cancel()
         if self._closing_tasks:
