@@ -344,19 +344,17 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     def _divider_text(self) -> Text:
         with self._lock:
-            running = self._turn_running
             aborting = self._aborting
-            submit_mode = self._submit_mode
             queued_count = len(self._queued_prompts)
-        return format_divider_text(width=self.terminal_width, running=running, aborting=aborting,
-                                   submit_mode=submit_mode, queued_count=queued_count)
+        return format_divider_text(width=self.terminal_width, aborting=aborting,
+                                   queued_count=queued_count)
 
     def _invalidate(self) -> None:
         def _do() -> None:
             try:
                 self.progress_pane.show(self._progress_renderable())
                 self.divider_pane.show(self._divider_text())
-                plain = format_divider_text(width=self.terminal_width, running=False, aborting=False)
+                plain = format_divider_text(width=self.terminal_width)
                 self.query_one("#divider-lower", DividerPane).show(plain)
                 self.banner_pane.refresh_banner()
             except Exception:

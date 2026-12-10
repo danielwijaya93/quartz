@@ -88,21 +88,20 @@ def test_decide_submit_queue_mode():
     assert decide_submit("/jobs", turn_running=True, submit_mode="queue") is SubmitAction.RUN_LOCAL_COMMAND
 
 
-def test_divider_shows_submit_mode_and_queued_count():
+def test_divider_is_hint_free_but_shows_transient_state():
     from quartz.tui.textual_widgets import format_divider_text
 
-    steer_text = format_divider_text(
-        width=120, running=True, aborting=False, submit_mode="steer", queued_count=0,
-    ).plain
-    assert "Enter to steer" in steer_text
-    # The toggle key lives in /help; repeating it here only widened the rule.
-    assert "Ctrl+Q" not in steer_text
+    # No permanent key hints while running: Esc/Enter behaviour is unchanged
+    # and lives in /help; repeating it on every frame is noise.
+    plain = format_divider_text(width=120).plain
+    assert "Esc to abort" not in plain
+    assert "Enter to steer" not in plain
+    assert "Enter to queue" not in plain
+    assert set(plain) == {"─"}
 
-    queue_text = format_divider_text(
-        width=120, running=True, aborting=False, submit_mode="queue", queued_count=2,
-    ).plain
-    assert "Enter to queue" in queue_text
-    assert "2 queued" in queue_text
+    # Transient state still surfaces.
+    assert "2 queued" in format_divider_text(width=120, queued_count=2).plain
+    assert "Aborting..." in format_divider_text(width=120, aborting=True).plain
 
 
 # --- from test_cli_selection.py ---
