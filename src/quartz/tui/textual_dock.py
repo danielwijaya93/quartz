@@ -279,20 +279,16 @@ class TextualDock(ScrollbackOutput, StdoutInlineMixin, App[None]):
 
     def run(self, **kwargs: Any) -> None:
         del kwargs
+        from quartz.tui.textual_support import finish_dock_exit
+
+        interrupted = False
         try:
             super().run(inline=True, mouse=mouse_enabled(), size=terminal_size())
+        except BaseException:
+            interrupted = True
+            raise
         finally:
-            if self.rt.messages:
-                from rich.markup import escape
-
-                from quartz.tui.render import console
-
-                name = getattr(self.rt.active_session, "name", None)
-                resume_arg = f'"{escape(name)}"' if name else escape(self.rt.active_session.id)
-                console.print(
-                    f"[dim]Session {escape(self.rt.active_session.id)} saved · "
-                    f"resume with: quartz -r {resume_arg}[/dim]"
-                )
+            finish_dock_exit(self.rt, interrupted=interrupted)
 
     # ------------------------------------------------------------------
     # State helpers

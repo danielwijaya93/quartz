@@ -285,6 +285,10 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             rt.messages.append({"role": "user", "content": build_user_content(user_input, attached_images)})
             await _run_one_turn()
 
+        from quartz.core.session_naming import auto_name_session
+
+        await auto_name_session(rt)
+
     import asyncio
 
     asyncio.run(_plain_loop())
