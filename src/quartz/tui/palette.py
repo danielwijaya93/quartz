@@ -50,6 +50,15 @@ _MUTED_VARIABLES = {
     "background-muted": "ansi_bright_black",
 }
 
+# A blurred (unfocused) highlight must still be visible: the stock ANSI themes
+# map the blurred block cursor onto the terminal default, so a list whose
+# companion search box holds focus shows a selected row in default-on-default
+# and arrow-key navigation looks dead (see SearchablePicker / ModelPicker).
+_CURSOR_VARIABLES = {
+    "block-cursor-blurred-background": "ansi_blue",
+    "block-cursor-blurred-foreground": "ansi_bright_white",
+}
+
 
 def _ansi_theme(source: str, name: str) -> Theme:
     base = BUILTIN_THEMES[source]
@@ -58,7 +67,7 @@ def _ansi_theme(source: str, name: str) -> Theme:
         name=name,
         accent="ansi_cyan",
         secondary="ansi_magenta",
-        variables={**base.variables, **_MUTED_VARIABLES},
+        variables={**base.variables, **_MUTED_VARIABLES, **_CURSOR_VARIABLES},
     )
 
 

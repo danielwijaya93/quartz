@@ -63,10 +63,20 @@ async def _pick_searchable_option(
     *,
     allow_custom: bool = True,
     max_visible: int = 15,
+    search_texts: dict[str, str] | None = None,
+    details: dict[str, str] | None = None,
 ) -> str | None:
     """Filterable picker for large option lists (type to filter, arrows, Enter, Esc)."""
     return await _ask(
-        SearchablePicker(title, options, current, allow_custom=allow_custom, max_visible=max_visible)
+        SearchablePicker(
+            title,
+            options,
+            current,
+            allow_custom=allow_custom,
+            max_visible=max_visible,
+            search_texts=search_texts,
+            details=details,
+        )
     )
 
 

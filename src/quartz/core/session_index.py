@@ -394,12 +394,19 @@ class SessionIndex:
         ).fetchall()
         results: list[dict[str, Any]] = []
         for row in rows:
-            preview = str(row["last_user_preview"] or row["title"] or "")
+            title = str(row["title"] or "")
+            last_user_preview = str(row["last_user_preview"] or "")
+            updated_ts = float(row["updated_at"])
             entry: dict[str, Any] = {
                 "id": str(row["session_id"]),
-                "updated_at": datetime.fromtimestamp(float(row["updated_at"])).strftime("%Y-%m-%d %H:%M"),
+                "updated_at": datetime.fromtimestamp(updated_ts).strftime("%Y-%m-%d %H:%M"),
+                "updated_at_ts": updated_ts,
                 "message_count": int(row["message_count"]),
-                "preview": preview,
+                # ``preview`` is kept for compatibility: it is the last prompt.
+                # Prefer ``title`` (first prompt) + ``last_user_preview`` when labelling.
+                "preview": last_user_preview or title,
+                "title": title,
+                "last_user_preview": last_user_preview,
             }
             name = str(row["name"] or "")
             if name:

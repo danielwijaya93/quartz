@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -199,6 +200,50 @@ async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
     console_print(f"[dim]Theme {escape(chosen)} {note}.[/dim]")
 
 
+def _relative_age(updated_ts: float, *, now_ts: float) -> str:
+    """Short relative age for a session row: ``just now``, ``5m``, ``2h``, ``Yesterday``, ``3d``."""
+    delta = max(0.0, now_ts - float(updated_ts))
+    if delta < 10 * 60:
+        return "just now"
+    if delta < 60 * 60:
+        return f"{int(delta // 60)}m"
+    if delta < 24 * 60 * 60:
+        hours = int(delta // 60 // 60)
+        return "1h" if hours == 1 else f"{hours}h"
+    if delta < 48 * 60 * 60:
+        return "Yesterday"
+    days = int(delta // 24 // 60 // 60)
+    return f"{days}d" if days < 30 else f"{days // 30}mo" if days < 365 else f"{days // 365}y"
+
+
+def _one_line(text: str) -> str:
+    """Collapse whitespace so a prompt never breaks the one-line row layout."""
+    return " ".join(str(text or "").split())
+
+
+def _session_row_label(item: dict, *, current_id: str, now_ts: float) -> str:
+    """Title-first picker label: name/first prompt, relative age, message count."""
+    first = _one_line(str(item.get("title") or item.get("preview") or ""))
+    last = _one_line(str(item.get("last_user_preview") or ""))
+    headline = _one_line(str(item.get("name") or "")) or first or last or item["id"]
+    age = _relative_age(float(item.get("updated_at_ts") or 0), now_ts=now_ts)
+    suffix = " (current)" if item["id"] == current_id else ""
+    return f"{headline} · {age} · {item['message_count']} msgs{suffix}"
+
+
+def _session_detail_line(item: dict, *, current_id: str) -> str:
+    """Detail for the highlighted session: id, absolute time, and last prompt if distinct."""
+    first = _one_line(str(item.get("title") or item.get("preview") or ""))
+    last = _one_line(str(item.get("last_user_preview") or ""))
+    parts = [item["id"], _one_line(str(item.get("updated_at") or ""))]
+    if item["id"] == current_id:
+        parts.append("(current)")
+    detail = " · ".join(parts)
+    if last and last != first:
+        detail += f"  Last: {last}"
+    return detail
+
+
 async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     if arg:
         resolved = Session.resolve_resume_target(arg, rt.cwd)
@@ -213,18 +258,30 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         if not sessions_list:
             console_print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
             return
+        now_ts = time.time()
+        current_id = rt.active_session.id
         session_opts = [
-            (
-                item["id"],
-                f"{item['name'] + ' (' + item['id'] + ')' if item.get('name') else item['id']}"
-                f" | {item['updated_at']} | {item['message_count']} msgs"
-                f"{' (current)' if item['id'] == rt.active_session.id else ''}"
-                f"{' — ' + item['preview'] if item['preview'] else ''}",
-            )
+            (item["id"], _session_row_label(item, current_id=current_id, now_ts=now_ts))
             for item in sessions_list
         ]
+        # Row shows the first prompt and drops the id, so the id stays searchable
+        # via the option value, and the last prompt via this haystack.
+        search_texts = {
+            item["id"]: _one_line(str(item.get("last_user_preview") or item.get("preview") or ""))
+            for item in sessions_list
+        }
+        details = {
+            item["id"]: _session_detail_line(item, current_id=current_id) for item in sessions_list
+        }
+        # Preselect the newest session we are not already on (the list is newest-first).
+        preselect = next((i["id"] for i in sessions_list if i["id"] != current_id), current_id)
         chosen_id = await _pick_searchable_option(
-            "Select a session", session_opts, current=rt.active_session.id, allow_custom=False
+            "Select a session",
+            session_opts,
+            current=preselect,
+            allow_custom=False,
+            search_texts=search_texts,
+            details=details,
         )
         if not chosen_id:
             console_print("[dim]Cancelled.[/dim]")
