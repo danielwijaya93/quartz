@@ -378,6 +378,9 @@ function connectTerminalStream(termId) {
   es.addEventListener('exit', (ev) => {
     const data = JSON.parse(ev.data);
     showToast(`quartz exited (${data.exit_code ?? 0}) — open drawer to restart`);
+    if (window.AndroidQuartz && typeof window.AndroidQuartz.onTerminalExited === 'function') {
+      window.AndroidQuartz.onTerminalExited(termId);
+    }
   });
 }
 
