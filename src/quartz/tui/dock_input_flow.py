@@ -27,7 +27,6 @@ from quartz.tui.input_actions import (
     decide_escape,
     decide_submit,
 )
-from quartz.tui.render import _active_printer
 from quartz.tui.textual_widgets import (
     CompletionsPane,
     DockInput,
@@ -68,6 +67,7 @@ class DockInputFlowMixin:
         def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None: ...
         def _launch_immediate(self, fn: Callable[[], Awaitable[None] | None]) -> None: ...
         def _handle_submitted_idle(self, text: str) -> Awaitable[None]: ...
+        def _printer(self) -> Any: ...
 
     # ------------------------------------------------------------------
     # Completions & history
@@ -234,7 +234,7 @@ class DockInputFlowMixin:
                 count = len(self._queued_prompts)
             preview = text[:60] + ("..." if len(text) > 60 else "")
             with contextlib.suppress(Exception):
-                _active_printer().block(Text(f"[queued #{count}] {preview}", style="dim"))
+                self._printer().block(Text(f"[queued #{count}] {preview}", style="dim"))
             self._invalidate()
         elif action is SubmitAction.RUN_LOCAL_COMMAND:
             self._handle_local_command(text)
@@ -265,6 +265,6 @@ class DockInputFlowMixin:
 
     def _announce_queued(self, name: str) -> None:
         with contextlib.suppress(Exception):
-            _active_printer().block(
+            self._printer().block(
                 Text(f"{name} queued — runs when this turn finishes.", style="dim")
             )
