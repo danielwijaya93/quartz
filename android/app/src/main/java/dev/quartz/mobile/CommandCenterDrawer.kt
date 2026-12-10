@@ -16,6 +16,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -36,6 +37,7 @@ data class MachineSnapshot(
     val online: Boolean,
     val homeDir: String,
     val terminals: List<RemoteTerminal>,
+    val errorDetail: String? = null,
 )
 
 /**
@@ -49,12 +51,13 @@ class CommandCenterDrawer(
 
     interface Listener {
         fun onSelectSession(machine: MachineProfile, termId: String)
+        fun onSessionClosed(machine: MachineProfile, termId: String)
         fun onOpenNewSession(machine: MachineProfile)
         fun onAddMachine()
         fun onEditMachine(machine: MachineProfile)
         fun onThemeChoiceChanged(choice: String)
         fun onNotificationsToggled(enabled: Boolean)
-        fun onTotalSessionsUpdated(total: Int)
+        fun onSnapshotsUpdated(snapshots: List<MachineSnapshot>)
     }
 
     var listener: Listener? = null
@@ -67,13 +70,16 @@ class CommandCenterDrawer(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
         .build()
 
     private val scrim: View
     private val sheet: LinearLayout
     private val headerTitle: TextView
+    private val refreshBtn: TextView
     private val addMachineBtn: TextView
     private val closeBtn: TextView
     private val machineChipsRow: LinearLayout
@@ -128,6 +134,12 @@ class CommandCenterDrawer(
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         }
+        refreshBtn = TextView(context).apply {
+            text = "↻"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener { refreshAllMachines() }
+        }
         addMachineBtn = TextView(context).apply {
             text = "+ machine"
             typeface = Typeface.MONOSPACE
@@ -145,6 +157,7 @@ class CommandCenterDrawer(
             setOnClickListener { close() }
         }
         header.addView(headerTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(refreshBtn)
         header.addView(addMachineBtn)
         header.addView(closeBtn)
         sheet.addView(header)
@@ -267,6 +280,7 @@ class CommandCenterDrawer(
 
         sheet.setBackgroundColor(bg)
         headerTitle.setTextColor(textPrimary)
+        refreshBtn.setTextColor(textMuted)
         closeBtn.setTextColor(textMuted)
         sessionsHeader.setTextColor(textMuted)
         headerDivider.setBackgroundColor(border)
@@ -283,7 +297,7 @@ class CommandCenterDrawer(
         if (machines.isEmpty()) {
             lastSnapshots = emptyList()
             renderSnapshots(emptyList())
-            listener?.onTotalSessionsUpdated(0)
+            listener?.onSnapshotsUpdated(emptyList())
             return
         }
 
@@ -299,38 +313,57 @@ class CommandCenterDrawer(
                 Thread {
                     try {
                         results[m.id] = fetchMachineSnapshot(m)
-                    } catch (_: Exception) {
-                        results[m.id] = MachineSnapshot(m, online = false, homeDir = "", terminals = emptyList())
+                    } catch (exc: Exception) {
+                        results[m.id] = MachineSnapshot(
+                            machine = m,
+                            online = false,
+                            homeDir = "",
+                            terminals = emptyList(),
+                            errorDetail = exc.javaClass.simpleName,
+                        )
                     } finally {
                         latch.countDown()
                     }
                 }.start()
             }
-            latch.await(5, TimeUnit.SECONDS)
-            val ordered = machines.map { results[it.id] ?: MachineSnapshot(it, false, "", emptyList()) }
-            val totalAlive = ordered.sumOf { it.terminals.size }
+            latch.await(7, TimeUnit.SECONDS)
+            val ordered = machines.map {
+                results[it.id] ?: MachineSnapshot(it, false, "", emptyList(), errorDetail = "timeout")
+            }
             mainHandler.post {
                 lastSnapshots = ordered
-                listener?.onTotalSessionsUpdated(totalAlive)
+                listener?.onSnapshotsUpdated(ordered)
                 if (isOpen()) renderSnapshots(ordered)
             }
         }.start()
     }
 
     private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot {
-        fun getJson(path: String): JSONObject? {
-            val req = Request.Builder().url("${machine.url}$path").apply {
-                if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-            }.build()
+        fun getJson(path: String): Pair<Int, JSONObject?> {
+            val req = Request.Builder()
+                .url("${machine.url}$path")
+                .header("Connection", "close")
+                .apply {
+                    if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
+                }
+                .build()
             pollClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                return JSONObject(resp.body?.string().orEmpty())
+                if (!resp.isSuccessful) return resp.code to null
+                return resp.code to JSONObject(resp.body?.string().orEmpty())
             }
         }
 
-        val termsJson = getJson("/api/terminals")
-            ?: return MachineSnapshot(machine, online = false, homeDir = "", terminals = emptyList())
-        val infoJson = runCatching { getJson("/api/info") }.getOrNull()
+        val (statusCode, termsJson) = getJson("/api/terminals")
+        if (termsJson == null) {
+            return MachineSnapshot(
+                machine = machine,
+                online = false,
+                homeDir = "",
+                terminals = emptyList(),
+                errorDetail = "HTTP $statusCode",
+            )
+        }
+        val infoJson = runCatching { getJson("/api/info").second }.getOrNull()
         val homeDir = infoJson?.optString("home").orEmpty()
         val arr = termsJson.optJSONArray("terminals")
         val list = mutableListOf<RemoteTerminal>()
@@ -463,9 +496,10 @@ class CommandCenterDrawer(
             sessionsContainer.addView(groupHeader)
 
             if (!snap.online) {
+                val reason = snap.errorDetail?.let { " ($it)" }.orEmpty()
                 sessionsContainer.addView(
                     TextView(context).apply {
-                        text = "offline · ${snap.machine.url}"
+                        text = "offline$reason · ${snap.machine.url}"
                         typeface = Typeface.MONOSPACE
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setTextColor(textMuted)
@@ -638,7 +672,10 @@ class CommandCenterDrawer(
                 pollClient.newCall(req).execute().close()
             } catch (_: Exception) {
             }
-            mainHandler.post { refreshAllMachines() }
+            mainHandler.post {
+                listener?.onSessionClosed(machine, termId)
+                refreshAllMachines()
+            }
         }.start()
     }
 

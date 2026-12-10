@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     private var activeTermId: String? = null
     private var totalSessionsCount: Int = 0
     private var isDarkTheme: Boolean = true
+    private var lastSnapshots: List<MachineSnapshot> = emptyList()
+    private var overlayMode: String = "none" // "none" | "offline" | "empty"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val httpClient = OkHttpClient.Builder()
@@ -153,8 +155,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (mainFrameFailed) return
-                    hideOfflineOverlay()
+                    if (overlayMode == "offline") hideStatusOverlay()
                     injectNativeCompatibilityShim()
+                    pushAppThemeToWeb()
                     syncAndroidHeaderToWeb()
                     commandCenter.refreshAllMachines()
                 }
@@ -230,19 +233,19 @@ class MainActivity : AppCompatActivity() {
         commandCenter = CommandCenterDrawer(this).apply {
             listener = object : CommandCenterDrawer.Listener {
                 override fun onSelectSession(machine: MachineProfile, termId: String) {
+                    hideStatusOverlay()
                     switchToSession(machine, termId)
                 }
 
+                override fun onSessionClosed(machine: MachineProfile, termId: String) {
+                    if (activeMachine?.id == machine.id && activeTermId == termId) {
+                        activeTermId = null
+                        commandCenter.setActiveSession(activeMachine?.id, null)
+                    }
+                }
+
                 override fun onOpenNewSession(machine: MachineProfile) {
-                    NewSessionDialog(
-                        ctx = this@MainActivity,
-                        machine = machine,
-                        httpClient = httpClient,
-                        dark = isDarkTheme,
-                    ) { targetMachine, newTermId ->
-                        commandCenter.close()
-                        switchToSession(targetMachine, newTermId)
-                    }.show()
+                    openNewSessionFor(machine)
                 }
 
                 override fun onAddMachine() {
@@ -256,18 +259,8 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onThemeChoiceChanged(choice: String) {
-                    webView.evaluateJavascript(
-                        "window.QuartzBridge && window.QuartzBridge.setTheme(${JSONObject.quote(choice)});",
-                        null
-                    )
-                    val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                        Configuration.UI_MODE_NIGHT_YES
-                    val resolvedDark = when (choice) {
-                        "dark" -> true
-                        "light" -> false
-                        else -> systemDark
-                    }
-                    applyNativeTheme(resolvedDark)
+                    Prefs.setThemeChoice(this@MainActivity, choice)
+                    applyAppThemeChoice()
                 }
 
                 override fun onNotificationsToggled(enabled: Boolean) {
@@ -275,9 +268,36 @@ class MainActivity : AppCompatActivity() {
                     else NotificationService.stop(this@MainActivity)
                 }
 
-                override fun onTotalSessionsUpdated(total: Int) {
+                override fun onSnapshotsUpdated(snapshots: List<MachineSnapshot>) {
+                    lastSnapshots = snapshots
+                    val total = snapshots.sumOf { it.terminals.size }
                     totalSessionsCount = total
                     syncAndroidHeaderToWeb()
+
+                    if (overlayMode == "offline") return
+
+                    if (total == 0) {
+                        activeTermId = null
+                        commandCenter.setActiveSession(activeMachine?.id, null)
+                        showEmptySessionsOverlay()
+                        return
+                    }
+
+                    // If the active session was just closed/exited, auto-switch to the next live session
+                    val activeStillAlive = snapshots.any { snap ->
+                        snap.machine.id == activeMachine?.id &&
+                            snap.terminals.any { it.termId == activeTermId }
+                    }
+                    if (!activeStillAlive && activeTermId == null) {
+                        val sameMachine = snapshots.firstOrNull { it.machine.id == activeMachine?.id }
+                        val nextPair = sameMachine?.terminals?.firstOrNull()?.let { sameMachine.machine to it.termId }
+                            ?: snapshots.firstOrNull { it.terminals.isNotEmpty() }
+                                ?.let { it.machine to it.terminals.first().termId }
+                        if (nextPair != null) {
+                            hideStatusOverlay()
+                            switchToSession(nextPair.first, nextPair.second)
+                        }
+                    }
                 }
             }
         }
@@ -307,14 +327,7 @@ class MainActivity : AppCompatActivity() {
         )
         setContentView(outerContainer)
 
-        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val initialDark = when (Prefs.getThemeChoice(this)) {
-            "dark" -> true
-            "light" -> false
-            else -> systemDark
-        }
-        applyNativeTheme(initialDark)
+        applyAppThemeChoice()
 
         ViewCompat.setOnApplyWindowInsetsListener(outerContainer) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -406,8 +419,28 @@ class MainActivity : AppCompatActivity() {
         loadMachine(machine, termId)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Prefs.getThemeChoice(this) == "system") {
+            applyAppThemeChoice()
+        }
+    }
+
+    private fun openNewSessionFor(machine: MachineProfile) {
+        NewSessionDialog(
+            ctx = this,
+            machine = machine,
+            httpClient = httpClient,
+            dark = isDarkTheme,
+        ) { targetMachine, newTermId ->
+            commandCenter.close()
+            hideStatusOverlay()
+            switchToSession(targetMachine, newTermId)
+        }.show()
+    }
+
     private fun loadMachine(machine: MachineProfile, termId: String? = null) {
-        hideOfflineOverlay()
+        hideStatusOverlay()
         activeMachine = machine
         activeTermId = termId
         Prefs.setActiveMachine(this, machine.id)
@@ -638,8 +671,17 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(dp(22), dp(11), dp(22), dp(11))
             setOnClickListener {
-                val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
-                if (m != null) loadMachine(m, activeTermId)
+                if (overlayMode == "empty") {
+                    val onlineMachine = lastSnapshots.firstOrNull { it.online && it.machine.id == activeMachine?.id }?.machine
+                        ?: lastSnapshots.firstOrNull { it.online }?.machine
+                        ?: activeMachine
+                        ?: Prefs.getActiveMachine(this@MainActivity)
+                    if (onlineMachine != null) openNewSessionFor(onlineMachine)
+                    else commandCenter.open()
+                } else {
+                    val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
+                    if (m != null) loadMachine(m, activeTermId)
+                }
             }
         }
         offlineSwitchBtn = TextView(this).apply {
@@ -666,17 +708,59 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showOfflineOverlay(reason: String) {
+        overlayMode = "offline"
         val m = activeMachine
         offlineTitle.text = if (m != null) "${m.name} is offline" else "Server offline"
         offlineSub.text = if (m != null) "${m.url}\n$reason" else reason
+        offlineHint.text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or switch to another machine."
+        offlineRetryBtn.text = "Retry"
+        offlineSwitchBtn.text = "Switch Machine"
         offlineOverlay.visibility = View.VISIBLE
         hideSoftKeyboard()
     }
 
-    private fun hideOfflineOverlay() {
+    private fun showEmptySessionsOverlay() {
+        overlayMode = "empty"
+        val onlineCount = lastSnapshots.count { it.online }
+        offlineTitle.text = "No active sessions"
+        offlineSub.text = when {
+            onlineCount > 1 -> "$onlineCount machines online"
+            onlineCount == 1 -> "${lastSnapshots.first { it.online }.machine.name} is online"
+            else -> "No machines online"
+        }
+        offlineHint.text = "Start a new Quartz session on any connected machine."
+        offlineRetryBtn.text = "+ New Session"
+        offlineSwitchBtn.text = "Machines"
+        offlineOverlay.visibility = View.VISIBLE
+        hideSoftKeyboard()
+    }
+
+    private fun hideStatusOverlay() {
+        overlayMode = "none"
         if (::offlineOverlay.isInitialized) {
             offlineOverlay.visibility = View.GONE
         }
+    }
+
+    private fun applyAppThemeChoice() {
+        val choice = Prefs.getThemeChoice(this)
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val resolvedDark = when (choice) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark
+        }
+        applyNativeTheme(resolvedDark)
+        pushAppThemeToWeb()
+    }
+
+    private fun pushAppThemeToWeb() {
+        val choice = Prefs.getThemeChoice(this)
+        webView.evaluateJavascript(
+            "window.QuartzBridge && typeof window.QuartzBridge.setTheme === 'function' && window.QuartzBridge.setTheme(${JSONObject.quote(choice)});",
+            null
+        )
     }
 
     private fun dp(value: Int): Int =
@@ -742,7 +826,19 @@ class MainActivity : AppCompatActivity() {
         fun onActiveTerminalChanged(termId: String) {
             runOnUiThread {
                 activeTermId = termId
+                hideStatusOverlay()
                 commandCenter.setActiveSession(activeMachine?.id, termId)
+            }
+        }
+
+        @JavascriptInterface
+        fun onTerminalExited(termId: String) {
+            runOnUiThread {
+                if (activeTermId == termId) {
+                    activeTermId = null
+                    commandCenter.setActiveSession(activeMachine?.id, null)
+                }
+                commandCenter.refreshAllMachines()
             }
         }
 
@@ -755,9 +851,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun onThemeChanged(theme: String) {
-            runOnUiThread {
-                applyNativeTheme(theme != "light")
-            }
+            // Theme is owned by the Android app (Prefs.getThemeChoice); ignore per-origin web localStorage overrides.
         }
     }
 }
