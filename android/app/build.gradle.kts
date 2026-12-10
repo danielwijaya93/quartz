@@ -3,6 +3,26 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+fun readQuartzVersion(): String {
+    val pyproject = rootProject.file("../pyproject.toml")
+    if (pyproject.isFile) {
+        val match = Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(pyproject.readText())
+        if (match != null) return match.groupValues[1]
+    }
+    return "0.1.0"
+}
+
+fun computeVersionCode(semver: String): Int {
+    val parts = semver.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrElse(0) { 0 }
+    val minor = parts.getOrElse(1) { 1 }
+    val patch = parts.getOrElse(2) { 0 }
+    return maxOf(1, major * 10000 + minor * 100 + patch)
+}
+
+val quartzVersion = readQuartzVersion()
+val quartzVersionCode = computeVersionCode(quartzVersion)
+
 android {
     namespace = "dev.quartz.mobile"
     compileSdk = 35
@@ -11,17 +31,42 @@ android {
         applicationId = "dev.quartz.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = quartzVersionCode
+        versionName = quartzVersion
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    applicationVariants.all {
+        val variant = this
+        outputs.all {
+            val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            out.outputFileName = if (variant.buildType.name == "release") {
+                "quartz-v${variant.versionName}.apk"
+            } else {
+                "quartz-v${variant.versionName}-${variant.buildType.name}.apk"
+            }
         }
     }
 

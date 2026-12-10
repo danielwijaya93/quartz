@@ -27,8 +27,12 @@ Screenshot_*.png
 *.swp
 *.swo
 
-# Android build artifacts
+# Android build artifacts & signing keys
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+*.apk
+*.jks
+*.keystore
+keystore.properties

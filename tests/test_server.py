@@ -167,3 +167,19 @@ async def test_terminal_manager_pty_io_and_osc7501_notification(tmp_path: Path) 
     assert b"ECHO:hello" in term.replay_bytes()
     assert any("event: turn_done" in c for c in notif_events)
     await tm.close_all()
+
+
+def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.server import cli
+
+    monkeypatch.setattr(cli, "_detect_tailscale_ip", lambda: "100.64.0.1")
+    assert cli._resolve_bind_host(None, tailscale=False) == ("127.0.0.1", "100.64.0.1")
+    assert cli._resolve_bind_host(None, tailscale=True) == ("100.64.0.1", "100.64.0.1")
+    assert cli._resolve_bind_host("0.0.0.0", tailscale=False) == ("0.0.0.0", "100.64.0.1")
+
+    with pytest.raises(ValueError, match="Cannot combine"):
+        cli._resolve_bind_host("0.0.0.0", tailscale=True)
+
+    monkeypatch.setattr(cli, "_detect_tailscale_ip", lambda: None)
+    with pytest.raises(ValueError, match="Tailscale IPv4"):
+        cli._resolve_bind_host(None, tailscale=True)

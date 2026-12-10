@@ -43,8 +43,13 @@ def _build_serve_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Bind host (default: 0.0.0.0; use 127.0.0.1 for local-only or Termux).",
+        default=None,
+        help="Bind host (default: 127.0.0.1; use --tailscale for Tailscale IP or 0.0.0.0 for all interfaces).",
+    )
+    parser.add_argument(
+        "--tailscale",
+        action="store_true",
+        help="Bind directly to this machine's Tailscale IPv4 address (recommended for mobile access).",
     )
     parser.add_argument(
         "--port",
@@ -75,6 +80,17 @@ def _build_serve_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_bind_host(host_arg: str | None, *, tailscale: bool) -> tuple[str, str | None]:
+    ts_ip = _detect_tailscale_ip()
+    if tailscale:
+        if host_arg is not None:
+            raise ValueError("Cannot combine --tailscale with an explicit --host.")
+        if not ts_ip:
+            raise ValueError("Tailscale IPv4 address not detected. Is Tailscale running?")
+        return ts_ip, ts_ip
+    return (host_arg or "127.0.0.1"), ts_ip
+
+
 def _handle_serve_cli(argv: list[str]) -> None:
     parser = _build_serve_parser()
     args = parser.parse_args(argv)
@@ -83,6 +99,12 @@ def _handle_serve_cli(argv: list[str]) -> None:
     if args.print_token:
         print(token)
         return
+
+    try:
+        bind_host, ts_ip = _resolve_bind_host(args.host, tailscale=bool(args.tailscale))
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        sys.exit(2)
 
     configure_logging()
     default_cwd = Path(args.cwd).expanduser().resolve() if args.cwd else Path.cwd().resolve()
@@ -95,17 +117,26 @@ def _handle_serve_cli(argv: list[str]) -> None:
     terminals = TerminalManager(default_cwd=default_cwd, broker=broker)
     app = create_app(terminals=terminals, broker=broker, auth=auth)
 
-    ts_ip = _detect_tailscale_ip()
     print(f"Quartz server starting (cwd: {default_cwd})")
-    print(f"  Local URL:     http://127.0.0.1:{args.port}/")
-    if ts_ip and args.host in ("0.0.0.0", "::", ts_ip):
-        print(f"  Tailscale URL: http://{ts_ip}:{args.port}/")
+    if bind_host in ("127.0.0.1", "localhost", "::1"):
+        print(f"  Local URL:     http://127.0.0.1:{args.port}/")
+    elif bind_host in ("0.0.0.0", "::"):
+        print(f"  Local URL:     http://127.0.0.1:{args.port}/")
+        if ts_ip:
+            print(f"  Tailscale URL: http://{ts_ip}:{args.port}/")
+        print("  Warning:       Bound to all interfaces (0.0.0.0). Prefer --tailscale on untrusted networks.")
+    else:
+        label = "Tailscale URL" if ts_ip and bind_host == ts_ip else "Server URL"
+        print(f"  {label}: http://{bind_host}:{args.port}/")
+
     if auth.disabled:
         print("  Auth:          DISABLED (--no-auth)")
+        if bind_host not in ("127.0.0.1", "localhost", "::1"):
+            print("  Warning:       Running --no-auth on a non-loopback interface is insecure!")
     else:
         print(f"  Bearer token:  {token}")
         print("  (Stored in ~/.quartz/server.json; use `quartz serve --print-token` to view again)")
 
     import uvicorn
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(app, host=bind_host, port=args.port, log_level="warning")
