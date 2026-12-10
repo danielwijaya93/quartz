@@ -50,13 +50,13 @@ class NewSessionDialog(
     private lateinit var browsePathLabel: TextView
     private lateinit var dirsContainer: LinearLayout
 
-    private val bgColor = if (dark) Color.parseColor("#0B0D12") else Color.parseColor("#FAFAFA")
-    private val surface = if (dark) Color.parseColor("#131823") else Color.parseColor("#F3F4F6")
-    private val border = if (dark) Color.parseColor("#263042") else Color.parseColor("#D1D5DB")
-    private val textPrimary = if (dark) Color.parseColor("#E6EBF4") else Color.parseColor("#111827")
-    private val textMuted = if (dark) Color.parseColor("#7D879B") else Color.parseColor("#6B7280")
-    private val accent = if (dark) Color.parseColor("#22D3EE") else Color.parseColor("#0891B2")
-    private val accentFg = if (dark) Color.parseColor("#071318") else Color.parseColor("#FFFFFF")
+    private val bgColor = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
+    private val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
+    private val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
+    private val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
+    private val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
+    private val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
+    private val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
 
     fun show() {
         val d = Dialog(ctx).apply {
@@ -70,7 +70,7 @@ class NewSessionDialog(
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(16f)
+                cornerRadius = dpF(6f)
                 setColor(bgColor)
                 setStroke(dp(1), border)
             }
@@ -140,7 +140,7 @@ class NewSessionDialog(
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(8f)
+                cornerRadius = dpF(4f)
                 setColor(surface)
                 setStroke(dp(1), border)
             }
@@ -340,7 +340,7 @@ class NewSessionDialog(
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(8f)
+                cornerRadius = dpF(4f)
                 setColor(surface)
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -378,7 +378,7 @@ class NewSessionDialog(
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(8f)
+                cornerRadius = dpF(4f)
                 setColor(surface)
             }
             layoutParams = LinearLayout.LayoutParams(

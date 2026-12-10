@@ -92,13 +92,13 @@ class SettingsActivity : AppCompatActivity() {
         editingId = intent.getStringExtra(EXTRA_MACHINE_ID)
         val existing = Prefs.getMachineById(this, editingId)
 
-        val bgDark = Color.parseColor("#0B0D12")
-        val surface = Color.parseColor("#131823")
-        val border = Color.parseColor("#263042")
-        val textPrimary = Color.parseColor("#E6EBF4")
-        val textMuted = Color.parseColor("#7D879B")
-        val accent = Color.parseColor("#22D3EE")
-        val accentFg = Color.parseColor("#071318")
+        val bgDark = Color.parseColor("#0C0E11")
+        val surface = Color.parseColor("#151920")
+        val border = Color.parseColor("#252B36")
+        val textPrimary = Color.parseColor("#E4E7EC")
+        val textMuted = Color.parseColor("#8B93A1")
+        val accent = Color.parseColor("#2DD4BF")
+        val accentFg = Color.parseColor("#051816")
         val danger = Color.parseColor("#F87171")
 
         val scroll = ScrollView(this).apply {
@@ -226,7 +226,7 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(10f)
+                    cornerRadius = dpF(4f)
                     setColor(surface)
                     setStroke(dp(1), border)
                 }
@@ -434,7 +434,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(fgColor)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(12f)
+                cornerRadius = dpF(4f)
                 setColor(bgColor)
                 if (strokeColor != null) setStroke(dp(1), strokeColor)
             }

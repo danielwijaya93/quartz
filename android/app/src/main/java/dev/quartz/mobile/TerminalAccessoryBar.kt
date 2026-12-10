@@ -61,27 +61,27 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     )
 
     private val darkPalette = Palette(
-        pillFill = Color.parseColor("#161B26"),
-        pillStroke = Color.parseColor("#2A3244"),
-        keyText = Color.parseColor("#E6EBF4"),
-        iconTint = Color.parseColor("#E6EBF4"),
-        accent = Color.parseColor("#22D3EE"),
-        accentBg = Color.parseColor("#2622D3EE"),
+        pillFill = Color.parseColor("#111419"),
+        pillStroke = Color.parseColor("#252B36"),
+        keyText = Color.parseColor("#E4E7EC"),
+        iconTint = Color.parseColor("#E4E7EC"),
+        accent = Color.parseColor("#2DD4BF"),
+        accentBg = Color.parseColor("#262DD4BF"),
         ripple = Color.parseColor("#26FFFFFF"),
-        dotActive = Color.parseColor("#E6EBF4"),
+        dotActive = Color.parseColor("#E4E7EC"),
         dotInactive = Color.parseColor("#4B5568"),
     )
 
     private val lightPalette = Palette(
-        pillFill = Color.parseColor("#FFFFFF"),
-        pillStroke = Color.parseColor("#E0E4EC"),
-        keyText = Color.parseColor("#111827"),
-        iconTint = Color.parseColor("#111827"),
-        accent = Color.parseColor("#0891B2"),
-        accentBg = Color.parseColor("#1F0891B2"),
+        pillFill = Color.parseColor("#EEEFE9"),
+        pillStroke = Color.parseColor("#D2D4CC"),
+        keyText = Color.parseColor("#141619"),
+        iconTint = Color.parseColor("#141619"),
+        accent = Color.parseColor("#0A7E8C"),
+        accentBg = Color.parseColor("#1F0A7E8C"),
         ripple = Color.parseColor("#1A000000"),
-        dotActive = Color.parseColor("#111827"),
-        dotInactive = Color.parseColor("#C5CAD3"),
+        dotActive = Color.parseColor("#141619"),
+        dotInactive = Color.parseColor("#B4B7AD"),
     )
 
     private var isDarkTheme = true
@@ -273,7 +273,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
             btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             val bg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(14f)
+                cornerRadius = dpF(4f)
                 setColor(palette.accentBg)
             }
             btn.background = RippleDrawable(ColorStateList.valueOf(palette.ripple), bg, bg)
@@ -579,7 +579,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     private fun makePillBackground(fill: Int, stroke: Int): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(24f)
+            cornerRadius = dpF(4f)
             setColor(fill)
             setStroke(dp(1), stroke)
         }
@@ -589,7 +589,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
         val content = makePillBackground(fill, stroke)
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(24f)
+            cornerRadius = dpF(4f)
             setColor(Color.WHITE)
         }
         return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
@@ -598,7 +598,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     private fun makeKeyRipple(rippleColor: Int): RippleDrawable {
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(14f)
+            cornerRadius = dpF(4f)
             setColor(Color.WHITE)
         }
         return RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)

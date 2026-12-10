@@ -1,18 +1,23 @@
 package dev.quartz.mobile
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -41,9 +46,9 @@ data class MachineSnapshot(
 )
 
 /**
- * Native Multi-Machine Command Center drawer overlay.
- * Polls all saved [MachineProfile]s in parallel to show live online status and
- * every concurrent session across every machine in one clean, scannable view.
+ * Icon-first Multi-Machine Session Directory overlay.
+ * Scales cleanly to 20-50+ sessions with instant search filtering,
+ * machine tabs, 1-tap Pin-to-Rail, and bulk Close Idle.
  */
 class CommandCenterDrawer(
     context: Context,
@@ -58,13 +63,15 @@ class CommandCenterDrawer(
         fun onThemeChoiceChanged(choice: String)
         fun onNotificationsToggled(enabled: Boolean)
         fun onSnapshotsUpdated(snapshots: List<MachineSnapshot>)
+        fun onPinsChanged()
     }
 
     var listener: Listener? = null
 
     private var activeMachineId: String? = null
     private var activeTermId: String? = null
-    private var filterMachineId: String? = null // null = show all machines
+    private var filterMachineId: String? = null
+    private var searchQuery: String = ""
     private var isDarkTheme: Boolean = true
     private var lastSnapshots: List<MachineSnapshot> = emptyList()
 
@@ -78,29 +85,34 @@ class CommandCenterDrawer(
 
     private val scrim: View
     private val sheet: LinearLayout
+    private val header: LinearLayout
     private val headerTitle: TextView
-    private val refreshBtn: TextView
-    private val addMachineBtn: TextView
-    private val closeBtn: TextView
+    private val refreshBtn: ImageView
+    private val addMachineBtn: ImageView
+    private val closeBtn: ImageView
+    private val searchBox: LinearLayout
+    private val searchIcon: ImageView
+    private val searchInput: EditText
     private val machineChipsRow: LinearLayout
-    private val sessionsHeader: TextView
     private val sessionsContainer: LinearLayout
-    private val themeAutoBtn: TextView
-    private val themeDarkBtn: TextView
-    private val themeLightBtn: TextView
-    private val notifyToggleBtn: TextView
+    private val footer: LinearLayout
+    private val themeAutoBtn: ImageView
+    private val themeDarkBtn: ImageView
+    private val themeLightBtn: ImageView
+    private val notifyToggleBtn: ImageView
     private val headerDivider: View
     private val footerDivider: View
 
-    private var bg = Color.parseColor("#0B0D12")
-    private var surface = Color.parseColor("#131823")
-    private var surfaceActive = Color.parseColor("#1A2232")
-    private var border = Color.parseColor("#263042")
-    private var textPrimary = Color.parseColor("#E6EBF4")
-    private var textMuted = Color.parseColor("#7D879B")
-    private var accent = Color.parseColor("#22D3EE")
-    private var accentFg = Color.parseColor("#071318")
-    private var okColor = Color.parseColor("#4ADE80")
+    private var bg = Color.parseColor("#0C0E11")
+    private var railBg = Color.parseColor("#111419")
+    private var surface = Color.parseColor("#151920")
+    private var surfaceActive = Color.parseColor("#1C212B")
+    private var border = Color.parseColor("#252B36")
+    private var textPrimary = Color.parseColor("#E4E7EC")
+    private var textMuted = Color.parseColor("#8B93A1")
+    private var accent = Color.parseColor("#2DD4BF")
+    private var accentFg = Color.parseColor("#051816")
+    private var okColor = Color.parseColor("#34D399")
     private var dangerColor = Color.parseColor("#F87171")
 
     init {
@@ -117,58 +129,78 @@ class CommandCenterDrawer(
         val sheetWidth = min((resources.displayMetrics.widthPixels * 0.86f).roundToInt(), dp(360))
         sheet = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = dpF(8f)
             isClickable = true
         }
         addView(sheet, LayoutParams(sheetWidth, LayoutParams.MATCH_PARENT, Gravity.START))
 
-        // Header
-        val header = LinearLayout(context).apply {
+        // Header: "quartz" + [sync] [+ host] [close] icons
+        header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(12), dp(12))
+            setPadding(dp(14), dp(10), dp(10), dp(10))
         }
         headerTitle = TextView(context).apply {
             text = "quartz"
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         }
-        refreshBtn = TextView(context).apply {
-            text = "↻"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { refreshAllMachines() }
+        refreshBtn = makeIconSquare(R.drawable.ic_dir_sync, "Sync machines") { refreshAllMachines() }
+        addMachineBtn = makeIconSquare(R.drawable.ic_dir_add_host, "Add host") {
+            close()
+            listener?.onAddMachine()
         }
-        addMachineBtn = TextView(context).apply {
-            text = "+ machine"
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener {
-                close()
-                listener?.onAddMachine()
-            }
-        }
-        closeBtn = TextView(context).apply {
-            text = "✕"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding(dp(10), dp(4), dp(6), dp(4))
-            setOnClickListener { close() }
-        }
+        closeBtn = makeIconSquare(R.drawable.ic_dir_close, "Close") { close() }
+
         header.addView(headerTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(refreshBtn)
-        header.addView(addMachineBtn)
-        header.addView(closeBtn)
+        header.addView(refreshBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+        header.addView(addMachineBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(5) })
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(5) })
         sheet.addView(header)
 
         headerDivider = View(context)
         sheet.addView(headerDivider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
-        // Machine chips rail
+        // Compact Search Bar with icon
+        val searchWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(4))
+        }
+        searchBox = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), dp(0), dp(9), dp(0))
+        }
+        searchIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_dir_search)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        searchInput = EditText(context).apply {
+            hint = "Filter…"
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            isSingleLine = true
+            background = null
+            setPadding(dp(8), dp(7), dp(4), dp(7))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    searchQuery = s?.toString().orEmpty().trim()
+                    renderSnapshots(lastSnapshots)
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        searchBox.addView(searchIcon, LinearLayout.LayoutParams(dp(14), dp(14)))
+        searchBox.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        searchWrap.addView(searchBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        sheet.addView(searchWrap)
+
+        // Machine filter tabs
         val railScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            setPadding(dp(14), dp(10), dp(14), dp(8))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             clipToPadding = false
         }
         machineChipsRow = LinearLayout(context).apply {
@@ -178,48 +210,39 @@ class CommandCenterDrawer(
         railScroll.addView(machineChipsRow)
         sheet.addView(railScroll)
 
-        // Sessions heading
-        sessionsHeader = TextView(context).apply {
-            text = "ACTIVE SESSIONS"
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(16), dp(4), dp(16), dp(6))
-        }
-        sheet.addView(sessionsHeader)
-
-        // Scrollable sessions list
+        // Scrollable sessions list (redundant heading removed)
         val sessionsScroll = ScrollView(context)
         sessionsContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(2), dp(14), dp(14))
+            setPadding(dp(12), dp(2), dp(12), dp(14))
         }
         sessionsScroll.addView(sessionsContainer)
         sheet.addView(sessionsScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Compact footer: Theme segmented control + Notifications toggle
+        // Icon-first footer: [auto | dark | light] icons + [bell] icon
         footerDivider = View(context)
         sheet.addView(footerDivider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
-        val footer = LinearLayout(context).apply {
+        footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(10))
         }
         val themeGroup = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        themeAutoBtn = makeThemeBtn("auto", "system")
-        themeDarkBtn = makeThemeBtn("dark", "dark")
-        themeLightBtn = makeThemeBtn("light", "light")
-        themeGroup.addView(themeAutoBtn)
-        themeGroup.addView(themeDarkBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
-        themeGroup.addView(themeLightBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
+        themeAutoBtn = makeThemeIconBtn(R.drawable.ic_rail_theme, "Auto theme", "system")
+        themeDarkBtn = makeThemeIconBtn(R.drawable.ic_dir_moon, "Dark theme", "dark")
+        themeLightBtn = makeThemeIconBtn(R.drawable.ic_dir_sun, "Light theme", "light")
+        themeGroup.addView(themeAutoBtn, LinearLayout.LayoutParams(dp(34), dp(30)))
+        themeGroup.addView(themeDarkBtn, LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginStart = dp(4) })
+        themeGroup.addView(themeLightBtn, LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginStart = dp(4) })
 
-        notifyToggleBtn = TextView(context).apply {
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        notifyToggleBtn = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(6), dp(7), dp(6))
+            contentDescription = "Toggle alerts"
             setOnClickListener {
                 val next = !Prefs.isNotificationsEnabled(context)
                 Prefs.setNotificationsEnabled(context, next)
@@ -228,7 +251,7 @@ class CommandCenterDrawer(
             }
         }
         footer.addView(themeGroup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        footer.addView(notifyToggleBtn)
+        footer.addView(notifyToggleBtn, LinearLayout.LayoutParams(dp(34), dp(30)))
         sheet.addView(footer)
 
         applyTheme(dark = true)
@@ -255,38 +278,51 @@ class CommandCenterDrawer(
     fun applyTheme(dark: Boolean) {
         isDarkTheme = dark
         if (dark) {
-            bg = Color.parseColor("#0B0D12")
-            surface = Color.parseColor("#131823")
-            surfaceActive = Color.parseColor("#1A2232")
-            border = Color.parseColor("#263042")
-            textPrimary = Color.parseColor("#E6EBF4")
-            textMuted = Color.parseColor("#7D879B")
-            accent = Color.parseColor("#22D3EE")
-            accentFg = Color.parseColor("#071318")
-            okColor = Color.parseColor("#4ADE80")
+            bg = Color.parseColor("#0C0E11")
+            railBg = Color.parseColor("#111419")
+            surface = Color.parseColor("#151920")
+            surfaceActive = Color.parseColor("#1C212B")
+            border = Color.parseColor("#252B36")
+            textPrimary = Color.parseColor("#E4E7EC")
+            textMuted = Color.parseColor("#8B93A1")
+            accent = Color.parseColor("#2DD4BF")
+            accentFg = Color.parseColor("#051816")
+            okColor = Color.parseColor("#34D399")
             dangerColor = Color.parseColor("#F87171")
         } else {
-            bg = Color.parseColor("#FAFAFA")
-            surface = Color.parseColor("#F1F3F6")
-            surfaceActive = Color.parseColor("#E5E9F0")
-            border = Color.parseColor("#D5DAE3")
-            textPrimary = Color.parseColor("#111827")
-            textMuted = Color.parseColor("#6B7280")
-            accent = Color.parseColor("#0891B2")
+            bg = Color.parseColor("#F7F7F5")
+            railBg = Color.parseColor("#EEEFE9")
+            surface = Color.parseColor("#FFFFFF")
+            surfaceActive = Color.parseColor("#E5E6DF")
+            border = Color.parseColor("#D2D4CC")
+            textPrimary = Color.parseColor("#141619")
+            textMuted = Color.parseColor("#555B65")
+            accent = Color.parseColor("#0A7E8C")
             accentFg = Color.parseColor("#FFFFFF")
-            okColor = Color.parseColor("#16A34A")
-            dangerColor = Color.parseColor("#DC2626")
+            okColor = Color.parseColor("#157A3C")
+            dangerColor = Color.parseColor("#C62828")
         }
 
         sheet.setBackgroundColor(bg)
+        header.setBackgroundColor(railBg)
+        footer.setBackgroundColor(railBg)
         headerTitle.setTextColor(textPrimary)
-        refreshBtn.setTextColor(textMuted)
-        closeBtn.setTextColor(textMuted)
-        sessionsHeader.setTextColor(textMuted)
         headerDivider.setBackgroundColor(border)
         footerDivider.setBackgroundColor(border)
-        addMachineBtn.setTextColor(accent)
-        addMachineBtn.background = pillDrawable(surface, accent, 14f)
+
+        refreshBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        refreshBtn.background = sharpDrawable(surface, border, 4f)
+
+        addMachineBtn.imageTintList = ColorStateList.valueOf(accentFg)
+        addMachineBtn.background = sharpDrawable(accent, accent, 4f)
+
+        closeBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        closeBtn.background = sharpDrawable(Color.TRANSPARENT, null, 4f)
+
+        searchBox.background = sharpDrawable(surface, border, 4f)
+        searchIcon.imageTintList = ColorStateList.valueOf(textMuted)
+        searchInput.setTextColor(textPrimary)
+        searchInput.setHintTextColor(textMuted)
 
         refreshFooterStyles()
         if (lastSnapshots.isNotEmpty()) renderSnapshots(lastSnapshots)
@@ -301,7 +337,6 @@ class CommandCenterDrawer(
             return
         }
 
-        // Render cached/skeleton state immediately while polling
         if (lastSnapshots.isEmpty()) {
             renderSnapshots(machines.map { MachineSnapshot(it, online = true, homeDir = "", terminals = emptyList()) })
         }
@@ -381,13 +416,14 @@ class CommandCenterDrawer(
 
     private fun renderSnapshots(snapshots: List<MachineSnapshot>) {
         val total = snapshots.sumOf { it.terminals.size }
-        sessionsHeader.text = if (total > 0) "ACTIVE SESSIONS ($total)" else "ACTIVE SESSIONS"
+        val pinned = Prefs.getPinnedSessions(context)
+        val q = searchQuery.lowercase()
 
-        // Machine chips rail
+        // Machine filter tabs
         machineChipsRow.removeAllViews()
         if (snapshots.size > 1) {
             machineChipsRow.addView(
-                makeMachineChip(
+                makeMachineTab(
                     label = "all",
                     count = total,
                     dotColor = null,
@@ -404,7 +440,7 @@ class CommandCenterDrawer(
         for (snap in snapshots) {
             val selected = filterMachineId == snap.machine.id ||
                 (snapshots.size == 1 && snap.machine.id == activeMachineId)
-            val chip = makeMachineChip(
+            val chip = makeMachineTab(
                 label = snap.machine.name,
                 count = snap.terminals.size,
                 dotColor = if (snap.online) okColor else textMuted,
@@ -432,9 +468,9 @@ class CommandCenterDrawer(
         if (visibleSnaps.isEmpty()) {
             sessionsContainer.addView(
                 TextView(context).apply {
-                    text = "No machines configured yet. Tap + machine to scan a QR code."
+                    text = "No hosts"
                     typeface = Typeface.MONOSPACE
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(textMuted)
                     setPadding(dp(4), dp(12), dp(4), dp(12))
                 },
@@ -443,101 +479,129 @@ class CommandCenterDrawer(
         }
 
         for (snap in visibleSnaps) {
-            // Machine group header
+            val matchingTerms = if (q.isEmpty()) {
+                snap.terminals
+            } else {
+                snap.terminals.filter {
+                    snap.machine.name.lowercase().contains(q) ||
+                        it.cwd.lowercase().contains(q) ||
+                        shortPath(it.cwd, snap.homeDir).lowercase().contains(q)
+                }
+            }
+            if (q.isNotEmpty() && matchingTerms.isEmpty() && !snap.machine.name.lowercase().contains(q)) {
+                continue
+            }
+
+            // Machine group header with icon actions
             val groupHeader = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(2), dp(8), dp(2), dp(6))
             }
-            val dot = View(context).apply {
+            val sq = View(context).apply {
                 background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (snap.online) okColor else textMuted)
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(1f)
+                    setColor(if (snap.online) okColor else Color.TRANSPARENT)
+                    if (!snap.online) setStroke(dp(1), textMuted)
                 }
             }
-            groupHeader.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(7) })
+            groupHeader.addView(sq, LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(7) })
 
             val mTitle = TextView(context).apply {
-                text = snap.machine.name.uppercase()
+                text = "${snap.machine.name.uppercase()} · ${snap.terminals.size}"
                 typeface = Typeface.MONOSPACE
                 setTypeface(typeface, Typeface.BOLD)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 setTextColor(textMuted)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             groupHeader.addView(mTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-            val editBtn = TextView(context).apply {
-                text = "edit"
-                typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(textMuted)
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                setOnClickListener {
-                    close()
-                    listener?.onEditMachine(snap.machine)
-                }
+            val prunable = snap.terminals.filter { t ->
+                val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
+                !isCurrent && !pinned.contains(Prefs.pinKey(snap.machine.id, t.termId))
             }
-            groupHeader.addView(editBtn)
+            if (snap.online && prunable.size >= 2) {
+                val closeIdleBtn = TextView(context).apply {
+                    text = "×${prunable.size}"
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setTextColor(textMuted)
+                    setPadding(dp(6), dp(3), dp(6), dp(3))
+                    background = sharpDrawable(surface, border, 3f)
+                    contentDescription = "Close ${prunable.size} idle sessions"
+                    setOnClickListener { killMany(snap.machine, prunable.map { it.termId }) }
+                }
+                groupHeader.addView(
+                    closeIdleBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { marginEnd = dp(4) },
+                )
+            }
 
-            val newBtn = TextView(context).apply {
-                text = "+ new"
-                typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setTextColor(accent)
-                setPadding(dp(9), dp(4), dp(9), dp(4))
-                background = pillDrawable(surface, accent, 10f)
-                setOnClickListener {
-                    listener?.onOpenNewSession(snap.machine)
-                }
+            val editBtn = makeIconSquare(R.drawable.ic_dir_edit, "Edit ${snap.machine.name}") {
+                close()
+                listener?.onEditMachine(snap.machine)
+            }.apply {
+                imageTintList = ColorStateList.valueOf(textMuted)
+                background = sharpDrawable(Color.TRANSPARENT, border, 4f)
             }
-            groupHeader.addView(newBtn)
+            groupHeader.addView(editBtn, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(4) })
+
+            val newBtn = makeIconSquare(R.drawable.ic_dir_plus, "New session on ${snap.machine.name}") {
+                listener?.onOpenNewSession(snap.machine)
+            }.apply {
+                imageTintList = ColorStateList.valueOf(accent)
+                background = sharpDrawable(surface, accent, 4f)
+            }
+            groupHeader.addView(newBtn, LinearLayout.LayoutParams(dp(26), dp(26)))
             sessionsContainer.addView(groupHeader)
 
             if (!snap.online) {
-                val reason = snap.errorDetail?.let { " ($it)" }.orEmpty()
+                val cleanHost = snap.machine.url.removePrefix("http://").removePrefix("https://")
                 sessionsContainer.addView(
                     TextView(context).apply {
-                        text = "offline$reason · ${snap.machine.url}"
+                        text = "offline · $cleanHost"
                         typeface = Typeface.MONOSPACE
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         setTextColor(textMuted)
-                        setPadding(dp(12), dp(6), dp(8), dp(10))
+                        setPadding(dp(10), dp(2), dp(8), dp(8))
                     },
                 )
                 continue
             }
 
-            if (snap.terminals.isEmpty()) {
+            if (matchingTerms.isEmpty()) {
                 sessionsContainer.addView(
                     TextView(context).apply {
-                        text = "no active sessions — tap + new"
+                        text = if (q.isNotEmpty()) "no match" else "empty"
                         typeface = Typeface.MONOSPACE
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         setTextColor(textMuted)
-                        setPadding(dp(12), dp(6), dp(8), dp(10))
+                        setPadding(dp(10), dp(2), dp(8), dp(8))
                     },
                 )
                 continue
             }
 
-            // Number concurrent sessions in the same folder (#1, #2, ...)
-            val countsByCwd = snap.terminals.groupingBy { it.cwd }.eachCount()
+            val countsByCwd = matchingTerms.groupingBy { it.cwd }.eachCount()
             val seenByCwd = mutableMapOf<String, Int>()
-            for (t in snap.terminals) {
+            for (t in matchingTerms) {
                 val idx = (seenByCwd[t.cwd] ?: 0) + 1
                 seenByCwd[t.cwd] = idx
                 val baseName = t.cwd.trimEnd('/').substringAfterLast('/').ifBlank { t.cwd }
                 val label = if ((countsByCwd[t.cwd] ?: 0) > 1) "$baseName #$idx" else baseName
                 val shortCwd = shortPath(t.cwd, snap.homeDir)
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                sessionsContainer.addView(makeSessionCard(snap.machine, t, label, shortCwd, isCurrent))
+                val isPinned = pinned.contains(Prefs.pinKey(snap.machine.id, t.termId))
+                sessionsContainer.addView(makeSessionRow(snap.machine, t, label, shortCwd, isCurrent, isPinned))
             }
         }
     }
 
-    private fun makeMachineChip(
+    private fun makeMachineTab(
         label: String,
         count: Int,
         dotColor: Int?,
@@ -547,32 +611,33 @@ class CommandCenterDrawer(
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = pillDrawable(
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = sharpDrawable(
                 fill = if (selected) surfaceActive else surface,
                 stroke = if (selected) accent else border,
-                radiusDp = 16f,
+                radiusDp = 4f,
             )
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(5) }
 
             if (dotColor != null) {
                 addView(
                     View(context).apply {
                         background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dpF(1f)
                             setColor(dotColor)
                         }
                     },
-                    LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) },
+                    LinearLayout.LayoutParams(dp(5), dp(5)).apply { marginEnd = dp(6) },
                 )
             }
             addView(TextView(context).apply {
                 text = if (count > 0) "$label · $count" else label
                 typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 setTextColor(if (selected) accent else textPrimary)
                 maxLines = 1
             })
@@ -580,12 +645,13 @@ class CommandCenterDrawer(
         }
     }
 
-    private fun makeSessionCard(
+    private fun makeSessionRow(
         machine: MachineProfile,
         term: RemoteTerminal,
         title: String,
         sub: String,
         isCurrent: Boolean,
+        isPinned: Boolean,
     ): LinearLayout {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -593,43 +659,30 @@ class CommandCenterDrawer(
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(6) }
+            ).apply { bottomMargin = dp(4) }
         }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(10f)
-                setColor(if (isCurrent) surfaceActive else surface)
-                if (isCurrent) setStroke(dp(1), accent)
-            }
-            setPadding(0, dp(9), dp(10), dp(9))
+            background = sharpDrawable(
+                fill = if (isCurrent) surfaceActive else surface,
+                stroke = if (isCurrent) accent else border,
+                radiusDp = 4f,
+            )
+            setPadding(dp(9), dp(7), dp(8), dp(7))
             setOnClickListener {
                 close()
                 listener?.onSelectSession(machine, term.termId)
             }
         }
 
-        val bar = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(2f)
-                setColor(if (isCurrent) accent else Color.TRANSPARENT)
-            }
-        }
-        card.addView(bar, LinearLayout.LayoutParams(dp(3), dp(28)).apply {
-            marginStart = dp(4)
-            marginEnd = dp(10)
-        })
-
         val textCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         textCol.addView(TextView(context).apply {
             text = title
             typeface = Typeface.MONOSPACE
             if (isCurrent) setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(textPrimary)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -637,25 +690,39 @@ class CommandCenterDrawer(
         textCol.addView(TextView(context).apply {
             text = sub
             typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTextColor(textMuted)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
         card.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val killBtn = TextView(context).apply {
-            text = "×"
-            gravity = Gravity.CENTER
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTextColor(textMuted)
-            background = pillDrawable(Color.TRANSPARENT, border, 8f)
-            setOnClickListener { killTerminal(machine, term.termId) }
+        val pinBtn = makeIconSquare(
+            if (isPinned) R.drawable.ic_dir_pin_filled else R.drawable.ic_dir_pin,
+            if (isPinned) "Unpin" else "Pin to rail",
+        ) {
+            Prefs.togglePinnedSession(context, machine.id, term.termId)
+            renderSnapshots(lastSnapshots)
+            listener?.onPinsChanged()
+        }.apply {
+            imageTintList = ColorStateList.valueOf(if (isPinned) accent else textMuted)
+            background = sharpDrawable(
+                fill = if (isPinned) bg else Color.TRANSPARENT,
+                stroke = if (isPinned) accent else border,
+                radiusDp = 4f,
+            )
+        }
+
+        val killBtn = makeIconSquare(R.drawable.ic_dir_close, "Close session") {
+            killTerminal(machine, term.termId)
+        }.apply {
+            imageTintList = ColorStateList.valueOf(textMuted)
+            background = sharpDrawable(Color.TRANSPARENT, border, 4f)
         }
 
         row.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(killBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) })
+        row.addView(pinBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
+        row.addView(killBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
         return row
     }
 
@@ -679,26 +746,60 @@ class CommandCenterDrawer(
         }.start()
     }
 
-    private fun makeThemeBtn(label: String, choice: String): TextView = TextView(context).apply {
-        text = label
-        typeface = Typeface.MONOSPACE
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-        setPadding(dp(9), dp(6), dp(9), dp(6))
-        setOnClickListener {
-            Prefs.setThemeChoice(context, choice)
-            refreshFooterStyles()
-            listener?.onThemeChoiceChanged(choice)
+    private fun killMany(machine: MachineProfile, termIds: List<String>) {
+        Thread {
+            for (tid in termIds) {
+                try {
+                    val req = Request.Builder()
+                        .url("${machine.url}/api/terminals/$tid")
+                        .delete()
+                        .apply {
+                            if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
+                        }
+                        .build()
+                    pollClient.newCall(req).execute().close()
+                } catch (_: Exception) {
+                }
+            }
+            mainHandler.post {
+                for (tid in termIds) listener?.onSessionClosed(machine, tid)
+                refreshAllMachines()
+            }
+        }.start()
+    }
+
+    private fun makeIconSquare(resId: Int, desc: String, onClick: () -> Unit): ImageView {
+        return ImageView(context).apply {
+            setImageResource(resId)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            contentDescription = desc
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeThemeIconBtn(resId: Int, desc: String, choice: String): ImageView {
+        return ImageView(context).apply {
+            setImageResource(resId)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            contentDescription = desc
+            setOnClickListener {
+                Prefs.setThemeChoice(context, choice)
+                refreshFooterStyles()
+                listener?.onThemeChoiceChanged(choice)
+            }
         }
     }
 
     private fun refreshFooterStyles() {
         val current = Prefs.getThemeChoice(context)
-        fun style(tv: TextView, active: Boolean) {
-            tv.setTextColor(if (active) accent else textMuted)
-            tv.background = pillDrawable(
-                fill = if (active) surfaceActive else surface,
+        fun style(iv: ImageView, active: Boolean) {
+            iv.imageTintList = ColorStateList.valueOf(if (active) accentFg else textMuted)
+            iv.background = sharpDrawable(
+                fill = if (active) accent else surface,
                 stroke = if (active) accent else border,
-                radiusDp = 8f,
+                radiusDp = 4f,
             )
         }
         style(themeAutoBtn, current == "system")
@@ -706,9 +807,9 @@ class CommandCenterDrawer(
         style(themeLightBtn, current == "light")
 
         val notifyOn = Prefs.isNotificationsEnabled(context)
-        notifyToggleBtn.text = if (notifyOn) "alerts: on" else "alerts: off"
-        notifyToggleBtn.setTextColor(if (notifyOn) okColor else textMuted)
-        notifyToggleBtn.background = pillDrawable(surface, if (notifyOn) okColor else border, 8f)
+        notifyToggleBtn.setImageResource(if (notifyOn) R.drawable.ic_dir_bell else R.drawable.ic_dir_bell_off)
+        notifyToggleBtn.imageTintList = ColorStateList.valueOf(if (notifyOn) okColor else textMuted)
+        notifyToggleBtn.background = sharpDrawable(surface, if (notifyOn) okColor else border, 4f)
     }
 
     private fun shortPath(p: String, home: String): String {
@@ -717,7 +818,7 @@ class CommandCenterDrawer(
         return p
     }
 
-    private fun pillDrawable(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable {
+    private fun sharpDrawable(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dpF(radiusDp)

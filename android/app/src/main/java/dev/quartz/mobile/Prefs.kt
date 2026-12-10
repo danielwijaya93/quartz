@@ -21,6 +21,8 @@ object Prefs {
     private const val KEY_MACHINES = "machines_json"
     private const val KEY_ACTIVE_ID = "active_machine_id"
     private const val KEY_THEME = "theme_choice"
+    private const val KEY_PINNED = "pinned_sessions_json"
+    private const val KEY_FONT_SIZE = "term_font_size"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -174,5 +176,46 @@ object Prefs {
 
     fun setThemeChoice(ctx: Context, choice: String) {
         prefs(ctx).edit().putString(KEY_THEME, choice).apply()
+    }
+
+    fun getTermFontSize(ctx: Context): Int =
+        prefs(ctx).getInt(KEY_FONT_SIZE, 12).coerceIn(10, 18)
+
+    fun setTermFontSize(ctx: Context, size: Int) {
+        prefs(ctx).edit().putInt(KEY_FONT_SIZE, size.coerceIn(10, 18)).apply()
+    }
+
+    fun pinKey(machineId: String, termId: String): String = "$machineId:$termId"
+
+    fun getPinnedSessions(ctx: Context): Set<String> {
+        val raw = prefs(ctx).getString(KEY_PINNED, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            buildSet(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun togglePinnedSession(ctx: Context, machineId: String, termId: String): Boolean {
+        val key = pinKey(machineId, termId)
+        val current = getPinnedSessions(ctx).toMutableSet()
+        val added = if (current.contains(key)) {
+            current.remove(key)
+            false
+        } else {
+            current.add(key)
+            true
+        }
+        val arr = JSONArray()
+        for (k in current) arr.put(k)
+        prefs(ctx).edit().putString(KEY_PINNED, arr.toString()).apply()
+        return added
     }
 }

@@ -8,62 +8,83 @@
     color-scheme: light;
   }
 
-  --bg-light: #fafafa;
-  --bg-dark: #0b0d12;
-  --surface-light: #f3f4f6;
-  --surface-dark: #11151d;
-  --surface-2-light: #e5e7eb;
-  --surface-2-dark: #181d28;
-  --border-light: #d1d5db;
-  --border-dark: #262d3d;
-  --text-light: #111827;
-  --text-dark: #e6ebf4;
-  --muted-light: #6b7280;
-  --muted-dark: #7d879b;
-  --accent-light: #0891b2;
-  --accent-dark: #22d3ee;
+  /* Sharp industrial radii: tactile, never 0px and never bubbly pills */
+  --r-xs: 2px;
+  --r-sm: 4px;
+  --r-md: 6px;
+
+  /* High-contrast stone-paper light & carbon dark palettes (WCAG AA+) */
+  --bg-light: #f7f7f5;
+  --bg-dark: #0c0e11;
+  --rail-light: #eeefe9;
+  --rail-dark: #111419;
+  --surface-light: #ffffff;
+  --surface-dark: #151920;
+  --surface-2-light: #e5e6df;
+  --surface-2-dark: #1c212b;
+  --border-light: #d2d4cc;
+  --border-dark: #252b36;
+  --border-strong-light: #b4b7ad;
+  --border-strong-dark: #374050;
+  --text-light: #141619;
+  --text-dark: #e4e7ec;
+  --muted-light: #555b65;
+  --muted-dark: #8b93a1;
+  --accent-light: #0a7e8c;
+  --accent-dark: #2dd4bf;
   --accent-fg-light: #ffffff;
-  --accent-fg-dark: #071318;
-  --danger-light: #dc2626;
+  --accent-fg-dark: #051816;
+  --danger-light: #c62828;
   --danger-dark: #f87171;
-  --ok-light: #16a34a;
-  --ok-dark: #4ade80;
+  --ok-light: #157a3c;
+  --ok-dark: #34d399;
+  --warn-light: #a16207;
+  --warn-dark: #eab308;
 
   --bg: var(--bg-light);
+  --rail: var(--rail-light);
   --surface: var(--surface-light);
   --surface-2: var(--surface-2-light);
   --border: var(--border-light);
+  --border-strong: var(--border-strong-light);
   --text: var(--text-light);
   --muted: var(--muted-light);
   --accent: var(--accent-light);
   --accent-fg: var(--accent-fg-light);
   --danger: var(--danger-light);
   --ok: var(--ok-light);
+  --warn: var(--warn-light);
 
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-dark);
+    --rail: var(--rail-dark);
     --surface: var(--surface-dark);
     --surface-2: var(--surface-2-dark);
     --border: var(--border-dark);
+    --border-strong: var(--border-strong-dark);
     --text: var(--text-dark);
     --muted: var(--muted-dark);
     --accent: var(--accent-dark);
     --accent-fg: var(--accent-fg-dark);
     --danger: var(--danger-dark);
     --ok: var(--ok-dark);
+    --warn: var(--warn-dark);
   }
 
   @supports (color: light-dark(white, black)) {
     --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --rail: light-dark(var(--rail-light), var(--rail-dark));
     --surface: light-dark(var(--surface-light), var(--surface-dark));
     --surface-2: light-dark(var(--surface-2-light), var(--surface-2-dark));
     --border: light-dark(var(--border-light), var(--border-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
     --text: light-dark(var(--text-light), var(--text-dark));
     --muted: light-dark(var(--muted-light), var(--muted-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --ok: light-dark(var(--ok-light), var(--ok-dark));
+    --warn: light-dark(var(--warn-light), var(--warn-dark));
   }
 
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -72,7 +93,7 @@
   scrollbar-color: var(--border) transparent;
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 
 html, body {
@@ -87,86 +108,183 @@ html, body {
 }
 
 .Mono { font-family: var(--font-mono); }
-.Muted { color: var(--muted); font-size: 0.78rem; }
+.Muted { color: var(--muted); font-size: 0.76rem; }
 
+/* 2-Column Shell: 44px Collapsible Left Rail + Full-Height Raw PTY */
 .TermShell {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-columns: auto 1fr;
   height: 100dvh;
   background: var(--bg);
+  position: relative;
+  overflow: hidden;
 }
 
-.TopBar {
+.Rail {
+  width: 44px;
+  background: var(--rail);
+  border-right: 1px solid var(--border);
+  padding: max(8px, env(safe-area-inset-top)) 4px max(8px, env(safe-area-inset-bottom));
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  padding-top: max(6px, env(safe-area-inset-top));
-  border-bottom: 1px solid var(--border);
+  gap: 5px;
+  z-index: 15;
+}
+
+.Rail.is-collapsed {
+  width: 0;
+  padding: 0;
+  border-right: 0;
+  overflow: hidden;
+}
+
+.Rail-slots {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.RailSlot {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  position: relative;
+  padding: 0;
+}
+
+.RailSlot.is-active {
+  border-color: var(--accent);
+  color: var(--text);
   background: var(--bg);
 }
 
-.TopBar-titleBtn {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 2px 4px;
-  text-align: left;
+.RailSlot.is-active::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.RailSlot-pip {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--ok);
+}
+
+.RailSlot-pin {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 4px;
+  height: 4px;
+  border-top: 1.5px solid var(--muted);
+  border-left: 1.5px solid var(--muted);
+}
+
+.RailOverflow {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
   cursor: pointer;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
 }
 
-.StatusDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ok);
-  flex-shrink: 0;
+.RailOverflow-num {
+  font-size: 11px;
+  font-weight: 800;
 }
 
-.SessionBadge {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--accent);
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 0.72rem;
-  font-weight: 700;
+.RailOverflow-lbl {
+  font-size: 7.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+.RailIcon {
+  width: 34px;
+  height: 30px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
   cursor: pointer;
-  margin-right: 2px;
+  padding: 0;
 }
 
-.Brand {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 0.9rem;
+.RailIcon:hover, .RailIcon:focus-visible {
+  background: var(--surface);
+  border-color: var(--border);
   color: var(--text);
 }
 
-.TopBar-titleBtn .Muted {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.Rail-div {
+  width: 20px;
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
 }
 
-.TopBar-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.Rail-grow { flex: 1; }
+
+.RailReopen {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 44px;
+  border: 1px solid var(--border-strong);
+  border-left: 0;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--rail);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 30;
+  padding: 0;
 }
 
 .IconBtn {
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   padding: 4px 7px;
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -175,21 +293,21 @@ html, body {
 
 .IconBtn:hover, .IconBtn:focus-visible {
   color: var(--text);
-  background: var(--surface);
+  background: var(--surface-2);
+  border-color: var(--border);
 }
 
 .TerminalMount {
   position: relative;
+  min-width: 0;
   min-height: 0;
-  padding: 6px 12px max(6px, env(safe-area-inset-bottom));
+  padding: max(6px, env(safe-area-inset-top)) 10px max(6px, env(safe-area-inset-bottom)) 10px;
   background: var(--bg);
   overflow: hidden;
 }
 
 .TerminalMount .xterm { height: 100%; }
-.TerminalMount .xterm-screen {
-  pointer-events: none;
-}
+.TerminalMount .xterm-screen { pointer-events: none; }
 .TerminalMount .xterm-viewport {
   pointer-events: auto;
   overscroll-behavior: contain;
@@ -199,36 +317,32 @@ html, body {
 
 .JumpBottomBtn {
   position: fixed;
-  right: 14px;
-  bottom: max(16px, env(safe-area-inset-bottom));
+  right: 12px;
+  bottom: max(14px, env(safe-area-inset-bottom));
   width: 32px;
   height: 32px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  color: var(--muted);
-  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--rail);
+  color: var(--text);
+  border-radius: var(--r-sm);
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.78;
   cursor: pointer;
   z-index: 40;
 }
 
-.JumpBottomBtn:active {
-  opacity: 1;
-  color: var(--text);
-}
+.JumpBottomBtn:active { background: var(--surface-2); }
 
 .PrimaryBtn {
   border: 1px solid var(--accent);
   background: var(--accent);
   color: var(--accent-fg);
   font-weight: 700;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   padding: 6px 10px;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   cursor: pointer;
 }
 
@@ -241,9 +355,9 @@ html, body {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   padding: 3px 8px;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   text-decoration: none;
   cursor: pointer;
 }
@@ -252,6 +366,20 @@ html, body {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+.FieldInput {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 9px;
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.FieldInput:focus { border-color: var(--accent); }
 
 /* Navigation Drawer (modern-web-guidance: navigation-drawer) */
 .Drawer {
@@ -330,17 +458,18 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+  background: var(--rail);
   border-bottom: 1px solid var(--border);
 }
 
-.Drawer-header h2 { margin: 0; font-size: 0.9rem; }
+.Drawer-header h2 { margin: 0; font-size: 0.86rem; }
 
 .Drawer-body {
   padding: 10px 12px 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .DrawerSection {
@@ -350,33 +479,41 @@ html, body {
 }
 
 .SectionHead {
-  font-size: 0.72rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.68rem;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   color: var(--muted);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
 }
 
 .ThemeGroup {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
 }
 
 .ThemeBtn {
-  border: 1px solid var(--border);
+  border: 0;
+  border-right: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
-  border-radius: 4px;
-  padding: 5px 6px;
+  padding: 6px;
   font: inherit;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   cursor: pointer;
 }
 
+.ThemeBtn:last-child { border-right: 0; }
+
 .ThemeBtn.is-active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--surface-2);
+  background: var(--accent);
+  color: var(--accent-fg);
   font-weight: 700;
 }
 
@@ -385,16 +522,7 @@ html, body {
   gap: 6px;
 }
 
-.OpenPathRow input, .AuthForm input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 6px 8px;
-  font-size: 0.8rem;
-}
+.OpenPathRow .FieldInput { flex: 1; }
 
 .BrowseBar {
   display: flex;
@@ -417,25 +545,33 @@ html, body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  overflow: hidden;
 }
+
+.ItemList:empty, .FileList:empty { border: 0; background: transparent; }
 
 .ListRow {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
 }
+
+.ListRow:last-child { border-bottom: 0; }
+.ListRow.is-active { background: var(--surface-2); }
 
 .ListBtn {
   flex: 1;
   min-width: 0;
   text-align: left;
-  border: 1px solid transparent;
-  border-left: 2px solid transparent;
-  background: var(--surface);
+  border: 0;
+  background: transparent;
   color: var(--text);
-  border-radius: 4px;
-  padding: 6px 8px;
+  padding: 2px 0;
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -443,13 +579,9 @@ html, body {
   font-family: var(--font-mono);
 }
 
-.ListBtn.is-active {
-  border-left-color: var(--accent);
-  background: var(--surface-2);
-}
-
 .ListBtn-title {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
+  font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -463,23 +595,34 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.KillBtn {
+.PinBtn, .KillBtn {
+  width: 24px;
+  height: 24px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
-  border-radius: 4px;
-  padding: 4px 8px;
+  border-radius: var(--r-xs);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.PinBtn.is-pinned {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg);
 }
 
 .KillBtn:hover { color: var(--danger); border-color: var(--danger); }
 
 /* Native Modal Dialogs (modern-web-guidance: dialog) */
 dialog.ModalDialog {
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
   background: var(--bg);
   color: var(--text);
   padding: 0;
@@ -501,7 +644,7 @@ dialog.PreviewDialog {
 dialog.AuthDialog { width: min(92vw, 400px); }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop {
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.56);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -512,12 +655,13 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
+  background: var(--rail);
   border-bottom: 1px solid var(--border);
 }
 
 .ModalHeader h1 {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.86rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -540,42 +684,31 @@ dialog::backdrop {
   border-bottom: 1px solid var(--border);
 }
 
-.FilesFilterBar input {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 5px 8px;
-  font-size: 0.8rem;
-}
-
-.FileList { padding: 8px 12px; overflow-y: auto; }
+.FileList { margin: 8px 12px; overflow-y: auto; }
 .FileRow {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
 }
+.FileRow:last-child { border-bottom: 0; }
 .FileRow-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .PreviewFrame { flex: 1; width: 100%; border: 0; background: #fff; }
 .AuthForm { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.ErrorText { color: var(--danger); font-size: 0.8rem; margin: 0; }
+.ErrorText { color: var(--danger); font-size: 0.78rem; margin: 0; }
 
 .Toast {
   position: fixed;
-  bottom: 76px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 6px 12px;
-  font-size: 0.78rem;
+  bottom: 64px;
+  right: 12px;
+  background: var(--text);
+  color: var(--bg);
+  border-radius: var(--r-xs);
+  padding: 5px 10px;
+  font-size: 0.74rem;
   z-index: 1000;
 }

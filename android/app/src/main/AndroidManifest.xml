@@ -45,7 +45,12 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
-            android:label="Quartz Settings" />
+            android:label="Machine Settings" />
+
+        <activity
+            android:name=".CentralSettingsActivity"
+            android:exported="false"
+            android:label="Settings" />
 
         <service
             android:name=".NotificationService"

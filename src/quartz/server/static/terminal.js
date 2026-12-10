@@ -1,33 +1,33 @@
 const XTERM_THEMES = {
   dark: {
-    background: '#0b0d12',
-    foreground: '#e6ebf4',
-    cursor: '#22d3ee',
+    background: '#0c0e11',
+    foreground: '#e4e7ec',
+    cursor: '#2dd4bf',
     selectionBackground: '#264f78',
-    black: '#11151d',
+    black: '#111419',
     red: '#f87171',
-    green: '#4ade80',
-    yellow: '#fbbf24',
+    green: '#34d399',
+    yellow: '#eab308',
     blue: '#60a5fa',
     magenta: '#c084fc',
-    cyan: '#22d3ee',
-    white: '#e6ebf4',
+    cyan: '#2dd4bf',
+    white: '#e4e7ec',
     brightBlack: '#6b7280',
   },
   light: {
-    background: '#fafafa',
-    foreground: '#111827',
-    cursor: '#0891b2',
+    background: '#f7f7f5',
+    foreground: '#141619',
+    cursor: '#0a7e8c',
     selectionBackground: '#bfdbfe',
-    black: '#111827',
-    red: '#dc2626',
-    green: '#16a34a',
-    yellow: '#ca8a04',
+    black: '#141619',
+    red: '#c62828',
+    green: '#157a3c',
+    yellow: '#a16207',
     blue: '#2563eb',
     magenta: '#9333ea',
-    cyan: '#0891b2',
-    white: '#f3f4f6',
-    brightBlack: '#6b7280',
+    cyan: '#0a7e8c',
+    white: '#eeefe9',
+    brightBlack: '#555b65',
   },
 };
 
@@ -65,6 +65,29 @@ function applyThemeChoice(choice, { persist = true } = {}) {
   }
 }
 
+function loadWebPinned() {
+  try {
+    const arr = JSON.parse(localStorage.getItem('quartz_pinned_terms') || '[]');
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveWebPinned(set) {
+  try {
+    localStorage.setItem('quartz_pinned_terms', JSON.stringify([...set]));
+  } catch {}
+}
+
+function sessionCode(cwd, fallback = 'QZ') {
+  const base = (cwd || '').replace(/\/+$/, '').split('/').at(-1) || '';
+  if (!base || base === '~') return 'HM';
+  const parts = base.split(/[-_.\s]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return base.slice(0, 2).toUpperCase() || fallback;
+}
+
 const state = {
   termId: null,
   cwd: '',
@@ -80,22 +103,32 @@ const state = {
   currentFileEntries: [],
   ctrlArmed: false,
   altArmed: false,
+  localTerminals: [],
+  androidRailSessions: null,
+  webPinned: loadWebPinned(),
+  mruOrder: [],
 };
 
 const els = {
-  cwd: document.getElementById('term-cwd'),
-  brand: document.getElementById('term-brand'),
-  machineDot: document.getElementById('term-machine-dot'),
+  rail: document.getElementById('rail'),
+  railSlots: document.getElementById('rail-slots'),
+  railTotal: document.getElementById('rail-total'),
   sessionBadge: document.getElementById('btn-session-badge'),
+  btnNewSession: document.getElementById('btn-new-session'),
+  btnRailTheme: document.getElementById('btn-rail-theme'),
+  btnRailCollapse: document.getElementById('btn-rail-collapse'),
+  btnRailReopen: document.getElementById('btn-rail-reopen'),
   mount: document.getElementById('terminal-mount'),
   btnJumpBottom: document.getElementById('btn-jump-bottom'),
   fileInput: document.getElementById('term-file-input'),
   btnAttach: document.getElementById('btn-term-attach'),
   btnFiles: document.getElementById('btn-term-files'),
-  btnCwdTrigger: document.getElementById('btn-cwd-trigger'),
   drawer: document.getElementById('drawer'),
-  drawerOpen: document.getElementById('drawer-open'),
+  drawerTitle: document.getElementById('drawer-title'),
+  drawerSearch: document.getElementById('drawer-search'),
   drawerClose: document.getElementById('drawer-close'),
+  activeSessionsHead: document.getElementById('active-sessions-head'),
+  btnCloseIdle: document.getElementById('btn-close-idle'),
   activeTerminals: document.getElementById('active-terminals'),
   recentWorkspaces: document.getElementById('recent-workspaces'),
   openPathForm: document.getElementById('open-path-form'),
@@ -134,7 +167,7 @@ function showToast(msg) {
   els.toast.textContent = msg;
   els.toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 3200);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 2800);
 }
 
 async function api(path, opts = {}) {
@@ -160,6 +193,115 @@ function decodeB64Bytes(b64) {
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
+
+function touchMru(termId) {
+  if (!termId) return;
+  state.mruOrder = [termId, ...state.mruOrder.filter((id) => id !== termId)].slice(0, 64);
+}
+
+/* Smart Working-Set Rail (max 5 slots: Active > Pinned > MRU) */
+function renderRail() {
+  if (!els.railSlots) return;
+  els.railSlots.replaceChildren();
+
+  let items;
+  let totalCount;
+
+  if (Array.isArray(state.androidRailSessions)) {
+    totalCount = state.androidRailSessions.length;
+    items = state.androidRailSessions.slice(0, 5);
+  } else {
+    const alive = state.localTerminals.filter((t) => t.alive);
+    totalCount = alive.length;
+    const rank = (t) => {
+      const mruIdx = state.mruOrder.indexOf(t.term_id);
+      const mruScore = mruIdx >= 0 ? (100 - mruIdx) : 0;
+      return (t.term_id === state.termId ? 4000 : 0)
+        + (state.webPinned.has(t.term_id) ? 2000 : 0)
+        + mruScore;
+    };
+    items = [...alive]
+      .sort((a, b) => rank(b) - rank(a))
+      .slice(0, 5)
+      .map((t) => ({
+        termId: t.term_id,
+        machineId: null,
+        code: sessionCode(shortPath(t.cwd)),
+        label: shortPath(t.cwd),
+        active: t.term_id === state.termId,
+        pinned: state.webPinned.has(t.term_id),
+      }));
+  }
+
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'RailSlot' + (item.active ? ' is-active' : '');
+    btn.title = item.label || item.code;
+    btn.setAttribute('aria-label', item.label || item.code);
+
+    if (item.pinned) {
+      const pin = document.createElement('span');
+      pin.className = 'RailSlot-pin';
+      btn.appendChild(pin);
+    }
+
+    btn.appendChild(document.createTextNode(item.code || 'QZ'));
+
+    const pip = document.createElement('span');
+    pip.className = 'RailSlot-pip';
+    btn.appendChild(pip);
+
+    btn.addEventListener('click', () => {
+      if (item.machineId && window.AndroidQuartz && typeof window.AndroidQuartz.selectSession === 'function') {
+        window.AndroidQuartz.selectSession(item.machineId, item.termId);
+      } else if (item.termId) {
+        connectTerminalStream(item.termId);
+      }
+    });
+    els.railSlots.appendChild(btn);
+  }
+
+  if (els.railTotal) els.railTotal.textContent = String(totalCount);
+}
+
+/* Rail collapse / expand */
+function setRailCollapsed(collapsed) {
+  els.rail?.classList.toggle('is-collapsed', collapsed);
+  if (els.btnRailReopen) els.btnRailReopen.hidden = !collapsed;
+  try { localStorage.setItem('quartz_rail_collapsed', collapsed ? '1' : '0'); } catch {}
+  scheduleResize();
+}
+
+els.btnRailCollapse?.addEventListener('click', () => setRailCollapsed(true));
+els.btnRailReopen?.addEventListener('click', () => setRailCollapsed(false));
+if (localStorage.getItem('quartz_rail_collapsed') === '1') {
+  els.rail?.classList.add('is-collapsed');
+  if (els.btnRailReopen) els.btnRailReopen.hidden = false;
+}
+
+/* Rail theme cycle */
+els.btnRailTheme?.addEventListener('click', () => {
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.cycleTheme === 'function') {
+    window.AndroidQuartz.cycleTheme();
+    return;
+  }
+  const modes = ['system', 'dark', 'light'];
+  const cur = storedThemeChoice();
+  const next = modes[(modes.indexOf(cur) + 1) % modes.length];
+  applyThemeChoice(next);
+  showToast(`theme: ${next === 'system' ? 'auto' : next}`);
+});
+
+/* Rail + New Session */
+els.btnNewSession?.addEventListener('click', () => {
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.openNewSession === 'function') {
+    window.AndroidQuartz.openNewSession();
+    return;
+  }
+  openDrawer();
+  setTimeout(() => els.openPathInput?.focus(), 180);
+});
 
 /* Navigation Drawer (modern-web-guidance: navigation-drawer) */
 const drawerScroller = els.drawer.querySelector('.Drawer-scroller');
@@ -195,9 +337,6 @@ const drawerObserver = new IntersectionObserver(
     if (!entry) return;
     if (entry.intersectionRatio < drawerVisibleThreshold && els.drawer.open) {
       els.drawer.close();
-      els.drawerOpen.setAttribute('aria-expanded', 'false');
-    } else if (entry.intersectionRatio === 1) {
-      els.drawerOpen.setAttribute('aria-expanded', 'true');
     }
   },
   { root: els.drawer, threshold: [drawerVisibleThreshold, 1] },
@@ -212,8 +351,6 @@ function handleOpenMenu() {
   openDrawer();
 }
 
-els.drawerOpen.addEventListener('click', handleOpenMenu);
-els.btnCwdTrigger.addEventListener('click', handleOpenMenu);
 els.sessionBadge?.addEventListener('click', handleOpenMenu);
 els.drawerClose.addEventListener('click', closeDrawer);
 els.drawer.addEventListener('click', (event) => {
@@ -313,7 +450,7 @@ function updateJumpBottomVisibility() {
 let resizeTimer = null;
 function scheduleResize() {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => syncResize(), 180);
+  resizeTimer = setTimeout(() => syncResize(), 160);
 }
 
 function initXterm() {
@@ -352,7 +489,10 @@ function connectTerminalStream(termId) {
     state.es = null;
   }
   state.termId = termId;
+  touchMru(termId);
   localStorage.setItem('quartz_last_term', termId);
+  renderRail();
+
   if (window.AndroidQuartz && typeof window.AndroidQuartz.onActiveTerminalChanged === 'function') {
     window.AndroidQuartz.onActiveTerminalChanged(termId);
   }
@@ -362,7 +502,6 @@ function connectTerminalStream(termId) {
   es.addEventListener('connected', (ev) => {
     const data = JSON.parse(ev.data);
     state.cwd = data.cwd || state.cwd;
-    els.cwd.textContent = shortPath(state.cwd);
     if (state.term) {
       state.term.reset();
       if (data.replay_b64) state.term.write(decodeB64Bytes(data.replay_b64));
@@ -377,10 +516,11 @@ function connectTerminalStream(termId) {
 
   es.addEventListener('exit', (ev) => {
     const data = JSON.parse(ev.data);
-    showToast(`quartz exited (${data.exit_code ?? 0}) — open drawer to restart`);
+    showToast(`quartz exited (${data.exit_code ?? 0})`);
     if (window.AndroidQuartz && typeof window.AndroidQuartz.onTerminalExited === 'function') {
       window.AndroidQuartz.onTerminalExited(termId);
     }
+    refreshLocalTerminals();
   });
 }
 
@@ -410,6 +550,14 @@ function connectNotificationStream() {
   }
 }
 
+async function refreshLocalTerminals() {
+  try {
+    const list = await api('/api/terminals');
+    state.localTerminals = list.terminals || [];
+    renderRail();
+  } catch {}
+}
+
 async function createTerminalIn(cwd) {
   initXterm();
   state.fitAddon.fit();
@@ -423,6 +571,7 @@ async function createTerminalIn(cwd) {
     }),
   });
   closeDrawer();
+  await refreshLocalTerminals();
   connectTerminalStream(res.term_id);
   return res.term_id;
 }
@@ -431,7 +580,8 @@ async function openOrCreateTerminalIn(cwd, { forceNew = false } = {}) {
   initXterm();
   if (!forceNew) {
     const list = await api('/api/terminals');
-    const existing = (list.terminals || []).find((t) => t.alive && t.cwd === cwd);
+    state.localTerminals = list.terminals || [];
+    const existing = state.localTerminals.find((t) => t.alive && t.cwd === cwd);
     if (existing) {
       closeDrawer();
       connectTerminalStream(existing.term_id);
@@ -447,7 +597,9 @@ async function refreshDrawer() {
       api('/api/terminals'),
       api('/api/workspaces/recent'),
     ]);
-    renderActiveTerminals(termData.terminals || []);
+    state.localTerminals = termData.terminals || [];
+    renderRail();
+    renderActiveTerminals(state.localTerminals);
     renderRecentWorkspaces(recentData.workspaces || []);
     await loadBrowseDirs(state.browsePath || state.cwd || state.homeDir);
   } catch (err) {
@@ -457,20 +609,35 @@ async function refreshDrawer() {
 
 function renderActiveTerminals(terminals) {
   els.activeTerminals.replaceChildren();
+  const q = (els.drawerSearch?.value || '').trim().toLowerCase();
   const alive = terminals.filter((t) => t.alive);
-  if (!alive.length) {
+  if (els.drawerTitle) els.drawerTitle.textContent = `sessions // ${alive.length}`;
+  if (els.activeSessionsHead) els.activeSessionsHead.textContent = `active sessions (${alive.length})`;
+
+  const unpinnedIdle = alive.filter((t) => t.term_id !== state.termId && !state.webPinned.has(t.term_id));
+  if (els.btnCloseIdle) {
+    els.btnCloseIdle.hidden = unpinnedIdle.length < 2;
+    els.btnCloseIdle.textContent = `close ${unpinnedIdle.length} others`;
+  }
+
+  const filtered = q
+    ? alive.filter((t) => shortPath(t.cwd).toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q))
+    : alive;
+
+  if (!filtered.length) {
     const li = document.createElement('li');
-    li.className = 'Muted Mono';
-    li.textContent = 'none';
+    li.className = 'ListRow Muted Mono';
+    li.textContent = q ? 'no matching sessions' : 'none';
     els.activeTerminals.appendChild(li);
     return;
   }
-  for (const t of alive) {
+
+  for (const t of filtered) {
     const li = document.createElement('li');
-    li.className = 'ListRow';
+    li.className = 'ListRow' + (t.term_id === state.termId ? ' is-active' : '');
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'ListBtn' + (t.term_id === state.termId ? ' is-active' : '');
+    btn.className = 'ListBtn';
     const title = document.createElement('span');
     title.className = 'ListBtn-title';
     title.textContent = (t.cwd.split('/').at(-1) || t.cwd);
@@ -482,6 +649,21 @@ function renderActiveTerminals(terminals) {
       closeDrawer();
       connectTerminalStream(t.term_id);
     });
+
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    const pinned = state.webPinned.has(t.term_id);
+    pin.className = 'PinBtn' + (pinned ? ' is-pinned' : '');
+    pin.setAttribute('aria-label', pinned ? 'Unpin from rail' : 'Pin to rail');
+    pin.textContent = pinned ? '■' : '□';
+    pin.addEventListener('click', () => {
+      if (state.webPinned.has(t.term_id)) state.webPinned.delete(t.term_id);
+      else state.webPinned.add(t.term_id);
+      saveWebPinned(state.webPinned);
+      renderRail();
+      renderActiveTerminals(state.localTerminals);
+    });
+
     const kill = document.createElement('button');
     kill.type = 'button';
     kill.className = 'KillBtn';
@@ -495,10 +677,18 @@ function renderActiveTerminals(terminals) {
       }
       await refreshDrawer();
     });
-    li.append(btn, kill);
+    li.append(btn, pin, kill);
     els.activeTerminals.appendChild(li);
   }
 }
+
+els.drawerSearch?.addEventListener('input', () => renderActiveTerminals(state.localTerminals));
+els.btnCloseIdle?.addEventListener('click', async () => {
+  const targets = state.localTerminals.filter((t) => t.alive && t.term_id !== state.termId && !state.webPinned.has(t.term_id));
+  await Promise.allSettled(targets.map((t) => api(`/api/terminals/${encodeURIComponent(t.term_id)}`, { method: 'DELETE' })));
+  showToast(`closed ${targets.length} sessions`);
+  await refreshDrawer();
+});
 
 function renderRecentWorkspaces(workspaces) {
   els.recentWorkspaces.replaceChildren();
@@ -717,13 +907,25 @@ window.QuartzBridge = {
       applyThemeChoice(choice, { persist: true });
     }
   },
-  setAndroidHeader(machineName, totalSessions) {
-    if (els.brand && machineName) els.brand.textContent = machineName;
-    if (els.machineDot) els.machineDot.hidden = !machineName;
-    if (els.sessionBadge) {
-      const n = Number(totalSessions || 0);
-      els.sessionBadge.textContent = String(n);
-      els.sessionBadge.hidden = n <= 0;
+  setFontSize(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n < 9 || n > 24) return;
+    state.fontSize = n;
+    try { localStorage.setItem('quartz_term_font', String(n)); } catch {}
+    if (state.term) {
+      state.term.options.fontSize = n;
+      scheduleResize();
+    }
+  },
+  setAndroidHeader(_machineName, totalSessions) {
+    if (els.railTotal && typeof totalSessions === 'number' && !Array.isArray(state.androidRailSessions)) {
+      els.railTotal.textContent = String(totalSessions);
+    }
+  },
+  setRailSessions(sessionsList) {
+    if (Array.isArray(sessionsList)) {
+      state.androidRailSessions = sessionsList;
+      renderRail();
     }
   },
 };
@@ -748,7 +950,9 @@ async function boot() {
     const params = new URLSearchParams(window.location.search);
     const requestedTerm = params.get('term') || localStorage.getItem('quartz_last_term');
     const list = await api('/api/terminals');
-    const alive = (list.terminals || []).filter((t) => t.alive);
+    state.localTerminals = list.terminals || [];
+    const alive = state.localTerminals.filter((t) => t.alive);
+    renderRail();
     const match = alive.find((t) => t.term_id === requestedTerm) || alive[0];
     if (match) {
       connectTerminalStream(match.term_id);
