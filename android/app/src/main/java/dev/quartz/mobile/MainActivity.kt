@@ -5,11 +5,15 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
@@ -18,11 +22,16 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -33,7 +42,9 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var webView: QuartzWebView
+    private lateinit var accessoryBar: TerminalAccessoryBar
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -78,12 +89,14 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        webView = WebView(this).apply {
+        webView = QuartzWebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.allowFileAccess = false
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             webViewClient = WebViewClient()
             webChromeClient = object : WebChromeClient() {
@@ -108,7 +121,69 @@ class MainActivity : AppCompatActivity() {
                 enqueueDownload(url, userAgent, contentDisposition, mimeType)
             }
         }
-        setContentView(webView)
+        rootLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        webView.onModifiedSequence = { seq -> sendToTerminal(seq) }
+        webView.onModifiersCleared = { accessoryBar.setModifiers(false, false) }
+
+        accessoryBar = TerminalAccessoryBar(this).apply {
+            visibility = View.GONE
+            listener = object : TerminalAccessoryBar.Listener {
+                override fun onSendInput(data: String) {
+                    sendToTerminal(data)
+                }
+
+                override fun onModifiersChanged(ctrl: Boolean, alt: Boolean) {
+                    val newlyArmed = (ctrl && !webView.ctrlArmed) || (alt && !webView.altArmed)
+                    webView.ctrlArmed = ctrl
+                    webView.altArmed = alt
+                    if (newlyArmed) webView.flushImeComposition()
+                }
+
+                override fun onHideKeyboard() {
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.hideSoftInputFromWindow(webView.windowToken, 0)
+                }
+            }
+        }
+
+        rootLayout.addView(
+            webView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+        rootLayout.addView(
+            accessoryBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        setContentView(rootLayout)
+
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        applyNativeTheme(systemDark)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { v, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0
+            v.setPadding(
+                sysBars.left,
+                sysBars.top,
+                sysBars.right,
+                maxOf(sysBars.bottom, ime.bottom)
+            )
+            accessoryBar.visibility = if (imeVisible) View.VISIBLE else View.GONE
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootLayout)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -266,11 +341,42 @@ class MainActivity : AppCompatActivity() {
         return uri.lastPathSegment
     }
 
+    private fun sendToTerminal(data: String) {
+        val quoted = JSONObject.quote(data)
+        webView.evaluateJavascript(
+            "window.QuartzBridge && typeof window.QuartzBridge.sendInput === 'function' && window.QuartzBridge.sendInput($quoted);",
+            null
+        )
+    }
+
+    private fun applyNativeTheme(dark: Boolean) {
+        val bgColor = if (dark) Color.parseColor("#0B0D12") else Color.parseColor("#FAFAFA")
+        rootLayout.setBackgroundColor(bgColor)
+        accessoryBar.applyTheme(dark)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+    }
+
     private inner class AndroidBridge {
         @JavascriptInterface
         fun openSettings() {
             runOnUiThread {
                 settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
+
+        @JavascriptInterface
+        fun onModifiersChanged(ctrl: Boolean, alt: Boolean) {
+            runOnUiThread {
+                accessoryBar.setModifiers(ctrl, alt)
+            }
+        }
+
+        @JavascriptInterface
+        fun onThemeChanged(theme: String) {
+            runOnUiThread {
+                applyNativeTheme(theme != "light")
             }
         }
     }

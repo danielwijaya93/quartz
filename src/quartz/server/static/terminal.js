@@ -60,6 +60,9 @@ function applyThemeChoice(choice, { persist = true } = {}) {
   for (const btn of document.querySelectorAll('[data-theme-choice]')) {
     btn.classList.toggle('is-active', btn.dataset.themeChoice === choice);
   }
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.onThemeChanged === 'function') {
+    window.AndroidQuartz.onThemeChanged(resolved);
+  }
 }
 
 const state = {
@@ -75,6 +78,8 @@ const state = {
   fontSize: Number(localStorage.getItem('quartz_term_font') || (window.innerWidth < 640 ? 12 : 14)),
   currentFilesPath: '',
   currentFileEntries: [],
+  ctrlArmed: false,
+  altArmed: false,
 };
 
 const els = {
@@ -228,6 +233,38 @@ for (const btn of document.querySelectorAll('[data-close-dialog]')) {
   });
 }
 
+function notifyAndroidModifiers() {
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.onModifiersChanged === 'function') {
+    window.AndroidQuartz.onModifiersChanged(state.ctrlArmed, state.altArmed);
+  }
+}
+
+function toCtrlChar(ch) {
+  if (!ch) return ch;
+  const code = ch.charCodeAt(0);
+  if (code >= 0x61 && code <= 0x7a) return String.fromCharCode(code - 0x60);
+  if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code - 0x40);
+  if (ch === ' ') return '\x00';
+  if (ch === '-') return '\x1f';
+  if (ch === '?') return '\x7f';
+  return ch;
+}
+
+function applyArmedModifiers(data) {
+  if (!data || (!state.ctrlArmed && !state.altArmed)) return data;
+  const useCtrl = state.ctrlArmed;
+  const useAlt = state.altArmed;
+  state.ctrlArmed = false;
+  state.altArmed = false;
+  notifyAndroidModifiers();
+
+  let head = data[0];
+  const rest = data.slice(1);
+  if (useCtrl) head = toCtrlChar(head);
+  if (useAlt) head = '\x1b' + head;
+  return head + rest;
+}
+
 async function sendInput(data) {
   if (!state.termId || !data) return;
   try {
@@ -283,7 +320,7 @@ function initXterm() {
   term.loadAddon(fitAddon);
   term.open(els.mount);
   fitAddon.fit();
-  term.onData((data) => sendInput(data));
+  term.onData((data) => sendInput(applyArmedModifiers(data)));
   term.onScroll(() => updateJumpBottomVisibility());
   term.onRender(() => updateJumpBottomVisibility());
   const viewport = els.mount.querySelector('.xterm-viewport');
@@ -631,6 +668,20 @@ els.authForm.addEventListener('submit', async (ev) => {
 window.QuartzBridge = {
   openTerminal: connectTerminalStream,
   getCurrentTerminalId() { return state.termId; },
+  sendInput(data, applyMods = false) {
+    if (!data) return;
+    sendInput(applyMods ? applyArmedModifiers(data) : data);
+  },
+  setModifiers(ctrl, alt) {
+    state.ctrlArmed = Boolean(ctrl);
+    state.altArmed = Boolean(alt);
+  },
+  focusTerminal() {
+    state.term?.focus();
+  },
+  getTheme() {
+    return resolvedThemeName(storedThemeChoice());
+  },
 };
 
 const apkSettingsBtn = document.getElementById('btn-apk-settings');
