@@ -42,7 +42,11 @@ __all__ = [
 #: no call count: only the harness counts, and a number in the prompt gives the model
 #: arithmetic to reason about instead of words to write. Enforcement is the gate's
 #: job, so the notice does not have to threaten anything to be obeyed.
-PROGRESS_NOTICE = "[progress] Update the user now on the progress, then continue working, do not stop unless you are done or need user feedback."
+PROGRESS_NOTICE = (
+    "[progress] Briefly update the user on your progress. If you are ready to present "
+    "a plan or need approval/feedback, stop here and end your turn with no tool calls; "
+    "otherwise continue working."
+)
 
 #: Returned as the tool result for calls made while an update is owed. It has to
 #: read as a message from the tool, because that is the channel the model is
@@ -50,7 +54,8 @@ PROGRESS_NOTICE = "[progress] Update the user now on the progress, then continue
 REFUSAL = (
     "Update the user first. Your last checkpoints were answered with tool calls and "
     "no words, so the user saw nothing. Write the update as the text of your next "
-    "response, then call `ipython` again in that same response."
+    "response; if you are waiting for approval or done, stop without calling `ipython`, "
+    "otherwise call `ipython` again in that same response."
 )
 
 

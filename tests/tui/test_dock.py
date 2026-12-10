@@ -496,6 +496,51 @@ def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.M
     assert seen["size"] == (91, 41)
 
 
+def test_dock_run_auto_names_before_printing_saved_footer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dock = _dock_test_dock_status_wake(tmp_path)
+    dock.rt.messages.append({"role": "user", "content": "fix picker"})
+    printed: list[str] = []
+
+    def fake_auto_name(rt: Any) -> str:
+        rt.active_session.name = "Fix Picker Nav"
+        return "Fix Picker Nav"
+
+    monkeypatch.setattr("textual.app.App.run", lambda self, **kw: None)
+    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
+    monkeypatch.setattr("quartz.core.session_naming.auto_name_session_sync", fake_auto_name)
+    monkeypatch.setattr("quartz.tui.render.console.print", lambda msg: printed.append(str(msg)))
+
+    TextualDock.run(dock)
+    assert dock.rt.active_session.name == "Fix Picker Nav"
+    assert any('quartz -r "Fix Picker Nav"' in line for line in printed)
+
+
+def test_dock_run_skips_auto_name_on_sigterm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dock = _dock_test_dock_status_wake(tmp_path)
+    dock.rt.messages.append({"role": "user", "content": "fix picker"})
+    called = False
+
+    def fake_auto_name(rt: Any) -> None:
+        nonlocal called
+        called = True
+
+    def raise_sigterm(self: Any, **kw: Any) -> None:
+        raise SystemExit(0)
+
+    monkeypatch.setattr("textual.app.App.run", raise_sigterm)
+    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
+    monkeypatch.setattr("quartz.core.session_naming.auto_name_session_sync", fake_auto_name)
+    monkeypatch.setattr("quartz.tui.render.console.print", lambda msg: None)
+
+    with pytest.raises(SystemExit):
+        TextualDock.run(dock)
+    assert called is False
+
+
 async def test_ctrl_shift_p_opens_the_command_palette(tmp_path: Path) -> None:
     from textual.command import CommandPalette
 

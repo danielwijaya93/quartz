@@ -146,8 +146,9 @@ def build_system_prompt(
         workflow_block = (
             "## Workflow\n\n"
             "Explore and Analyze > Plan > Wait for Approval > Work\n"
-            "- **ALWAYS** use the update_todo function as you work through the plan\n"
-            "- Even if the task is simple, if it is multi-step, use the update_todo function"
+            "- **Explore**: Read/inspect only—no edits, installs, or mutating commands.\n"
+            "- **Plan & Wait for Approval**: Present your plan, then **STOP—end your turn with no `ipython` calls** and wait for the user's reply. Never implement in the same turn.\n"
+            "- **Work**: After approval, execute the plan. **ALWAYS** use `update_todo` as you work, even for simple multi-step tasks."
         )
         sections.append(workflow_block)
 

@@ -91,3 +91,22 @@ class StdoutInlineMixin:
 def mouse_enabled() -> bool:
     """Whether mouse tracking is on. Off by default so terminal selection still works."""
     return os.environ.get("QUARTZ_MOUSE", "").strip().lower() in _MOUSE_VALUES
+
+
+def finish_dock_exit(rt: Any, *, interrupted: bool) -> None:
+    """Auto-name an unnamed interactive session on clean exit, then print the resume footer."""
+    if not interrupted:
+        from quartz.core.session_naming import auto_name_session_sync
+
+        auto_name_session_sync(rt)
+    if rt.messages:
+        from rich.markup import escape
+
+        from quartz.tui.render import console
+
+        name = getattr(rt.active_session, "name", None)
+        resume_arg = f'"{escape(name)}"' if name else escape(rt.active_session.id)
+        console.print(
+            f"[dim]Session {escape(rt.active_session.id)} saved · "
+            f"resume with: quartz -r {resume_arg}[/dim]"
+        )

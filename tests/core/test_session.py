@@ -954,3 +954,150 @@ def test_list_for_cwd_exposes_first_title_and_last_preview_separately(tmp_path: 
     assert row["last_user_preview"] == "Go for both"
     assert row["preview"] == "Go for both"
     assert row["updated_at_ts"] > 0
+
+
+def test_sanitize_session_name() -> None:
+    from quartz.core.session_naming import sanitize_session_name
+
+    assert sanitize_session_name('  "Fix continue picker nav." \n extra line ') == "Fix continue picker nav"
+    assert sanitize_session_name("## **Auto-name sessions on exit**") == "Auto-name sessions on exit"
+    assert sanitize_session_name("   \n  ") is None
+    long_title = "Refactor the authentication token refresh pipeline across all providers"
+    cleaned = sanitize_session_name(long_title, max_chars=40)
+    assert cleaned is not None
+    assert len(cleaned) <= 40
+    assert not cleaned.endswith(" ")
+
+
+async def test_auto_name_session_names_unnamed_interactive_session(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.core.loop import TOOLS
+    from quartz.core.session_naming import AUTO_NAME_PROMPT, auto_name_session
+    from quartz.providers.base import CompletionResult, Usage
+
+    sessions_dir = tmp_path / "sessions"
+    session = Session.create(tmp_path, sessions_dir=sessions_dir)
+    messages = [
+        {"role": "user", "content": "Fix the /continue picker navigation"},
+        {"role": "assistant", "content": "Updated SearchablePicker key handling."},
+    ]
+    session.save_messages(messages)
+
+    seen: dict[str, Any] = {}
+
+    class _FakeClient:
+        async def complete(
+            self,
+            model: str,
+            messages: list[dict[str, Any]],
+            tools: Any = None,
+            *,
+            effort: str | None = None,
+        ) -> CompletionResult:
+            seen["model"] = model
+            seen["messages"] = messages
+            seen["tools"] = tools
+            seen["effort"] = effort
+            return CompletionResult(text='"Fix continue picker navigation."', tool_calls=[], usage=Usage())
+
+    rt = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=messages,
+        active_session=session,
+        client=_FakeClient(),
+        model="test-model",
+    )
+
+    name = await auto_name_session(rt)  # type: ignore[arg-type]
+    assert name == "Fix continue picker navigation"
+    assert session.name == "Fix continue picker navigation"
+    # Transcript is untouched (synthetic naming prompt is not persisted).
+    assert len(rt.messages) == 2
+    assert seen["model"] == "test-model"
+    assert seen["tools"] == TOOLS
+    assert seen["effort"] == "low"
+    assert seen["messages"][0] == {"role": "system", "content": "SYS"}
+    assert seen["messages"][-1] == {"role": "user", "content": AUTO_NAME_PROMPT}
+
+    reloaded, _ = Session.load(session.id, sessions_dir=sessions_dir)
+    assert reloaded.name == "Fix continue picker navigation"
+
+
+async def test_auto_name_session_skips_named_headless_empty_and_errors(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.core.session_naming import auto_name_session
+    from quartz.providers.base import CompletionResult, Usage
+
+    sessions_dir = tmp_path / "sessions"
+    calls = 0
+
+    class _CountingClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletionResult:
+            nonlocal calls
+            calls += 1
+            return CompletionResult(text="Should Not Run", tool_calls=[], usage=Usage())
+
+    # 1. Already named (by user or prior auto-name): never overwritten.
+    named = Session.create(tmp_path, sessions_dir=sessions_dir)
+    named.save_messages([{"role": "user", "content": "hi"}])
+    named.set_name("Custom Name")
+    rt_named = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=[{"role": "user", "content": "hi"}],
+        active_session=named,
+        client=_CountingClient(),
+        model="m",
+    )
+    assert await auto_name_session(rt_named) is None  # type: ignore[arg-type]
+    assert named.name == "Custom Name"
+    assert calls == 0
+
+    # 2. Headless session: skipped.
+    headless_s = Session.create(tmp_path, sessions_dir=sessions_dir)
+    headless_s.save_messages([{"role": "user", "content": "hi"}])
+    rt_headless = SimpleNamespace(
+        headless=True,
+        system_prompt="SYS",
+        messages=[{"role": "user", "content": "hi"}],
+        active_session=headless_s,
+        client=_CountingClient(),
+        model="m",
+    )
+    assert await auto_name_session(rt_headless) is None  # type: ignore[arg-type]
+    assert headless_s.name is None
+    assert calls == 0
+
+    # 3. Empty session: skipped.
+    empty_s = Session.create(tmp_path, sessions_dir=sessions_dir)
+    rt_empty = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=[],
+        active_session=empty_s,
+        client=_CountingClient(),
+        model="m",
+    )
+    assert await auto_name_session(rt_empty) is None  # type: ignore[arg-type]
+    assert calls == 0
+
+    # 4. Provider failure: swallowed cleanly.
+    class _FailingClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletionResult:
+            raise RuntimeError("offline")
+
+    err_s = Session.create(tmp_path, sessions_dir=sessions_dir)
+    err_s.save_messages([{"role": "user", "content": "hi"}])
+    rt_err = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=[{"role": "user", "content": "hi"}],
+        active_session=err_s,
+        client=_FailingClient(),
+        model="m",
+    )
+    assert await auto_name_session(rt_err) is None  # type: ignore[arg-type]
+    assert err_s.name is None
