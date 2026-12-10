@@ -930,3 +930,27 @@ def test_read_tail_bytes_empty_tail_is_not_a_failure(tmp_path: Path) -> None:
     assert read_tail_bytes(path, 3) == b""
     assert read_tail_bytes(path, 99) == b""
     assert read_tail_bytes(tmp_path / "gone.jsonl", 0) is None
+
+
+def test_list_for_cwd_exposes_first_title_and_last_preview_separately(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+
+    s = Session.create(cwd, sessions_dir=sessions_dir)
+    s.save_messages(
+        [
+            {"role": "user", "content": "Fix the continue picker navigation"},
+            {"role": "assistant", "content": "done"},
+            {"role": "user", "content": "Go for both"},
+        ]
+    )
+
+    rows = Session.list_for_cwd(cwd, sessions_dir=sessions_dir)
+    assert len(rows) == 1
+    row = rows[0]
+    # title is the first user prompt; last_user_preview / preview track the last.
+    assert row["title"] == "Fix the continue picker navigation"
+    assert row["last_user_preview"] == "Go for both"
+    assert row["preview"] == "Go for both"
+    assert row["updated_at_ts"] > 0

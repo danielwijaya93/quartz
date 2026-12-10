@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -153,14 +154,26 @@ class SearchablePicker(_ModalBase):
         color: $text-muted;
         margin-top: 1;
     }
+    SearchablePicker #dialog-detail {
+        color: $text-muted;
+        height: auto;
+        max-height: 2;
+    }
     SearchablePicker OptionList {
         height: auto;
         max-height: 14;
         border: none;
         background: ansi_default;
         color: ansi_default;
+        & > .option-list--option-highlighted {
+            color: $block-cursor-blurred-foreground;
+            background: $block-cursor-blurred-background;
+            text-style: bold;
+        }
     }
     """
+
+    _NAV_HINT = "Keyboard: ↑/↓ Navigate  home/end PgUp/PgDn Jump  enter Select  esc Cancel"
 
     def __init__(
         self,
@@ -170,6 +183,8 @@ class SearchablePicker(_ModalBase):
         *,
         allow_custom: bool = True,
         max_visible: int = 15,
+        search_texts: dict[str, str] | None = None,
+        details: dict[str, str] | None = None,
     ) -> None:
         super().__init__()
         self._title = title
@@ -177,6 +192,11 @@ class SearchablePicker(_ModalBase):
         self._current = current
         self._allow_custom = allow_custom
         self._max_visible = max_visible
+        # Extra haystack per option value (e.g. a session's last prompt when the
+        # row only shows its first): searched, never rendered.
+        self._search_texts = dict(search_texts or {})
+        # Per-value detail line shown under the list for the highlighted row.
+        self._details = dict(details or {})
         self._matches: list[tuple[str, str]] = list(options)
 
     def compose(self) -> ComposeResult:
@@ -186,6 +206,7 @@ class SearchablePicker(_ModalBase):
                 yield Static("Search: ", id="search-label")
                 yield Input(placeholder="", id="dialog-filter")
             yield OptionList(id="dialog-options")
+            yield Static("", id="dialog-detail")
             yield Static("", id="dialog-hint")
 
     def on_mount(self) -> None:
@@ -207,7 +228,9 @@ class SearchablePicker(_ModalBase):
             self._matches = [
                 (value, label)
                 for value, label in self._options
-                if needle in label.lower() or needle in value.lower()
+                if needle in label.lower()
+                or needle in value.lower()
+                or needle in self._search_texts.get(value, "").lower()
             ]
         else:
             self._matches = list(self._options)
@@ -222,13 +245,28 @@ class SearchablePicker(_ModalBase):
                         index = i
                         break
             option_list.highlighted = index
+        self._sync_detail()
         hint = self.query_one("#dialog-hint", Static)
         if self._matches:
-            hint.update("Keyboard: ↑/↓ Navigate  enter Select  esc Cancel")
+            hint.update(self._NAV_HINT)
         elif needle and self._allow_custom:
             hint.update(f"Keyboard: enter Use '{query.strip()}'  esc Cancel")
         else:
             hint.update("No matching options · esc Cancel")
+
+    def _sync_detail(self) -> None:
+        """Show the highlighted option's detail line (if the caller supplied one)."""
+        try:
+            detail = self.query_one("#dialog-detail", Static)
+        except Exception:
+            return
+        if not self._details:
+            detail.update("")
+            return
+        option_list = self.query_one("#dialog-options", OptionList)
+        index = option_list.highlighted
+        value = self._matches[index][0] if index is not None and 0 <= index < len(self._matches) else ""
+        detail.update(self._details.get(value, "") if value else "")
 
     def _accept(self) -> None:
         option_list = self.query_one("#dialog-options", OptionList)
@@ -248,17 +286,31 @@ class SearchablePicker(_ModalBase):
         event.stop()
         self.dismiss(event.option.id)
 
-    def key_up(self, event: Any) -> None:
-        option_list = self.query_one("#dialog-options", OptionList)
-        if self._matches:
-            option_list.action_cursor_up()
-        event.stop()
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        del event
+        self._sync_detail()
 
-    def key_down(self, event: Any) -> None:
-        option_list = self.query_one("#dialog-options", OptionList)
+    def on_key(self, event: events.Key) -> None:
+        # The search Input keeps focus (typing filters), so navigation keys
+        # arrive here via bubbling rather than at the OptionList. Intercept the
+        # full set the list itself would handle, not just up/down.
+        actions = {
+            "up": "action_cursor_up",
+            "down": "action_cursor_down",
+            "home": "action_first",
+            "end": "action_last",
+            "pageup": "action_page_up",
+            "pagedown": "action_page_down",
+        }
+        action_name = actions.get(event.key)
+        if action_name is None:
+            return
         if self._matches:
-            option_list.action_cursor_down()
+            option_list = self.query_one("#dialog-options", OptionList)
+            getattr(option_list, action_name)()
+            self._sync_detail()
         event.stop()
+        event.prevent_default()
 
 
 class TextPrompt(_ModalBase):

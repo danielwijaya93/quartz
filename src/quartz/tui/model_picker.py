@@ -62,6 +62,11 @@ class ModelPicker(_ModalBase):
         border: none;
         background: ansi_default;
         color: ansi_default;
+        & > .option-list--option-highlighted {
+            color: $block-cursor-blurred-foreground;
+            background: $block-cursor-blurred-background;
+            text-style: bold;
+        }
     }
     ModelPicker #effort-bar {
         height: 1;
@@ -176,7 +181,7 @@ class ModelPicker(_ModalBase):
         self._sync_effort_for_active()
         hint = self.query_one("#dialog-hint", Static)
         if self._matches:
-            hint.update("Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Cancel")
+            hint.update("Keyboard: ↑/↓ Navigate  home/end PgUp/PgDn Jump  ←/→ Effort  enter Select  esc Cancel")
         elif needle and self._allow_custom:
             hint.update(f"Keyboard: ←/→ Effort  enter Use '{query.strip()}'  esc Cancel")
         else:
@@ -209,15 +214,18 @@ class ModelPicker(_ModalBase):
 
     def on_key(self, event: events.Key) -> None:
         option_list = self.query_one("#dialog-options", OptionList)
-        if event.key == "up":
+        nav_actions = {
+            "up": "action_cursor_up",
+            "down": "action_cursor_down",
+            "home": "action_first",
+            "end": "action_last",
+            "pageup": "action_page_up",
+            "pagedown": "action_page_down",
+        }
+        action_name = nav_actions.get(event.key)
+        if action_name is not None:
             if self._matches:
-                option_list.action_cursor_up()
-                self._sync_effort_for_active()
-            event.stop()
-            event.prevent_default()
-        elif event.key == "down":
-            if self._matches:
-                option_list.action_cursor_down()
+                getattr(option_list, action_name)()
                 self._sync_effort_for_active()
             event.stop()
             event.prevent_default()

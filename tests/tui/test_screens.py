@@ -659,3 +659,120 @@ def test_ansi_palette_keeps_terminal_colour_names() -> None:
     from quartz.tui.textual_output import render_to_ansi
 
     assert "\x1b[36m" in render_to_ansi("[cyan]x[/cyan]", width=10)
+
+
+# --- /continue picker: visible cursor, full navigation, title-first rows ---
+
+def test_ansi_blurred_cursor_is_visible() -> None:
+    """The unfocused-list highlight must not collapse to default-on-default."""
+    from quartz.tui.palette import QUARTZ_THEMES
+
+    for theme in QUARTZ_THEMES:
+        variables = theme.to_color_system().generate()
+        assert variables["block-cursor-blurred-background"] != "ansi_default"
+        assert variables["block-cursor-blurred-foreground"] != "ansi_default"
+
+
+def test_session_row_labels_are_title_first() -> None:
+    from quartz.tui.command_modals import _relative_age, _session_detail_line, _session_row_label
+
+    now = 1_700_000_000.0
+    item = {
+        "id": "20261209-222131-ce3bde",
+        "title": "Fix the continue picker",
+        "last_user_preview": "Go for both",
+        "message_count": 52,
+        "updated_at": "2026-12-10 05:49",
+        "updated_at_ts": now - 3 * 3600,
+    }
+    label = _session_row_label(item, current_id="other", now_ts=now)
+    assert label == "Fix the continue picker · 3h · 52 msgs"
+    assert "20261209-222131" not in label
+    detail = _session_detail_line(item, current_id="other")
+    assert detail.startswith("20261209-222131-ce3bde · 2026-12-10 05:49")
+    assert "Last: Go for both" in detail
+
+    current = _session_row_label(item, current_id=item["id"], now_ts=now)
+    assert current.endswith("(current)")
+    named = _session_row_label({**item, "name": "release"}, current_id="other", now_ts=now)
+    assert named.startswith("release · ")
+
+    assert _relative_age(now - 30, now_ts=now) == "just now"
+    assert _relative_age(now - 30 * 60, now_ts=now) == "30m"
+    assert _relative_age(now - 90 * 60, now_ts=now) == "1h"
+    assert _relative_age(now - 25 * 3600, now_ts=now) == "Yesterday"
+    assert _relative_age(now - 3 * 86400, now_ts=now) == "3d"
+
+
+async def test_searchable_picker_navigation_is_visible_and_complete() -> None:
+    from quartz.tui.textual_modals import SearchablePicker
+
+    options = [(f"id{i}", f"Session number {i}") for i in range(5)]
+    details = {value: f"detail for {value}" for value, _ in options}
+    screen = SearchablePicker(
+        "Select a session",
+        options,
+        current="id1",
+        allow_custom=False,
+        search_texts={"id3": "hidden last prompt"},
+        details=details,
+    )
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        option_list = screen.query_one("#dialog-options", OptionList)
+        detail = screen.query_one("#dialog-detail", Static)
+        assert option_list.highlighted == 1
+        assert "detail for id1" in str(detail.render())
+        assert option_list.has_focus is False  # search Input holds focus while navigating
+
+        for key in ("down", "down", "up", "home", "end"):
+            await pilot.press(key)
+            await pilot.pause()
+        assert option_list.highlighted == 4
+        assert "detail for id4" in str(detail.render())
+
+        # The highlighted row must render visibly (background or bold), not default-on-default.
+        strips = screen._compositor.render_strips()
+        highlighted_styles = [
+            seg.style
+            for strip in strips
+            for seg in strip
+            if "Session number 4" in seg.text and seg.style is not None
+        ]
+        assert highlighted_styles
+        style = highlighted_styles[0]
+        assert style.bgcolor is not None or style.bold
+
+        await pilot.press("home")
+        await pilot.pause()
+        assert option_list.highlighted == 0
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert option_list.highlighted == 4
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert option_list.highlighted == 0
+
+
+async def test_searchable_picker_searches_hidden_text_and_id() -> None:
+    from quartz.tui.textual_modals import SearchablePicker
+
+    options = [("id-a", "Alpha session"), ("id-b", "Beta session")]
+    screen = SearchablePicker(
+        "Select a session",
+        options,
+        allow_custom=False,
+        search_texts={"id-a": "secret last prompt"},
+    )
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        field = screen.query_one("#dialog-filter", Input)
+        field.value = "secret last"
+        await pilot.pause()
+        assert screen._matches == [("id-a", "Alpha session")]
+        field.value = "id-b"
+        await pilot.pause()
+        assert screen._matches == [("id-b", "Beta session")]
