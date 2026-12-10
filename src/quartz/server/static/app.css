@@ -1,0 +1,561 @@
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --bg-light: #fafafa;
+  --bg-dark: #0b0d12;
+  --surface-light: #f3f4f6;
+  --surface-dark: #11151d;
+  --surface-2-light: #e5e7eb;
+  --surface-2-dark: #181d28;
+  --border-light: #d1d5db;
+  --border-dark: #262d3d;
+  --text-light: #111827;
+  --text-dark: #e6ebf4;
+  --muted-light: #6b7280;
+  --muted-dark: #7d879b;
+  --accent-light: #0891b2;
+  --accent-dark: #22d3ee;
+  --accent-fg-light: #ffffff;
+  --accent-fg-dark: #071318;
+  --danger-light: #dc2626;
+  --danger-dark: #f87171;
+  --ok-light: #16a34a;
+  --ok-dark: #4ade80;
+
+  --bg: var(--bg-light);
+  --surface: var(--surface-light);
+  --surface-2: var(--surface-2-light);
+  --border: var(--border-light);
+  --text: var(--text-light);
+  --muted: var(--muted-light);
+  --accent: var(--accent-light);
+  --accent-fg: var(--accent-fg-light);
+  --danger: var(--danger-light);
+  --ok: var(--ok-light);
+
+  @media (prefers-color-scheme: dark) {
+    --bg: var(--bg-dark);
+    --surface: var(--surface-dark);
+    --surface-2: var(--surface-2-dark);
+    --border: var(--border-dark);
+    --text: var(--text-dark);
+    --muted: var(--muted-dark);
+    --accent: var(--accent-dark);
+    --accent-fg: var(--accent-fg-dark);
+    --danger: var(--danger-dark);
+    --ok: var(--ok-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --surface-2: light-dark(var(--surface-2-light), var(--surface-2-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --text: light-dark(var(--text-light), var(--text-dark));
+    --muted: light-dark(var(--muted-light), var(--muted-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+    --danger: light-dark(var(--danger-light), var(--danger-dark));
+    --ok: light-dark(var(--ok-light), var(--ok-dark));
+  }
+
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  accent-color: var(--accent);
+  scrollbar-color: var(--border) transparent;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+}
+
+.Mono { font-family: var(--font-mono); }
+.Muted { color: var(--muted); font-size: 0.78rem; }
+
+.TermShell {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100dvh;
+  background: var(--bg);
+}
+
+.TopBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  padding-top: max(6px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.TopBar-titleBtn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 2px 4px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.Brand {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.TopBar-titleBtn .Muted {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.TopBar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.IconBtn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.IconBtn:hover, .IconBtn:focus-visible {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.TerminalMount {
+  position: relative;
+  min-height: 0;
+  padding: 6px 12px max(6px, env(safe-area-inset-bottom));
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.TerminalMount .xterm { height: 100%; }
+.TerminalMount .xterm-screen {
+  pointer-events: none;
+}
+.TerminalMount .xterm-viewport {
+  pointer-events: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.JumpBottomBtn {
+  position: fixed;
+  right: 14px;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--muted);
+  border-radius: 50%;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.78;
+  cursor: pointer;
+  z-index: 40;
+}
+
+.JumpBottomBtn:active {
+  opacity: 1;
+  color: var(--text);
+}
+
+.PrimaryBtn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.FullWidth { width: 100%; }
+
+.ChipBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.AccentChip {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Navigation Drawer (modern-web-guidance: navigation-drawer) */
+.Drawer {
+  --drawer-width: min(22em, 86dvw, 100dvw - 24px);
+  --drawer-backdrop: 0;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+
+.Drawer::backdrop {
+  background: #000;
+  opacity: calc(var(--drawer-backdrop) / 2);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.Drawer-scroller {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--drawer-width) 100%;
+  overflow-x: scroll;
+  overscroll-behavior: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .Drawer-scroller { scroll-behavior: smooth; }
+}
+
+.Drawer-scroller::after {
+  content: '';
+  scroll-snap-align: end;
+  scroll-initial-target: nearest;
+}
+
+.Drawer-sheet {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100svh;
+  background: var(--bg);
+  color: var(--text);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  scroll-snap-align: start;
+  scrollbar-width: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  .Drawer {
+    timeline-scope: --drawer-fade;
+    animation: fade-drawer-backdrop linear both;
+    animation-timeline: --drawer-fade;
+  }
+  .Drawer-scroller { scroll-timeline: --drawer-fade x; }
+  @property --drawer-backdrop {
+    syntax: '<number>';
+    inherits: true;
+    initial-value: 0;
+  }
+  @keyframes fade-drawer-backdrop {
+    0% { --drawer-backdrop: 1; }
+    100% { --drawer-backdrop: 0; }
+  }
+}
+
+.Drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.Drawer-header h2 { margin: 0; font-size: 0.9rem; }
+
+.Drawer-body {
+  padding: 10px 12px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.DrawerSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.SectionHead {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.ThemeGroup {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.ThemeBtn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 5px 6px;
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.ThemeBtn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-2);
+  font-weight: 700;
+}
+
+.OpenPathRow {
+  display: flex;
+  gap: 6px;
+}
+
+.OpenPathRow input, .AuthForm input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 0.8rem;
+}
+
+.BrowseBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.BrowseBar span {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ItemList, .FileList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ListRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ListBtn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 1px solid transparent;
+  border-left: 2px solid transparent;
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-family: var(--font-mono);
+}
+
+.ListBtn.is-active {
+  border-left-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.ListBtn-title {
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ListBtn-sub {
+  font-size: 0.68rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.KillBtn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.KillBtn:hover { color: var(--danger); border-color: var(--danger); }
+
+/* Native Modal Dialogs (modern-web-guidance: dialog) */
+dialog.ModalDialog {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 0;
+  width: min(95vw, 700px);
+  max-height: 86dvh;
+}
+
+dialog.ModalDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.PreviewDialog {
+  width: min(98vw, 1100px);
+  height: 90dvh;
+  max-height: 92dvh;
+}
+
+dialog.AuthDialog { width: min(92vw, 400px); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ModalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ModalHeader h1 {
+  margin: 0;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ModalHeader-actions { display: flex; align-items: center; gap: 6px; }
+
+.FilesPathBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.FilesPathBar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.FilesFilterBar {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.FilesFilterBar input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 0.8rem;
+}
+
+.FileList { padding: 8px 12px; overflow-y: auto; }
+.FileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+.FileRow-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.PreviewFrame { flex: 1; width: 100%; border: 0; background: #fff; }
+.AuthForm { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ErrorText { color: var(--danger); font-size: 0.8rem; margin: 0; }
+
+.Toast {
+  position: fixed;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  z-index: 1000;
+}

@@ -23,6 +23,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "build_runtime": ("quartz.bootstrap", "build_runtime"),
     "_handle_auth_cli": ("quartz.cli.subcommands", "_handle_auth_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
+    "_handle_serve_cli": ("quartz.server.cli", "_handle_serve_cli"),
     "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
     "resolve_context_tokens": ("quartz.providers.registry", "resolve_context_tokens"),
     "build_provider": ("quartz.providers.selection", "build_provider"),
@@ -447,6 +448,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "auth":
         _get_attr("_handle_auth_cli")(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        _get_attr("_handle_serve_cli")(sys.argv[2:])
         return
 
     received_sigterm = False
