@@ -5,13 +5,19 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -25,14 +31,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
-import android.view.Gravity
-import kotlin.math.roundToInt
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,14 +52,23 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var outerContainer: FrameLayout
     private lateinit var rootLayout: LinearLayout
+    private lateinit var termHeader: LinearLayout
+    private lateinit var termHeaderDivider: View
+    private lateinit var inboxBtn: ImageView
+    private lateinit var termTitle: TextView
+    private lateinit var termSub: TextView
+    private lateinit var attachBtn: ImageView
+    private lateinit var filesBtn: ImageView
+    private lateinit var moreBtn: ImageView
     private lateinit var webView: QuartzWebView
     private lateinit var accessoryBar: TerminalAccessoryBar
-    private lateinit var commandCenter: CommandCenterDrawer
+    private lateinit var homeHub: HomeHubView
     private lateinit var offlineOverlay: LinearLayout
     private lateinit var offlineTitle: TextView
     private lateinit var offlineSub: TextView
@@ -67,10 +79,9 @@ class MainActivity : AppCompatActivity() {
 
     private var activeMachine: MachineProfile? = null
     private var activeTermId: String? = null
-    private var totalSessionsCount: Int = 0
     private var isDarkTheme: Boolean = true
     private var lastSnapshots: List<MachineSnapshot> = emptyList()
-    private var overlayMode: String = "none" // "none" | "offline" | "empty"
+    private var overlayMode: String = "none" // "none" | "offline"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val httpClient = OkHttpClient.Builder()
@@ -82,17 +93,18 @@ class MainActivity : AppCompatActivity() {
     private val settingsLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        applyAppThemeChoice()
+        pushFontSizeToWeb()
         if (result.resultCode == RESULT_OK) {
             NotificationService.start(this)
             val resultId = result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID)
             val target = Prefs.getMachineById(this, resultId) ?: Prefs.getActiveMachine(this)
-            if (target != null) {
+            if (target != null && (resultId != null || activeMachine == null)) {
                 loadMachine(target, termId = null)
-            } else {
-                // All machines removed; prompt to add one
+            } else if (target == null) {
                 settingsLauncher.launch(Intent(this, SettingsActivity::class.java))
             }
-            commandCenter.refreshAllMachines()
+            homeHub.refreshAllMachines()
         }
     }
 
@@ -158,8 +170,9 @@ class MainActivity : AppCompatActivity() {
                     if (overlayMode == "offline") hideStatusOverlay()
                     injectNativeCompatibilityShim()
                     pushAppThemeToWeb()
-                    syncAndroidHeaderToWeb()
-                    commandCenter.refreshAllMachines()
+                    pushFontSizeToWeb()
+                    updateTerminalHeader()
+                    homeHub.refreshAllMachines()
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -191,6 +204,91 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
 
+        // Compact Native Terminal Top Bar: [Inbox]  [title / machine·host]  [Attach] [Files] [More]
+        termHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(6), dp(6))
+        }
+        inboxBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_inbox)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Inbox"
+            setOnClickListener {
+                hideSoftKeyboard()
+                homeHub.open("inbox")
+            }
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), 0, dp(4), 0)
+            setOnClickListener {
+                hideSoftKeyboard()
+                homeHub.open("inbox")
+            }
+        }
+        termTitle = TextView(this).apply {
+            text = "quartz"
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        termSub = TextView(this).apply {
+            text = ""
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(termTitle)
+        titleCol.addView(termSub)
+
+        attachBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_rail_attach)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Attach file"
+            setOnClickListener {
+                webView.evaluateJavascript(
+                    "(function(){var b=document.getElementById('btn-term-attach');if(b)b.click();})();",
+                    null
+                )
+            }
+        }
+        filesBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_rail_files)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Workspace files"
+            setOnClickListener {
+                webView.evaluateJavascript(
+                    "(function(){var b=document.getElementById('btn-term-files');if(b)b.click();})();",
+                    null
+                )
+            }
+        }
+        moreBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_more_vert)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "More options"
+            setOnClickListener { showTerminalOverflowMenu(it) }
+        }
+
+        termHeader.addView(inboxBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        termHeader.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        termHeader.addView(attachBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        termHeader.addView(filesBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        termHeader.addView(moreBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+        termHeaderDivider = View(this)
+
         webView.onModifiedSequence = { seq -> sendToTerminal(seq) }
         webView.onModifiersCleared = { accessoryBar.setModifiers(false, false) }
 
@@ -214,24 +312,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        rootLayout.addView(
-            webView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
-        rootLayout.addView(
-            accessoryBar,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        rootLayout.addView(termHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        rootLayout.addView(termHeaderDivider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+        rootLayout.addView(webView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        rootLayout.addView(accessoryBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        commandCenter = CommandCenterDrawer(this).apply {
-            listener = object : CommandCenterDrawer.Listener {
+        // Full-Screen Native Inbox + Spaces Home Hub
+        homeHub = HomeHubView(this).apply {
+            listener = object : HomeHubView.Listener {
                 override fun onSelectSession(machine: MachineProfile, termId: String) {
                     hideStatusOverlay()
                     switchToSession(machine, termId)
@@ -240,7 +328,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onSessionClosed(machine: MachineProfile, termId: String) {
                     if (activeMachine?.id == machine.id && activeTermId == termId) {
                         activeTermId = null
-                        commandCenter.setActiveSession(activeMachine?.id, null)
+                        homeHub.setActiveSession(activeMachine?.id, null)
                     }
                 }
 
@@ -248,8 +336,8 @@ class MainActivity : AppCompatActivity() {
                     openNewSessionFor(machine)
                 }
 
-                override fun onAddMachine() {
-                    settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+                override fun onOpenSettings() {
+                    openCentralSettings()
                 }
 
                 override fun onEditMachine(machine: MachineProfile) {
@@ -258,37 +346,24 @@ class MainActivity : AppCompatActivity() {
                     settingsLauncher.launch(i)
                 }
 
-                override fun onThemeChoiceChanged(choice: String) {
-                    Prefs.setThemeChoice(this@MainActivity, choice)
-                    applyAppThemeChoice()
-                }
-
-                override fun onNotificationsToggled(enabled: Boolean) {
-                    if (enabled) NotificationService.start(this@MainActivity)
-                    else NotificationService.stop(this@MainActivity)
-                }
-
                 override fun onSnapshotsUpdated(snapshots: List<MachineSnapshot>) {
                     lastSnapshots = snapshots
-                    val total = snapshots.sumOf { it.terminals.size }
-                    totalSessionsCount = total
-                    syncAndroidHeaderToWeb()
-
+                    updateTerminalHeader()
                     if (overlayMode == "offline") return
 
+                    val total = snapshots.sumOf { it.terminals.size }
                     if (total == 0) {
                         activeTermId = null
-                        commandCenter.setActiveSession(activeMachine?.id, null)
-                        showEmptySessionsOverlay()
+                        homeHub.setActiveSession(activeMachine?.id, null)
+                        if (!homeHub.isOpen()) homeHub.open("inbox")
                         return
                     }
 
-                    // If the active session was just closed/exited, auto-switch to the next live session
                     val activeStillAlive = snapshots.any { snap ->
                         snap.machine.id == activeMachine?.id &&
                             snap.terminals.any { it.termId == activeTermId }
                     }
-                    if (!activeStillAlive && activeTermId == null) {
+                    if (!activeStillAlive && activeTermId == null && !homeHub.isOpen()) {
                         val sameMachine = snapshots.firstOrNull { it.machine.id == activeMachine?.id }
                         val nextPair = sameMachine?.terminals?.firstOrNull()?.let { sameMachine.machine to it.termId }
                             ?: snapshots.firstOrNull { it.terminals.isNotEmpty() }
@@ -306,24 +381,15 @@ class MainActivity : AppCompatActivity() {
 
         outerContainer.addView(
             rootLayout,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         outerContainer.addView(
             offlineOverlay,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         outerContainer.addView(
-            commandCenter,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            homeHub,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         setContentView(outerContainer)
 
@@ -333,15 +399,10 @@ class MainActivity : AppCompatActivity() {
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0
-            rootLayout.setPadding(
-                sysBars.left,
-                sysBars.top,
-                sysBars.right,
-                maxOf(sysBars.bottom, ime.bottom)
-            )
+            rootLayout.setPadding(sysBars.left, sysBars.top, sysBars.right, maxOf(sysBars.bottom, ime.bottom))
             offlineOverlay.setPadding(sysBars.left + dp(28), sysBars.top, sysBars.right + dp(28), sysBars.bottom)
-            commandCenter.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
-            accessoryBar.visibility = if (imeVisible) View.VISIBLE else View.GONE
+            homeHub.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
+            accessoryBar.visibility = if (imeVisible && !homeHub.isOpen()) View.VISIBLE else View.GONE
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(outerContainer)
@@ -349,18 +410,19 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
-                    commandCenter.isOpen() -> commandCenter.close()
+                    homeHub.isOpen() -> finish()
                     webView.canGoBack() -> webView.goBack()
-                    else -> finish()
+                    else -> {
+                        hideSoftKeyboard()
+                        homeHub.open("inbox")
+                    }
                 }
             }
         })
 
         requestNotificationPermissionIfNeeded()
 
-        if (handlePairingDeepLink(intent)) {
-            return
-        }
+        if (handlePairingDeepLink(intent)) return
 
         val targetMachine = Prefs.getMachineById(this, intent?.getStringExtra("machine_id"))
             ?: Prefs.getActiveMachine(this)
@@ -373,6 +435,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showTerminalOverflowMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "New session")
+        menu.menu.add(0, 2, 1, "Spaces")
+        menu.menu.add(0, 3, 2, "Settings")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    val m = activeMachine ?: Prefs.getActiveMachine(this)
+                    if (m != null) openNewSessionFor(m)
+                    true
+                }
+                2 -> {
+                    hideSoftKeyboard()
+                    homeHub.open("spaces")
+                    true
+                }
+                3 -> {
+                    openCentralSettings()
+                    true
+                }
+                else -> false
+            }
+        }
+        menu.show()
+    }
+
+    private fun openCentralSettings() {
+        val onlineIds = ArrayList(lastSnapshots.filter { it.online }.map { it.machine.id })
+        val intent = Intent(this, CentralSettingsActivity::class.java)
+            .putStringArrayListExtra(CentralSettingsActivity.EXTRA_ONLINE_IDS, onlineIds)
+        settingsLauncher.launch(intent)
+    }
+
+    private fun updateTerminalHeader() {
+        val m = activeMachine
+        val snap = lastSnapshots.firstOrNull { it.machine.id == m?.id }
+        val term = snap?.terminals?.firstOrNull { it.termId == activeTermId }
+        val titleText = if (term != null) {
+            val base = term.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
+            if (snap.homeDir.isNotEmpty() && term.cwd == snap.homeDir) "~" else base
+        } else {
+            m?.name ?: "quartz"
+        }
+        val hostStr = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
+        termTitle.text = titleText
+        termSub.text = if (m != null) "${m.name} · $hostStr" else ""
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -382,6 +493,7 @@ class MainActivity : AppCompatActivity() {
         val termId = intent.getStringExtra("term_id")
         val targetMachine = Prefs.getMachineById(this, machineId) ?: activeMachine ?: Prefs.getActiveMachine(this)
         if (targetMachine != null && (!machineId.isNullOrBlank() || !termId.isNullOrBlank())) {
+            homeHub.close()
             switchToSession(targetMachine, termId)
         }
         handleIncomingShareIntent(intent)
@@ -399,8 +511,9 @@ class MainActivity : AppCompatActivity() {
         )
         Toast.makeText(this, "Paired ${saved.name}", Toast.LENGTH_SHORT).show()
         NotificationService.start(this)
+        homeHub.close()
         loadMachine(saved, termId = null)
-        commandCenter.refreshAllMachines()
+        homeHub.refreshAllMachines()
         return true
     }
 
@@ -408,12 +521,12 @@ class MainActivity : AppCompatActivity() {
         val sameMachine = activeMachine?.id == machine.id && activeMachine?.url == machine.url
         if (sameMachine && !termId.isNullOrBlank()) {
             activeTermId = termId
-            commandCenter.setActiveSession(machine.id, termId)
+            homeHub.setActiveSession(machine.id, termId)
             webView.evaluateJavascript(
                 "window.QuartzBridge && window.QuartzBridge.openTerminal(${JSONObject.quote(termId)});",
                 null
             )
-            syncAndroidHeaderToWeb()
+            updateTerminalHeader()
             return
         }
         loadMachine(machine, termId)
@@ -433,7 +546,7 @@ class MainActivity : AppCompatActivity() {
             httpClient = httpClient,
             dark = isDarkTheme,
         ) { targetMachine, newTermId ->
-            commandCenter.close()
+            homeHub.close()
             hideStatusOverlay()
             switchToSession(targetMachine, newTermId)
         }.show()
@@ -444,7 +557,8 @@ class MainActivity : AppCompatActivity() {
         activeMachine = machine
         activeTermId = termId
         Prefs.setActiveMachine(this, machine.id)
-        commandCenter.setActiveSession(machine.id, termId)
+        homeHub.setActiveSession(machine.id, termId)
+        updateTerminalHeader()
 
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
@@ -458,28 +572,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ensures the native Command Center drawer, top-bar machine header, and
-     * keyboard helper bar work even when connected to a machine running an
-     * older `quartz-agent` server version (e.g. 0.65.0 on Termux).
+     * Hides web chrome (.TopBar / .Rail) inside the Android WebView so the native
+     * Terminal Top Bar + Inbox/Spaces Hub work cleanly across all server versions.
      */
     private fun injectNativeCompatibilityShim() {
         val shim = """
             (function() {
+              if (!document.getElementById('quartz-native-chrome-hide')) {
+                var st = document.createElement('style');
+                st.id = 'quartz-native-chrome-hide';
+                st.textContent = '.TopBar, .Rail, .RailReopen { display: none !important; } .TermShell { grid-template-columns: 1fr !important; grid-template-rows: 1fr !important; }';
+                (document.head || document.documentElement).appendChild(st);
+              }
               if (window.__quartzNativeHooked) return;
               window.__quartzNativeHooked = true;
-              function interceptMenu(el) {
-                if (!el) return;
-                el.addEventListener('click', function(ev) {
-                  if (window.AndroidQuartz && typeof window.AndroidQuartz.openCommandCenter === 'function') {
-                    ev.preventDefault();
-                    ev.stopImmediatePropagation();
-                    window.AndroidQuartz.openCommandCenter();
-                  }
-                }, true);
-              }
-              interceptMenu(document.getElementById('drawer-open'));
-              interceptMenu(document.getElementById('btn-cwd-trigger'));
-              interceptMenu(document.getElementById('btn-session-badge'));
               if (window.QuartzBridge && typeof window.QuartzBridge.sendInput !== 'function') {
                 window.QuartzBridge.sendInput = function(data) {
                   var tid = window.QuartzBridge.getCurrentTerminalId && window.QuartzBridge.getCurrentTerminalId();
@@ -492,23 +598,9 @@ class MainActivity : AppCompatActivity() {
                   }).catch(function(){});
                 };
               }
-              if (window.QuartzBridge && typeof window.QuartzBridge.setAndroidHeader !== 'function') {
-                window.QuartzBridge.setAndroidHeader = function(machineName) {
-                  var b = document.getElementById('term-brand') || document.querySelector('.Brand');
-                  if (b && machineName) b.textContent = machineName;
-                };
-              }
             })();
         """.trimIndent()
         webView.evaluateJavascript(shim, null)
-    }
-
-    private fun syncAndroidHeaderToWeb() {
-        val name = activeMachine?.name ?: return
-        webView.evaluateJavascript(
-            "window.QuartzBridge && typeof window.QuartzBridge.setAndroidHeader === 'function' && window.QuartzBridge.setAndroidHeader(${JSONObject.quote(name)}, $totalSessionsCount);",
-            null
-        )
     }
 
     private fun hideSoftKeyboard() {
@@ -578,9 +670,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val termId = activeTermId ?: resolveActiveTerminalId(baseUrl, token)
                 if (termId == null) {
-                    runOnUiThread {
-                        Toast.makeText(this, "No active Quartz terminal yet", Toast.LENGTH_SHORT).show()
-                    }
+                    runOnUiThread { Toast.makeText(this, "No active Quartz terminal yet", Toast.LENGTH_SHORT).show() }
                     return@Thread
                 }
                 val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -655,7 +745,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(10))
         }
         offlineHint = TextView(this).apply {
-            text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or switch to another machine."
+            text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or open Inbox."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(24))
@@ -671,25 +761,16 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(dp(22), dp(11), dp(22), dp(11))
             setOnClickListener {
-                if (overlayMode == "empty") {
-                    val onlineMachine = lastSnapshots.firstOrNull { it.online && it.machine.id == activeMachine?.id }?.machine
-                        ?: lastSnapshots.firstOrNull { it.online }?.machine
-                        ?: activeMachine
-                        ?: Prefs.getActiveMachine(this@MainActivity)
-                    if (onlineMachine != null) openNewSessionFor(onlineMachine)
-                    else commandCenter.open()
-                } else {
-                    val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
-                    if (m != null) loadMachine(m, activeTermId)
-                }
+                val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
+                if (m != null) loadMachine(m, activeTermId)
             }
         }
         offlineSwitchBtn = TextView(this).apply {
-            text = "Switch Machine"
+            text = "Inbox"
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(dp(18), dp(11), dp(18), dp(11))
-            setOnClickListener { commandCenter.open() }
+            setOnClickListener { homeHub.open("inbox") }
         }
         btnRow.addView(offlineRetryBtn)
         btnRow.addView(
@@ -712,34 +793,13 @@ class MainActivity : AppCompatActivity() {
         val m = activeMachine
         offlineTitle.text = if (m != null) "${m.name} is offline" else "Server offline"
         offlineSub.text = if (m != null) "${m.url}\n$reason" else reason
-        offlineHint.text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or switch to another machine."
-        offlineRetryBtn.text = "Retry"
-        offlineSwitchBtn.text = "Switch Machine"
-        offlineOverlay.visibility = View.VISIBLE
-        hideSoftKeyboard()
-    }
-
-    private fun showEmptySessionsOverlay() {
-        overlayMode = "empty"
-        val onlineCount = lastSnapshots.count { it.online }
-        offlineTitle.text = "No active sessions"
-        offlineSub.text = when {
-            onlineCount > 1 -> "$onlineCount machines online"
-            onlineCount == 1 -> "${lastSnapshots.first { it.online }.machine.name} is online"
-            else -> "No machines online"
-        }
-        offlineHint.text = "Start a new Quartz session on any connected machine."
-        offlineRetryBtn.text = "+ New Session"
-        offlineSwitchBtn.text = "Machines"
         offlineOverlay.visibility = View.VISIBLE
         hideSoftKeyboard()
     }
 
     private fun hideStatusOverlay() {
         overlayMode = "none"
-        if (::offlineOverlay.isInitialized) {
-            offlineOverlay.visibility = View.GONE
-        }
+        if (::offlineOverlay.isInitialized) offlineOverlay.visibility = View.GONE
     }
 
     private fun applyAppThemeChoice() {
@@ -763,6 +823,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun pushFontSizeToWeb() {
+        val size = Prefs.getTermFontSize(this)
+        webView.evaluateJavascript(
+            "window.QuartzBridge && typeof window.QuartzBridge.setFontSize === 'function' && window.QuartzBridge.setFontSize($size);",
+            null
+        )
+    }
+
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
             .roundToInt()
@@ -772,16 +840,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyNativeTheme(dark: Boolean) {
         isDarkTheme = dark
-        val bgColor = if (dark) Color.parseColor("#0B0D12") else Color.parseColor("#FAFAFA")
-        val textPrimary = if (dark) Color.parseColor("#E6EBF4") else Color.parseColor("#111827")
-        val textMuted = if (dark) Color.parseColor("#7D879B") else Color.parseColor("#6B7280")
-        val surface = if (dark) Color.parseColor("#131823") else Color.parseColor("#F1F3F6")
-        val border = if (dark) Color.parseColor("#263042") else Color.parseColor("#D5DAE3")
-        val accent = if (dark) Color.parseColor("#22D3EE") else Color.parseColor("#0891B2")
-        val accentFg = if (dark) Color.parseColor("#071318") else Color.parseColor("#FFFFFF")
+        val bgColor = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
+        val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
+        val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
+        val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
+        val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
+        val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
+        val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
 
         outerContainer.setBackgroundColor(bgColor)
         rootLayout.setBackgroundColor(bgColor)
+        termHeader.setBackgroundColor(bgColor)
+        termHeaderDivider.setBackgroundColor(border)
+        termTitle.setTextColor(textPrimary)
+        termSub.setTextColor(textMuted)
+        inboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
+        attachBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        filesBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        moreBtn.imageTintList = ColorStateList.valueOf(textMuted)
+
         offlineOverlay.setBackgroundColor(bgColor)
         offlineTitle.setTextColor(textPrimary)
         offlineSub.setTextColor(textMuted)
@@ -789,18 +866,18 @@ class MainActivity : AppCompatActivity() {
         offlineRetryBtn.setTextColor(accentFg)
         offlineRetryBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(12f)
+            cornerRadius = dpF(4f)
             setColor(accent)
         }
         offlineSwitchBtn.setTextColor(textPrimary)
         offlineSwitchBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(12f)
+            cornerRadius = dpF(4f)
             setColor(surface)
             setStroke(dp(1), border)
         }
         accessoryBar.applyTheme(dark)
-        commandCenter.applyTheme(dark)
+        homeHub.applyTheme(dark)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
@@ -810,7 +887,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openSettings() {
             runOnUiThread {
-                settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+                openCentralSettings()
             }
         }
 
@@ -818,7 +895,7 @@ class MainActivity : AppCompatActivity() {
         fun openCommandCenter() {
             runOnUiThread {
                 hideSoftKeyboard()
-                commandCenter.open()
+                homeHub.open("inbox")
             }
         }
 
@@ -827,7 +904,8 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 activeTermId = termId
                 hideStatusOverlay()
-                commandCenter.setActiveSession(activeMachine?.id, termId)
+                homeHub.setActiveSession(activeMachine?.id, termId)
+                updateTerminalHeader()
             }
         }
 
@@ -836,9 +914,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (activeTermId == termId) {
                     activeTermId = null
-                    commandCenter.setActiveSession(activeMachine?.id, null)
+                    homeHub.setActiveSession(activeMachine?.id, null)
                 }
-                commandCenter.refreshAllMachines()
+                homeHub.refreshAllMachines()
             }
         }
 
@@ -851,7 +929,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun onThemeChanged(theme: String) {
-            // Theme is owned by the Android app (Prefs.getThemeChoice); ignore per-origin web localStorage overrides.
+            // Theme is owned by Android Prefs.
         }
     }
 }

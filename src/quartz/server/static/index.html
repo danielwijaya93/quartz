@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <script>try{var s=localStorage.getItem('color-scheme');if(s==='light'||s==='dark')document.querySelector('meta[name="color-scheme"]').content=s;}catch(e){}</script>
-  <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0e11" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <title>quartz</title>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
@@ -14,45 +14,66 @@
 </head>
 <body>
   <div class="TermShell">
-    <header class="TopBar">
-      <button id="drawer-open" class="IconBtn" type="button" aria-label="Open workspaces and terminals" aria-expanded="false" aria-controls="drawer">
-        &#9776;
+    <!-- Collapsible 44px Smart Working-Set Left Rail -->
+    <aside id="rail" class="Rail" aria-label="Sessions and workspace controls">
+      <div id="rail-slots" class="Rail-slots"></div>
+
+      <button id="btn-session-badge" class="RailOverflow Mono" type="button" aria-label="All sessions directory" title="All sessions">
+        <span id="rail-total" class="RailOverflow-num">1</span>
+        <span class="RailOverflow-lbl">all</span>
       </button>
-      <button id="btn-cwd-trigger" class="TopBar-titleBtn" type="button" title="Switch machine or terminal">
-        <span id="term-machine-dot" class="StatusDot" hidden></span>
-        <span id="term-brand" class="Brand">quartz</span>
-        <span id="term-cwd" class="Muted Mono">starting…</span>
+
+      <button id="btn-new-session" class="RailSlot Mono" type="button" aria-label="New session" title="New session">+</button>
+
+      <div class="Rail-div" aria-hidden="true"></div>
+
+      <input id="term-file-input" type="file" multiple accept="image/*,.pdf,.csv,.xls,.xlsx,.doc,.docx,.ppt,.pptx,.txt,.md,.json,.html,.htm,.py,.ts,.js" hidden>
+      <button id="btn-term-attach" class="RailIcon" type="button" aria-label="Attach file or screenshot" title="Attach file or screenshot">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true">
+          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+        </svg>
       </button>
-      <div class="TopBar-actions">
-        <button id="btn-session-badge" class="SessionBadge Mono" type="button" aria-label="Switch active sessions" hidden>1</button>
-        <input id="term-file-input" type="file" multiple accept="image/*,.pdf,.csv,.xls,.xlsx,.doc,.docx,.ppt,.pptx,.txt,.md,.json,.html,.htm,.py,.ts,.js" hidden>
-        <button id="btn-term-attach" class="IconBtn" type="button" aria-label="Attach file or screenshot" title="Attach file or screenshot">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
-          </svg>
-        </button>
-        <button id="btn-term-files" class="IconBtn" type="button" aria-label="Workspace files" title="Workspace files">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-          </svg>
-        </button>
-      </div>
-    </header>
+      <button id="btn-term-files" class="RailIcon" type="button" aria-label="Workspace files" title="Workspace files">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true">
+          <path d="M22 19a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1z"/>
+        </svg>
+      </button>
+
+      <div class="Rail-grow" aria-hidden="true"></div>
+
+      <button id="btn-rail-theme" class="RailIcon" type="button" aria-label="Cycle theme" title="Cycle theme">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/>
+        </svg>
+      </button>
+      <button id="btn-rail-collapse" class="RailIcon" type="button" aria-label="Collapse rail" title="Collapse rail">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6"/>
+        </svg>
+      </button>
+    </aside>
+
+    <button id="btn-rail-reopen" class="RailReopen" type="button" aria-label="Expand rail" hidden>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+        <polyline points="9 18 15 12 9 6"/>
+      </svg>
+    </button>
 
     <main id="terminal-mount" class="TerminalMount"></main>
     <button id="btn-jump-bottom" class="JumpBottomBtn" type="button" aria-label="Jump to bottom" hidden>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
         <path d="M12 5v14M19 12l-7 7-7-7"/>
       </svg>
     </button>
   </div>
 
-  <!-- Workspaces & Terminals Drawer -->
-  <dialog class="Drawer" id="drawer" aria-label="Workspaces and terminals">
+  <!-- Searchable Session Directory & Workspaces Drawer (Web mode) -->
+  <dialog class="Drawer" id="drawer" aria-label="Session directory and workspaces">
     <div class="Drawer-scroller">
       <nav class="Drawer-sheet">
         <div class="Drawer-header">
-          <h2 class="Mono">workspaces</h2>
+          <h2 class="Mono" id="drawer-title">sessions</h2>
           <div class="ModalHeader-actions">
             <button id="btn-apk-settings" class="ChipBtn Mono" type="button" hidden>server</button>
             <button id="drawer-close" class="IconBtn" type="button" aria-label="Close menu" autofocus>&times;</button>
@@ -60,19 +81,13 @@
         </div>
         <div class="Drawer-body">
           <section class="DrawerSection">
-            <div class="SectionHead Mono">
-              <span>theme</span>
-            </div>
-            <div class="ThemeGroup Mono" role="group" aria-label="Color scheme">
-              <button type="button" class="ThemeBtn" data-theme-choice="system">system</button>
-              <button type="button" class="ThemeBtn" data-theme-choice="dark">dark</button>
-              <button type="button" class="ThemeBtn" data-theme-choice="light">light</button>
-            </div>
+            <input id="drawer-search" class="FieldInput Mono" type="search" placeholder="filter sessions by folder or path…" aria-label="Filter sessions">
           </section>
 
           <section class="DrawerSection">
             <div class="SectionHead Mono">
-              <span>active terminals</span>
+              <span id="active-sessions-head">active sessions</span>
+              <button id="btn-close-idle" class="ChipBtn Mono" type="button" hidden>close idle</button>
             </div>
             <ul id="active-terminals" class="ItemList"></ul>
           </section>
@@ -89,15 +104,26 @@
               <span>browse folders</span>
             </div>
             <form id="open-path-form" class="OpenPathRow">
-              <input id="open-path-input" class="Mono" type="text" placeholder="/path/to/folder" autocomplete="off">
-              <button class="PrimaryBtn Mono" type="submit">open</button>
+              <input id="open-path-input" class="FieldInput Mono" type="text" placeholder="/path/to/folder" autocomplete="off">
+              <button class="PrimaryBtn Mono" type="submit">start</button>
             </form>
             <div class="BrowseBar">
               <button id="browse-up" class="ChipBtn Mono" type="button" hidden>← up</button>
               <span id="browse-path" class="Muted Mono">~</span>
-              <button id="browse-open-here" class="ChipBtn AccentChip Mono" type="button">open quartz here</button>
+              <button id="browse-open-here" class="ChipBtn AccentChip Mono" type="button">+ start here</button>
             </div>
             <ul id="browse-dirs" class="ItemList"></ul>
+          </section>
+
+          <section class="DrawerSection">
+            <div class="SectionHead Mono">
+              <span>theme</span>
+            </div>
+            <div class="ThemeGroup Mono" role="group" aria-label="Color scheme">
+              <button type="button" class="ThemeBtn" data-theme-choice="system">auto</button>
+              <button type="button" class="ThemeBtn" data-theme-choice="dark">dark</button>
+              <button type="button" class="ThemeBtn" data-theme-choice="light">light</button>
+            </div>
           </section>
         </div>
       </nav>
@@ -116,7 +142,7 @@
       <button id="files-refresh" type="button" class="ChipBtn Mono">refresh</button>
     </div>
     <div class="FilesFilterBar">
-      <input id="files-filter" class="Mono" type="search" placeholder="filter files…" aria-label="Filter files">
+      <input id="files-filter" class="FieldInput Mono" type="search" placeholder="filter files…" aria-label="Filter files">
     </div>
     <ul id="files-list" class="FileList"></ul>
   </dialog>
@@ -141,7 +167,7 @@
     </div>
     <form id="auth-form" class="AuthForm">
       <p class="Muted Mono">Enter bearer token from <code>quartz serve</code>.</p>
-      <input id="auth-token-input" class="Mono" type="password" placeholder="bearer token" required autofocus autocomplete="off">
+      <input id="auth-token-input" class="FieldInput Mono" type="password" placeholder="bearer token" required autofocus autocomplete="off">
       <p id="auth-error" class="ErrorText Mono" hidden></p>
       <button class="PrimaryBtn FullWidth Mono" type="submit">connect</button>
     </form>
