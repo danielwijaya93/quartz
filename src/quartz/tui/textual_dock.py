@@ -413,6 +413,9 @@ class TextualDock(DockInputFlowMixin, ScrollbackOutput, StdoutInlineMixin, App[N
 
         notify_desktop(title, body, enabled=True)
 
+    def _printer(self) -> Any:
+        return _active_printer()
+
     def _get_worker_lock(self) -> asyncio.Lock:
         if self._worker_lock is None:
             self._worker_lock = asyncio.Lock()

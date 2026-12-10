@@ -30,6 +30,26 @@ jobs:
       - name: Run tests
         run: uv run pytest
 
+      - name: Run web terminal JS tests
+        run: node --test tests/server/test_terminal_protocol.mjs
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Compile and run Android unit tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest compileDebugKotlin --no-daemon
+
   # `uv run pytest` uses the repo venv. The `quartz` command users run uses a uv
   # *tool* environment built at install time by `uv tool install --editable .`,
   # which does not pick up dependencies added to `pyproject.toml` afterwards.

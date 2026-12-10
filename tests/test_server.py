@@ -307,3 +307,64 @@ def test_terminal_session_meta_osc_and_stable_order(tmp_path: Path) -> None:
     assert resolve_session_title(SimpleNamespace(name="Custom Name"), [{"role": "user", "content": "hi"}]) == "Custom Name"
     assert resolve_session_title(SimpleNamespace(name=None), [{"role": "user", "content": "Refactor auth flow"}]) == "Refactor auth flow"
     assert resolve_session_title(SimpleNamespace(name=None), []) is None
+
+
+@pytest.mark.asyncio
+async def test_event_broker_close_wakes_active_sse_subscribers() -> None:
+    broker = EventBroker()
+    frames: list[str] = []
+
+    async def _consume() -> None:
+        async for chunk in broker.subscribe_notifications(ping_interval_s=30.0):
+            frames.append(chunk)
+
+    consumer = asyncio.create_task(_consume())
+    await asyncio.sleep(0.02)
+    broker.publish_notification("turn_done", {"title": "Done", "body": "ok"})
+    await asyncio.sleep(0.02)
+    broker.close()
+
+    await asyncio.wait_for(consumer, timeout=1.0)
+    assert any("event: connected" in f for f in frames)
+    assert any("event: turn_done" in f for f in frames)
+
+    # New subscriptions after close terminate immediately without yielding.
+    after_close = [chunk async for chunk in broker.subscribe_notifications(ping_interval_s=1.0)]
+    assert after_close == []
+
+
+def test_terminal_replay_ring_eviction_falls_back_to_full_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.server import terminal as term_mod
+    from quartz.server.terminal import LiveTerminal
+
+    monkeypatch.setattr(term_mod, "_RING_MAX_BYTES", 16)
+    t = LiveTerminal(term_id="term-evict", cwd=tmp_path, pid=1, master_fd=-1)
+    t.append_output(b"12345678")  # seq 1
+    t.append_output(b"abcdefgh")  # seq 2
+    t.append_output(b"ABCDEFGH")  # seq 3 -> evicts seq 1
+
+    # Gap older than oldest retained seq (seq 2) falls back to full replay.
+    data, mode = t.replay_bytes(after_seq=0)
+    assert mode == "full"
+    assert data == b"abcdefghABCDEFGH"
+
+    # Cursor at seq 1 (oldest_seq - 1) still gets a clean delta of seq 2..3.
+    delta, mode = t.replay_bytes(after_seq=1)
+    assert mode == "delta"
+    assert delta == b"abcdefghABCDEFGH"
+
+
+@pytest.mark.asyncio
+async def test_terminal_kill_falls_back_to_sigterm_when_process_ignores_exit(tmp_path: Path) -> None:
+    cmd = ["python3", "-c", "import time; time.sleep(30)"]
+    tm = TerminalManager(default_cwd=tmp_path, broker=EventBroker(), command=cmd)
+    term = tm.create(cwd=str(tmp_path), cols=80, rows=24)
+    assert tm.kill(term.term_id, grace_s=0.15) is True
+
+    for _ in range(40):
+        if not term.alive:
+            break
+        await asyncio.sleep(0.05)
+
+    assert not term.alive
+    await tm.close_all()
