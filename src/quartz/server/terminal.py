@@ -120,6 +120,7 @@ class TerminalManager:
         self.broker = broker
         self._command = command or [sys.executable, "-m", "quartz"]
         self._terminals: dict[str, LiveTerminal] = {}
+        self._closing_tasks: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def list_terminals(self) -> list[dict[str, Any]]:
@@ -269,10 +270,7 @@ class TerminalManager:
         if term.alive:
             _set_pty_winsize(term.master_fd, rows, cols)
 
-    def kill(self, term_id: str) -> bool:
-        term = self._terminals.pop(term_id, None)
-        if term is None:
-            return False
+    def _terminate_now(self, term: LiveTerminal) -> None:
         if self._loop is not None:
             with contextlib.suppress(Exception):
                 self._loop.remove_reader(term.master_fd)
@@ -282,7 +280,49 @@ class TerminalManager:
             with contextlib.suppress(OSError):
                 os.close(term.master_fd)
             term.alive = False
+
+    @staticmethod
+    def _poll_process_exit(pid: int) -> tuple[bool, int | None]:
+        try:
+            waited_pid, status = os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            return True, None
+        if waited_pid == 0:
+            return False, None
+        return True, (os.waitstatus_to_exitcode(status) if status else 0)
+
+    async def _graceful_shutdown(self, term: LiveTerminal, grace_s: float) -> None:
+        deadline = time.monotonic() + max(0.2, grace_s)
+        try:
+            while term.alive and time.monotonic() < deadline:
+                exited, code = self._poll_process_exit(term.pid)
+                if exited:
+                    if code is not None:
+                        term.exit_code = code
+                    self._handle_pty_eof(term)
+                    return
+                await asyncio.sleep(0.15)
+        finally:
+            if term.alive:
+                self._terminate_now(term)
+
+    def kill(self, term_id: str, *, force: bool = False, grace_s: float = 6.0) -> bool:
+        term = self._terminals.pop(term_id, None)
+        if term is None:
+            return False
         term.broadcast("exit", {"exit_code": term.exit_code})
+        if not term.alive:
+            return True
+        if force or self._loop is None or self._loop.is_closed():
+            self._terminate_now(term)
+            return True
+
+        # Ask Quartz to exit cleanly via /exit so normal exit hooks (auto-rename) run.
+        with contextlib.suppress(OSError):
+            os.write(term.master_fd, b"\x1b\x15/exit\r")
+        task = self._loop.create_task(self._graceful_shutdown(term, grace_s))
+        self._closing_tasks.add(task)
+        task.add_done_callback(self._closing_tasks.discard)
         return True
 
     async def subscribe(
@@ -326,4 +366,8 @@ class TerminalManager:
 
     async def close_all(self) -> None:
         for term_id in list(self._terminals.keys()):
-            self.kill(term_id)
+            self.kill(term_id, force=True)
+        for task in list(self._closing_tasks):
+            task.cancel()
+        if self._closing_tasks:
+            await asyncio.gather(*list(self._closing_tasks), return_exceptions=True)
