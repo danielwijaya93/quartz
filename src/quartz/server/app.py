@@ -189,8 +189,13 @@ class _ServerRoutes:
     async def stream_terminal(self, request: Request) -> Response:
         if not self._authorized(request):
             return _unauthorized()
+        raw_seq = request.headers.get("last-event-id") or request.query_params.get("after_seq")
+        after_seq: int | None = None
+        if raw_seq:
+            with contextlib.suppress(ValueError):
+                after_seq = int(raw_seq.strip())
         return StreamingResponse(
-            self.terminals.subscribe(request.path_params["term_id"]),
+            self.terminals.subscribe(request.path_params["term_id"], after_seq=after_seq),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )

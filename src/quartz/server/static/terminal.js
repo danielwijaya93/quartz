@@ -90,6 +90,7 @@ function sessionCode(cwd, fallback = 'QZ') {
 
 const state = {
   termId: null,
+  lastSeq: 0,
   cwd: '',
   defaultCwd: '',
   homeDir: '',
@@ -483,7 +484,16 @@ function initXterm() {
   window.addEventListener('resize', scheduleResize);
 }
 
-function connectTerminalStream(termId) {
+function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) {
+  if (!force && termId === state.termId && state.es && state.es.readyState !== EventSource.CLOSED) {
+    state.term?.focus();
+    state.term?.scrollToBottom();
+    return;
+  }
+  const switchingTerm = termId !== state.termId;
+  if (switchingTerm) {
+    state.lastSeq = 0;
+  }
   if (state.es) {
     state.es.close();
     state.es = null;
@@ -496,14 +506,18 @@ function connectTerminalStream(termId) {
   if (window.AndroidQuartz && typeof window.AndroidQuartz.onActiveTerminalChanged === 'function') {
     window.AndroidQuartz.onActiveTerminalChanged(termId);
   }
-  const es = new EventSource(`/api/terminals/${encodeURIComponent(termId)}/stream`);
+  const qs = afterSeq !== null ? `?after_seq=${encodeURIComponent(String(afterSeq))}` : '';
+  const es = new EventSource(`/api/terminals/${encodeURIComponent(termId)}/stream${qs}`);
   state.es = es;
 
   es.addEventListener('connected', (ev) => {
     const data = JSON.parse(ev.data);
     state.cwd = data.cwd || state.cwd;
+    if (typeof data.seq === 'number') state.lastSeq = data.seq;
     if (state.term) {
-      state.term.reset();
+      if (data.replay_mode !== 'delta') {
+        state.term.reset();
+      }
       if (data.replay_b64) state.term.write(decodeB64Bytes(data.replay_b64));
     }
     syncResize();
@@ -511,6 +525,7 @@ function connectTerminalStream(termId) {
 
   es.addEventListener('output', (ev) => {
     const data = JSON.parse(ev.data);
+    if (typeof data.seq === 'number') state.lastSeq = data.seq;
     if (data.b64 && state.term) state.term.write(decodeB64Bytes(data.b64));
   });
 
@@ -523,6 +538,14 @@ function connectTerminalStream(termId) {
     refreshLocalTerminals();
   });
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.termId) {
+    if (!state.es || state.es.readyState === EventSource.CLOSED) {
+      connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq });
+    }
+  }
+});
 
 function connectNotificationStream() {
   if (state.notifyES) {
