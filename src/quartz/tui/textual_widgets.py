@@ -178,22 +178,20 @@ def format_completion_rows(
 def format_divider_text(
     *,
     width: int,
-    running: bool,
-    aborting: bool,
-    submit_mode: str = "steer",
+    aborting: bool = False,
     queued_count: int = 0,
 ) -> Text:
-    """Horizontal rule with contextual key hints."""
-    queue_hint = f" · {queued_count} queued" if queued_count > 0 else ""
+    """Horizontal rule, with transient state (`Aborting...`, queued count) only.
+
+    No permanent key hints: Esc/Enter behaviour has not changed, it lives in
+    /help, and repeating it on every frame is noise.
+    """
     if aborting:
         hint = " Aborting..."
-    elif running:
-        mode_hint = "Enter to queue" if submit_mode == "queue" else "Enter to steer"
-        hint = f" Esc to abort · {mode_hint}{queue_hint}"
+    elif queued_count > 0:
+        hint = f" {queued_count} queued"
     else:
-        # No idle hint: /help is discoverable via completion, and repeating it
-        # on every idle frame is noise. The queued count still surfaces.
-        hint = f" {queued_count} queued" if queued_count > 0 else ""
+        hint = ""
     text = Text()
     if len(hint) >= width:
         text.append(hint[:width], style="dim")
