@@ -84,6 +84,9 @@ const state = {
 
 const els = {
   cwd: document.getElementById('term-cwd'),
+  brand: document.getElementById('term-brand'),
+  machineDot: document.getElementById('term-machine-dot'),
+  sessionBadge: document.getElementById('btn-session-badge'),
   mount: document.getElementById('terminal-mount'),
   btnJumpBottom: document.getElementById('btn-jump-bottom'),
   fileInput: document.getElementById('term-file-input'),
@@ -201,8 +204,17 @@ const drawerObserver = new IntersectionObserver(
 );
 drawerObserver.observe(drawerSheet);
 
-els.drawerOpen.addEventListener('click', openDrawer);
-els.btnCwdTrigger.addEventListener('click', openDrawer);
+function handleOpenMenu() {
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.openCommandCenter === 'function') {
+    window.AndroidQuartz.openCommandCenter();
+    return;
+  }
+  openDrawer();
+}
+
+els.drawerOpen.addEventListener('click', handleOpenMenu);
+els.btnCwdTrigger.addEventListener('click', handleOpenMenu);
+els.sessionBadge?.addEventListener('click', handleOpenMenu);
 els.drawerClose.addEventListener('click', closeDrawer);
 els.drawer.addEventListener('click', (event) => {
   if (!drawerSheet.contains(event.target)) closeDrawer();
@@ -341,6 +353,9 @@ function connectTerminalStream(termId) {
   }
   state.termId = termId;
   localStorage.setItem('quartz_last_term', termId);
+  if (window.AndroidQuartz && typeof window.AndroidQuartz.onActiveTerminalChanged === 'function') {
+    window.AndroidQuartz.onActiveTerminalChanged(termId);
+  }
   const es = new EventSource(`/api/terminals/${encodeURIComponent(termId)}/stream`);
   state.es = es;
 
@@ -392,15 +407,8 @@ function connectNotificationStream() {
   }
 }
 
-async function openOrCreateTerminalIn(cwd) {
+async function createTerminalIn(cwd) {
   initXterm();
-  const list = await api('/api/terminals');
-  const existing = (list.terminals || []).find((t) => t.alive && t.cwd === cwd);
-  if (existing) {
-    closeDrawer();
-    connectTerminalStream(existing.term_id);
-    return;
-  }
   state.fitAddon.fit();
   const res = await api('/api/terminals', {
     method: 'POST',
@@ -413,6 +421,21 @@ async function openOrCreateTerminalIn(cwd) {
   });
   closeDrawer();
   connectTerminalStream(res.term_id);
+  return res.term_id;
+}
+
+async function openOrCreateTerminalIn(cwd, { forceNew = false } = {}) {
+  initXterm();
+  if (!forceNew) {
+    const list = await api('/api/terminals');
+    const existing = (list.terminals || []).find((t) => t.alive && t.cwd === cwd);
+    if (existing) {
+      closeDrawer();
+      connectTerminalStream(existing.term_id);
+      return;
+    }
+  }
+  await createTerminalIn(cwd);
 }
 
 async function refreshDrawer() {
@@ -611,7 +634,7 @@ els.openPathForm.addEventListener('submit', async (ev) => {
 els.browseUp.addEventListener('click', () => loadBrowseDirs(els.browseUp.dataset.parent || ''));
 els.browseOpenHere.addEventListener('click', async () => {
   if (!state.browsePath) return;
-  try { await openOrCreateTerminalIn(state.browsePath); } catch (err) { showToast(err.message); }
+  try { await openOrCreateTerminalIn(state.browsePath, { forceNew: true }); } catch (err) { showToast(err.message); }
 });
 
 els.btnAttach.addEventListener('click', () => els.fileInput.click());
@@ -667,6 +690,7 @@ els.authForm.addEventListener('submit', async (ev) => {
 
 window.QuartzBridge = {
   openTerminal: connectTerminalStream,
+  createTerminalIn(cwd) { return createTerminalIn(cwd); },
   getCurrentTerminalId() { return state.termId; },
   sendInput(data, applyMods = false) {
     if (!data) return;
@@ -681,6 +705,23 @@ window.QuartzBridge = {
   },
   getTheme() {
     return resolvedThemeName(storedThemeChoice());
+  },
+  getThemeChoice() {
+    return storedThemeChoice();
+  },
+  setTheme(choice) {
+    if (choice === 'system' || choice === 'dark' || choice === 'light') {
+      applyThemeChoice(choice, { persist: true });
+    }
+  },
+  setAndroidHeader(machineName, totalSessions) {
+    if (els.brand && machineName) els.brand.textContent = machineName;
+    if (els.machineDot) els.machineDot.hidden = !machineName;
+    if (els.sessionBadge) {
+      const n = Number(totalSessions || 0);
+      els.sessionBadge.textContent = String(n);
+      els.sessionBadge.hidden = n <= 0;
+    }
   },
 };
 

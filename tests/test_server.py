@@ -183,3 +183,18 @@ def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(cli, "_detect_tailscale_ip", lambda: None)
     with pytest.raises(ValueError, match="Tailscale IPv4"):
         cli._resolve_bind_host(None, tailscale=True)
+
+
+def test_serve_pairing_uri() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    from quartz.server import cli
+
+    uri = cli._build_pairing_uri("http://100.64.0.1:8765/", "tok123", name="mac-mini")
+    parsed = urlparse(uri)
+    assert parsed.scheme == "quartz"
+    assert parsed.netloc == "pair"
+    qs = parse_qs(parsed.query)
+    assert qs["url"] == ["http://100.64.0.1:8765"]
+    assert qs["token"] == ["tok123"]
+    assert qs["name"] == ["mac-mini"]

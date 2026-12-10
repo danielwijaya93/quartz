@@ -18,11 +18,13 @@
       <button id="drawer-open" class="IconBtn" type="button" aria-label="Open workspaces and terminals" aria-expanded="false" aria-controls="drawer">
         &#9776;
       </button>
-      <button id="btn-cwd-trigger" class="TopBar-titleBtn" type="button" title="Switch workspace or terminal">
-        <span class="Brand">quartz</span>
+      <button id="btn-cwd-trigger" class="TopBar-titleBtn" type="button" title="Switch machine or terminal">
+        <span id="term-machine-dot" class="StatusDot" hidden></span>
+        <span id="term-brand" class="Brand">quartz</span>
         <span id="term-cwd" class="Muted Mono">starting…</span>
       </button>
       <div class="TopBar-actions">
+        <button id="btn-session-badge" class="SessionBadge Mono" type="button" aria-label="Switch active sessions" hidden>1</button>
         <input id="term-file-input" type="file" multiple accept="image/*,.pdf,.csv,.xls,.xlsx,.doc,.docx,.ppt,.pptx,.txt,.md,.json,.html,.htm,.py,.ts,.js" hidden>
         <button id="btn-term-attach" class="IconBtn" type="button" aria-label="Attach file or screenshot" title="Attach file or screenshot">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

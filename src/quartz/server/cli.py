@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 from quartz.logging_config import configure_logging
 from quartz.server.app import create_app
@@ -77,7 +79,31 @@ def _build_serve_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the server bearer token and exit.",
     )
+    parser.add_argument(
+        "--qr",
+        action="store_true",
+        help="Print a scannable pairing QR code for the Android app and exit.",
+    )
     return parser
+
+
+def _build_pairing_uri(url: str, token: str, *, name: str | None = None) -> str:
+    params: dict[str, str] = {"url": url.rstrip("/")}
+    if token:
+        params["token"] = token
+    host_label = (name or socket.gethostname()).strip()
+    if host_label:
+        params["name"] = host_label
+    return f"quartz://pair?{urlencode(params)}"
+
+
+def _print_pairing_qr(pair_uri: str) -> None:
+    import segno
+
+    qr = segno.make(pair_uri, error="l")
+    print("\n  Scan with Quartz Android app (or paste link):")
+    qr.terminal(compact=True)
+    print(f"  Pair link:     {pair_uri}\n")
 
 
 def _resolve_bind_host(host_arg: str | None, *, tailscale: bool) -> tuple[str, str | None]:
@@ -105,6 +131,13 @@ def _handle_serve_cli(argv: list[str]) -> None:
     except ValueError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         sys.exit(2)
+
+    if args.qr:
+        qr_host = ts_ip if (bind_host in ("0.0.0.0", "::", "127.0.0.1") and ts_ip) else bind_host
+        pair_url = f"http://{qr_host}:{args.port}"
+        pair_uri = _build_pairing_uri(pair_url, "" if args.no_auth else token)
+        _print_pairing_qr(pair_uri)
+        return
 
     configure_logging()
     default_cwd = Path(args.cwd).expanduser().resolve() if args.cwd else Path.cwd().resolve()
@@ -135,7 +168,12 @@ def _handle_serve_cli(argv: list[str]) -> None:
             print("  Warning:       Running --no-auth on a non-loopback interface is insecure!")
     else:
         print(f"  Bearer token:  {token}")
-        print("  (Stored in ~/.quartz/server.json; use `quartz serve --print-token` to view again)")
+        print("  (Stored in ~/.quartz/server.json; use `quartz serve --print-token` or `--qr` anytime)")
+
+    if bind_host not in ("127.0.0.1", "localhost", "::1"):
+        qr_host = ts_ip if (bind_host in ("0.0.0.0", "::") and ts_ip) else bind_host
+        pair_uri = _build_pairing_uri(f"http://{qr_host}:{args.port}", "" if auth.disabled else token)
+        _print_pairing_qr(pair_uri)
 
     import uvicorn
 
