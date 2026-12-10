@@ -98,7 +98,10 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
 
     attached_images = [*dock.rt.pending_images, *inline_images]
     dock.rt.pending_images.clear()
+    from quartz.core.session_naming import emit_session_title
+
     dock.rt.messages.append({"role": "user", "content": build_user_content(text, attached_images)})
+    emit_session_title(dock.rt.active_session, dock.rt.messages)
     await dock._execute_dock_turn()
 
 

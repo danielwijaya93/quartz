@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -20,13 +21,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -54,12 +56,15 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private var searchQuery: String = ""
     private var isDarkTheme: Boolean = true
     private var lastSnapshots: List<MachineSnapshot> = emptyList()
+    private val closingKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val closedAtByKey = ConcurrentHashMap<String, Long>()
+    private val machineFetchSeq = ConcurrentHashMap<String, AtomicLong>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
         .build()
 
@@ -248,6 +253,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         currentTab = tab
         visibility = VISIBLE
         updateTabStyles()
+        renderCurrentTab()
         refreshAllMachines()
     }
 
@@ -318,47 +324,93 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         tabSpacesLabel.setTypeface(Typeface.MONOSPACE, if (!isInbox) Typeface.BOLD else Typeface.NORMAL)
     }
 
+    fun addTerminalOptimistically(machine: MachineProfile, term: RemoteTerminal) {
+        val key = sessionKey(machine.id, term.termId)
+        closingKeys.remove(key)
+        closedAtByKey.remove(key)
+        val base = reconciledSnapshots(Prefs.getMachines(context))
+        val updated = base.map { snap ->
+            if (snap.machine.id != machine.id) {
+                snap
+            } else {
+                val existing = snap.terminals.filterNot { it.termId == term.termId }
+                snap.copy(online = true, terminals = existing + term)
+            }
+        }
+        lastSnapshots = updated
+        listener?.onSnapshotsUpdated(updated)
+        if (isOpen()) renderCurrentTab()
+    }
+
+    fun onRemoteTerminalExited(machine: MachineProfile, termId: String) {
+        val key = sessionKey(machine.id, termId)
+        closedAtByKey[key] = SystemClock.elapsedRealtime()
+        removeTerminalOptimistically(machine.id, termId)
+        refreshSingleMachine(machine)
+    }
+
+    private fun reconciledSnapshots(machines: List<MachineProfile>): List<MachineSnapshot> {
+        val byId = lastSnapshots.associateBy { it.machine.id }
+        return machines.map { m ->
+            val prev = byId[m.id]
+            prev?.copy(machine = m) ?: MachineSnapshot(m, online = true, homeDir = "", terminals = emptyList())
+        }
+    }
+
     fun refreshAllMachines() {
         val machines = Prefs.getMachines(context)
         if (machines.isEmpty()) {
             lastSnapshots = emptyList()
-            renderCurrentTab()
+            if (isOpen()) renderCurrentTab()
             listener?.onSnapshotsUpdated(emptyList())
             return
         }
 
-        if (lastSnapshots.isEmpty()) {
-            lastSnapshots = machines.map { MachineSnapshot(it, online = true, homeDir = "", terminals = emptyList()) }
-            renderCurrentTab()
-        }
+        lastSnapshots = reconciledSnapshots(machines)
+        if (isOpen()) renderCurrentTab()
 
+        for (m in machines) {
+            fetchAndApplyMachine(m)
+        }
+    }
+
+    private fun isSuppressedTerminal(machineId: String, termId: String, fetchStartedAt: Long): Boolean {
+        val key = sessionKey(machineId, termId)
+        if (closingKeys.contains(key)) return true
+        val closedAt = closedAtByKey[key] ?: return false
+        val ageMs = SystemClock.elapsedRealtime() - closedAt
+        if (ageMs > 10_000L) {
+            closedAtByKey.remove(key, closedAt)
+            return false
+        }
+        return fetchStartedAt <= closedAt || ageMs < 3_500L
+    }
+
+    private fun fetchAndApplyMachine(machine: MachineProfile) {
+        val seq = machineFetchSeq.computeIfAbsent(machine.id) { AtomicLong(0L) }.incrementAndGet()
+        val fetchStartedAt = SystemClock.elapsedRealtime()
         Thread {
-            val results = ConcurrentHashMap<String, MachineSnapshot>()
-            val latch = CountDownLatch(machines.size)
-            for (m in machines) {
-                Thread {
-                    try {
-                        results[m.id] = fetchMachineSnapshot(m)
-                    } catch (exc: Exception) {
-                        results[m.id] = MachineSnapshot(
-                            machine = m,
-                            online = false,
-                            homeDir = "",
-                            terminals = emptyList(),
-                            errorDetail = exc.javaClass.simpleName,
-                        )
-                    } finally {
-                        latch.countDown()
-                    }
-                }.start()
-            }
-            latch.await(7, TimeUnit.SECONDS)
-            val ordered = machines.map {
-                results[it.id] ?: MachineSnapshot(it, false, "", emptyList(), errorDetail = "timeout")
+            val snap = try {
+                fetchMachineSnapshot(machine)
+            } catch (exc: Exception) {
+                MachineSnapshot(
+                    machine = machine,
+                    online = false,
+                    homeDir = "",
+                    terminals = emptyList(),
+                    errorDetail = exc.javaClass.simpleName,
+                )
             }
             mainHandler.post {
-                lastSnapshots = ordered
-                listener?.onSnapshotsUpdated(ordered)
+                val latestSeq = machineFetchSeq[machine.id]?.get() ?: seq
+                if (seq < latestSeq) return@post
+                val filteredSnap = snap.copy(
+                    terminals = snap.terminals.filterNot { isSuppressedTerminal(machine.id, it.termId, fetchStartedAt) },
+                )
+                val base = reconciledSnapshots(Prefs.getMachines(context))
+                val updated = base.map { if (it.machine.id == machine.id) filteredSnap else it }
+                lastSnapshots = updated
+                listener?.onSnapshotsUpdated(updated)
                 if (isOpen()) renderCurrentTab()
             }
         }.start()
@@ -393,7 +445,18 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 if (!item.optBoolean("alive", false)) continue
                 val id = item.optString("term_id")
                 val cwd = item.optString("cwd")
-                if (id.isNotBlank()) list.add(RemoteTerminal(termId = id, cwd = cwd, alive = true))
+                if (id.isBlank() || closingKeys.contains(sessionKey(machine.id, id))) continue
+                val rawTitle = if (item.isNull("title")) "" else item.optString("title", "")
+                val rawSessionId = if (item.isNull("session_id")) "" else item.optString("session_id", "")
+                list.add(
+                    RemoteTerminal(
+                        termId = id,
+                        cwd = cwd,
+                        alive = true,
+                        title = rawTitle.trim().takeIf { it.isNotEmpty() },
+                        sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() },
+                    ),
+                )
             }
         }
         return MachineSnapshot(machine, true, homeDir, list)
@@ -417,15 +480,21 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         val items = mutableListOf<Item>()
         for (snap in lastSnapshots) {
             if (!snap.online) continue
-            val countsByCwd = snap.terminals.groupingBy { it.cwd }.eachCount()
-            val seenByCwd = mutableMapOf<String, Int>()
+            val unnamedCountsByCwd = snap.terminals
+                .filter { it.title.isNullOrBlank() }
+                .groupingBy { it.cwd }
+                .eachCount()
+            val seenUnnamedByCwd = mutableMapOf<String, Int>()
             for (t in snap.terminals) {
-                val idx = (seenByCwd[t.cwd] ?: 0) + 1
-                seenByCwd[t.cwd] = idx
-                val baseName = t.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
-                val label = if ((countsByCwd[t.cwd] ?: 0) > 1) "$baseName #$idx" else baseName
+                val label = resolveTerminalTitle(t, unnamedCountsByCwd, seenUnnamedByCwd)
                 val shortCwd = shortPath(t.cwd, snap.homeDir)
-                if (q.isNotEmpty() && !label.lowercase().contains(q) && !shortCwd.lowercase().contains(q) && !snap.machine.name.lowercase().contains(q)) {
+                if (
+                    q.isNotEmpty() &&
+                    !label.lowercase().contains(q) &&
+                    !shortCwd.lowercase().contains(q) &&
+                    !snap.machine.name.lowercase().contains(q) &&
+                    !(t.sessionId?.lowercase()?.contains(q) == true)
+                ) {
                     continue
                 }
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
@@ -467,10 +536,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             return
         }
 
-        val sorted = items.sortedByDescending { it.isCurrent }
         listContainer.addView(
             TextView(context).apply {
-                text = "ACTIVE (${sorted.size})"
+                text = "ACTIVE (${items.size})"
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 setTextColor(muted)
@@ -478,7 +546,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             },
         )
 
-        for (it in sorted) {
+        for (it in items) {
             listContainer.addView(makeInboxCard(it.machine, it.term, it.title, it.shortCwd, it.isCurrent))
         }
     }
@@ -573,11 +641,16 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 continue
             }
 
+            val unnamedCountsByCwd = snap.terminals
+                .filter { it.title.isNullOrBlank() }
+                .groupingBy { it.cwd }
+                .eachCount()
+            val seenUnnamedByCwd = mutableMapOf<String, Int>()
             for (t in snap.terminals) {
-                val baseName = t.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
+                val label = resolveTerminalTitle(t, unnamedCountsByCwd, seenUnnamedByCwd)
                 val shortCwd = shortPath(t.cwd, snap.homeDir)
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                listContainer.addView(makeInboxCard(snap.machine, t, baseName, shortCwd, isCurrent))
+                listContainer.addView(makeInboxCard(snap.machine, t, label, shortCwd, isCurrent))
             }
         }
     }
@@ -657,14 +730,67 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(7), dp(7), dp(7), dp(7))
             contentDescription = "Close session"
-            setOnClickListener { killTerminal(machine, term.termId) }
+            setOnClickListener { btn -> killTerminal(machine, term.termId, card, btn) }
         }
         card.addView(closeBtn, LayoutParams(dp(28), dp(28)))
         return card
     }
 
-    private fun killTerminal(machine: MachineProfile, termId: String) {
+    private fun sessionKey(machineId: String, termId: String): String = "$machineId:$termId"
+
+    private fun resolveTerminalTitle(
+        term: RemoteTerminal,
+        unnamedCountsByCwd: Map<String, Int>,
+        seenUnnamedByCwd: MutableMap<String, Int>,
+    ): String {
+        val explicit = term.title?.trim()
+        if (!explicit.isNullOrEmpty()) return explicit
+        val idx = (seenUnnamedByCwd[term.cwd] ?: 0) + 1
+        seenUnnamedByCwd[term.cwd] = idx
+        val baseName = term.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
+        return if ((unnamedCountsByCwd[term.cwd] ?: 0) > 1) "$baseName #$idx" else baseName
+    }
+
+    private fun removeTerminalOptimistically(machineId: String, termId: String) {
+        val updated = lastSnapshots.map { snap ->
+            if (snap.machine.id != machineId) {
+                snap
+            } else {
+                snap.copy(terminals = snap.terminals.filterNot { it.termId == termId })
+            }
+        }
+        lastSnapshots = updated
+        listener?.onSnapshotsUpdated(updated)
+        if (isOpen()) renderCurrentTab()
+    }
+
+    private fun refreshSingleMachine(machine: MachineProfile) {
+        fetchAndApplyMachine(machine)
+    }
+
+    private fun killTerminal(machine: MachineProfile, termId: String, card: View, closeBtn: View) {
+        val key = sessionKey(machine.id, termId)
+        if (!closingKeys.add(key)) return
+        closedAtByKey[key] = SystemClock.elapsedRealtime()
+
+        card.isEnabled = false
+        card.isClickable = false
+        closeBtn.isEnabled = false
+        closeBtn.isClickable = false
+
+        card.animate()
+            .alpha(0f)
+            .translationX(dpF(36f))
+            .scaleY(0.92f)
+            .setDuration(180L)
+            .withEndAction {
+                removeTerminalOptimistically(machine.id, termId)
+                listener?.onSessionClosed(machine, termId)
+            }
+            .start()
+
         Thread {
+            var ok = false
             try {
                 val req = Request.Builder()
                     .url("${machine.url}/api/terminals/$termId")
@@ -673,12 +799,21 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
                     }
                     .build()
-                pollClient.newCall(req).execute().close()
+                pollClient.newCall(req).execute().use { resp ->
+                    ok = resp.isSuccessful || resp.code == 404
+                }
             } catch (_: Exception) {
+                ok = false
             }
             mainHandler.post {
-                listener?.onSessionClosed(machine, termId)
-                refreshAllMachines()
+                closingKeys.remove(key)
+                if (!ok) {
+                    closedAtByKey.remove(key)
+                    Toast.makeText(context, "Failed to close session", Toast.LENGTH_SHORT).show()
+                } else {
+                    closedAtByKey[key] = SystemClock.elapsedRealtime()
+                }
+                refreshSingleMachine(machine)
             }
         }.start()
     }

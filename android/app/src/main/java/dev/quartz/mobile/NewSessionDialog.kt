@@ -36,7 +36,7 @@ class NewSessionDialog(
     private val machine: MachineProfile,
     private val httpClient: OkHttpClient,
     private val dark: Boolean,
-    private val onSessionCreated: (MachineProfile, String) -> Unit,
+    private val onSessionCreated: (MachineProfile, String, String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var dialog: Dialog? = null
@@ -288,10 +288,12 @@ class NewSessionDialog(
                         }
                         return@Thread
                     }
-                    val termId = JSONObject(body).optString("term_id")
+                    val json = JSONObject(body)
+                    val termId = json.optString("term_id")
+                    val resolvedCwd = json.optString("cwd").ifBlank { cwd }
                     mainHandler.post {
                         dialog?.dismiss()
-                        if (termId.isNotBlank()) onSessionCreated(machine, termId)
+                        if (termId.isNotBlank()) onSessionCreated(machine, termId, resolvedCwd)
                     }
                 }
             } catch (exc: Exception) {

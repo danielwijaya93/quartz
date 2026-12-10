@@ -273,3 +273,37 @@ def test_serve_pairing_uri() -> None:
     assert qs["url"] == ["http://100.64.0.1:8765"]
     assert qs["token"] == ["tok123"]
     assert qs["name"] == ["mac-mini"]
+
+
+def test_terminal_session_meta_osc_and_stable_order(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.core.session_naming import format_osc7501_session, resolve_session_title
+    from quartz.server.terminal import LiveTerminal
+
+    tm = TerminalManager(default_cwd=tmp_path, broker=EventBroker())
+    t1 = LiveTerminal(term_id="term-1", cwd=tmp_path, pid=1, master_fd=-1, created_at=100.0, last_activity=100.0)
+    t2 = LiveTerminal(term_id="term-2", cwd=tmp_path, pid=2, master_fd=-1, created_at=200.0, last_activity=500.0)
+    tm._terminals = {"term-2": t2, "term-1": t1}
+
+    # Creation order is preserved even though term-2 has more recent activity.
+    listed = tm.list_terminals()
+    assert [item["term_id"] for item in listed] == ["term-1", "term-2"]
+
+    # OSC 7501 session metadata updates session_id and title, and empty title clears it.
+    seq = format_osc7501_session("sess-abc", title="Fix mobile close animation").encode("utf-8")
+    tm._inspect_osc7501(t1, seq)
+    assert t1.session_id == "sess-abc"
+    assert t1.title == "Fix mobile close animation"
+    assert tm.list_terminals()[0]["title"] == "Fix mobile close animation"
+    assert tm.list_terminals()[0]["session_id"] == "sess-abc"
+
+    clear_seq = format_osc7501_session("sess-new", title=None).encode("utf-8")
+    tm._inspect_osc7501(t1, clear_seq)
+    assert t1.session_id == "sess-new"
+    assert t1.title is None
+
+    # resolve_session_title: explicit name > first user message preview > None.
+    assert resolve_session_title(SimpleNamespace(name="Custom Name"), [{"role": "user", "content": "hi"}]) == "Custom Name"
+    assert resolve_session_title(SimpleNamespace(name=None), [{"role": "user", "content": "Refactor auth flow"}]) == "Refactor auth flow"
+    assert resolve_session_title(SimpleNamespace(name=None), []) is None

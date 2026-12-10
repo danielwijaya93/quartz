@@ -227,8 +227,8 @@ function renderRail() {
       .map((t) => ({
         termId: t.term_id,
         machineId: null,
-        code: sessionCode(shortPath(t.cwd)),
-        label: shortPath(t.cwd),
+        code: sessionCode(t.title || shortPath(t.cwd)),
+        label: t.title || shortPath(t.cwd),
         active: t.term_id === state.termId,
         pinned: state.webPinned.has(t.term_id),
       }));
@@ -670,7 +670,7 @@ function renderActiveTerminals(terminals) {
     btn.className = 'ListBtn';
     const title = document.createElement('span');
     title.className = 'ListBtn-title';
-    title.textContent = (t.cwd.split('/').at(-1) || t.cwd);
+    title.textContent = t.title || (t.cwd.split('/').at(-1) || t.cwd);
     const sub = document.createElement('span');
     sub.className = 'ListBtn-sub';
     sub.textContent = shortPath(t.cwd);

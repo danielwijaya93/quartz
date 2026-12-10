@@ -70,9 +70,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accessoryBar: TerminalAccessoryBar
     private lateinit var homeHub: HomeHubView
     private lateinit var offlineOverlay: LinearLayout
+    private lateinit var offlineInboxBtn: ImageView
+    private lateinit var offlineSettingsBtn: ImageView
+    private lateinit var offlineCard: LinearLayout
+    private lateinit var offlineStatusDot: View
+    private lateinit var offlineStatusBadge: TextView
     private lateinit var offlineTitle: TextView
     private lateinit var offlineSub: TextView
-    private lateinit var offlineHint: TextView
+    private lateinit var offlineCmdBox: LinearLayout
+    private lateinit var offlineCmdLabel: TextView
+    private lateinit var offlineCmdText: TextView
     private lateinit var offlineRetryBtn: TextView
     private lateinit var offlineSwitchBtn: TextView
     private var mainFrameFailed: Boolean = false
@@ -159,6 +166,7 @@ class MainActivity : AppCompatActivity() {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
                         mainFrameFailed = true
+                        webView.visibility = View.INVISIBLE
                         val desc = error?.description?.toString().orEmpty().ifBlank { "Connection failed" }
                         showOfflineOverlay(desc)
                     }
@@ -167,6 +175,8 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (mainFrameFailed) return
+                    if (url.isNullOrBlank() || url == "about:blank" || url.startsWith("chrome-error://")) return
+                    webView.visibility = View.VISIBLE
                     if (overlayMode == "offline") hideStatusOverlay()
                     injectNativeCompatibilityShim()
                     pushAppThemeToWeb()
@@ -321,7 +331,6 @@ class MainActivity : AppCompatActivity() {
         homeHub = HomeHubView(this).apply {
             listener = object : HomeHubView.Listener {
                 override fun onSelectSession(machine: MachineProfile, termId: String) {
-                    hideStatusOverlay()
                     switchToSession(machine, termId)
                 }
 
@@ -400,7 +409,7 @@ class MainActivity : AppCompatActivity() {
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0
             rootLayout.setPadding(sysBars.left, sysBars.top, sysBars.right, maxOf(sysBars.bottom, ime.bottom))
-            offlineOverlay.setPadding(sysBars.left + dp(28), sysBars.top, sysBars.right + dp(28), sysBars.bottom)
+            offlineOverlay.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
             homeHub.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
             accessoryBar.visibility = if (imeVisible && !homeHub.isOpen()) View.VISIBLE else View.GONE
             WindowInsetsCompat.CONSUMED
@@ -474,8 +483,10 @@ class MainActivity : AppCompatActivity() {
         val snap = lastSnapshots.firstOrNull { it.machine.id == m?.id }
         val term = snap?.terminals?.firstOrNull { it.termId == activeTermId }
         val titleText = if (term != null) {
-            val base = term.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
-            if (snap.homeDir.isNotEmpty() && term.cwd == snap.homeDir) "~" else base
+            term.title?.takeIf { it.isNotBlank() } ?: run {
+                val base = term.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
+                if (snap.homeDir.isNotEmpty() && term.cwd == snap.homeDir) "~" else base
+            }
         } else {
             m?.name ?: "quartz"
         }
@@ -519,7 +530,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchToSession(machine: MachineProfile, termId: String?) {
         val sameMachine = activeMachine?.id == machine.id && activeMachine?.url == machine.url
-        if (sameMachine && !termId.isNullOrBlank()) {
+        if (sameMachine && !termId.isNullOrBlank() && overlayMode != "offline") {
             if (termId == activeTermId) {
                 updateTerminalHeader()
                 return
@@ -549,7 +560,11 @@ class MainActivity : AppCompatActivity() {
             machine = machine,
             httpClient = httpClient,
             dark = isDarkTheme,
-        ) { targetMachine, newTermId ->
+        ) { targetMachine, newTermId, newCwd ->
+            homeHub.addTerminalOptimistically(
+                targetMachine,
+                RemoteTerminal(termId = newTermId, cwd = newCwd, alive = true),
+            )
             homeHub.close()
             hideStatusOverlay()
             switchToSession(targetMachine, newTermId)
@@ -557,7 +572,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadMachine(machine: MachineProfile, termId: String? = null) {
-        hideStatusOverlay()
+        if (overlayMode == "offline") {
+            setOfflineConnecting(machine)
+            webView.visibility = View.INVISIBLE
+        } else {
+            hideStatusOverlay()
+            webView.visibility = View.VISIBLE
+        }
         activeMachine = machine
         activeTermId = termId
         Prefs.setActiveMachine(this, machine.id)
@@ -730,40 +751,108 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildOfflineOverlay(): LinearLayout {
-        val box = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
             visibility = View.GONE
             isClickable = true
+            isFocusable = true
         }
+
+        // Top Bar matching Inbox / Spaces header
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(10))
+        }
+        offlineInboxBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_inbox)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Inbox"
+            setOnClickListener { homeHub.open("inbox") }
+        }
+        offlineSettingsBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Settings"
+            setOnClickListener { openCentralSettings() }
+        }
+        topBar.addView(offlineInboxBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(offlineSettingsBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        root.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // Centered sharp Ink + Teal card
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(12), dp(20), dp(48))
+        }
+        offlineCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        offlineStatusDot = View(this)
+        offlineStatusBadge = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusRow.addView(offlineStatusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
+        statusRow.addView(offlineStatusBadge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
         offlineTitle = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
         offlineSub = TextView(this).apply {
             typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(6), 0, dp(16))
+        }
+
+        offlineCmdBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        offlineCmdLabel = TextView(this).apply {
+            text = "START ON HOST"
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setPadding(0, 0, 0, dp(4))
+        }
+        offlineCmdText = TextView(this).apply {
+            text = "quartz serve --tailscale"
+            typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(10))
         }
-        offlineHint = TextView(this).apply {
-            text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or open Inbox."
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(24))
-        }
+        offlineCmdBox.addView(offlineCmdLabel)
+        offlineCmdBox.addView(offlineCmdText)
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(18), 0, 0)
         }
         offlineRetryBtn = TextView(this).apply {
             text = "Retry"
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setPadding(dp(22), dp(11), dp(22), dp(11))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(11), dp(16), dp(11))
             setOnClickListener {
                 val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
                 if (m != null) loadMachine(m, activeTermId)
@@ -772,31 +861,60 @@ class MainActivity : AppCompatActivity() {
         offlineSwitchBtn = TextView(this).apply {
             text = "Inbox"
             typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(11), dp(16), dp(11))
             setOnClickListener { homeHub.open("inbox") }
         }
-        btnRow.addView(offlineRetryBtn)
+        btnRow.addView(offlineRetryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         btnRow.addView(
             offlineSwitchBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(10) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) },
         )
 
-        box.addView(offlineTitle)
-        box.addView(offlineSub)
-        box.addView(offlineHint)
-        box.addView(btnRow)
-        return box
+        offlineCard.addView(statusRow)
+        offlineCard.addView(offlineTitle)
+        offlineCard.addView(offlineSub)
+        offlineCard.addView(offlineCmdBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        offlineCard.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        body.addView(offlineCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        return root
+    }
+
+    private fun friendlyOfflineReason(raw: String): String = when {
+        raw.contains("ERR_CONNECTION_REFUSED", ignoreCase = true) -> "Connection refused"
+        raw.contains("ERR_CONNECTION_TIMED_OUT", ignoreCase = true) || raw.contains("TIMED_OUT", ignoreCase = true) -> "Connection timed out"
+        raw.contains("ERR_NAME_NOT_RESOLVED", ignoreCase = true) -> "Host unreachable"
+        raw.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) -> "No network connection"
+        raw.contains("ERR_ADDRESS_UNREACHABLE", ignoreCase = true) -> "Address unreachable"
+        else -> raw.removePrefix("net::").ifBlank { "Connection failed" }
+    }
+
+    private fun setOfflineConnecting(machine: MachineProfile) {
+        val cleanHost = machine.url.removePrefix("http://").removePrefix("https://")
+        offlineStatusBadge.text = "CONNECTING · ${machine.name.uppercase()}"
+        offlineTitle.text = "Connecting to ${machine.name}…"
+        offlineSub.text = cleanHost
+        offlineRetryBtn.text = "Connecting…"
+        offlineRetryBtn.isEnabled = false
+        offlineRetryBtn.alpha = 0.65f
     }
 
     private fun showOfflineOverlay(reason: String) {
         overlayMode = "offline"
         val m = activeMachine
-        offlineTitle.text = if (m != null) "${m.name} is offline" else "Server offline"
-        offlineSub.text = if (m != null) "${m.url}\n$reason" else reason
+        val cleanHost = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
+        val isLocal = cleanHost.startsWith("127.0.0.1") || cleanHost.startsWith("localhost")
+        offlineStatusBadge.text = if (m != null) "OFFLINE · ${m.name.uppercase()}" else "OFFLINE"
+        offlineTitle.text = if (m != null) "Cannot reach ${m.name}" else "Server offline"
+        offlineSub.text = if (cleanHost.isNotEmpty()) "$cleanHost · ${friendlyOfflineReason(reason)}" else friendlyOfflineReason(reason)
+        offlineCmdText.text = if (isLocal) "quartz serve" else "quartz serve --tailscale"
+        offlineRetryBtn.text = "Retry"
+        offlineRetryBtn.isEnabled = true
+        offlineRetryBtn.alpha = 1f
         offlineOverlay.visibility = View.VISIBLE
         hideSoftKeyboard()
     }
@@ -804,6 +922,7 @@ class MainActivity : AppCompatActivity() {
     private fun hideStatusOverlay() {
         overlayMode = "none"
         if (::offlineOverlay.isInitialized) offlineOverlay.visibility = View.GONE
+        if (::webView.isInitialized) webView.visibility = View.VISIBLE
     }
 
     private fun applyAppThemeChoice() {
@@ -848,6 +967,7 @@ class MainActivity : AppCompatActivity() {
         val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
         val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
         val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
+        val surface2 = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
         val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
         val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
         val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
@@ -864,20 +984,42 @@ class MainActivity : AppCompatActivity() {
         moreBtn.imageTintList = ColorStateList.valueOf(textMuted)
 
         offlineOverlay.setBackgroundColor(bgColor)
+        offlineInboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
+        offlineSettingsBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        offlineCard.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(6f)
+            setColor(surface)
+            setStroke(dp(1), border)
+        }
+        offlineStatusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(1.5f)
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1), textMuted)
+        }
+        offlineStatusBadge.setTextColor(textMuted)
         offlineTitle.setTextColor(textPrimary)
         offlineSub.setTextColor(textMuted)
-        offlineHint.setTextColor(textMuted)
+        offlineCmdBox.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(4f)
+            setColor(surface2)
+            setStroke(dp(1), border)
+        }
+        offlineCmdLabel.setTextColor(textMuted)
+        offlineCmdText.setTextColor(accent)
         offlineRetryBtn.setTextColor(accentFg)
         offlineRetryBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(4f)
+            cornerRadius = dpF(6f)
             setColor(accent)
         }
         offlineSwitchBtn.setTextColor(textPrimary)
         offlineSwitchBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(4f)
-            setColor(surface)
+            cornerRadius = dpF(6f)
+            setColor(surface2)
             setStroke(dp(1), border)
         }
         accessoryBar.applyTheme(dark)
@@ -916,11 +1058,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onTerminalExited(termId: String) {
             runOnUiThread {
+                val m = activeMachine
                 if (activeTermId == termId) {
                     activeTermId = null
-                    homeHub.setActiveSession(activeMachine?.id, null)
+                    homeHub.setActiveSession(m?.id, null)
                 }
-                homeHub.refreshAllMachines()
+                if (m != null) {
+                    homeHub.onRemoteTerminalExited(m, termId)
+                } else {
+                    homeHub.refreshAllMachines()
+                }
             }
         }
 

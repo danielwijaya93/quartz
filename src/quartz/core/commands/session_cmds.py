@@ -11,6 +11,7 @@ from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
 from quartz.core.session import Session
+from quartz.core.session_naming import emit_session_title
 from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     new_session, new_messages = Session.load(session_id)
     rt.active_session = new_session
     herdr.session_changed(new_session.id)
+    emit_session_title(new_session, new_messages)
     rt.messages = new_messages
     rt.cell_history.clear()
     rt.total_elapsed_s = 0.0
@@ -49,10 +51,12 @@ def _cmd_rename(rt: AgentRuntime, arg: str) -> CommandResult | None:
         return CommandResult.text("Usage: /rename <name> | /rename clear")
     if raw.lower() == "clear":
         rt.active_session.set_name("")
+        emit_session_title(rt.active_session, getattr(rt, "messages", None))
         return CommandResult.text("Session name cleared.")
     cleaned = rt.active_session.set_name(raw)
     if not cleaned:
         return CommandResult.error("Session name cannot be empty.")
+    emit_session_title(rt.active_session, getattr(rt, "messages", None))
     return CommandResult.text(f"Session renamed to: {cleaned}")
 
 
@@ -199,6 +203,7 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
         rt.cwd, sessions_dir=rt.active_session.sessions_dir, origin=rt.active_session.origin
     )
     herdr.session_changed(rt.active_session.id)
+    emit_session_title(rt.active_session, rt.messages)
     return CommandResult.text("Conversation cleared, kernel restarted.")
 
 

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import FrameType
 from urllib.parse import urlencode
 
 from quartz.logging_config import configure_logging
@@ -177,10 +178,17 @@ def _handle_serve_cli(argv: list[str]) -> None:
 
     import uvicorn
 
-    uvicorn.run(
+    class _QuartzServer(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+            broker.close_threadsafe()
+            terminals.initiate_shutdown()
+            super().handle_exit(sig, frame)
+
+    config = uvicorn.Config(
         app,
         host=bind_host,
         port=args.port,
         log_level="warning",
         timeout_graceful_shutdown=2,
     )
+    _QuartzServer(config).run()
