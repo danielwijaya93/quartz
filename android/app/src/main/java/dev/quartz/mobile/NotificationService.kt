@@ -16,10 +16,16 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Maintains one lightweight SSE notification stream per saved [MachineProfile],
+ * so turn-done and error alerts arrive concurrently from all machines and
+ * deep-link straight to `(machine_id, term_id)`.
+ */
 class NotificationService : Service() {
 
     companion object {
@@ -29,7 +35,7 @@ class NotificationService : Service() {
         private val alertIdCounter = AtomicInteger(2000)
 
         fun start(ctx: Context) {
-            if (!Prefs.isNotificationsEnabled(ctx) || Prefs.getServerUrl(ctx).isBlank()) {
+            if (!Prefs.isNotificationsEnabled(ctx) || Prefs.getMachines(ctx).isEmpty()) {
                 stop(ctx)
                 return
             }
@@ -47,7 +53,9 @@ class NotificationService : Service() {
     }
 
     private val running = AtomicBoolean(false)
-    private var worker: Thread? = null
+    private val workers = mutableListOf<Thread>()
+    private val connectedMachines = ConcurrentHashMap<String, Boolean>()
+    private var totalMachines = 0
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
@@ -68,15 +76,46 @@ class NotificationService : Service() {
         } else {
             startForeground(FOREGROUND_ID, statusNotif)
         }
-        startStreamLoop()
+        restartStreams()
         return START_STICKY
     }
 
     override fun onDestroy() {
-        running.set(false)
-        worker?.interrupt()
-        client.dispatcher.cancelAll()
+        stopStreams()
         super.onDestroy()
+    }
+
+    private fun stopStreams() {
+        running.set(false)
+        synchronized(workers) {
+            for (t in workers) t.interrupt()
+            workers.clear()
+        }
+        client.dispatcher.cancelAll()
+        connectedMachines.clear()
+    }
+
+    private fun restartStreams() {
+        stopStreams()
+        val machines = Prefs.getMachines(this)
+        totalMachines = machines.size
+        if (machines.isEmpty()) {
+            stopSelf()
+            return
+        }
+        running.set(true)
+        synchronized(workers) {
+            for (machine in machines) {
+                connectedMachines[machine.id] = false
+                val t = Thread { streamLoopFor(machine) }.apply {
+                    name = "quartz-sse-${machine.name}"
+                    isDaemon = true
+                    start()
+                }
+                workers.add(t)
+            }
+        }
+        refreshAggregateStatus()
     }
 
     private fun ensureChannels() {
@@ -84,7 +123,7 @@ class NotificationService : Service() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_STATUS, "Quartz Connection", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Keeps Quartz notifications connected over Tailscale"
+                description = "Keeps Quartz notifications connected across your machines"
                 setShowBadge(false)
             }
         )
@@ -113,14 +152,24 @@ class NotificationService : Service() {
             .build()
     }
 
-    private fun updateStatus(text: String) {
+    private fun refreshAggregateStatus() {
+        val online = connectedMachines.values.count { it }
+        val text = when {
+            totalMachines <= 1 -> {
+                val name = Prefs.getMachines(this).firstOrNull()?.name ?: "Quartz"
+                if (online > 0) "Connected to $name" else "Reconnecting to $name…"
+            }
+            online == 0 -> "Reconnecting ($totalMachines machines)…"
+            else -> "Connected to $online/$totalMachines machines"
+        }
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.notify(FOREGROUND_ID, buildStatusNotification(text))
     }
 
-    private fun postAlert(title: String, body: String, termId: String?) {
+    private fun postAlert(machine: MachineProfile, title: String, body: String, termId: String?) {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("machine_id", machine.id)
             if (!termId.isNullOrBlank()) putExtra("term_id", termId)
         }
         val pi = PendingIntent.getActivity(
@@ -129,9 +178,10 @@ class NotificationService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val displayTitle = if (totalMachines > 1) "[${machine.name}] $title" else title
         val notif = NotificationCompat.Builder(this, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(title)
+            .setContentTitle(displayTitle)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -142,81 +192,73 @@ class NotificationService : Service() {
         nm.notify(alertIdCounter.incrementAndGet(), notif)
     }
 
-    private fun startStreamLoop() {
-        if (!running.compareAndSet(false, true)) return
-        worker = Thread {
-            var backoffMs = 2000L
-            while (running.get()) {
-                val baseUrl = Prefs.getServerUrl(this)
-                val token = Prefs.getToken(this)
-                if (baseUrl.isBlank()) {
-                    try { Thread.sleep(3000L) } catch (_: InterruptedException) { break }
-                    continue
-                }
-                val reqBuilder = Request.Builder()
-                    .url("$baseUrl/api/notifications/stream")
-                    .header("Accept", "text/event-stream")
-                if (token.isNotBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $token")
-                }
-                try {
-                    client.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            updateStatus("Auth/HTTP ${resp.code} — retrying…")
-                        } else {
-                            backoffMs = 2000L
-                            updateStatus("Connected to $baseUrl")
-                            val body = resp.body ?: return@use
-                            BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
-                                var evName = ""
-                                val dataBuf = StringBuilder()
-                                while (running.get()) {
-                                    val line = reader.readLine() ?: break
-                                    when {
-                                        line.startsWith("event:") -> evName = line.substring(6).trim()
-                                        line.startsWith("data:") -> {
-                                            if (dataBuf.isNotEmpty()) dataBuf.append('\n')
-                                            dataBuf.append(line.substring(5).trim())
+    private fun streamLoopFor(machine: MachineProfile) {
+        var backoffMs = 2000L
+        while (running.get() && !Thread.currentThread().isInterrupted) {
+            val reqBuilder = Request.Builder()
+                .url("${machine.url}/api/notifications/stream")
+                .header("Accept", "text/event-stream")
+            if (machine.token.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${machine.token}")
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        connectedMachines[machine.id] = false
+                        refreshAggregateStatus()
+                    } else {
+                        backoffMs = 2000L
+                        connectedMachines[machine.id] = true
+                        refreshAggregateStatus()
+                        val body = resp.body ?: return@use
+                        BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                            var evName = ""
+                            val dataBuf = StringBuilder()
+                            while (running.get() && !Thread.currentThread().isInterrupted) {
+                                val line = reader.readLine() ?: break
+                                when {
+                                    line.startsWith("event:") -> evName = line.substring(6).trim()
+                                    line.startsWith("data:") -> {
+                                        if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                                        dataBuf.append(line.substring(5).trim())
+                                    }
+                                    line.isEmpty() -> {
+                                        if (evName == "turn_done" || evName == "turn_error") {
+                                            handleEvent(machine, dataBuf.toString())
                                         }
-                                        line.isEmpty() -> {
-                                            if (evName == "turn_done" || evName == "turn_error") {
-                                                handleEvent(dataBuf.toString())
-                                            }
-                                            evName = ""
-                                            dataBuf.setLength(0)
-                                        }
+                                        evName = ""
+                                        dataBuf.setLength(0)
                                     }
                                 }
                             }
                         }
                     }
-                } catch (_: InterruptedException) {
-                    break
-                } catch (_: Exception) {
-                    updateStatus("Reconnecting…")
                 }
-                if (!running.get()) break
-                try {
-                    Thread.sleep(backoffMs)
-                } catch (_: InterruptedException) {
-                    break
-                }
-                backoffMs = (backoffMs * 2).coerceAtMost(15000L)
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Exception) {
+                connectedMachines[machine.id] = false
+                refreshAggregateStatus()
             }
-        }.apply {
-            name = "quartz-sse-notifications"
-            isDaemon = true
-            start()
+            connectedMachines[machine.id] = false
+            refreshAggregateStatus()
+            if (!running.get()) break
+            try {
+                Thread.sleep(backoffMs)
+            } catch (_: InterruptedException) {
+                break
+            }
+            backoffMs = (backoffMs * 2).coerceAtMost(15000L)
         }
     }
 
-    private fun handleEvent(rawJson: String) {
+    private fun handleEvent(machine: MachineProfile, rawJson: String) {
         try {
             val obj = JSONObject(rawJson)
             val title = obj.optString("title", "Quartz")
             val body = obj.optString("body", "Task update")
             val termId = obj.optString("term_id", "").ifBlank { null }
-            postAlert(title, body, termId)
+            postAlert(machine, title, body, termId)
         } catch (_: Exception) {
         }
     }

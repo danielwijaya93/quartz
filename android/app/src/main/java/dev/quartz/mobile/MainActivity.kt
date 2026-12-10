@@ -19,12 +19,22 @@ import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import kotlin.math.roundToInt
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -42,9 +52,24 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var outerContainer: FrameLayout
     private lateinit var rootLayout: LinearLayout
     private lateinit var webView: QuartzWebView
     private lateinit var accessoryBar: TerminalAccessoryBar
+    private lateinit var commandCenter: CommandCenterDrawer
+    private lateinit var offlineOverlay: LinearLayout
+    private lateinit var offlineTitle: TextView
+    private lateinit var offlineSub: TextView
+    private lateinit var offlineHint: TextView
+    private lateinit var offlineRetryBtn: TextView
+    private lateinit var offlineSwitchBtn: TextView
+    private var mainFrameFailed: Boolean = false
+
+    private var activeMachine: MachineProfile? = null
+    private var activeTermId: String? = null
+    private var totalSessionsCount: Int = 0
+    private var isDarkTheme: Boolean = true
+
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -52,12 +77,20 @@ class MainActivity : AppCompatActivity() {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val settingsLauncher = registerForActivityResult(
+    private val settingsLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             NotificationService.start(this)
-            loadQuartz()
+            val resultId = result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID)
+            val target = Prefs.getMachineById(this, resultId) ?: Prefs.getActiveMachine(this)
+            if (target != null) {
+                loadMachine(target, termId = null)
+            } else {
+                // All machines removed; prompt to add one
+                settingsLauncher.launch(Intent(this, SettingsActivity::class.java))
+            }
+            commandCenter.refreshAllMachines()
         }
     }
 
@@ -98,7 +131,34 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = false
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    mainFrameFailed = false
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        mainFrameFailed = true
+                        val desc = error?.description?.toString().orEmpty().ifBlank { "Connection failed" }
+                        showOfflineOverlay(desc)
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (mainFrameFailed) return
+                    hideOfflineOverlay()
+                    injectNativeCompatibilityShim()
+                    syncAndroidHeaderToWeb()
+                    commandCenter.refreshAllMachines()
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
                     view: WebView?,
@@ -121,6 +181,9 @@ class MainActivity : AppCompatActivity() {
                 enqueueDownload(url, userAgent, contentDisposition, mimeType)
             }
         }
+
+        outerContainer = FrameLayout(this)
+
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -143,8 +206,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onHideKeyboard() {
-                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                    imm.hideSoftInputFromWindow(webView.windowToken, 0)
+                    hideSoftKeyboard()
                 }
             }
         }
@@ -164,40 +226,136 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
-        setContentView(rootLayout)
+
+        commandCenter = CommandCenterDrawer(this).apply {
+            listener = object : CommandCenterDrawer.Listener {
+                override fun onSelectSession(machine: MachineProfile, termId: String) {
+                    switchToSession(machine, termId)
+                }
+
+                override fun onOpenNewSession(machine: MachineProfile) {
+                    NewSessionDialog(
+                        ctx = this@MainActivity,
+                        machine = machine,
+                        httpClient = httpClient,
+                        dark = isDarkTheme,
+                    ) { targetMachine, newTermId ->
+                        commandCenter.close()
+                        switchToSession(targetMachine, newTermId)
+                    }.show()
+                }
+
+                override fun onAddMachine() {
+                    settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+                }
+
+                override fun onEditMachine(machine: MachineProfile) {
+                    val i = Intent(this@MainActivity, SettingsActivity::class.java)
+                        .putExtra(SettingsActivity.EXTRA_MACHINE_ID, machine.id)
+                    settingsLauncher.launch(i)
+                }
+
+                override fun onThemeChoiceChanged(choice: String) {
+                    webView.evaluateJavascript(
+                        "window.QuartzBridge && window.QuartzBridge.setTheme(${JSONObject.quote(choice)});",
+                        null
+                    )
+                    val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                    val resolvedDark = when (choice) {
+                        "dark" -> true
+                        "light" -> false
+                        else -> systemDark
+                    }
+                    applyNativeTheme(resolvedDark)
+                }
+
+                override fun onNotificationsToggled(enabled: Boolean) {
+                    if (enabled) NotificationService.start(this@MainActivity)
+                    else NotificationService.stop(this@MainActivity)
+                }
+
+                override fun onTotalSessionsUpdated(total: Int) {
+                    totalSessionsCount = total
+                    syncAndroidHeaderToWeb()
+                }
+            }
+        }
+
+        offlineOverlay = buildOfflineOverlay()
+
+        outerContainer.addView(
+            rootLayout,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        outerContainer.addView(
+            offlineOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        outerContainer.addView(
+            commandCenter,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(outerContainer)
 
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        applyNativeTheme(systemDark)
+        val initialDark = when (Prefs.getThemeChoice(this)) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark
+        }
+        applyNativeTheme(initialDark)
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(outerContainer) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0
-            v.setPadding(
+            rootLayout.setPadding(
                 sysBars.left,
                 sysBars.top,
                 sysBars.right,
                 maxOf(sysBars.bottom, ime.bottom)
             )
+            offlineOverlay.setPadding(sysBars.left + dp(28), sysBars.top, sysBars.right + dp(28), sysBars.bottom)
+            commandCenter.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
             accessoryBar.visibility = if (imeVisible) View.VISIBLE else View.GONE
             WindowInsetsCompat.CONSUMED
         }
-        ViewCompat.requestApplyInsets(rootLayout)
+        ViewCompat.requestApplyInsets(outerContainer)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                when {
+                    commandCenter.isOpen() -> commandCenter.close()
+                    webView.canGoBack() -> webView.goBack()
+                    else -> finish()
+                }
             }
         })
 
         requestNotificationPermissionIfNeeded()
 
-        if (Prefs.getServerUrl(this).isBlank()) {
+        if (handlePairingDeepLink(intent)) {
+            return
+        }
+
+        val targetMachine = Prefs.getMachineById(this, intent?.getStringExtra("machine_id"))
+            ?: Prefs.getActiveMachine(this)
+        if (targetMachine == null) {
             settingsLauncher.launch(Intent(this, SettingsActivity::class.java))
         } else {
             NotificationService.start(this)
-            loadQuartz(intent?.getStringExtra("term_id"))
+            loadMachine(targetMachine, intent?.getStringExtra("term_id"))
             handleIncomingShareIntent(intent)
         }
     }
@@ -205,14 +363,124 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handlePairingDeepLink(intent)) return
+
+        val machineId = intent.getStringExtra("machine_id")
         val termId = intent.getStringExtra("term_id")
-        if (!termId.isNullOrBlank()) {
+        val targetMachine = Prefs.getMachineById(this, machineId) ?: activeMachine ?: Prefs.getActiveMachine(this)
+        if (targetMachine != null && (!machineId.isNullOrBlank() || !termId.isNullOrBlank())) {
+            switchToSession(targetMachine, termId)
+        }
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handlePairingDeepLink(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_VIEW) return false
+        val parsed = PairingUri.parse(intent.dataString) ?: return false
+        val saved = Prefs.upsertMachine(
+            this,
+            name = parsed.name,
+            url = parsed.url,
+            token = parsed.token,
+            makeActive = true,
+        )
+        Toast.makeText(this, "Paired ${saved.name}", Toast.LENGTH_SHORT).show()
+        NotificationService.start(this)
+        loadMachine(saved, termId = null)
+        commandCenter.refreshAllMachines()
+        return true
+    }
+
+    private fun switchToSession(machine: MachineProfile, termId: String?) {
+        val sameMachine = activeMachine?.id == machine.id && activeMachine?.url == machine.url
+        if (sameMachine && !termId.isNullOrBlank()) {
+            activeTermId = termId
+            commandCenter.setActiveSession(machine.id, termId)
             webView.evaluateJavascript(
                 "window.QuartzBridge && window.QuartzBridge.openTerminal(${JSONObject.quote(termId)});",
                 null
             )
+            syncAndroidHeaderToWeb()
+            return
         }
-        handleIncomingShareIntent(intent)
+        loadMachine(machine, termId)
+    }
+
+    private fun loadMachine(machine: MachineProfile, termId: String? = null) {
+        hideOfflineOverlay()
+        activeMachine = machine
+        activeTermId = termId
+        Prefs.setActiveMachine(this, machine.id)
+        commandCenter.setActiveSession(machine.id, termId)
+
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+        if (machine.token.isNotBlank()) {
+            cm.setCookie(machine.url, "quartz_token=${machine.token}; Path=/; SameSite=Lax")
+            cm.flush()
+        }
+        val target = if (!termId.isNullOrBlank()) "${machine.url}/?term=$termId" else "${machine.url}/"
+        webView.loadUrl(target)
+    }
+
+    /**
+     * Ensures the native Command Center drawer, top-bar machine header, and
+     * keyboard helper bar work even when connected to a machine running an
+     * older `quartz-agent` server version (e.g. 0.65.0 on Termux).
+     */
+    private fun injectNativeCompatibilityShim() {
+        val shim = """
+            (function() {
+              if (window.__quartzNativeHooked) return;
+              window.__quartzNativeHooked = true;
+              function interceptMenu(el) {
+                if (!el) return;
+                el.addEventListener('click', function(ev) {
+                  if (window.AndroidQuartz && typeof window.AndroidQuartz.openCommandCenter === 'function') {
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    window.AndroidQuartz.openCommandCenter();
+                  }
+                }, true);
+              }
+              interceptMenu(document.getElementById('drawer-open'));
+              interceptMenu(document.getElementById('btn-cwd-trigger'));
+              interceptMenu(document.getElementById('btn-session-badge'));
+              if (window.QuartzBridge && typeof window.QuartzBridge.sendInput !== 'function') {
+                window.QuartzBridge.sendInput = function(data) {
+                  var tid = window.QuartzBridge.getCurrentTerminalId && window.QuartzBridge.getCurrentTerminalId();
+                  if (!tid || !data) return;
+                  fetch('/api/terminals/' + encodeURIComponent(tid) + '/input', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ data: data })
+                  }).catch(function(){});
+                };
+              }
+              if (window.QuartzBridge && typeof window.QuartzBridge.setAndroidHeader !== 'function') {
+                window.QuartzBridge.setAndroidHeader = function(machineName) {
+                  var b = document.getElementById('term-brand') || document.querySelector('.Brand');
+                  if (b && machineName) b.textContent = machineName;
+                };
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(shim, null)
+    }
+
+    private fun syncAndroidHeaderToWeb() {
+        val name = activeMachine?.name ?: return
+        webView.evaluateJavascript(
+            "window.QuartzBridge && typeof window.QuartzBridge.setAndroidHeader === 'function' && window.QuartzBridge.setAndroidHeader(${JSONObject.quote(name)}, $totalSessionsCount);",
+            null
+        )
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(webView.windowToken, 0)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -224,21 +492,6 @@ class MainActivity : AppCompatActivity() {
         if (!granted) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }
-
-    private fun loadQuartz(termId: String? = null) {
-        val baseUrl = Prefs.getServerUrl(this)
-        if (baseUrl.isBlank()) return
-        val token = Prefs.getToken(this)
-        val cm = CookieManager.getInstance()
-        cm.setAcceptCookie(true)
-        cm.setAcceptThirdPartyCookies(webView, true)
-        if (token.isNotBlank()) {
-            cm.setCookie(baseUrl, "quartz_token=$token; Path=/; SameSite=Lax")
-            cm.flush()
-        }
-        val target = if (!termId.isNullOrBlank()) "$baseUrl/?term=$termId" else "$baseUrl/"
-        webView.loadUrl(target)
     }
 
     private fun enqueueDownload(
@@ -257,7 +510,7 @@ class MainActivity : AppCompatActivity() {
             addRequestHeader("User-Agent", userAgent)
             val cookie = CookieManager.getInstance().getCookie(url)
             if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
-            val token = Prefs.getToken(this@MainActivity)
+            val token = activeMachine?.token ?: Prefs.getToken(this@MainActivity)
             if (token.isNotBlank()) addRequestHeader("Authorization", "Bearer $token")
         }
         val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
@@ -283,14 +536,14 @@ class MainActivity : AppCompatActivity() {
         }
         if (uris.isEmpty()) return
 
-        val baseUrl = Prefs.getServerUrl(this)
-        val token = Prefs.getToken(this)
-        if (baseUrl.isBlank()) return
+        val machine = activeMachine ?: Prefs.getActiveMachine(this) ?: return
+        val baseUrl = machine.url
+        val token = machine.token
 
-        Toast.makeText(this, "Uploading ${uris.size} file(s) to Quartz…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Uploading ${uris.size} file(s) to ${machine.name}…", Toast.LENGTH_SHORT).show()
         Thread {
             try {
-                val termId = resolveActiveTerminalId(baseUrl, token)
+                val termId = activeTermId ?: resolveActiveTerminalId(baseUrl, token)
                 if (termId == null) {
                     runOnUiThread {
                         Toast.makeText(this, "No active Quartz terminal yet", Toast.LENGTH_SHORT).show()
@@ -349,10 +602,121 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun buildOfflineOverlay(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            isClickable = true
+        }
+        offlineTitle = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER
+        }
+        offlineSub = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        offlineHint = TextView(this).apply {
+            text = "Start `quartz serve --tailscale` (or `quartz serve` in Termux), or switch to another machine."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(24))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        offlineRetryBtn = TextView(this).apply {
+            text = "Retry"
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(22), dp(11), dp(22), dp(11))
+            setOnClickListener {
+                val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
+                if (m != null) loadMachine(m, activeTermId)
+            }
+        }
+        offlineSwitchBtn = TextView(this).apply {
+            text = "Switch Machine"
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setOnClickListener { commandCenter.open() }
+        }
+        btnRow.addView(offlineRetryBtn)
+        btnRow.addView(
+            offlineSwitchBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(10) },
+        )
+
+        box.addView(offlineTitle)
+        box.addView(offlineSub)
+        box.addView(offlineHint)
+        box.addView(btnRow)
+        return box
+    }
+
+    private fun showOfflineOverlay(reason: String) {
+        val m = activeMachine
+        offlineTitle.text = if (m != null) "${m.name} is offline" else "Server offline"
+        offlineSub.text = if (m != null) "${m.url}\n$reason" else reason
+        offlineOverlay.visibility = View.VISIBLE
+        hideSoftKeyboard()
+    }
+
+    private fun hideOfflineOverlay() {
+        if (::offlineOverlay.isInitialized) {
+            offlineOverlay.visibility = View.GONE
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
+            .roundToInt()
+
+    private fun dpF(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
     private fun applyNativeTheme(dark: Boolean) {
+        isDarkTheme = dark
         val bgColor = if (dark) Color.parseColor("#0B0D12") else Color.parseColor("#FAFAFA")
+        val textPrimary = if (dark) Color.parseColor("#E6EBF4") else Color.parseColor("#111827")
+        val textMuted = if (dark) Color.parseColor("#7D879B") else Color.parseColor("#6B7280")
+        val surface = if (dark) Color.parseColor("#131823") else Color.parseColor("#F1F3F6")
+        val border = if (dark) Color.parseColor("#263042") else Color.parseColor("#D5DAE3")
+        val accent = if (dark) Color.parseColor("#22D3EE") else Color.parseColor("#0891B2")
+        val accentFg = if (dark) Color.parseColor("#071318") else Color.parseColor("#FFFFFF")
+
+        outerContainer.setBackgroundColor(bgColor)
         rootLayout.setBackgroundColor(bgColor)
+        offlineOverlay.setBackgroundColor(bgColor)
+        offlineTitle.setTextColor(textPrimary)
+        offlineSub.setTextColor(textMuted)
+        offlineHint.setTextColor(textMuted)
+        offlineRetryBtn.setTextColor(accentFg)
+        offlineRetryBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(12f)
+            setColor(accent)
+        }
+        offlineSwitchBtn.setTextColor(textPrimary)
+        offlineSwitchBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(12f)
+            setColor(surface)
+            setStroke(dp(1), border)
+        }
         accessoryBar.applyTheme(dark)
+        commandCenter.applyTheme(dark)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
@@ -363,6 +727,22 @@ class MainActivity : AppCompatActivity() {
         fun openSettings() {
             runOnUiThread {
                 settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
+
+        @JavascriptInterface
+        fun openCommandCenter() {
+            runOnUiThread {
+                hideSoftKeyboard()
+                commandCenter.open()
+            }
+        }
+
+        @JavascriptInterface
+        fun onActiveTerminalChanged(termId: String) {
+            runOnUiThread {
+                activeTermId = termId
+                commandCenter.setActiveSession(activeMachine?.id, termId)
             }
         }
 
