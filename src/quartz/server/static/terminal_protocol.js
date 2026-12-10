@@ -1,0 +1,136 @@
+export const XTERM_THEMES = {
+  dark: {
+    background: '#0c0e11',
+    foreground: '#e4e7ec',
+    cursor: '#2dd4bf',
+    selectionBackground: '#264f78',
+    black: '#111419',
+    red: '#f87171',
+    green: '#34d399',
+    yellow: '#eab308',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#2dd4bf',
+    white: '#e4e7ec',
+    brightBlack: '#6b7280',
+  },
+  light: {
+    background: '#f7f7f5',
+    foreground: '#141619',
+    cursor: '#0a7e8c',
+    selectionBackground: '#bfdbfe',
+    black: '#141619',
+    red: '#c62828',
+    green: '#157a3c',
+    yellow: '#a16207',
+    blue: '#2563eb',
+    magenta: '#9333ea',
+    cyan: '#0a7e8c',
+    white: '#eeefe9',
+    brightBlack: '#555b65',
+  },
+};
+
+export function sessionCode(cwd, fallback = 'QZ') {
+  const base = (cwd || '').replace(/\/+$/, '').split('/').at(-1) || '';
+  if (!base || base === '~') return 'HM';
+  const parts = base.split(/[-_.\s]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return base.slice(0, 2).toUpperCase() || fallback;
+}
+
+export function shortPath(p, homeDir = '') {
+  if (!p) return '';
+  if (homeDir && p === homeDir) return '~';
+  if (homeDir && p.startsWith(homeDir + '/')) return '~' + p.slice(homeDir.length);
+  return p;
+}
+
+export function decodeB64Bytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export function toCtrlChar(ch) {
+  if (!ch) return ch;
+  const code = ch.charCodeAt(0);
+  if (code >= 0x61 && code <= 0x7a) return String.fromCharCode(code - 0x60);
+  if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code - 0x40);
+  if (ch === ' ') return '\x00';
+  if (ch === '-') return '\x1f';
+  if (ch === '?') return '\x7f';
+  return ch;
+}
+
+export function applyModifiersToInput(data, ctrlArmed, altArmed) {
+  if (!data || (!ctrlArmed && !altArmed)) return data;
+  let head = data[0];
+  const rest = data.slice(1);
+  if (ctrlArmed) head = toCtrlChar(head);
+  if (altArmed) head = '\x1b' + head;
+  return head + rest;
+}
+
+export function updateMruOrder(mruOrder, termId, maxItems = 64) {
+  if (!termId) return mruOrder;
+  return [termId, ...mruOrder.filter((id) => id !== termId)].slice(0, maxItems);
+}
+
+export function buildRailItems(
+  terminals,
+  { activeTermId = null, pinnedIds = new Set(), mruOrder = [], homeDir = '', maxSlots = 5 } = {},
+) {
+  const alive = (terminals || []).filter((t) => t.alive);
+  const rank = (t) => {
+    const mruIdx = mruOrder.indexOf(t.term_id);
+    const mruScore = mruIdx >= 0 ? (100 - mruIdx) : 0;
+    return (t.term_id === activeTermId ? 4000 : 0)
+      + (pinnedIds.has(t.term_id) ? 2000 : 0)
+      + mruScore;
+  };
+  const items = [...alive]
+    .sort((a, b) => rank(b) - rank(a))
+    .slice(0, maxSlots)
+    .map((t) => {
+      const label = t.title || shortPath(t.cwd, homeDir);
+      return {
+        termId: t.term_id,
+        machineId: null,
+        code: sessionCode(label),
+        label,
+        active: t.term_id === activeTermId,
+        pinned: pinnedIds.has(t.term_id),
+      };
+    });
+  return { items, totalCount: alive.length };
+}
+
+export function filterTerminals(terminals, query, homeDir = '') {
+  const alive = (terminals || []).filter((t) => t.alive);
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return alive;
+  return alive.filter(
+    (t) =>
+      shortPath(t.cwd, homeDir).toLowerCase().includes(q)
+      || (t.cwd || '').toLowerCase().includes(q)
+      || (t.title || '').toLowerCase().includes(q),
+  );
+}
+
+export function buildStreamUrl(termId, afterSeq = null) {
+  const qs = afterSeq !== null && afterSeq !== undefined
+    ? `?after_seq=${encodeURIComponent(String(afterSeq))}`
+    : '';
+  return `/api/terminals/${encodeURIComponent(termId)}/stream${qs}`;
+}
+
+export function isValidFontSize(size) {
+  const n = Number(size);
+  return Number.isFinite(n) && n >= 9 && n <= 24;
+}
+
+export function terminalDisplayTitle(term) {
+  return term.title || (term.cwd.split('/').at(-1) || term.cwd);
+}

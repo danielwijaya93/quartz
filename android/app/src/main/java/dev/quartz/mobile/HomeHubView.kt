@@ -416,51 +416,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }.start()
     }
 
-    private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot {
-        fun getJson(path: String): Pair<Int, JSONObject?> {
-            val req = Request.Builder()
-                .url("${machine.url}$path")
-                .header("Connection", "close")
-                .apply {
-                    if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-                }
-                .build()
-            pollClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return resp.code to null
-                return resp.code to JSONObject(resp.body?.string().orEmpty())
-            }
-        }
-
-        val (statusCode, termsJson) = getJson("/api/terminals")
-        if (termsJson == null) {
-            return MachineSnapshot(machine, false, "", emptyList(), errorDetail = "HTTP $statusCode")
-        }
-        val infoJson = runCatching { getJson("/api/info").second }.getOrNull()
-        val homeDir = infoJson?.optString("home").orEmpty()
-        val arr = termsJson.optJSONArray("terminals")
-        val list = mutableListOf<RemoteTerminal>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                if (!item.optBoolean("alive", false)) continue
-                val id = item.optString("term_id")
-                val cwd = item.optString("cwd")
-                if (id.isBlank() || closingKeys.contains(sessionKey(machine.id, id))) continue
-                val rawTitle = if (item.isNull("title")) "" else item.optString("title", "")
-                val rawSessionId = if (item.isNull("session_id")) "" else item.optString("session_id", "")
-                list.add(
-                    RemoteTerminal(
-                        termId = id,
-                        cwd = cwd,
-                        alive = true,
-                        title = rawTitle.trim().takeIf { it.isNotEmpty() },
-                        sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() },
-                    ),
-                )
-            }
-        }
-        return MachineSnapshot(machine, true, homeDir, list)
-    }
+    private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot =
+        QuartzApiClient.fetchMachineSnapshot(pollClient, machine, closingKeys)
 
     private fun renderCurrentTab() {
         listContainer.removeAllViews()
@@ -736,20 +693,14 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         return card
     }
 
-    private fun sessionKey(machineId: String, termId: String): String = "$machineId:$termId"
+    private fun sessionKey(machineId: String, termId: String): String =
+        QuartzFormat.sessionKey(machineId, termId)
 
     private fun resolveTerminalTitle(
         term: RemoteTerminal,
         unnamedCountsByCwd: Map<String, Int>,
         seenUnnamedByCwd: MutableMap<String, Int>,
-    ): String {
-        val explicit = term.title?.trim()
-        if (!explicit.isNullOrEmpty()) return explicit
-        val idx = (seenUnnamedByCwd[term.cwd] ?: 0) + 1
-        seenUnnamedByCwd[term.cwd] = idx
-        val baseName = term.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
-        return if ((unnamedCountsByCwd[term.cwd] ?: 0) > 1) "$baseName #$idx" else baseName
-    }
+    ): String = QuartzFormat.resolveTerminalTitle(term, unnamedCountsByCwd, seenUnnamedByCwd)
 
     private fun removeTerminalOptimistically(machineId: String, termId: String) {
         val updated = lastSnapshots.map { snap ->
@@ -790,21 +741,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             .start()
 
         Thread {
-            var ok = false
-            try {
-                val req = Request.Builder()
-                    .url("${machine.url}/api/terminals/$termId")
-                    .delete()
-                    .apply {
-                        if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
-                    }
-                    .build()
-                pollClient.newCall(req).execute().use { resp ->
-                    ok = resp.isSuccessful || resp.code == 404
-                }
-            } catch (_: Exception) {
-                ok = false
-            }
+            val ok = QuartzApiClient.deleteTerminal(pollClient, machine, termId)
             mainHandler.post {
                 closingKeys.remove(key)
                 if (!ok) {
@@ -818,25 +755,5 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }.start()
     }
 
-    private fun shortPath(p: String, home: String): String {
-        if (home.isNotEmpty() && p == home) return "~"
-        if (home.isNotEmpty() && p.startsWith("$home/")) return "~" + p.substring(home.length)
-        return p
-    }
-
-    private fun sharpBox(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(radiusDp)
-            setColor(fill)
-            if (stroke != null) setStroke(dp(1), stroke)
-        }
-    }
-
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+    private fun shortPath(p: String, home: String): String = QuartzFormat.shortPath(p, home)
 }
