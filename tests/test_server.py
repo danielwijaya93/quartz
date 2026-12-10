@@ -160,13 +160,54 @@ async def test_terminal_manager_pty_io_and_osc7501_notification(tmp_path: Path) 
 
     await asyncio.wait_for(notif_task, timeout=3.0)
     for _ in range(30):
-        if b"ECHO:hello" in term.replay_bytes():
+        if b"ECHO:hello" in term.replay_bytes()[0]:
             break
         await asyncio.sleep(0.05)
 
-    assert b"ECHO:hello" in term.replay_bytes()
+    assert b"ECHO:hello" in term.replay_bytes()[0]
     assert any("event: turn_done" in c for c in notif_events)
     await tm.close_all()
+
+
+@pytest.mark.asyncio
+async def test_terminal_replay_delta_and_full_modes(tmp_path: Path) -> None:
+    import json
+
+    from quartz.server.terminal import LiveTerminal
+
+    t = LiveTerminal(term_id="term-test", cwd=tmp_path, pid=1, master_fd=-1)
+    s1 = t.append_output(b"chunk-1\n")
+    s2 = t.append_output(b"chunk-2\n")
+    s3 = t.append_output(b"chunk-3\n")
+    assert (s1, s2, s3) == (1, 2, 3)
+
+    # Initial connect (no after_seq) -> full replay
+    data, mode = t.replay_bytes()
+    assert mode == "full"
+    assert data == b"chunk-1\nchunk-2\nchunk-3\n"
+
+    # Reconnect after seq 1 -> delta with only chunks 2 & 3
+    delta, mode = t.replay_bytes(after_seq=1)
+    assert mode == "delta"
+    assert delta == b"chunk-2\nchunk-3\n"
+
+    # Reconnect when already caught up -> empty delta
+    empty, mode = t.replay_bytes(after_seq=3)
+    assert mode == "delta"
+    assert empty == b""
+
+    # Verify subscribe() emits id:<seq> and replay_mode
+    tm = TerminalManager(default_cwd=tmp_path, broker=EventBroker())
+    tm._terminals[t.term_id] = t
+    gen = tm.subscribe(t.term_id, after_seq=2, ping_interval_s=1.0)
+    first_frame = await anext(gen)
+    await gen.aclose()
+    assert "id: 3\n" in first_frame
+    payload_line = next(line for line in first_frame.splitlines() if line.startswith("data: "))
+    payload = json.loads(payload_line[6:])
+    assert payload["replay_mode"] == "delta"
+    assert payload["seq"] == 3
+    assert base64.b64decode(payload["replay_b64"]) == b"chunk-3\n"
 
 
 def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:

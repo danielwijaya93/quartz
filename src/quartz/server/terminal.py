@@ -27,7 +27,8 @@ from quartz.server.events import EventBroker, format_sse
 logger = logging.getLogger(__name__)
 
 _OSC7501_RE = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)(?:\x07|\x1b\\)")
-_RING_MAX_BYTES = 128 * 1024  # 128 KiB replay buffer for mobile reconnects
+_RING_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB replay buffer for mobile reconnects
+_FULL_REPLAY_MAX_BYTES = 512 * 1024  # Fast initial full-replay cap on session switch
 
 
 def _parse_osc7501_payload(raw: bytes) -> dict[str, str]:
@@ -62,28 +63,48 @@ class LiveTerminal:
     last_activity: float = dataclasses.field(default_factory=time.time)
     alive: bool = True
     exit_code: int | None = None
-    ring: deque[bytes] = dataclasses.field(default_factory=deque)
+    seq: int = 0
+    ring: deque[tuple[int, bytes]] = dataclasses.field(default_factory=deque)
     ring_bytes: int = 0
-    subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = dataclasses.field(default_factory=set)
+    subscribers: set[asyncio.Queue[tuple[str, dict[str, Any], str | None]]] = dataclasses.field(default_factory=set)
 
-    def append_output(self, chunk: bytes) -> None:
+    def append_output(self, chunk: bytes) -> int:
         self.last_activity = time.time()
-        self.ring.append(chunk)
+        self.seq += 1
+        self.ring.append((self.seq, chunk))
         self.ring_bytes += len(chunk)
         while self.ring_bytes > _RING_MAX_BYTES and self.ring:
-            dropped = self.ring.popleft()
+            _, dropped = self.ring.popleft()
             self.ring_bytes -= len(dropped)
+        return self.seq
 
-    def replay_bytes(self) -> bytes:
-        return b"".join(self.ring)
+    def replay_bytes(self, after_seq: int | None = None) -> tuple[bytes, str]:
+        if after_seq is not None and after_seq >= 0:
+            if after_seq >= self.seq:
+                return b"", "delta"
+            oldest_seq = self.ring[0][0] if self.ring else self.seq + 1
+            if after_seq >= oldest_seq - 1:
+                delta = b"".join(chunk for s, chunk in self.ring if s > after_seq)
+                return delta, "delta"
 
-    def broadcast(self, event: str, data: dict[str, Any]) -> None:
+        # Full replay (cold load, terminal switch, or gap older than ring)
+        chunks: list[bytes] = []
+        total = 0
+        for _, chunk in reversed(self.ring):
+            if total + len(chunk) > _FULL_REPLAY_MAX_BYTES and chunks:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        chunks.reverse()
+        return b"".join(chunks), "full"
+
+    def broadcast(self, event: str, data: dict[str, Any], *, event_id: str | None = None) -> None:
         for q in list(self.subscribers):
             if q.full():
                 with contextlib.suppress(asyncio.QueueEmpty):
                     q.get_nowait()
             with contextlib.suppress(asyncio.QueueFull):
-                q.put_nowait((event, data))
+                q.put_nowait((event, data, event_id))
 
 
 class TerminalManager:
@@ -191,8 +212,8 @@ class TerminalManager:
             return
 
         self._inspect_osc7501(term, chunk)
-        term.append_output(chunk)
-        term.broadcast("output", {"b64": base64.b64encode(chunk).decode("ascii")})
+        seq = term.append_output(chunk)
+        term.broadcast("output", {"b64": base64.b64encode(chunk).decode("ascii"), "seq": seq}, event_id=str(seq))
 
     def _inspect_osc7501(self, term: LiveTerminal, chunk: bytes) -> None:
         if b"\x1b]7501;" not in chunk:
@@ -265,29 +286,38 @@ class TerminalManager:
         term.broadcast("exit", {"exit_code": term.exit_code})
         return True
 
-    async def subscribe(self, term_id: str, *, ping_interval_s: float = 20.0) -> AsyncIterator[str]:
+    async def subscribe(
+        self,
+        term_id: str,
+        *,
+        after_seq: int | None = None,
+        ping_interval_s: float = 20.0,
+    ) -> AsyncIterator[str]:
         term = self._terminals.get(term_id)
         if term is None:
             yield format_sse("error", {"error": "Terminal not found"})
             return
 
-        q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=512)
+        q: asyncio.Queue[tuple[str, dict[str, Any], str | None]] = asyncio.Queue(maxsize=512)
         term.subscribers.add(q)
         try:
-            replay = term.replay_bytes()
+            replay, replay_mode = term.replay_bytes(after_seq=after_seq)
             yield format_sse(
                 "connected",
                 {
                     "term_id": term.term_id,
                     "cwd": str(term.cwd),
                     "alive": term.alive,
+                    "seq": term.seq,
+                    "replay_mode": replay_mode,
                     "replay_b64": base64.b64encode(replay).decode("ascii") if replay else "",
                 },
+                event_id=str(term.seq),
             )
             while True:
                 try:
-                    event, data = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
-                    yield format_sse(event, data)
+                    event, data, event_id = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
+                    yield format_sse(event, data, event_id=event_id)
                     if event == "exit":
                         break
                 except TimeoutError:

@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.allowFileAccess = false
-            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -520,6 +520,10 @@ class MainActivity : AppCompatActivity() {
     private fun switchToSession(machine: MachineProfile, termId: String?) {
         val sameMachine = activeMachine?.id == machine.id && activeMachine?.url == machine.url
         if (sameMachine && !termId.isNullOrBlank()) {
+            if (termId == activeTermId) {
+                updateTerminalHeader()
+                return
+            }
             activeTermId = termId
             homeHub.setActiveSession(machine.id, termId)
             webView.evaluateJavascript(
