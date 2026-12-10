@@ -177,4 +177,10 @@ def _handle_serve_cli(argv: list[str]) -> None:
 
     import uvicorn
 
-    uvicorn.run(app, host=bind_host, port=args.port, log_level="warning")
+    uvicorn.run(
+        app,
+        host=bind_host,
+        port=args.port,
+        log_level="warning",
+        timeout_graceful_shutdown=2,
+    )
