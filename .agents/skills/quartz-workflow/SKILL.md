@@ -16,4 +16,4 @@ This is a single-contributor repo. Commit directly to `main`. There are no featu
 3. **Version**: For `feat`/`fix`/`perf`/`refactor`, bump with `uv run python scripts/bump_version.py <X.Y.Z>` (minor for `feat`, patch otherwise). Skip for `chore`/`docs`/`test`.
 4. **Push**: `git push origin main`. CI repeats ruff, ty, pytest, and the symbol-index check on every push to `main`.
 5. **Tooling changes**: If `pyproject.toml` or entry points change, reinstall the CLI with `uv tool install --editable . --force`.
-6. **Publishing**: `bump_version.py` only edits `pyproject.toml`. Tagging and the PyPI upload are manual steps outside this repo.
+6. **Publishing**: `bump_version.py` updates `pyproject.toml` and `uv.lock`. Creating and pushing a matching `vX.Y.Z` tag (`git tag vX.Y.Z && git push origin vX.Y.Z`) triggers `.github/workflows/release.yml`, which verifies, publishes `quartz-agent` to PyPI via Trusted Publishing, builds the Android release APK, and creates the GitHub Release.
