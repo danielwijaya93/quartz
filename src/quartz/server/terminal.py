@@ -27,8 +27,8 @@ from quartz.server.events import EventBroker, format_sse
 logger = logging.getLogger(__name__)
 
 _OSC7501_RE = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)(?:\x07|\x1b\\)")
+_FULL_CLEAR_MARKER = b"\x1b[3J\x1b[2J\x1b[H"
 _RING_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB replay buffer for mobile reconnects
-_FULL_REPLAY_MAX_BYTES = 512 * 1024  # Fast initial full-replay cap on session switch
 
 
 def _parse_osc7501_payload(raw: bytes) -> dict[str, str]:
@@ -87,16 +87,15 @@ class LiveTerminal:
                 delta = b"".join(chunk for s, chunk in self.ring if s > after_seq)
                 return delta, "delta"
 
-        # Full replay (cold load, terminal switch, or gap older than ring)
-        chunks: list[bytes] = []
-        total = 0
-        for _, chunk in reversed(self.ring):
-            if total + len(chunk) > _FULL_REPLAY_MAX_BYTES and chunks:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-        chunks.reverse()
-        return b"".join(chunks), "full"
+        # Full replay (cold load, terminal switch, or gap older than ring).
+        # Use the full 2 MiB ring, slicing cleanly from the last full-screen
+        # rebuild marker (\x1b[3J\x1b[2J\x1b[H) when present so stale pre-clear
+        # bytes are never replayed.
+        full = b"".join(chunk for _, chunk in self.ring)
+        last_clear = full.rfind(_FULL_CLEAR_MARKER)
+        if last_clear > 0:
+            full = full[last_clear:]
+        return full, "full"
 
     def broadcast(self, event: str, data: dict[str, Any], *, event_id: str | None = None) -> None:
         for q in list(self.subscribers):
