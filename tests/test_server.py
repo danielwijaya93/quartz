@@ -216,6 +216,34 @@ async def test_terminal_replay_delta_and_full_modes(tmp_path: Path) -> None:
     assert full_after_clear == b"\x1b[3J\x1b[2J\x1b[Hrebuilt-transcript\n"
 
 
+@pytest.mark.asyncio
+async def test_terminal_kill_sends_graceful_exit_before_sigterm(tmp_path: Path) -> None:
+    marker = tmp_path / "graceful.txt"
+    cmd = [
+        "python3",
+        "-c",
+        (
+            f"import pathlib, sys; "
+            f"line = sys.stdin.readline(); "
+            f"pathlib.Path({str(marker)!r}).write_text(line, encoding='utf-8')"
+        ),
+    ]
+    tm = TerminalManager(default_cwd=tmp_path, broker=EventBroker(), command=cmd)
+    term = tm.create(cwd=str(tmp_path), cols=80, rows=24)
+    assert tm.kill(term.term_id, grace_s=2.0) is True
+    assert tm.get(term.term_id) is None
+
+    for _ in range(30):
+        if marker.is_file() and not term.alive:
+            break
+        await asyncio.sleep(0.05)
+
+    assert marker.is_file()
+    assert "/exit" in marker.read_text(encoding="utf-8")
+    assert not term.alive
+    await tm.close_all()
+
+
 def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.server import cli
 
