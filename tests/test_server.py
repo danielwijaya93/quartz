@@ -209,6 +209,12 @@ async def test_terminal_replay_delta_and_full_modes(tmp_path: Path) -> None:
     assert payload["seq"] == 3
     assert base64.b64decode(payload["replay_b64"]) == b"chunk-3\n"
 
+    # Full replay slices cleanly from the last full-screen rebuild marker
+    t.append_output(b"\x1b[3J\x1b[2J\x1b[Hrebuilt-transcript\n")
+    full_after_clear, mode = t.replay_bytes()
+    assert mode == "full"
+    assert full_after_clear == b"\x1b[3J\x1b[2J\x1b[Hrebuilt-transcript\n"
+
 
 def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.server import cli

@@ -515,10 +515,17 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
     state.cwd = data.cwd || state.cwd;
     if (typeof data.seq === 'number') state.lastSeq = data.seq;
     if (state.term) {
-      if (data.replay_mode !== 'delta') {
+      const isDelta = data.replay_mode === 'delta';
+      if (!isDelta) {
         state.term.reset();
       }
-      if (data.replay_b64) state.term.write(decodeB64Bytes(data.replay_b64));
+      if (data.replay_b64) {
+        state.term.write(decodeB64Bytes(data.replay_b64), () => {
+          state.term?.scrollToBottom();
+          syncResize();
+        });
+        return;
+      }
     }
     syncResize();
   });

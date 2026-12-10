@@ -79,7 +79,11 @@ class _ServerRoutes:
         )
 
     async def index(self, _request: Request) -> Response:
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     async def health(self, _request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "version": __version__, "auth_required": not self.auth.disabled})
@@ -293,6 +297,13 @@ class _ServerRoutes:
         return await _serve_file_under(term.cwd, request.path_params["file_path"], inline=True)
 
 
+class _NoCacheStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Any) -> Response:
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 def create_app(
     terminals: TerminalManager,
     broker: EventBroker,
@@ -329,6 +340,6 @@ def create_app(
         Route("/api/terminals/{term_id}/files", handlers.terminal_files, methods=["GET"]),
         Route("/api/terminals/{term_id}/files/download", handlers.terminal_download, methods=["GET"]),
         Route("/api/terminals/{term_id}/preview/{file_path:path}", handlers.terminal_preview, methods=["GET"]),
-        Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
+        Mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
     return Starlette(routes=routes, lifespan=lifespan)

@@ -288,7 +288,14 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             return
 
     if chosen_id == rt.active_session.id:
-        console_print(f"[dim]Already on session {rt.active_session.id}.[/dim]")
+        console_print(f"[dim]Already on session {rt.active_session.id} — replaying transcript.[/dim]")
+        await _areplay_session(
+            rt.messages,
+            rt.cell_history,
+            verbose=rt.verbose,
+            cell_meta=getattr(rt.active_session, "cell_meta", None),
+            steering_indices=getattr(rt.active_session, "steering_indices", None),
+        )
         return
     try:
         await switch_session(rt, chosen_id)
