@@ -27,9 +27,9 @@ from typing import Any, cast
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashResult, RemoteBashHandle
 from quartz.kernel.exec_cell import MAX_REPR_CHARS, eval_cell
 from quartz.kernel.helpers import _record_cell_image, _set_todo_rpc, load_helpers
-from quartz.kernel.host_bash import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 from quartz.kernel.host_channel import HostChannel, install_stdio_shims
 from quartz.kernel.jobs import JobOps
+from quartz.kernel.types import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
 __all__ = [
     "MAX_OUTPUT_CHARS",

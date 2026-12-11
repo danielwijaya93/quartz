@@ -5,12 +5,17 @@ from __future__ import annotations
 from typing import Any, TypedDict
 
 __all__ = [
+    "DEFAULT_INLINE_WAIT_S",
+    "INLINE_WAIT_UNSET",
     "BashJobInfo",
     "HelperListResult",
     "HostRpcParams",
     "HostRpcResult",
     "KernelRpcFrame",
 ]
+
+DEFAULT_INLINE_WAIT_S = 120.0
+INLINE_WAIT_UNSET: Any = object()
 
 
 class BashJobInfo(TypedDict, total=False):

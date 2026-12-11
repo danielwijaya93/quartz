@@ -10,8 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from cachetools import TTLCache
-
+from quartz._cache import TTLCache
 from quartz.core.session_index_parser import (
     _MAX_FTS_CONTENT_CHARS,
     _CachedFileMeta,

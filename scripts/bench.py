@@ -43,7 +43,6 @@ def _bench_tui_import() -> float:
 
 async def _bench_kernel() -> dict[str, float]:
     from quartz.kernel.client import KernelClient
-    from quartz.kernel.inprocess import InProcessKernel
 
     out: dict[str, float] = {}
     with tempfile.TemporaryDirectory() as td:
@@ -62,17 +61,6 @@ async def _bench_kernel() -> dict[str, float]:
             out["kernel_burst10_avg_ms"] = (time.perf_counter() - t0) * 1000 / 10
         finally:
             kc.close()
-
-        ik = InProcessKernel(cwd=cwd)
-        try:
-            await ik.exec_cell("1 + 1")
-            t0 = time.perf_counter()
-            for i in range(10):
-                res = await ik.exec_cell(f"{i} + {i}")
-                assert res.ok, res.stderr
-            out["inprocess_burst10_avg_ms"] = (time.perf_counter() - t0) * 1000 / 10
-        finally:
-            ik.close()
     return out
 
 

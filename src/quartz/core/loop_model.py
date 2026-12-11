@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import random
+import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
-
-import httpx2
 
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.errors import AuthenticationError, ContextOverflowError, ProviderError, RateLimitError
@@ -132,6 +131,16 @@ async def _wait_preempt(
         await asyncio.sleep(0.05)
 
 
+def _httpx2_error_types(*names: str) -> tuple[type[BaseException], ...]:
+    """Return requested httpx2 exception classes if httpx2 is loaded (avoiding eager import)."""
+    mod = sys.modules.get("httpx2")
+    if mod is None:
+        return ()
+    return tuple(
+        t for n in names if isinstance(t := getattr(mod, n, None), type) and issubclass(t, BaseException)
+    )
+
+
 def _is_transient_provider_error(exc: BaseException) -> bool:
     if isinstance(exc, RateLimitError):
         return True
@@ -139,7 +148,7 @@ def _is_transient_provider_error(exc: BaseException) -> bool:
         return False
     if isinstance(exc, ProviderError):
         return exc.status_code in _TRANSIENT_HTTP_STATUSES
-    return isinstance(exc, (httpx2.TransportError, httpx2.TimeoutException, ConnectionError, TimeoutError))
+    return isinstance(exc, (ConnectionError, TimeoutError, *_httpx2_error_types("TransportError", "TimeoutException")))
 
 
 def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
@@ -461,7 +470,7 @@ async def _call_model(
                 steering_queue=steering_queue,
                 emitted=emitted,
             )
-        except (ProviderError, httpx2.HTTPError, OSError) as exc:
+        except (ProviderError, OSError, *_httpx2_error_types("HTTPError")) as exc:
             if emitted[0] or attempt >= _MAX_TRANSIENT_RETRIES or not _is_transient_provider_error(exc):
                 raise
             delay = _retry_delay_seconds(exc, attempt)

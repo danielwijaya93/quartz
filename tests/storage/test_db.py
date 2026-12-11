@@ -397,19 +397,26 @@ class TestMigrations:
             assert "t2" not in tables
             assert db.read_connection().execute("SELECT COUNT(*) FROM t1").fetchone()[0] == 0
 
-    def test_v10_drops_push_tables_left_by_older_schema(self, tmp_path: Path) -> None:
-        from quartz.storage.migrations import CORE_MIGRATIONS
-
+    def test_v11_drops_legacy_tables_left_by_older_schema(self, tmp_path: Path) -> None:
         db_path = tmp_path / "quartz.db"
-        with QuartzDB(db_path, migrations=CORE_MIGRATIONS[:9]) as db:
-            tables = {
-                r[0]
-                for r in db.read_connection().execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-            assert {"push_subscriptions", "push_config"}.issubset(tables)
-            assert db.schema_version == 9
+        # Seed a simulated pre-v11 database containing legacy tables.
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at REAL NOT NULL);
+                INSERT INTO schema_migrations (version, name, applied_at) VALUES (9, 'legacy_v9', 1.0);
+                CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY);
+                CREATE TABLE push_config (singleton INTEGER PRIMARY KEY);
+                CREATE TABLE sidebar_state (singleton INTEGER PRIMARY KEY);
+                CREATE TABLE attached_files (file_id TEXT PRIMARY KEY);
+                CREATE TABLE audit_log (id INTEGER PRIMARY KEY);
+                CREATE TABLE bots (id TEXT PRIMARY KEY);
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
         with QuartzDB(db_path) as db:
             assert db.schema_version == 11
@@ -425,6 +432,7 @@ class TestMigrations:
                 "sidebar_state",
                 "attached_files",
                 "audit_log",
+                "bots",
             }.isdisjoint(tables)
 
     def test_newer_database_schema_version_fails_closed(self, tmp_path: Path) -> None:

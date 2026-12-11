@@ -1,10 +1,7 @@
 """Background event-loop thread that synchronous host code calls into.
 
-Wraps anyio's ``BlockingPortal``: one daemon thread, one loop, and a ``call`` /
-``submit`` pair for sync callers. This replaces the hand-rolled
-new_event_loop / ready-event / run_forever / call_soon_threadsafe plumbing that
-each bridge used to carry, and makes a failed start raise instead of returning a
-half-initialised loop.
+Pure-stdlib daemon thread running one asyncio event loop with ``call`` / ``submit``
+helpers for sync callers. Zero external dependencies.
 """
 
 from __future__ import annotations
@@ -13,11 +10,10 @@ import asyncio
 import atexit
 import concurrent.futures
 import contextlib
+import inspect
 import threading
 from collections.abc import Callable, Coroutine
 from typing import Any
-
-from anyio.from_thread import BlockingPortal, start_blocking_portal
 
 __all__ = ["AsyncBridge", "close_kernel_bridge", "get_kernel_bridge", "run_on_loop"]
 
@@ -31,23 +27,45 @@ class AsyncBridge:
         self._name = name
         self._lock = threading.Lock()
         self._closed = False
-        self._portal_cm: Any = start_blocking_portal(name=name)
-        portal = self._portal_cm.__enter__()
-        self._portal: BlockingPortal = portal
-        try:
-            self._thread = portal.call(threading.current_thread)
-            self._loop = portal.call(asyncio.get_running_loop)
-        except BaseException:
-            self.close()
-            raise
+        ready = threading.Event()
+        start_error: list[BaseException] = []
+        loop_holder: list[asyncio.AbstractEventLoop] = []
+
+        def _run() -> None:
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop_holder.append(loop)
+                loop.call_soon(ready.set)
+                loop.run_forever()
+            except BaseException as exc:
+                start_error.append(exc)
+                ready.set()
+            finally:
+                if loop_holder:
+                    loop = loop_holder[0]
+                    with contextlib.suppress(Exception):
+                        pending = asyncio.all_tasks(loop)
+                        for task in pending:
+                            task.cancel()
+                        if pending:
+                            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                        loop.run_until_complete(loop.shutdown_asyncgens())
+                    with contextlib.suppress(Exception):
+                        loop.close()
+
+        self._thread = threading.Thread(target=_run, name=name, daemon=True)
+        self._thread.start()
+        ready.wait()
+        if start_error:
+            raise start_error[0]
+        if not loop_holder:
+            raise RuntimeError(f"Failed to start AsyncBridge loop {name!r}")
+        self._loop = loop_holder[0]
 
     @property
     def loop(self) -> asyncio.AbstractEventLoop:
         return self._loop
-
-    @property
-    def portal(self) -> BlockingPortal:
-        return self._portal
 
     @property
     def running(self) -> bool:
@@ -57,8 +75,15 @@ class AsyncBridge:
         return threading.current_thread() is self._thread
 
     def submit(self, func: Callable[..., Any], *args: Any) -> concurrent.futures.Future[Any]:
-        """Schedule ``func`` on the bridge loop and return without waiting."""
-        return self._portal.start_task_soon(func, *args)
+        """Schedule ``func`` (sync or async) on the bridge loop and return without waiting."""
+
+        async def _invoke() -> Any:
+            res = func(*args)
+            if inspect.isawaitable(res):
+                return await res
+            return res
+
+        return asyncio.run_coroutine_threadsafe(_invoke(), self._loop)
 
     def call(self, func: Callable[..., Any], *args: Any, timeout: float | None = None) -> Any:
         """Run ``func`` (sync or async) on the bridge loop and block for its result."""
@@ -70,14 +95,10 @@ class AsyncBridge:
             if self._closed:
                 return
             self._closed = True
-        if not self.is_loop_thread():
+        if not self.is_loop_thread() and self._loop.is_running():
             with contextlib.suppress(RuntimeError):
-                self._portal.call(self._portal.stop, True)
+                self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(timeout=join_timeout)
-        if not self._thread.is_alive():
-            # Thread is gone, so the context manager's final join returns at once.
-            with contextlib.suppress(RuntimeError):
-                self._portal_cm.__exit__(None, None, None)
 
 
 def run_on_loop[T](

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 _VERSION: str | None = None
 
 
@@ -13,6 +10,9 @@ def get_version() -> str:
     global _VERSION
     if _VERSION is not None:
         return _VERSION
+    import re
+    from pathlib import Path
+
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     if pyproject.is_file():
         match = re.search(

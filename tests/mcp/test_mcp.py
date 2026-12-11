@@ -440,7 +440,7 @@ def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_proje
 
 # --- from test_host_proxy.py ---
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 async def test_host_mcp_proxy_methods_and_images() -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
     images: list[dict[str, str]] = []
@@ -482,7 +482,7 @@ async def test_host_mcp_proxy_methods_and_images() -> None:
     await proxy.close()
 
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error_type", "expected_exc"),
     [

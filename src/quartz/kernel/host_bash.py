@@ -16,12 +16,17 @@ from typing import Any, cast
 
 from quartz.kernel.bash_jobs import BashHandle, BashResult
 from quartz.kernel.helpers import _truncate
+from quartz.kernel.types import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
-__all__ = ["HostBashManager", "build_launch_worker_command", "is_worker_command"]
+__all__ = [
+    "DEFAULT_INLINE_WAIT_S",
+    "INLINE_WAIT_UNSET",
+    "HostBashManager",
+    "build_launch_worker_command",
+    "is_worker_command",
+]
 
 _MAX_FINISHED_CACHE = 128
-DEFAULT_INLINE_WAIT_S = 120.0
-INLINE_WAIT_UNSET: Any = object()
 _WORKER_CMD_RE = re.compile(r"(?:^|[;&|\s])(?:quartz|\S*python\S*\s+-m\s+quartz)\s+(?:.*\s)?(?:-p|--prompt)(?:\s|=)")
 
 
