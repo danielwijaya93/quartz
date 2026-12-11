@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import shlex
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.markup import escape
@@ -10,25 +11,32 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Select, Static
+from textual.widgets import Input, Static
 
-from quartz.core.commands import CommandResult, cmd_mcp, format_mcp_detail
+from quartz.core.commands import CommandResult, cmd_mcp
 from quartz.core.commands.mcp_cmds import areload_runtime_mcp, list_mcp_servers, save_mcp_server
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-_NAME_WIDTH = 22
-_STATE_WIDTH = 6
+_NAME_MIN_WIDTH = 22
+_ADD_LABEL_WIDTH = 12
 _HINT = "Keyboard: ↑/↓ Navigate  ←/→/enter Toggle  a Add  d Remove  e/x All on/off  esc Close"
+_ADD_HINT = "Keyboard: ↑/↓/tab Field  ←/→ Transport  enter Save  esc Cancel"
+
+_TRANSPORTS: tuple[str, ...] = ("stdio", "http")
+_ROW_KEYS: tuple[str, ...] = ("name", "transport", "target", "kv")
 
 
 class McpAddScreen(ModalScreen[dict[str, Any] | None]):
-    """Form for one server: name, transport, target, optional KEY=VALUE."""
+    """Flat borderless inline form for one server: name, transport, target, optional KEY=VALUE."""
 
-    BINDINGS: ClassVar[list[Any]] = [Binding("escape", "cancel", "Cancel", priority=True)]
+    BINDINGS: ClassVar[list[Any]] = [
+        Binding("escape", "cancel", "Cancel", priority=True),
+        Binding("ctrl+c", "cancel", show=False, priority=True),
+    ]
 
     DEFAULT_CSS = """
     McpAddScreen {
@@ -53,74 +61,200 @@ class McpAddScreen(ModalScreen[dict[str, Any] | None]):
         color: $accent;
         margin-bottom: 1;
     }
-    McpAddScreen .field-label {
-        color: $text-muted;
+    McpAddScreen .form-row {
+        height: 1;
     }
-    McpAddScreen Input, McpAddScreen Select {
-        width: 60;
+    McpAddScreen .form-label {
+        width: auto;
+    }
+    McpAddScreen .form-input {
+        width: 1fr;
+        height: 1;
+        border: none;
+        padding: 0;
+        background: ansi_default;
+        color: ansi_default;
+        &:focus {
+            border: none;
+        }
+    }
+    McpAddScreen #transport-value {
+        width: auto;
+        height: 1;
     }
     McpAddScreen #form-status {
         height: auto;
+        display: none;
+        margin-top: 1;
+    }
+    McpAddScreen #form-status.visible {
+        display: block;
+    }
+    McpAddScreen #form-hint {
+        color: $text-muted;
+        margin-top: 1;
     }
     """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._active = 0
+        self._transport_idx = 0
+
+    @property
+    def _transport(self) -> str:
+        return _TRANSPORTS[self._transport_idx]
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Static("Add MCP server", id="dialog-title")
-            yield Static("Name", classes="field-label")
-            yield Input(placeholder="server name", id="name")
-            yield Static("Transport", classes="field-label")
-            yield Select(
-                [("stdio (local command)", "stdio"), ("http (Streamable HTTP URL)", "http")],
-                value="stdio",
-                allow_blank=False,
-                id="transport",
-            )
-            yield Static("Command & args (stdio) or URL (http)", classes="field-label")
-            yield Input(placeholder="npx -y @modelcontextprotocol/server-filesystem .", id="target")
-            yield Static("Optional header/env (KEY=VALUE)", classes="field-label")
-            yield Input(placeholder="KEY=VALUE", id="kv")
+            with Horizontal(classes="form-row"):
+                yield Static("", id="label-name", classes="form-label")
+                yield Input(placeholder="server name", id="name", classes="form-input")
+            with Horizontal(classes="form-row"):
+                yield Static("", id="label-transport", classes="form-label")
+                transport_val = Static("", id="transport-value")
+                transport_val.can_focus = True
+                yield transport_val
+            with Horizontal(classes="form-row"):
+                yield Static("", id="label-target", classes="form-label")
+                yield Input(
+                    placeholder="npx -y @modelcontextprotocol/server-filesystem .",
+                    id="target",
+                    classes="form-input",
+                )
+            with Horizontal(classes="form-row"):
+                yield Static("", id="label-kv", classes="form-label")
+                yield Input(placeholder="KEY=VALUE (optional)", id="kv", classes="form-input")
             yield Static("", id="form-status")
-            yield Button("Save", id="save", variant="primary")
+            yield Static(_ADD_HINT, id="form-hint")
 
     def on_mount(self) -> None:
-        self.query_one("#name", Input).focus()
+        self._render_rows()
+        self._focus_row(0)
+
+    def _row_labels(self) -> dict[str, str]:
+        is_http = self._transport == "http"
+        return {
+            "name": "Name",
+            "transport": "Transport",
+            "target": "URL" if is_http else "Command",
+            "kv": "Header" if is_http else "Env",
+        }
+
+    def _render_rows(self) -> None:
+        labels = self._row_labels()
+        for idx, key in enumerate(_ROW_KEYS):
+            active = idx == self._active
+            prefix = "> " if active else "  "
+            padded = f"{labels[key]:<{_ADD_LABEL_WIDTH}}"
+            text = Text()
+            if active:
+                text.append(prefix, style="bold cyan")
+                text.append(padded, style="bold cyan")
+            else:
+                text.append(prefix)
+                text.append(padded, style="dim")
+            self.query_one(f"#label-{key}", Static).update(text)
+
+        t_text = Text()
+        for idx, mode in enumerate(_TRANSPORTS):
+            if idx > 0:
+                t_text.append("  ")
+            if idx == self._transport_idx:
+                t_text.append(f"[{mode}]", style="bold cyan")
+            else:
+                t_text.append(mode, style="dim")
+        self.query_one("#transport-value", Static).update(t_text)
+
+        is_http = self._transport == "http"
+        self.query_one("#target", Input).placeholder = (
+            "https://example.com/mcp" if is_http else "npx -y @modelcontextprotocol/server-filesystem ."
+        )
+        self.query_one("#kv", Input).placeholder = (
+            "Authorization=Bearer ... (optional)" if is_http else "KEY=VALUE (optional)"
+        )
+
+    def _focus_row(self, index: int) -> None:
+        self._active = index % len(_ROW_KEYS)
+        self._render_rows()
+        key = _ROW_KEYS[self._active]
+        if key == "transport":
+            self.query_one("#transport-value", Static).focus()
+        else:
+            inp = self.query_one(f"#{key}", Input)
+            inp.focus()
+            inp.cursor_position = len(inp.value)
+
+    def _toggle_transport(self, delta: int) -> None:
+        self._transport_idx = (self._transport_idx + delta) % len(_TRANSPORTS)
+        self._render_rows()
 
     def _fail(self, message: str) -> None:
-        self.query_one("#form-status", Static).update(f"[red]{escape(message)}[/red]")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "save":
-            self._save()
+        status = self.query_one("#form-status", Static)
+        status.update(f"[red]{escape(message)}[/red]")
+        status.add_class("visible")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
+        if (
+            event.input.id == "name"
+            and event.input.value.strip()
+            and not self.query_one("#target", Input).value.strip()
+        ):
+            self._focus_row(_ROW_KEYS.index("target"))
+            return
         self._save()
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key in ("down", "tab"):
+            self._focus_row(self._active + 1)
+            event.stop()
+            event.prevent_default()
+        elif event.key in ("up", "shift+tab"):
+            self._focus_row(self._active - 1)
+            event.stop()
+            event.prevent_default()
+        elif _ROW_KEYS[self._active] == "transport":
+            if event.key == "left":
+                self._toggle_transport(-1)
+                event.stop()
+                event.prevent_default()
+            elif event.key in ("right", "space"):
+                self._toggle_transport(1)
+                event.stop()
+                event.prevent_default()
+            elif event.key == "enter":
+                self._focus_row(_ROW_KEYS.index("target"))
+                event.stop()
+                event.prevent_default()
 
     def _save(self) -> None:
         name = self.query_one("#name", Input).value.strip()
         target = self.query_one("#target", Input).value.strip()
-        transport = str(self.query_one("#transport", Select).value)
+        transport = self._transport
         if not name:
             self._fail("Name cannot be empty.")
+            self._focus_row(0)
             return
         if not target:
             self._fail("A command or URL is required.")
+            self._focus_row(_ROW_KEYS.index("target"))
             return
         spec: dict[str, Any] = {}
         if transport == "http":
             spec["url"] = target
             kv_key = "headers"
         else:
-            import shlex
-
             try:
                 parts = shlex.split(target)
             except ValueError as exc:
                 self._fail(f"Invalid command syntax: {exc}")
+                self._focus_row(_ROW_KEYS.index("target"))
                 return
             if not parts:
                 self._fail("A command or URL is required.")
+                self._focus_row(_ROW_KEYS.index("target"))
                 return
             spec["command"] = parts[0]
             if len(parts) > 1:
@@ -224,28 +358,25 @@ class McpScreen(ModalScreen[None]):
         if not self._names:
             widget.update(Text("  No MCP servers configured. Press a to add one.", style="dim"))
             return
+        name_width = max(_NAME_MIN_WIDTH, max(len(n) for n in self._names) + 3)
         lines = Text()
         for idx, name in enumerate(self._names):
             if idx > 0:
                 lines.append("\n")
             spec = self._servers[name]
             enabled = spec.get("enabled", True) is not False
-            state = "on" if enabled else "off"
-            detail = format_mcp_detail(spec)
+            status = "enabled" if enabled else "disabled"
             selected = idx == self._cursor
             prefix = "> " if selected else "  "
-            name_col = f"{name:<{_NAME_WIDTH}}"
-            state_col = f"{state:<{_STATE_WIDTH}}"
+            name_col = f"{name:<{name_width}}"
             if selected:
                 lines.append(prefix, style="bold cyan")
                 lines.append(name_col, style="bold cyan")
-                lines.append(state_col, style="bold green" if enabled else "bold yellow")
-                lines.append(detail, style="dim")
+                lines.append(status, style="bold green" if enabled else "bold yellow")
             else:
                 lines.append(prefix)
                 lines.append(name_col)
-                lines.append(state_col, style="green" if enabled else "dim")
-                lines.append(detail, style="dim")
+                lines.append(status, style="green" if enabled else "dim")
         widget.update(lines)
 
     def _set_status(self, message: str) -> None:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, ClassVar
 
+from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -12,8 +14,33 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from quartz.tui.palette import palette_for, register_themes, set_active_palette, theme_names, uses_terminal_palette
+from quartz.tui.palette import (
+    palette_for,
+    register_themes,
+    set_active_palette,
+    theme_names,
+    uses_terminal_palette,
+)
 from quartz.tui.textual_support import StdoutInlineMixin, mouse_enabled, theme_name
+
+_LABEL_MIN_WIDTH = 22
+
+
+def _normalize_option(
+    item: tuple[str, str] | tuple[str, str, str],
+) -> tuple[str, str, str]:
+    if len(item) == 3:
+        return item[0], item[1], item[2]
+    return item[0], item[1], ""
+
+
+def _detail_style(detail: str, *, selected: bool) -> str:
+    lower = detail.lower()
+    if "logged in" in lower or lower in ("enabled", "on"):
+        return "bold green" if selected else "green"
+    if "not configured" in lower or lower in ("disabled", "off"):
+        return "bold yellow" if selected else "dim"
+    return "bold" if selected else "dim"
 
 
 class _ModalBase(ModalScreen[Any]):
@@ -24,6 +51,35 @@ class _ModalBase(ModalScreen[Any]):
         Binding("ctrl+c", "cancel", show=False, priority=True),
     ]
 
+    DEFAULT_CSS = """
+    _ModalBase {
+        align: left top;
+        background: ansi_default;
+        color: ansi_default;
+    }
+    _ModalBase:inline {
+        height: auto;
+        border: none;
+    }
+    _ModalBase #dialog {
+        width: 100%;
+        height: auto;
+        border-top: solid $panel;
+        background: ansi_default;
+        color: ansi_default;
+        padding: 1 2 0 2;
+    }
+    _ModalBase #dialog-title {
+        text-style: bold;
+        color: $accent;
+        margin-bottom: 1;
+    }
+    _ModalBase #dialog-hint {
+        color: $text-muted;
+        margin-top: 1;
+    }
+    """
+
     def action_cancel(self) -> None:
         self.dismiss(None)
 
@@ -31,109 +87,123 @@ class _ModalBase(ModalScreen[Any]):
         return Vertical(*children, id="dialog")
 
 
-class OptionPicker(_ModalBase):
-    """Arrow-key picker with a highlighted list and the current value preselected."""
+def _render_chevron_rows(
+    rows: Sequence[tuple[str, str]],
+    cursor: int,
+    *,
+    empty_text: str,
+    detail_style_fn: Any = _detail_style,
+) -> Text:
+    if not rows:
+        return Text(f"  {empty_text}", style="dim")
+    has_details = any(detail for _label, detail in rows)
+    label_width = (
+        max(_LABEL_MIN_WIDTH, max(len(label) for label, _d in rows) + 3) if has_details else 0
+    )
+    lines = Text()
+    for idx, (label, detail) in enumerate(rows):
+        if idx > 0:
+            lines.append("\n")
+        selected = idx == cursor
+        prefix = "> " if selected else "  "
+        label_col = f"{label:<{label_width}}" if has_details else label
+        lines.append(prefix, style="bold cyan" if selected else "")
+        lines.append(label_col, style="bold cyan" if selected else "")
+        if detail:
+            lines.append(detail, style=detail_style_fn(detail, selected=selected))
+    return lines
+
+
+class _FlatListPicker(_ModalBase):
+    """Shared keyboard navigation for flat borderless chevron list pickers."""
 
     DEFAULT_CSS = """
-    OptionPicker {
-        align: left top;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    OptionPicker:inline {
+    _FlatListPicker #dialog-options {
         height: auto;
-        border: none;
-    }
-    OptionPicker #dialog {
-        width: 100%;
-        height: auto;
-        border-top: solid $panel;
-        background: ansi_default;
-        color: ansi_default;
-        padding: 1 2 0 2;
-    }
-    OptionPicker #dialog-title {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
-    OptionPicker #dialog-hint {
-        color: $text-muted;
-        margin-top: 1;
-    }
-    OptionPicker OptionList {
-        height: auto;
-        max-height: 14;
-        border: none;
-        background: ansi_default;
-        color: ansi_default;
     }
     """
+
+    def __init__(self, count: int, initial: int = 0) -> None:
+        super().__init__()
+        self._count = count
+        self._cursor = max(0, min(initial, count - 1)) if count else 0
+
+    def _on_cursor_changed(self) -> None:
+        pass
+
+    def _on_select(self, index: int) -> None:
+        del index
+
+    def on_key(self, event: events.Key) -> None:
+        if not self._count:
+            return
+        if event.key == "up":
+            self._cursor = (self._cursor - 1) % self._count
+        elif event.key == "down":
+            self._cursor = (self._cursor + 1) % self._count
+        elif event.key == "home":
+            self._cursor = 0
+        elif event.key == "end":
+            self._cursor = self._count - 1
+        elif event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self._on_select(self._cursor)
+            return
+        else:
+            return
+        self._on_cursor_changed()
+        event.stop()
+        event.prevent_default()
+
+
+class OptionPicker(_FlatListPicker):
+    """Flat borderless arrow-key picker with chevron indicator and optional status column."""
 
     def __init__(
         self,
         title: str,
-        options: list[tuple[str, str]],
+        options: Sequence[tuple[str, str] | tuple[str, str, str]],
         current: str | None = None,
     ) -> None:
-        super().__init__()
         self._title = title
-        self._options = options
+        self._options = [_normalize_option(item) for item in options]
         self._current = current
+        initial = 0
+        if current:
+            for i, (value, _label, _detail) in enumerate(self._options):
+                if value == current:
+                    initial = i
+                    break
+        super().__init__(len(self._options), initial)
 
     def compose(self) -> ComposeResult:
         yield self._dialog(
             Static(self._title, id="dialog-title"),
-            OptionList(
-                *[Option(label, id=value) for value, label in self._options],
-                id="dialog-options",
-            ),
+            Static("", id="dialog-options"),
             Static("Keyboard: ↑/↓ Navigate  enter Select  esc Cancel", id="dialog-hint"),
         )
 
     def on_mount(self) -> None:
-        option_list = self.query_one("#dialog-options", OptionList)
-        index = 0
-        if self._current:
-            for i, (value, _label) in enumerate(self._options):
-                if value == self._current:
-                    index = i
-                    break
-        if self._options:
-            option_list.highlighted = index
-        option_list.focus()
+        self._render_list()
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        event.stop()
-        self.dismiss(event.option.id)
+    def _render_list(self) -> None:
+        rows = [(label, detail) for _v, label, detail in self._options]
+        self.query_one("#dialog-options", Static).update(
+            _render_chevron_rows(rows, self._cursor, empty_text="No options available.")
+        )
+
+    def _on_cursor_changed(self) -> None:
+        self._render_list()
+
+    def _on_select(self, index: int) -> None:
+        self.dismiss(self._options[index][0])
 
 
 class SearchablePicker(_ModalBase):
     """Filter-as-you-type picker; unmatched text can still be submitted when allowed."""
 
     DEFAULT_CSS = """
-    SearchablePicker {
-        align: left top;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    SearchablePicker:inline {
-        height: auto;
-        border: none;
-    }
-    SearchablePicker #dialog {
-        width: 100%;
-        height: auto;
-        border-top: solid $panel;
-        background: ansi_default;
-        color: ansi_default;
-        padding: 1 2 0 2;
-    }
-    SearchablePicker #dialog-title {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
     SearchablePicker #search-row {
         height: 1;
         margin-bottom: 1;
@@ -149,10 +219,9 @@ class SearchablePicker(_ModalBase):
         padding: 0;
         background: ansi_default;
         color: ansi_default;
-    }
-    SearchablePicker #dialog-hint {
-        color: $text-muted;
-        margin-top: 1;
+        &:focus {
+            border: none;
+        }
     }
     SearchablePicker #dialog-detail {
         color: $text-muted;
@@ -165,6 +234,9 @@ class SearchablePicker(_ModalBase):
         border: none;
         background: ansi_default;
         color: ansi_default;
+        &:focus {
+            border: none;
+        }
         & > .option-list--option-highlighted {
             color: $block-cursor-blurred-foreground;
             background: $block-cursor-blurred-background;
@@ -192,10 +264,7 @@ class SearchablePicker(_ModalBase):
         self._current = current
         self._allow_custom = allow_custom
         self._max_visible = max_visible
-        # Extra haystack per option value (e.g. a session's last prompt when the
-        # row only shows its first): searched, never rendered.
         self._search_texts = dict(search_texts or {})
-        # Per-value detail line shown under the list for the highlighted row.
         self._details = dict(details or {})
         self._matches: list[tuple[str, str]] = list(options)
 
@@ -291,9 +360,6 @@ class SearchablePicker(_ModalBase):
         self._sync_detail()
 
     def on_key(self, event: events.Key) -> None:
-        # The search Input keeps focus (typing filters), so navigation keys
-        # arrive here via bubbling rather than at the OptionList. Intercept the
-        # full set the list itself would handle, not just up/down.
         actions = {
             "up": "action_cursor_up",
             "down": "action_cursor_down",
@@ -313,141 +379,41 @@ class SearchablePicker(_ModalBase):
         event.prevent_default()
 
 
-class TextPrompt(_ModalBase):
-    """Single-line text prompt, optionally masked for secrets."""
-
-    DEFAULT_CSS = """
-    TextPrompt {
-        align: left top;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    TextPrompt:inline {
-        height: auto;
-        border: none;
-    }
-    TextPrompt #dialog {
-        width: 100%;
-        height: auto;
-        border-top: solid $panel;
-        background: ansi_default;
-        color: ansi_default;
-        padding: 1 2 0 2;
-    }
-    TextPrompt #dialog-title {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
-    TextPrompt #dialog-hint {
-        color: $text-muted;
-        margin-top: 1;
-    }
-    TextPrompt Input {
-        border: none;
-        padding: 0;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    """
-
-    def __init__(self, label: str, *, secret: bool = False, default: str = "") -> None:
-        super().__init__()
-        self._label = label.rstrip()
-        self._secret = secret
-        self._default = default
-
-    def compose(self) -> ComposeResult:
-        yield self._dialog(
-            Static(self._label, id="dialog-title"),
-            Input(value=self._default, password=self._secret, id="dialog-value"),
-            Static("Keyboard: enter Confirm  esc Cancel", id="dialog-hint"),
-        )
-
-    def on_mount(self) -> None:
-        field = self.query_one("#dialog-value", Input)
-        field.focus()
-        field.cursor_position = len(field.value)
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        event.stop()
-        self.dismiss(event.input.value.strip())
-
-
-class ThemePicker(_ModalBase):
-    """Theme picker that previews each theme live while the list is highlighted."""
-
-    DEFAULT_CSS = """
-    ThemePicker {
-        align: left top;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    ThemePicker:inline {
-        height: auto;
-        border: none;
-    }
-    ThemePicker #dialog {
-        width: 100%;
-        height: auto;
-        border-top: solid $panel;
-        background: ansi_default;
-        color: ansi_default;
-        padding: 1 2 0 2;
-    }
-    ThemePicker #dialog-title {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
-    ThemePicker #dialog-hint {
-        color: $text-muted;
-        margin-top: 1;
-    }
-    ThemePicker OptionList {
-        height: auto;
-        max-height: 16;
-        border: none;
-        background: ansi_default;
-        color: ansi_default;
-    }
-    """
+class ThemePicker(_FlatListPicker):
+    """Flat borderless theme picker that previews each theme live while navigating."""
 
     def __init__(self, current: str) -> None:
-        super().__init__()
         self._current = current
         self._original = current
         self._names = theme_names()
+        initial = self._names.index(current) if current in self._names else 0
+        super().__init__(len(self._names), initial)
 
     def compose(self) -> ComposeResult:
         yield self._dialog(
             Static("Theme", id="dialog-title"),
-            OptionList(
-                *[
-                    Option(f"{name}  · terminal palette" if uses_terminal_palette(name) else name, id=name)
-                    for name in self._names
-                ],
-                id="dialog-options",
-            ),
-            Static(
-                "Keyboard: ↑/↓ Preview  enter Select  esc Revert",
-                id="dialog-hint",
-            ),
+            Static("", id="dialog-options"),
+            Static("Keyboard: ↑/↓ Preview  enter Select  esc Revert", id="dialog-hint"),
         )
 
     def on_mount(self) -> None:
-        option_list = self.query_one("#dialog-options", OptionList)
-        if self._current in self._names:
-            option_list.highlighted = self._names.index(self._current)
-        option_list.focus()
+        self._render_list()
 
-    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        if event.option.id:
-            self.app.theme = event.option.id
+    def _render_list(self) -> None:
+        rows = [
+            (name, "terminal palette" if uses_terminal_palette(name) else "")
+            for name in self._names
+        ]
+        self.query_one("#dialog-options", Static).update(
+            _render_chevron_rows(rows, self._cursor, empty_text="No themes available.")
+        )
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        event.stop()
-        self.dismiss(event.option.id)
+    def _on_cursor_changed(self) -> None:
+        self.app.theme = self._names[self._cursor]
+        self._render_list()
+
+    def _on_select(self, index: int) -> None:
+        self.dismiss(self._names[index])
 
     def action_cancel(self) -> None:
         self.app.theme = self._original

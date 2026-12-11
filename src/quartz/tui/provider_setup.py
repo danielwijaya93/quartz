@@ -20,8 +20,10 @@ from quartz.core.providers_service import (
     list_logged_in_providers,
     provider_status_label,
     save_provider_auth,
+    saved_provider_base_url,
 )
-from quartz.tui.modals import _pick_option, _prompt_input
+from quartz.tui.form_prompt import FormField
+from quartz.tui.modals import _pick_option, _prompt_form, _prompt_input
 from quartz.tui.render import console, console_print, dock_status
 
 __all__ = ["_login_provider", "_logout_provider", "show_auth_status"]
@@ -30,7 +32,7 @@ __all__ = ["_login_provider", "_logout_provider", "show_auth_status"]
 async def _login_provider(target_provider: str | None = None) -> str | None:
     """Interactive login flow for API-key providers."""
     if target_provider is None:
-        opts = [(pname, f"{pspec.label} ({provider_status_label(pname)})") for pname, pspec in PROVIDERS.items()]
+        opts = [(pname, pspec.label, provider_status_label(pname)) for pname, pspec in PROVIDERS.items()]
         target_provider = await _pick_option("Log in to Provider", opts)
         if not target_provider:
             console_print("[dim]Cancelled.[/dim]")
@@ -44,18 +46,34 @@ async def _login_provider(target_provider: str | None = None) -> str | None:
         return None
 
     spec = PROVIDERS[target_provider]
-    api_key = await _prompt_input(f"{target_provider} API key: ", secret=True)
-    if not api_key:
-        console_print("[dim]Cancelled.[/dim]")
-        return None
-
     base_url: str | None = spec.base_url or None
     if target_provider == "custom":
-        entered_url = await _prompt_input("Base URL (e.g. https://api.example.com/v1): ")
-        if not entered_url:
+        values = await _prompt_form(
+            f"Log in to {spec.label}",
+            [
+                FormField(
+                    key="base_url",
+                    label="Base URL",
+                    placeholder="https://api.example.com/v1",
+                    default=saved_provider_base_url("custom"),
+                ),
+                FormField(
+                    key="api_key",
+                    label="API key",
+                    secret=True,
+                ),
+            ],
+        )
+        if not values:
             console_print("[dim]Cancelled.[/dim]")
             return None
-        base_url = entered_url
+        base_url = values["base_url"]
+        api_key = values["api_key"]
+    else:
+        api_key = await _prompt_input("API key", title=f"Log in to {spec.label}", secret=True)
+        if not api_key:
+            console_print("[dim]Cancelled.[/dim]")
+            return None
 
     saved_path = save_provider_auth(target_provider, api_key, base_url)
     with dock_status(f"[dim]Verifying {target_provider} & discovering models...[/dim]"):
@@ -81,7 +99,7 @@ async def _logout_provider(target_provider: str | None = None) -> bool:
             console_print(f"[dim]No stored provider logins found in {auth_file_path()}.[/dim]")
             return False
         opts = [
-            (pname, f"{PROVIDERS[pname].label if pname in PROVIDERS else pname} (api_key)")
+            (pname, PROVIDERS[pname].label if pname in PROVIDERS else pname, atype)
             for pname, atype in logged_in.items()
         ]
         target_provider = await _pick_option("Log out from Provider", opts)

@@ -55,6 +55,9 @@ class ModelPicker(_ModalBase):
         padding: 0;
         background: ansi_default;
         color: ansi_default;
+        &:focus {
+            border: none;
+        }
     }
     ModelPicker OptionList {
         height: auto;

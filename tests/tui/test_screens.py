@@ -16,7 +16,7 @@ from rich.color import Color
 from rich.style import Style
 from textual.app import App
 from textual.theme import BUILTIN_THEMES
-from textual.widgets import Button, DataTable, Input, OptionList, RichLog, Static
+from textual.widgets import DataTable, Input, OptionList, RichLog, Static
 
 from quartz.core.commands import COMMAND_REGISTRY
 from quartz.mcp.config import load_raw_mcp_config
@@ -211,9 +211,12 @@ async def test_servers_are_listed_with_their_state(tmp_path: Path, monkeypatch: 
         await pilot.pause()
         rendered = str(screen.query_one("#servers", Static).render())
         assert "alpha" in rendered
-        assert "on" in rendered
+        assert "enabled" in rendered
         assert "beta" in rendered
-        assert "off" in rendered
+        assert "disabled" in rendered
+        assert "stdio:" not in rendered
+        assert "http:" not in rendered
+        assert "example.test" not in rendered
 
 
 async def test_toggle_disables_the_highlighted_server(
@@ -227,7 +230,7 @@ async def test_toggle_disables_the_highlighted_server(
         await pilot.press("right")
         await pilot.pause()
         assert load_raw_mcp_config(cfg)["alpha"]["enabled"] is False
-        assert "off" in str(screen.query_one("#servers", Static).render())
+        assert "disabled" in str(screen.query_one("#servers", Static).render())
 
 
 async def test_remove_deletes_the_highlighted_server(
@@ -256,12 +259,40 @@ async def test_add_pushes_a_form_and_saves(tmp_path: Path, monkeypatch: pytest.M
         form = app.screen
         form.query_one("#name", Input).value = "srv2"
         form.query_one("#target", Input).value = "npx -y thing"
-        form.query_one("#save", Button).press()
+        await pilot.press("enter")
         await pilot.pause()
         saved = load_raw_mcp_config(cfg)
         assert saved["srv2"]["command"] == "npx"
         assert saved["srv2"]["args"] == ["-y", "thing"]
         assert "srv2" in str(screen.query_one("#servers", Static).render())
+
+
+async def test_mcp_add_screen_toggles_transport_inline_and_saves_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch, {})
+    screen = McpScreen(_rt_test_settings_screen())  # type: ignore[arg-type]
+    app = screen_host(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, McpAddScreen)
+        form = app.screen
+        form.query_one("#name", Input).value = "remote"
+        await pilot.press("down")  # move to Transport
+        await pilot.press("right")  # toggle stdio -> http
+        await pilot.pause()
+        assert "URL" in str(form.query_one("#label-target", Static).render())
+        assert "Header" in str(form.query_one("#label-kv", Static).render())
+        await pilot.press("down")  # move to URL
+        form.query_one("#target", Input).value = "https://example.test/mcp"
+        form.query_one("#kv", Input).value = "Authorization=Bearer tok"
+        await pilot.press("enter")
+        await pilot.pause()
+        saved = load_raw_mcp_config(cfg)
+        assert saved["remote"]["url"] == "https://example.test/mcp"
+        assert saved["remote"]["headers"] == {"Authorization": "Bearer tok"}
 
 
 async def test_the_form_requires_a_name_and_a_target(
@@ -275,7 +306,7 @@ async def test_the_form_requires_a_name_and_a_target(
         await pilot.press("a")
         await pilot.pause()
         form = app.screen
-        form.query_one("#save", Button).press()
+        await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, McpAddScreen)
         assert "Name cannot be empty" in str(form.query_one("#form-status").render())
@@ -578,8 +609,7 @@ async def test_theme_picker_previews_live_and_esc_reverts() -> None:
     app = Host()
     async with app.run_test() as pilot:
         await pilot.pause()
-        options = app.screen.query_one(OptionList)
-        options.action_cursor_down()
+        await pilot.press("down")
         await pilot.pause()
         assert app.theme == theme_names()[1]
         await pilot.press("escape")
@@ -597,7 +627,7 @@ async def test_theme_picker_enter_keeps_the_preview() -> None:
     app = Host()
     async with app.run_test() as pilot:
         await pilot.pause()
-        app.screen.query_one(OptionList).action_cursor_down()
+        await pilot.press("down")
         await pilot.pause()
         await pilot.press("enter")
         await pilot.pause()
@@ -623,14 +653,74 @@ async def test_the_picker_marks_which_themes_follow_the_terminal() -> None:
     app = Host()
     async with app.run_test() as pilot:
         await pilot.pause()
-        options = app.screen.query_one(OptionList)
-        labels = {
-            str(options.get_option_at_index(i).id): str(options.get_option_at_index(i).prompt)
-            for i in range(len(theme_names()))
-        }
-    assert "terminal palette" in labels["quartz-ansi"]
-    assert "terminal palette" in labels["ansi-dark"]
-    assert "terminal palette" not in labels["nord"]
+        rendered = str(app.screen.query_one("#dialog-options", Static).render())
+        lines = {line.lstrip("> ").split()[0]: line for line in rendered.splitlines() if line.strip()}
+    assert "terminal palette" in lines["quartz-ansi"]
+    assert "terminal palette" in lines["ansi-dark"]
+    assert "terminal palette" not in lines["nord"]
+
+
+async def test_option_picker_renders_flat_chevron_and_status_column() -> None:
+    from quartz.tui.textual_modals import OptionPicker
+
+    picked: list[str | None] = []
+    screen = OptionPicker(
+        "Log in to Provider",
+        [
+            ("openrouter", "OpenRouter (API Key)", "logged in · api key"),
+            ("openai", "OpenAI (API Key)", "not configured · api key"),
+        ],
+        current="openai",
+    )
+
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen, callback=picked.append)
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        rendered = str(screen.query_one("#dialog-options", Static).render())
+        assert "> OpenAI (API Key)" in rendered
+        assert "logged in · api key" in rendered
+        assert "not configured · api key" in rendered
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+    assert picked == ["openrouter"]
+
+
+async def test_form_prompt_collects_custom_provider_url_and_api_key() -> None:
+    from quartz.tui.form_prompt import FormField, FormPrompt
+
+    submitted: list[dict[str, str] | None] = []
+    screen = FormPrompt(
+        "Log in to Custom OpenAI-Compatible",
+        [
+            FormField("base_url", "Base URL", default="https://api.example.com/v1"),
+            FormField("api_key", "API key", secret=True),
+        ],
+    )
+
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen, callback=submitted.append)
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        # Pressing enter on Base URL advances to empty required API key
+        await pilot.press("enter")
+        await pilot.pause()
+        assert submitted == []
+        # Pressing enter on empty API key shows validation error
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "API key cannot be empty" in str(screen.query_one("#form-status", Static).render())
+        screen.query_one("#field-api_key", Input).value = "sk-test-123"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert submitted == [{"base_url": "https://api.example.com/v1", "api_key": "sk-test-123"}]
 
 
 def test_rich_theme_maps_the_names_the_renderers_use() -> None:

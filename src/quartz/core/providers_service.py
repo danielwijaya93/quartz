@@ -6,7 +6,7 @@ Front ends (`tui/`, future transports) talk to `core/` rather than reaching into
 
 from __future__ import annotations
 
-from quartz.auth.store import auth_file_path
+from quartz.auth.store import auth_file_path, load_provider_auth
 from quartz.providers.registry import (
     PROVIDERS,
     delete_provider_auth,
@@ -29,6 +29,7 @@ __all__ = [
     "provider_status_label",
     "resolve_effort",
     "save_provider_auth",
+    "saved_provider_base_url",
 ]
 
 
@@ -40,3 +41,9 @@ def is_provider_ready(provider: str) -> bool:
 def provider_status_label(provider: str) -> str:
     """Return a short human-readable auth status label for *provider*."""
     return _provider_status_label(provider)
+
+
+def saved_provider_base_url(provider: str) -> str:
+    """Return the stored custom base_url for *provider*, or empty string."""
+    stored = load_provider_auth(provider)
+    return (stored.base_url or "") if stored is not None else ""

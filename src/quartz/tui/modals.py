@@ -8,16 +8,16 @@ path is only for the line REPL (Windows has no inline driver), which has no app.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from quartz import herdr
+from quartz.tui.form_prompt import FormField, FormPrompt, TextPrompt
 from quartz.tui.model_picker import ModelPicker
 from quartz.tui.render import get_active_dock
 from quartz.tui.textual_modals import (
     OptionPicker,
     SearchablePicker,
-    TextPrompt,
     ThemePicker,
     run_standalone_async,
 )
@@ -50,7 +50,9 @@ async def _ask(screen: Any) -> Any:
 
 
 async def _pick_option(
-    title: str, options: list[tuple[str, str]], current: str | None = None
+    title: str,
+    options: Sequence[tuple[str, str] | tuple[str, str, str]],
+    current: str | None = None,
 ) -> str | None:
     """Generic arrow-key picker (Up/Down, Enter, Esc) returning the chosen value."""
     return await _ask(OptionPicker(title, options, current))
@@ -80,9 +82,24 @@ async def _pick_searchable_option(
     )
 
 
-async def _prompt_input(label: str, *, secret: bool = False, default: str = "") -> str | None:
+async def _prompt_input(
+    label: str,
+    *,
+    secret: bool = False,
+    default: str = "",
+    title: str | None = None,
+    placeholder: str = "",
+) -> str | None:
     """Prompt for a single line of text (optionally masked); returns None on cancel."""
-    return await _ask(TextPrompt(label, secret=secret, default=default))
+    return await _ask(
+        TextPrompt(label, secret=secret, default=default, title=title, placeholder=placeholder)
+    )
+
+
+async def _prompt_form(title: str, fields: Sequence[FormField]) -> dict[str, str] | None:
+    """Prompt for multiple single-line fields in one flat inline form; returns None on cancel."""
+    result = await _ask(FormPrompt(title, fields))
+    return result if isinstance(result, dict) else None
 
 
 async def _pick_theme(current: str) -> str | None:
