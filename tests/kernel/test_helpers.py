@@ -440,6 +440,29 @@ def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     assert "Chain aggressively in ONE cell" in PROMPT_CORE
     assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
     assert "curated helpers refined from real usage" in PROMPT_CORE
+    assert "Local helpers are synchronous" in PROMPT_CORE
+
+
+def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) -> None:
+    qdir = tmp_path / ".quartz"
+    qdir.mkdir()
+    (qdir / "helpers.py").write_text(
+        'def sync_tool(x: int) -> int:\n'
+        '    """Sync custom helper."""\n'
+        '    return x\n\n'
+        'async def async_tool(x: int) -> int:\n'
+        '    """Async custom helper."""\n'
+        '    return x\n',
+        encoding="utf-8",
+    )
+    loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
+    prompt = format_helpers_for_prompt(loaded)
+
+    assert "### Sync helpers" in prompt
+    assert "### Async / background primitives" in prompt
+    assert "`sync_tool(x: int) -> int`" in prompt
+    assert "`async sync_tool" not in prompt
+    assert "`async async_tool(x: int) -> int`" in prompt
 
 
 def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
