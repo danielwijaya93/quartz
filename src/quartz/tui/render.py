@@ -13,7 +13,7 @@ from rich.text import Text
 
 from quartz.tui.banner import _fmt_k
 from quartz.tui.banner import _short_path as _short_path
-from quartz.tui.palette import active_palette
+from quartz.tui.palette import active_palette, rich_theme
 from quartz.tui.summary_render import (
     format_aggregated_cell_summary as format_aggregated_cell_summary,
 )
@@ -151,17 +151,25 @@ def render_markdown_block(target: Console, block: str) -> Text | None:
     width = _active_width() if target is console else target.width
     options = target.options.update(width=width)
     rendered: list[Text] = []
-    try:
-        lines_iter = target.render_lines(Markdown(block), options, pad=False)
-    except Exception:
-        lines_iter = target.render_lines(Text(block), options, pad=False)
-    for segments in lines_iter:
-        line = Text()
-        for segment in segments:
-            if segment.control:
-                continue
-            line.append(segment.text, style=segment.style)
-        rendered.append(line)
+
+    def _collect(lines_iter: Any) -> None:
+        for segments in lines_iter:
+            line = Text()
+            for segment in segments:
+                if segment.control:
+                    continue
+                line.append(segment.text, style=segment.style)
+            rendered.append(line)
+
+    # Resolve Markdown styles (notably ``markdown.code``) against the active
+    # palette here, at first render: the returned Text carries those styles
+    # into scrollback, where a later console's theme cannot restyle them.
+    with target.use_theme(rich_theme(active_palette())):
+        try:
+            _collect(target.render_lines(Markdown(block), options, pad=False))
+        except Exception:
+            rendered.clear()
+            _collect(target.render_lines(Text(block), options, pad=False))
 
     while rendered and not rendered[0].plain.strip():
         rendered.pop(0)
