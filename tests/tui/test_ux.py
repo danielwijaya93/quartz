@@ -1149,9 +1149,13 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
     rendered_prompt = render_user_prompt(long_prompt, width=52)
     prompt_lines = rendered_prompt.plain.splitlines()
     assert len(prompt_lines) >= 2
-    for ln in prompt_lines:
-        assert ln.startswith("▌ ")
-        assert len(ln) <= 52
+    assert prompt_lines[0].startswith("❯ ")
+    assert all(ln.startswith("  ") for ln in prompt_lines[1:])
+    assert all(len(ln) <= 52 for ln in prompt_lines)
+
+    multiline_prompt = render_user_prompt("First line\nSecond line\n\nFourth line", width=52)
+    assert multiline_prompt.plain == "❯ First line\n  Second line\n  \n  Fourth line"
+
     accent = active_palette().accent
     assert rendered_prompt.spans
     assert all(span.style == accent for span in rendered_prompt.spans)
@@ -1208,7 +1212,7 @@ def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeyp
         steering_indices=loaded.steering_indices,
     )
     out = buf.getvalue()
-    assert "▌ Run a failing cell" in out
+    assert "❯ Run a failing cell" in out
     assert "> Run a failing cell" not in out
     assert "× #1 · Run Python" in out
     assert "1.25s" in out

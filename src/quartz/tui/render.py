@@ -246,11 +246,12 @@ def _render_prefixed_lines(
     text_or_str: str | Text,
     *,
     prefix: str = "│ ",
+    continuation_prefix: str | None = None,
     prefix_style: str | Style = "dim",
     text_style: str | Style = "",
     width: int | None = None,
 ) -> Text:
-    """Wrap content lines to fit inside `width` and prepend `prefix` to every wrapped line."""
+    """Wrap content lines and prefix the first and continuation lines as requested."""
     target_width = max(20, int(width if width is not None else _active_width()))
     inner_width = max(20, target_width - len(prefix))
     source = text_or_str if isinstance(text_or_str, Text) else Text(text_or_str, style=text_style)
@@ -264,7 +265,8 @@ def _render_prefixed_lines(
             parts = [Text("", style=text_style)]
         for part in parts:
             prefixed = Text()
-            prefixed.append(prefix, style=prefix_style)
+            line_prefix = prefix if not wrapped_lines or continuation_prefix is None else continuation_prefix
+            prefixed.append(line_prefix, style=prefix_style)
             prefixed.append_text(part)
             wrapped_lines.append(prefixed)
 
@@ -272,11 +274,12 @@ def _render_prefixed_lines(
 
 
 def render_user_prompt(text: str, *, width: int | None = None) -> Text:
-    """Render a committed user prompt with wrap-safe `▌ ` left bar."""
+    """Render a committed user prompt with a marker on the first line only."""
     accent = active_palette().accent
     return _render_prefixed_lines(
         text.rstrip("\n"),
-        prefix="▌ ",
+        prefix="❯ ",
+        continuation_prefix="  ",
         prefix_style=accent,
         text_style=accent,
         width=width,
