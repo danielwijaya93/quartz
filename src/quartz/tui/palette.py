@@ -1,83 +1,34 @@
-"""Semantic colour roles shared by the Textual chrome and the Rich transcript.
+"""Semantic colour roles shared by the native TUI chrome and the Rich transcript.
 
-Textual themes repaint widgets, but most of what Quartz shows is Rich text
-written into scrollback, where Textual CSS never reaches. Both sides therefore
-read the same roles: widgets use CSS variables, Rich text uses these styles, and
-switching ``App.theme`` repaints both. The default theme maps every base colour
-onto the terminal's own palette, so the dock matches the user's shell.
+The default theme maps every base colour onto the terminal's own 16-color
+palette so the dock matches the user's shell. Named themes bring truecolor
+accents while still letting the terminal own the background canvas.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import os
-from typing import TYPE_CHECKING, Any
 
 from rich.style import Style
 from rich.theme import Theme as RichTheme
-from textual.theme import BUILTIN_THEMES, Theme
 
 from quartz.settings import DEFAULT_THEME, load_settings
-
-if TYPE_CHECKING:
-    from textual.app import App
 
 __all__ = [
     "ANSI_PALETTE",
     "DEFAULT_THEME",
-    "QUARTZ_THEMES",
+    "THEME_NAMES",
     "Palette",
     "active_palette",
-    "apply_theme",
-    "palette_for",
-    "register_themes",
+    "native_theme_names",
+    "palette_for_name",
     "resolve_theme_name",
     "rich_theme",
     "set_active_palette",
     "theme_names",
     "uses_terminal_palette",
 ]
-
-# Ansi themes carry the terminal-native look; only the accent differs from
-# Textual's stock pair so the prompt marker and the banner agree on one colour.
-# Muted text needs a real ANSI colour too: Textual's ANSI default for
-# `text-muted` is `ansi_default 50%`, and the alpha cannot composite over the
-# terminal palette, so hints render as plain default text and disappear.
-_MUTED_VARIABLES = {
-    "text-muted": "ansi_bright_black",
-    "text-disabled": "ansi_bright_black",
-    "foreground-muted": "ansi_bright_black",
-    "background-muted": "ansi_bright_black",
-}
-
-# A blurred (unfocused) highlight must still be visible: the stock ANSI themes
-# map the blurred block cursor onto the terminal default, so a list whose
-# companion search box holds focus shows a selected row in default-on-default
-# and arrow-key navigation looks dead (see SearchablePicker / ModelPicker).
-_CURSOR_VARIABLES = {
-    "block-cursor-blurred-background": "ansi_blue",
-    "block-cursor-blurred-foreground": "ansi_bright_white",
-}
-
-
-def _ansi_theme(source: str, name: str) -> Theme:
-    base = BUILTIN_THEMES[source]
-    return dataclasses.replace(
-        base,
-        name=name,
-        accent="ansi_cyan",
-        secondary="ansi_magenta",
-        variables={**base.variables, **_MUTED_VARIABLES, **_CURSOR_VARIABLES},
-    )
-
-
-QUARTZ_THEMES: tuple[Theme, ...] = (
-    _ansi_theme("ansi-dark", DEFAULT_THEME),
-    _ansi_theme("ansi-light", f"{DEFAULT_THEME}-light"),
-)
-
-THEME_NAMES: frozenset[str] = frozenset(BUILTIN_THEMES) | {theme.name for theme in QUARTZ_THEMES}
-
 
 _BRAND = Style(bold=True)
 _PRIMARY = Style(color="blue")
@@ -91,7 +42,7 @@ _ERROR = Style(color="red", bold=True)
 
 @dataclasses.dataclass(frozen=True)
 class Palette:
-    """Rich styles for transcript text, derived from the active Textual theme."""
+    """Rich styles for transcript and dock text."""
 
     brand: Style = _BRAND
     primary: Style = _PRIMARY
@@ -105,56 +56,98 @@ class Palette:
 
 ANSI_PALETTE = Palette()
 
-_DEFAULT_TOKENS = frozenset({"", "default", "ansi_default", "auto", "transparent", "none"})
+_TERMINAL_PALETTE_NAMES: frozenset[str] = frozenset(
+    {DEFAULT_THEME, f"{DEFAULT_THEME}-light", "ansi-dark", "ansi-light"}
+)
 
 
-def _rich_color(variable: str | None) -> str | None:
-    """Convert a Textual colour variable to a Rich colour, or None to inherit.
-
-    Textual emits ``ansi_blue`` / ``ansi_default 50%``; Rich wants ``blue`` and
-    has no alpha, so the token is unwrapped and a terminal default is dropped.
-    """
-    if not variable:
-        return None
-    token = variable.strip().split(" ", 1)[0]
-    if token in _DEFAULT_TOKENS:
-        return None
-    return token[len("ansi_") :] if token.startswith("ansi_") else token
-
-
-def palette_for(theme: Theme | None) -> Palette:
-    """Build the transcript palette for ``theme`` (terminal defaults when None)."""
-    if theme is None:
-        return ANSI_PALETTE
-    variables = theme.to_color_system().generate()
-
-    def style(role: str, **flags: Any) -> Style:
-        return Style(color=_rich_color(variables.get(role)), **flags)
-
+def _hex_palette(
+    *,
+    primary: str,
+    secondary: str,
+    accent: str,
+    success: str,
+    warning: str,
+    error: str,
+) -> Palette:
     return Palette(
         brand=Style(bold=True),
-        primary=style("primary"),
-        secondary=style("secondary"),
-        accent=style("accent", bold=True),
+        primary=Style(color=primary),
+        secondary=Style(color=secondary),
+        accent=Style(color=accent, bold=True),
         muted=Style(dim=True),
-        success=style("success"),
-        warning=style("warning", bold=True),
-        error=style("error", bold=True),
+        success=Style(color=success),
+        warning=Style(color=warning, bold=True),
+        error=Style(color=error, bold=True),
     )
 
 
-def register_themes(app: App[Any]) -> None:
-    """Make the Quartz themes available before ``app.theme`` is assigned."""
-    for theme in QUARTZ_THEMES:
-        app.register_theme(theme)
+_NATIVE_PALETTES: dict[str, Palette] = {
+    DEFAULT_THEME: ANSI_PALETTE,
+    f"{DEFAULT_THEME}-light": ANSI_PALETTE,
+    "ansi-dark": ANSI_PALETTE,
+    "ansi-light": ANSI_PALETTE,
+    "catppuccin-mocha": _hex_palette(
+        primary="#89b4fa", secondary="#cba6f7", accent="#94e2d5",
+        success="#a6e3a1", warning="#f9e2af", error="#f38ba8",
+    ),
+    "catppuccin-latte": _hex_palette(
+        primary="#1e66f5", secondary="#8839ef", accent="#179299",
+        success="#40a02b", warning="#df8e1d", error="#d20f39",
+    ),
+    "dracula": _hex_palette(
+        primary="#bd93f9", secondary="#ff79c6", accent="#8be9fd",
+        success="#50fa7b", warning="#f1fa8c", error="#ff5555",
+    ),
+    "gruvbox": _hex_palette(
+        primary="#83a598", secondary="#d3869b", accent="#8ec07c",
+        success="#b8bb26", warning="#fabd2f", error="#fb4934",
+    ),
+    "monokai": _hex_palette(
+        primary="#66d9ef", secondary="#ae81ff", accent="#a6e22e",
+        success="#a6e22e", warning="#e6db74", error="#f92672",
+    ),
+    "nord": _hex_palette(
+        primary="#88c0d0", secondary="#81a1c1", accent="#8fbcbb",
+        success="#a3be8c", warning="#ebcb8b", error="#bf616a",
+    ),
+    "rose-pine": _hex_palette(
+        primary="#31748f", secondary="#c4a7e7", accent="#9ccfd8",
+        success="#9ccfd8", warning="#f6c177", error="#eb6f92",
+    ),
+    "solarized-dark": _hex_palette(
+        primary="#268bd2", secondary="#6c71c4", accent="#2aa198",
+        success="#859900", warning="#b58900", error="#dc322f",
+    ),
+    "solarized-light": _hex_palette(
+        primary="#268bd2", secondary="#6c71c4", accent="#2aa198",
+        success="#859900", warning="#b58900", error="#dc322f",
+    ),
+    "tokyo-night": _hex_palette(
+        primary="#7aa2f7", secondary="#bb9af7", accent="#7dcfff",
+        success="#9ece6a", warning="#e0af68", error="#f7768e",
+    ),
+}
+
+THEME_NAMES: frozenset[str] = frozenset(_NATIVE_PALETTES)
+
+
+def palette_for_name(name: str) -> Palette:
+    """Resolve a theme name to a Rich Palette."""
+    return _NATIVE_PALETTES.get(name, ANSI_PALETTE)
+
+
+def native_theme_names() -> list[str]:
+    """Every selectable theme, Quartz ANSI themes first."""
+    quartz = [DEFAULT_THEME, f"{DEFAULT_THEME}-light"]
+    return quartz + sorted(THEME_NAMES.difference(quartz))
+
+
+theme_names = native_theme_names
 
 
 def resolve_theme_name() -> str:
-    """Pick the startup theme: explicit env var, then the saved preference, then default.
-
-    A set-but-invalid ``QUARTZ_THEME`` falls back to the default rather than the
-    saved preference, so a typo in a script never silently ignores the script.
-    """
+    """Pick the startup theme: explicit env var, then the saved preference, then default."""
     env_name = os.environ.get("QUARTZ_THEME", "").strip()
     if env_name:
         return env_name if env_name in THEME_NAMES else DEFAULT_THEME
@@ -163,33 +156,10 @@ def resolve_theme_name() -> str:
 
 
 def uses_terminal_palette(name: str) -> bool:
-    """True when a theme draws its colours from the terminal instead of itself.
-
-    The dock always composites onto the terminal's canvas; this only says where
-    the accents come from. ANSI themes borrow the terminal's 16 colours, every
-    other theme brings its own truecolor accents.
-    """
-    theme = BUILTIN_THEMES.get(name)
-    if theme is None:
-        theme = next((t for t in QUARTZ_THEMES if t.name == name), None)
-    return bool(theme is not None and theme.ansi)
+    """True when a theme draws its colours from the terminal instead of itself."""
+    return name in _TERMINAL_PALETTE_NAMES
 
 
-def theme_names() -> list[str]:
-    """Every selectable theme, Quartz themes first."""
-    quartz = [theme.name for theme in QUARTZ_THEMES]
-    return quartz + sorted(THEME_NAMES.difference(quartz))
-
-
-def apply_theme(app: App[Any], name: str) -> str:
-    """Set ``app.theme`` when the name is known; returns the theme actually applied."""
-    resolved = name if name in app.available_themes else DEFAULT_THEME
-    app.theme = resolved
-    return resolved
-
-
-#: Transcript markup names -> palette roles. The renderers already speak in these
-#: names, so a theme retints the scrollback without editing every call site.
 _TRANSCRIPT_ROLES = {
     "cyan": "accent",
     "magenta": "accent",
@@ -218,9 +188,5 @@ def rich_theme(palette: Palette | None = None) -> RichTheme:
     for name, role in _TRANSCRIPT_ROLES.items():
         color = getattr(source, role).color
         styles[name] = color.name if color is not None else name
-    # Rich's default ``markdown.code`` is bold cyan on a black background,
-    # which is near-unreadable on the light terminal palettes. Inline code
-    # instead follows the accent role with no fill, so it reads on any
-    # theme background while still standing out from plain text.
     styles["markdown.code"] = f"bold {styles['cyan']}"
     return RichTheme(styles)

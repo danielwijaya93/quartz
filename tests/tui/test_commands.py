@@ -362,7 +362,7 @@ async def test_settings_opens_the_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:
     del captured_output
-    from quartz.tui.settings_screen import SettingsScreen
+    from quartz.tui.native_screens import NativeSettingsScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
     dock = _FakeDock()
@@ -370,7 +370,7 @@ async def test_settings_opens_the_screen(
 
     assert await _handle_slash_command_async(rt, "/settings") is False
     assert len(dock.asked) == 1
-    assert isinstance(dock.asked[0], SettingsScreen)
+    assert isinstance(dock.asked[0], NativeSettingsScreen)
 
 
 async def test_settings_prints_the_overview_without_a_dock(
@@ -401,14 +401,14 @@ async def test_settings_with_an_argument_never_opens_a_screen(
 async def test_jobs_opens_the_activity_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.tui.activity_screen import ActivityScreen
+    from quartz.tui.native_screens import NativeActivityScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
     dock = _FakeDock()
     _use_dock(monkeypatch, dock)
 
     assert await _handle_slash_command_async(rt, "/jobs") is False
-    assert isinstance(dock.asked[0], ActivityScreen)
+    assert isinstance(dock.asked[0], NativeActivityScreen)
 
 
 async def test_jobs_without_a_dock_prints_the_snapshot(
@@ -489,14 +489,14 @@ async def test_a_named_theme_applies_live_and_persists(
 async def test_mcp_opens_the_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.tui.mcp_screen import McpScreen
+    from quartz.tui.native_screens import NativeMcpScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
     dock = _FakeDock()
     _use_dock(monkeypatch, dock)
 
     assert await _handle_slash_command_async(rt, "/mcp") is False
-    assert isinstance(dock.asked[0], McpScreen)
+    assert isinstance(dock.asked[0], NativeMcpScreen)
 
 
 async def test_mcp_with_an_argument_prints_instead_of_opening_a_screen(

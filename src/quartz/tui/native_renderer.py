@@ -1,0 +1,398 @@
+"""Flicker-free inline ANSI renderer and scrollback bridge for NativeDock."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import threading
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, TextIO
+
+from rich.console import Console
+from rich.style import Style
+from rich.text import Text
+
+from quartz.tui.palette import active_palette, rich_theme
+
+_MAX_SCROLLBACK_ENTRIES = 500
+_SYNC_BEGIN = "\x1b[?2026h"
+_SYNC_END = "\x1b[?2026l"
+_HIDE_CURSOR = "\x1b[?25l"
+_SHOW_CURSOR = "\x1b[?25h"
+
+
+@dataclass(frozen=True, slots=True)
+class _RenderableEntry:
+    objects: tuple[Any, ...]
+    leading_newline: bool
+    kwargs: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _RawEntry:
+    text: str
+
+
+type _ScrollbackEntry = _RenderableEntry | _RawEntry
+
+
+def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> str:
+    """Render Rich object(s) to an ANSI string at ``width`` columns."""
+    buf = io.StringIO()
+    offscreen = Console(
+        file=buf,
+        width=max(20, width),
+        height=25,
+        force_terminal=True,
+        color_system="truecolor",
+        legacy_windows=False,
+        theme=rich_theme(active_palette()),
+    )
+    offscreen.print(*objects, **kwargs)
+    raw = buf.getvalue()
+    if leading_newline:
+        raw = "\n" + raw
+    return raw
+
+
+def render_rich_lines(renderable: Any, width: int) -> list[str]:
+    """Render a Rich renderable into ANSI lines without trailing newlines."""
+    if renderable is None:
+        return []
+    buf = io.StringIO()
+    offscreen = Console(
+        file=buf,
+        width=max(1, width),
+        height=25,
+        force_terminal=True,
+        color_system="truecolor",
+        legacy_windows=False,
+        theme=rich_theme(active_palette()),
+    )
+    offscreen.print(renderable, end="")
+    raw = buf.getvalue()
+    return raw.split("\n") if raw else []
+
+
+def format_completion_rows(completions: list[Any], selected: int | None, width: int) -> Text:
+    """Render up to 8 completion rows with the selected row highlighted full-width."""
+    rows = Text()
+    if not completions:
+        return rows
+    max_rows = min(8, len(completions))
+    idx = -1 if selected is None else selected
+    if idx < 0:
+        start = 0
+    else:
+        half = max_rows // 2
+        start = max(0, min(idx - half, len(completions) - max_rows))
+    end = min(len(completions), start + max_rows)
+    for pos, i in enumerate(range(start, end)):
+        comp = completions[i]
+        is_sel = i == idx
+        label = comp.display or comp.value
+        meta = comp.meta
+        available = max(1, width)
+        line = f"  {label}"
+        if meta:
+            room = available - len(line) - 2
+            if room > 3:
+                trimmed = meta if len(meta) <= room else meta[: room - 1] + "…"
+                line = f"{line}  {trimmed}"
+        if len(line) > available:
+            line = line[: available - 1] + "…"
+        elif is_sel:
+            line = line.ljust(available)
+        if pos:
+            rows.append("\n")
+        rows.append(line, style=Style(reverse=True) + active_palette().accent if is_sel else "")
+    if end < len(completions):
+        rows.append("\n")
+        rows.append(f"   ↓ {len(completions) - end} more", style="dim")
+    return rows
+
+
+def format_divider_text(
+    *,
+    width: int,
+    aborting: bool = False,
+    queued_count: int = 0,
+) -> Text:
+    """Horizontal rule, with transient state (`Aborting...`, queued count) only."""
+    if aborting:
+        hint = " Aborting..."
+    elif queued_count > 0:
+        hint = f" {queued_count} queued"
+    else:
+        hint = ""
+    text = Text()
+    if len(hint) >= width:
+        text.append(hint[:width], style="dim")
+        return text
+    text.append("─" * max(1, width - len(hint)), style="dim")
+    text.append(hint, style="dim")
+    return text
+
+
+def build_progress_renderable(
+    *,
+    aborting: bool,
+    replaying: bool,
+    replay_queued: int,
+    live: Any | None,
+    status: Any | None,
+    jobs: list[dict[str, Any]],
+) -> Any | None:
+    """Build the progress pane renderable for NativeDock."""
+    if aborting:
+        return Text("Aborting...", style="dim")
+    if replaying:
+        suffix = f" · {replay_queued} queued" if replay_queued else ""
+        return Text(f"Restoring session...{suffix}", style="dim")
+    if live is not None:
+        return live
+    if status is not None:
+        return status
+    if jobs:
+        from rich.console import Group
+
+        from quartz.core.cell_summary import describe_job_label
+        from quartz.tui.render import _fmt_stopwatch, _spinner_frame
+
+        rows: list[Text] = []
+        for job in jobs[:3]:
+            label = describe_job_label(str(job.get("command", "")))
+            elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
+            spin = f"{_spinner_frame(elapsed_s)} {label}... {_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')})"
+            rows.append(Text(spin, style="dim"))
+        return Group(*rows)
+    return None
+
+
+class _CompletionsSlot:
+    """Adapter matching CompletionsPane.show() for DockInputFlowMixin."""
+
+    def __init__(self, on_change: Callable[[], None]) -> None:
+        self.content: Text | None = None
+        self._on_change = on_change
+
+    def show(self, content: Text | None) -> None:
+        self.content = content
+        self._on_change()
+
+
+def render_dock_frame(
+    *,
+    width: int,
+    progress: Any | None,
+    divider_top: Text,
+    editor: Any,
+    completions: Text | None,
+    banner: Text,
+) -> tuple[list[str], tuple[int, int]]:
+    """Render the 6-part inline dock frame and return ``(ansi_lines, cursor)``."""
+    lines: list[str] = []
+    if progress is not None:
+        lines.extend(render_rich_lines(progress, width))
+    lines.extend(render_rich_lines(divider_top, width))
+
+    prompt_prefix = "❯ "
+    ed = editor.render(max(1, width - len(prompt_prefix)), max_height=8)
+    editor_top = len(lines)
+    pal = active_palette()
+    for idx, row_text in enumerate(ed.lines):
+        row = Text()
+        row.append(prompt_prefix if idx == 0 else "  ", style=pal.accent if idx == 0 else "")
+        row.append_text(row_text)
+        rendered = render_rich_lines(row, width)
+        lines.append(rendered[0] if rendered else "")
+    cursor = (editor_top + ed.cursor[0], len(prompt_prefix) + ed.cursor[1])
+
+    if completions is not None:
+        lines.extend(render_rich_lines(completions, width))
+    lines.extend(render_rich_lines(format_divider_text(width=width), width))
+    lines.extend(render_rich_lines(banner, width))
+    return lines, cursor
+
+
+class InlineRenderer:
+    """Owns the bottom inline terminal region and real scrollback emission above it."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._painted_lines: list[str] = []
+        self._cursor_row = 0
+        self._cursor_visible = True
+        self._painted_width: int | None = None
+        self._history: deque[_ScrollbackEntry] = deque(maxlen=_MAX_SCROLLBACK_ENTRIES)
+        self._pending_scrollback: list[str] = []
+
+    @property
+    def painted_height(self) -> int:
+        return len(self._painted_lines)
+
+    @property
+    def painted_width(self) -> int | None:
+        return self._painted_width
+
+    def queue_renderable(self, *objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> None:
+        text = render_to_ansi(*objects, width=width, leading_newline=leading_newline, **kwargs)
+        entry = _RenderableEntry(objects=objects, leading_newline=leading_newline, kwargs=dict(kwargs))
+        with self._lock:
+            self._history.append(entry)
+            self._pending_scrollback.append(text)
+
+    def queue_raw(self, text: str) -> None:
+        if not text:
+            return
+        normalized = text if text.endswith("\n") else text + "\n"
+        with self._lock:
+            self._history.append(_RawEntry(text=normalized))
+            self._pending_scrollback.append(normalized)
+
+    def _move_to_region_top(self) -> str:
+        seq = "\r"
+        if self._cursor_row > 0:
+            seq += f"\x1b[{self._cursor_row}A"
+        return seq
+
+    def paint(self, lines: list[str], cursor: tuple[int, int] | None, *, width: int) -> None:
+        """Flush any queued scrollback above the region, then paint ``lines``."""
+        with self._lock:
+            pending = "".join(self._pending_scrollback)
+            self._pending_scrollback.clear()
+
+        if not pending and lines == self._painted_lines and self._painted_width == width:
+            # Only move cursor if needed
+            self._park_cursor(cursor)
+            return
+
+        out: list[str] = [_SYNC_BEGIN, _HIDE_CURSOR]
+
+        if pending:
+            if self._painted_lines:
+                out.append(self._move_to_region_top())
+                out.append("\x1b[J")
+            out.append(pending)
+            if not pending.endswith("\n"):
+                out.append("\n")
+            self._painted_lines = []
+            self._cursor_row = 0
+
+        if self._painted_lines:
+            out.append(self._move_to_region_top())
+
+        prev_len = len(self._painted_lines)
+        new_len = len(lines)
+        full_redraw = (
+            not self._painted_lines
+            or self._painted_width != width
+            or new_len != prev_len
+        )
+
+        if full_redraw:
+            for idx, line in enumerate(lines):
+                if idx > 0:
+                    out.append("\r\n")
+                out.append("\r\x1b[2K")
+                out.append(line)
+            if prev_len > new_len:
+                out.append("\x1b[J")
+            final_row = max(0, new_len - 1)
+        else:
+            # Same height and width: line-diff only changed rows
+            cur = 0
+            for idx, (old, new) in enumerate(zip(self._painted_lines, lines, strict=True)):
+                if old == new:
+                    continue
+                if idx > cur:
+                    out.append(f"\x1b[{idx - cur}B")
+                out.append("\r\x1b[2K")
+                out.append(new)
+                cur = idx
+            final_row = cur
+
+        self._painted_lines = list(lines)
+        self._painted_width = width
+        self._cursor_row = final_row
+
+        out.extend(self._cursor_move_seq(cursor, new_len))
+        out.append(_SYNC_END)
+        self._write("".join(out))
+
+    def _cursor_move_seq(self, cursor: tuple[int, int] | None, total_rows: int) -> list[str]:
+        if cursor is None or total_rows <= 0:
+            self._cursor_visible = False
+            return [_HIDE_CURSOR]
+        target_row = max(0, min(cursor[0], total_rows - 1))
+        target_col = max(0, cursor[1])
+        parts: list[str] = []
+        delta = target_row - self._cursor_row
+        if delta < 0:
+            parts.append(f"\x1b[{-delta}A")
+        elif delta > 0:
+            parts.append(f"\x1b[{delta}B")
+        parts.append(f"\r\x1b[{target_col}C" if target_col > 0 else "\r")
+        parts.append(_SHOW_CURSOR)
+        self._cursor_row = target_row
+        self._cursor_visible = True
+        return parts
+
+    def _park_cursor(self, cursor: tuple[int, int] | None) -> None:
+        if cursor is None and not self._cursor_visible:
+            return
+        seq = self._cursor_move_seq(cursor, len(self._painted_lines))
+        if seq:
+            self._write("".join(seq))
+
+    def rebuild_scrollback(self, columns: int) -> bool:
+        """Clear viewport+scrollback and re-render buffered entries at ``columns``."""
+        if self._painted_width is None or columns <= 0 or self._painted_width == columns:
+            return False
+        with self._lock:
+            entries = list(self._history)
+            self._pending_scrollback.clear()
+
+        render_width = max(20, columns)
+        chunks: list[str] = []
+        for entry in entries:
+            if isinstance(entry, _RenderableEntry):
+                chunks.append(
+                    render_to_ansi(
+                        *entry.objects,
+                        width=render_width,
+                        leading_newline=entry.leading_newline,
+                        **entry.kwargs,
+                    )
+                )
+            else:
+                chunks.append(entry.text)
+        body = "".join(chunks)
+        if body and not body.endswith("\n"):
+            body += "\n"
+        self._write("\x1b[3J\x1b[2J\x1b[H" + body)
+        self._painted_lines = []
+        self._cursor_row = 0
+        self._painted_width = columns
+        return True
+
+    def clear_region(self) -> None:
+        """Erase only the inline dock region on exit, preserving scrollback above."""
+        seq = [_SHOW_CURSOR]
+        if self._painted_lines:
+            seq.append(self._move_to_region_top())
+            seq.append("\x1b[J")
+        self._painted_lines = []
+        self._cursor_row = 0
+        self._cursor_visible = True
+        self._write("".join(seq))
+
+    def _write(self, data: str) -> None:
+        if not data:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            self._stream.write(data)
+            self._stream.flush()

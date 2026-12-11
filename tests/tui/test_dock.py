@@ -1,7 +1,4 @@
-"""The Textual dock: layout, status wake, inline images, banner.
-
-Merged from `test_textual_dock.py`, `test_dock_status_wake.py`, `test_inline_images.py`, `test_banner.py`.
-"""
+"""The NativeDock: layout, status wake, inline images, banner."""
 
 from __future__ import annotations
 
@@ -11,13 +8,9 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
-import pytest
 from rich.console import Console, Group
 from rich.text import Text
-from textual.app import App
-from textual.widgets import TextArea
 
 from quartz.core.images import ImageAttachment
 from quartz.core.loop import TurnUsage
@@ -35,252 +28,157 @@ from quartz.tui.images import (
     kitty_sequence,
     preview_renderable,
 )
-from quartz.tui.textual_dock import TextualDock
-from quartz.tui.textual_modals import OptionPicker
-from quartz.tui.textual_output import ScrollbackOutput
-from quartz.tui.textual_widgets import BannerPane, DividerPane, ProgressPane, _renderable_key
+from quartz.tui.native_dock import NativeDock
+from quartz.tui.native_keys import KeyEvent
+from quartz.tui.native_modals import NativeOptionPicker
+from quartz.tui.native_renderer import InlineRenderer
 
-# --- from test_textual_dock.py ---
 
 def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
     kernel = SimpleNamespace(
-        interrupt=lambda: None,
-        running_bash_count=lambda: 0,
+        running_bash_jobs=list,
         has_pending_events=lambda: False,
-        wait_event=lambda timeout=0.25: False,
-        wait_until_event=lambda stop, timeout=0.25: False,
-        drain_events=list,
-        dirty=False,
+        close=lambda: None,
     )
-    session = SimpleNamespace(
-        id="test-session-123",
-        save_messages=lambda *a, **k: None,
-        save_usage=lambda *a, **k: None,
-        save_kernel=lambda *a, **k: None,
-        save_ui_meta=lambda *a, **k: None,
-        cell_meta={},
-        steering_indices=set(),
-    )
+    session = SimpleNamespace(id="sess-test", name=None, cell_meta={}, steering_indices=set())
     return _CLIRuntime(
         cwd=tmp_path,
         kernel=kernel,  # type: ignore[arg-type]
-        client=object(),  # type: ignore[arg-type]
+        client=None,  # type: ignore[arg-type]
         provider_name="openai",
         model="gpt-5",
         effort="high",
-        system_prompt="sys",
+        system_prompt="",
         active_session=session,  # type: ignore[arg-type]
         messages=[],
-        usage_stats=TurnUsage(prompt_tokens=12_000, cached_tokens=6_000),
-        max_context_tokens=100_000,
-        compact_reserve_tokens=8_000,
-        keep_recent_tokens=2_000,
+        usage_stats=TurnUsage(),
+        max_context_tokens=128_000,
+        compact_reserve_tokens=10_000,
+        keep_recent_tokens=10_000,
         verbose=False,
         plain_output=plain_output,
         headless=False,
-        notifications=False,
     )
 
 
-def _dock_test_dock_status_wake(tmp_path: Path, **kwargs: object) -> TextualDock:
-    return TextualDock(
-        _make_runtime(tmp_path),
-        history_path=tmp_path / "history",
-        **kwargs,  # type: ignore[arg-type]
-    )
+def _new_dock(tmp_path: Path, *, width: int = 100, height: int = 30) -> tuple[NativeDock, io.StringIO]:
+    rt = _make_runtime(tmp_path)
+    stream = io.StringIO()
+    dock = NativeDock(rt, history_path=tmp_path / "history", stream=stream, size_fn=lambda: (width, height))
+    return dock, stream
 
 
-async def test_resumed_dock_replays_async_and_drains_buffered_submit(tmp_path: Path) -> None:
-    """Resumed mount paints history via the replay worker, not inside on_mount.
-
-    A submit typed while replay is still painting must buffer and run only
-    after the restored history, never interleaved into it.
-    """
-    dock = _dock_test_dock_status_wake(tmp_path, resumed=True)
-    messages: list[dict[str, Any]] = []
-    for i in range(150):  # 600 messages: many slices; mount must not block on them
-        messages.append({"role": "user", "content": f"earlier question {i}"})
-        messages.append({"role": "assistant", "content": f"earlier answer {i} " + "word " * 40})
-        messages.append({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": f"tc{i}", "function": {"name": "ipython", "arguments": '{"code": "print(1)"}'}}],
-        })
-        messages.append({"role": "tool", "tool_call_id": f"tc{i}", "content": "1"})
-    dock.rt.messages = messages
-    dock.rt.cell_history = []
-
-    handled: list[str] = []
-
-    async def _fake_idle(text: str) -> None:
-        handled.append(text)
-
-    dock._handle_submitted_idle = _fake_idle  # type: ignore[method-assign]
-    async with dock.run_test(size=(100, 30)) as pilot:
-        # No settle pause yet: mount returned with replay still painting in
-        # its worker (a blocking on_mount would have finished it already
-        # only if replay were synchronous; either way _replaying gates the
-        # submit below until the drain flips it off).
-        assert dock._replaying is True
-        dock.input.insert("follow up please")
-        # Direct submit_input (the Enter path) buffers instead of dispatching.
-        dock.submit_input()
-        assert dock._replay_buffer == ["follow up please"]
-        assert handled == []
-        # Let replay finish; the buffered submit drains through the idle path.
-        for _ in range(200):
-            await pilot.pause()
-            if not dock._replaying and handled:
-                break
-        assert dock._replaying is False
-        assert handled == ["follow up please"]
-        assert dock._replay_buffer == []
-        dock.exit()
+def test_dock_renders_composer_between_two_dividers(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path, width=80)
+    lines, cursor = dock.render_frame()
+    assert cursor is not None
+    assert len(lines) == 4
+    assert "─" in lines[0]
+    assert "❯" in lines[1]
+    assert "─" in lines[2]
+    assert "gpt-5" in lines[3]
+    assert "high" in lines[3]
+    assert "ctx" not in lines[3]
 
 
-async def test_dock_mounts_and_renders_dock_rows(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        assert dock.focused is dock.input
-        assert not dock.input.placeholder
-        assert 3 <= dock._get_inline_height() <= 4
-        banner = str(dock.banner_pane.render())
-        assert "quartz v" not in banner
-        assert "gpt-5 · high" in banner
-        divider = str(dock.divider_pane.render())
-        assert "/help for commands" not in divider
-        # Empty panes collapse instead of reserving a row.
-        assert dock.progress_pane.display is False
-        assert dock.completions_pane.display is False
-        dock.exit()
+def test_enter_submits_and_records_history(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    submitted: list[str] = []
+    dock._launch_worker = lambda fn: submitted.append("launched")  # type: ignore[assignment]
+    for ch in "hello":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    dock.dispatch_event(KeyEvent("enter"))
+    assert dock.input.text == ""
+    assert submitted == ["launched"]
+    assert dock._history.prev("") == "hello"
 
 
-async def test_dock_composer_sits_between_two_dividers(tmp_path: Path) -> None:
-    # Exactly two rules: DividerPane above the composer and a plain
-    # DividerPane below it, with the banner under the second. The screen's
-    # own tall top/bottom borders (Screen:ansi:inline, specificity 0,2,1)
-    # are both overridden, or a third line frames the dock.
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        assert [child.id for child in dock.screen.children] == [
-            "progress",
-            "divider",
-            "input-row",
-            "completions",
-            "divider-lower",
-            "banner",
-        ]
-        divider = dock.divider_pane.region
-        input_row = dock.query_one("#input-row").region
-        lower = dock.query_one("#divider-lower").region
-        banner = dock.banner_pane.region
-        assert divider.y < input_row.y < lower.y < banner.y
-        lower_text = str(dock.query_one("#divider-lower").render())
-        assert "─" in lower_text and "queued" not in lower_text and "abort" not in lower_text
-        for edge in ("border_top", "border_bottom"):
-            matching = [
-                rule
-                for rule in dock.stylesheet.rules
-                if "DockScreen:ansi:inline" in repr(rule.selector_set) and "(0, 2, 1)" in repr(rule.selector_set)
-            ]
-            assert matching, "DockScreen:ansi:inline border override missing"
-            assert getattr(matching[0].styles, edge)[0] == ""
-        dock.exit()
-async def test_enter_submits_and_records_history(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press(*"hello")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert dock.input.text == ""
-        assert (tmp_path / "history").read_text().count("+hello") == 1
-        assert any("hello" in chunk for chunk in dock._pending_output)
-        dock.exit()
+def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    dock._engine = CompletionEngine(tmp_path, {"/help": "Show help", "/helpers": "List helpers"})
+    for ch in "/he":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.completions_visible()
+    dock.dispatch_event(KeyEvent("tab"))
+    dock.dispatch_event(KeyEvent("enter"))
+    assert dock.input.text == "/help"
+    assert not dock.completions_visible()
 
 
-async def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press(*"/he")
-        await pilot.pause()
-        values = [c.value for c in dock._completions.items]
-        assert "/help" in values
-        assert dock.completions_pane.display is True
-        await pilot.press("tab")
-        await pilot.pause()
-        assert dock._completions.index == 0
-        await pilot.press("enter")
-        await pilot.pause()
-        assert dock.input.text == dock._completions.items[0].value if dock._completions.items else True
-        assert dock.completions_pane.display is False
-        dock.exit()
+def test_backslash_enter_inserts_newline(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    for ch in "line1\\":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    dock.dispatch_event(KeyEvent("enter"))
+    for ch in "line2":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.input.text == "line1\nline2"
 
 
-async def test_backslash_enter_inserts_newline(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press(*"lineone")
-        await pilot.press("backslash")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert dock.input.text == "lineone\n"
-        assert not dock._pending_output
-        dock.exit()
+def test_ctrl_c_clears_draft_then_exits(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    exited: list[bool] = []
+    dock.exit = lambda *a, **k: exited.append(True)  # type: ignore[assignment]
+    dock.dispatch_event(KeyEvent("x", text="x"))
+    dock.dispatch_event(KeyEvent("ctrl+c"))
+    assert dock.input.text == ""
+    assert exited == []
+    dock.dispatch_event(KeyEvent("ctrl+c"))
+    assert exited == [True]
 
 
-async def test_ctrl_c_clears_draft_then_exits(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press(*"draft")
-        await pilot.press("ctrl+c")
-        await pilot.pause()
-        assert dock.input.text == ""
-        assert dock.is_running
-        dock.exit()
+def test_history_up_and_down_restore_draft(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    dock._history.append("older")
+    for ch in "draft":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    dock.dispatch_event(KeyEvent("up"))
+    assert dock.input.text == "older"
+    dock.dispatch_event(KeyEvent("down"))
+    assert dock.input.text == "draft"
 
 
-async def test_history_up_and_down_restore_draft(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    FileHistory(tmp_path / "history").append("older entry")
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        await pilot.press(*"draft")
-        await pilot.press("up")
-        await pilot.pause()
-        assert dock.input.text == "older entry"
-        await pilot.press("down")
-        await pilot.pause()
-        assert dock.input.text == "draft"
-        dock.exit()
+async def test_ask_pushes_modal_and_returns_choice(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    dock._loop = asyncio.get_running_loop()
+    task = asyncio.create_task(dock.ask(NativeOptionPicker("Pick", [("a", "A"), ("b", "B")])))
+    await asyncio.sleep(0)
+    assert dock.modal_open
+    dock.dispatch_event(KeyEvent("down"))
+    dock.dispatch_event(KeyEvent("enter"))
+    assert await task == "b"
+    assert not dock.modal_open
 
 
-def test_print_above_sequence_writes_text_above_region(tmp_path: Path) -> None:
-    writes: list[str] = []
+def test_progress_pane_does_not_clip_todo_list_at_ten_rows(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path, width=100)
+    rows = [Text(f"summary {i}") for i in range(7)] + [
+        Text("0/4 steps"),
+        Text("  ● step 1"),
+        Text("  ○ step 2"),
+        Text("  ○ step 3"),
+        Text("  ○ step 4"),
+    ]
+    dock.set_live_renderable(Group(*rows))
+    lines, _ = dock.render_frame()
+    joined = "\n".join(lines)
+    assert "summary 0" in joined
+    assert "0/4 steps" in joined
+    assert "step 4" in joined
 
-    class FakeDriver:
-        is_inline = True
 
-        def write(self, data: str) -> None:
-            writes.append(data)
-
-        def flush(self) -> None:
-            pass
-
-    dock = _dock_test_dock_status_wake(tmp_path)
-    dock._driver = FakeDriver()  # type: ignore[assignment]
-    dock._previous_cursor_position = (0, 2)
-    dock._queue_output("scrollback line\n")
-    dock._flush_pending_above()
-    sequence = writes[0]
-    assert sequence.startswith("\r\x1b[2A\x1b[J")
-    assert "scrollback line\n" in sequence
-    assert dock._pending_output == []
+def test_rebuild_scrollback_clears_and_rerenders_at_new_width() -> None:
+    stream = io.StringIO()
+    renderer = InlineRenderer(stream)
+    renderer.paint(["dock"], (0, 0), width=100)
+    renderer.queue_renderable(Text("alpha beta gamma delta epsilon zeta eta theta iota kappa"), width=100)
+    renderer.queue_raw("raw line")
+    assert renderer.rebuild_scrollback(30) is True
+    out = stream.getvalue()
+    assert "\x1b[3J\x1b[2J\x1b[H" in out
+    assert "alpha beta" in out
+    assert "raw line" in out
+    assert renderer.rebuild_scrollback(30) is False
 
 
 def test_history_file_is_prompt_toolkit_compatible(tmp_path: Path) -> None:
@@ -355,272 +253,12 @@ def test_completion_complete_waits_for_inflight_prewarm(tmp_path: Path) -> None:
     assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
 
 
-def test_renderable_key_distinguishes_style_only_changes() -> None:
-    dim = Text("hello", style="dim")
-    red = Text("hello", style="red")
-    assert dim == red  # Rich Text equality ignores base style; the key must not
-    assert _renderable_key(dim) != _renderable_key(red)
-    assert _renderable_key(dim) == _renderable_key(Text("hello", style="dim"))
-    assert _renderable_key(Group(dim)) == _renderable_key(Group(Text("hello", style="dim")))
-    assert _renderable_key(Group(dim)) != _renderable_key(Group(red))
-    assert _renderable_key("x") != _renderable_key(Text("x"))
-
-
-def test_panes_skip_update_when_content_unchanged() -> None:
-    # Count Static.update calls without mounting a widget: swap in a recorder.
-    for pane, show in (
-        (DividerPane(), lambda p: p.show(Text("─" * 10, style="dim"))),
-        (ProgressPane(), lambda p: p.show(Text("Thinking...", style="dim"))),
-    ):
-        calls: list[Any] = []
-        pane.update = lambda renderable="", _calls=calls, **kw: _calls.append(renderable)  # type: ignore[method-assign]
-        show(pane)
-        show(pane)
-        show(pane)
-        assert len(calls) == 1
-        # A style-only change still repaints.
-        if isinstance(pane, DividerPane):
-            pane.show(Text("─" * 10, style="red"))
-        else:
-            pane.show(Text("Thinking...", style="red"))
-        assert len(calls) == 2
-
-
-def test_banner_pane_skips_refresh_when_banner_unchanged() -> None:
-    pane = BannerPane(lambda: Text("banner follows branch", style="dim"))
-    calls: list[Any] = []
-    pane.update = lambda renderable="", **kw: calls.append(renderable)  # type: ignore[method-assign]
-    pane.refresh_banner()
-    pane.refresh_banner()
-    assert len(calls) == 1
-
-
-
-def test_banner_hides_usage_metrics(tmp_path: Path) -> None:
-    # ctx / CH / cost live in /usage now; the pinned banner shows identity only.
-    dock = _dock_test_dock_status_wake(tmp_path)
-    text = dock._banner_text()
-    assert "ctx " not in text.plain
-    assert "CH " not in text.plain
-    assert "$" not in text.plain
-
-
-def test_unknown_theme_falls_back(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from quartz.tui.textual_support import DEFAULT_THEME, theme_name
-    monkeypatch.setenv("QUARTZ_THEME", "not-a-theme")
-    assert theme_name() == DEFAULT_THEME
-    monkeypatch.setenv("QUARTZ_THEME", "ansi-light")
-    assert theme_name() == "ansi-light"
-
-
-async def test_ask_pushes_a_screen_and_returns_the_choice(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        results: dict[str, str | None] = {}
-
-        async def worker() -> None:
-            results["value"] = await dock.ask(
-                OptionPicker("Pick", [("alpha", "Alpha"), ("beta", "Beta")], "beta")
-            )
-
-        dock.run_worker(worker)
-        for _ in range(100):
-            await pilot.pause()
-            if isinstance(dock.screen, OptionPicker):
-                break
-        assert isinstance(dock.screen, OptionPicker)
-        assert dock.screen._cursor == 1
-        await pilot.press("enter")
-        for _ in range(100):
-            await pilot.pause()
-            if "value" in results:
-                break
-        assert results["value"] == "beta"
-
-
-async def test_turn_work_runs_in_a_textual_worker(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test():
-        done = asyncio.Event()
-
-        async def work() -> None:
-            done.set()
-
-        dock._launch_worker(work)
-        await asyncio.wait_for(done.wait(), 2)
-        assert any(worker.group == "turn" for worker in dock.workers)
-
-
-async def test_immediate_work_skips_the_turn_lock(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test():
-        lock = dock._get_worker_lock()
-        await lock.acquire()
-        done = asyncio.Event()
-
-        async def work() -> None:
-            done.set()
-
-        try:
-            dock._launch_immediate(work)
-            await asyncio.wait_for(done.wait(), 2)
-        finally:
-            lock.release()
-        assert any(worker.group == "command" for worker in dock.workers)
-
-
-def test_textual_private_hooks_still_exist() -> None:
-    """The scrollback bridge and input filter depend on these Textual internals."""
-    assert hasattr(App, "_print")
-    assert hasattr(App, "_display")
-    assert hasattr(App, "INLINE_PADDING")
-    assert hasattr(App(), "_previous_cursor_position")
-    keys = {
-        getattr(binding, "key", binding[0] if isinstance(binding, tuple) else "")
-        for binding in TextArea.BINDINGS
-    }
-    assert {"up", "down", "ctrl+c,super+c", "delete,ctrl+d"} <= keys
-
-
-def test_dock_pins_the_app_size_to_the_tty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    seen: dict[str, Any] = {}
-
-    def fake_run(self: Any, **kwargs: Any) -> None:
-        seen.update(kwargs)
-
-    monkeypatch.setattr("textual.app.App.run", fake_run)
-    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
-    TextualDock.run(dock)
-    assert seen["inline"] is True
-    assert seen["size"] == (91, 41)
-
-
-def test_dock_run_auto_names_before_printing_saved_footer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    dock.rt.messages.append({"role": "user", "content": "fix picker"})
-    printed: list[str] = []
-
-    def fake_auto_name(rt: Any) -> str:
-        rt.active_session.name = "Fix Picker Nav"
-        return "Fix Picker Nav"
-
-    monkeypatch.setattr("textual.app.App.run", lambda self, **kw: None)
-    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
-    monkeypatch.setattr("quartz.core.session_naming.auto_name_session_sync", fake_auto_name)
-    monkeypatch.setattr("quartz.tui.render.console.print", lambda msg: printed.append(str(msg)))
-
-    TextualDock.run(dock)
-    assert dock.rt.active_session.name == "Fix Picker Nav"
-    assert any('quartz -r "Fix Picker Nav"' in line for line in printed)
-
-
-def test_dock_run_skips_auto_name_on_sigterm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    dock.rt.messages.append({"role": "user", "content": "fix picker"})
-    called = False
-
-    def fake_auto_name(rt: Any) -> None:
-        nonlocal called
-        called = True
-
-    def raise_sigterm(self: Any, **kw: Any) -> None:
-        raise SystemExit(0)
-
-    monkeypatch.setattr("textual.app.App.run", raise_sigterm)
-    monkeypatch.setattr("quartz.tui.textual_dock.terminal_size", lambda: (91, 41))
-    monkeypatch.setattr("quartz.core.session_naming.auto_name_session_sync", fake_auto_name)
-    monkeypatch.setattr("quartz.tui.render.console.print", lambda msg: None)
-
-    with pytest.raises(SystemExit):
-        TextualDock.run(dock)
-    assert called is False
-
-
-async def test_ctrl_shift_p_opens_the_command_palette(tmp_path: Path) -> None:
-    from textual.command import CommandPalette
-
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.press("ctrl+shift+p")
-        await pilot.pause()
-        assert isinstance(dock.screen, CommandPalette)
-
-
-async def test_ctrl_p_stays_history_in_the_input(tmp_path: Path) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.press("ctrl+p")
-        await pilot.pause()
-        assert dock.focused is dock.input
-
-
-async def test_run_command_text_dispatches_immediately(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    calls: list[str] = []
-
-    async def fake(text: str) -> None:
-        calls.append(text)
-
-    monkeypatch.setattr(dock, "_run_slash_command_async", fake)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        dock.run_command_text("/theme")
-        await pilot.pause()
-    assert calls == ["/theme"]
-
-
-async def test_run_command_text_ignores_input_while_a_modal_is_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dock = _dock_test_dock_status_wake(tmp_path)
-    calls: list[str] = []
-
-    async def fake(text: str) -> None:
-        calls.append(text)
-
-    monkeypatch.setattr(dock, "_run_slash_command_async", fake)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        dock.push_screen(OptionPicker("Pick", [("a", "A")]))
-        await pilot.pause()
-        dock.run_command_text("/theme")
-        await pilot.pause()
-    assert calls == []
-
-
-async def test_the_dock_publishes_its_palette_when_the_theme_changes(tmp_path: Path) -> None:
-    from textual.theme import BUILTIN_THEMES
-
-    from quartz.tui.palette import active_palette, palette_for
-
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        dock.apply_theme("nord")
-        await pilot.pause()
-        assert active_palette() == palette_for(BUILTIN_THEMES["nord"])
-
-
-async def test_the_dock_keeps_the_terminal_background_for_any_theme(tmp_path: Path) -> None:
-    """The scrollback is terminal-owned; a theme must not paint a canvas under it."""
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        dock.apply_theme("textual-dark")
-        await pilot.pause()
-        # `ansi=-1` is Textual's default colour: the terminal decides the background.
-        assert dock.screen.styles.background.ansi == -1
-
 
 # --- from test_dock_status_wake.py ---
 
-def _dock(rt: AgentRuntime) -> TextualDock:
+def _dock(rt: AgentRuntime) -> NativeDock:
     """A dock with only the state the watcher loop touches, no Textual app."""
-    dock = TextualDock.__new__(TextualDock)
+    dock = NativeDock.__new__(NativeDock)
     dock.rt = rt
     dock._lock = threading.RLock()
     dock._worker_lock = asyncio.Lock()
@@ -658,7 +296,7 @@ def _runtime(kernel: KernelClient, tmp_path: Path) -> AgentRuntime:
     )
 
 
-async def _run_watcher(dock: TextualDock, turns: list[str], *, seconds: float = 1.0) -> None:
+async def _run_watcher(dock: NativeDock, turns: list[str], *, seconds: float = 1.0) -> None:
     """Run the (endless) watcher loop as an asyncio task for a bounded moment, then stop it."""
     assert dock._stop_event is not None
     stop_event = dock._stop_event
@@ -779,7 +417,7 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
     from types import SimpleNamespace
 
     import quartz.cli.app as cli_app
-    from quartz.tui.textual_dock import TextualDock
+    from quartz.tui.native_dock import NativeDock
 
     (tmp_path / "bad.png").write_bytes(b"not-a-png")
     buf = io.StringIO()
@@ -800,10 +438,10 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
         _execute_dock_turn=lambda: (_ for _ in ()).throw(AssertionError("should not run turn")),
     )
     monkeypatch.setattr(
-        "quartz.tui.textual_dock._active_printer",
+        "quartz.tui.native_dock._active_printer",
         lambda: SimpleNamespace(block=printed.append),
     )
-    __import__("asyncio").run(TextualDock._handle_submitted_idle(fake_dock, "check @bad.png"))  # type: ignore[arg-type]
+    __import__("asyncio").run(NativeDock._handle_submitted_idle(fake_dock, "check @bad.png"))  # type: ignore[arg-type]
     assert any("Error:" in str(item) for item in printed)
 
 
@@ -1082,126 +720,3 @@ def test_git_branch_worktree_pointer(tmp_path: Path) -> None:
     assert _git_branch(linked) == "wt1"
 
 
-# --- resize: the dock must never strand copies of itself ---
-
-
-class _RecordingDriver:
-    is_inline = True
-
-    def __init__(self) -> None:
-        self.written: list[str] = []
-
-    def write(self, text: str) -> None:
-        self.written.append(text)
-
-    def flush(self) -> None:
-        pass
-
-
-def _dock_like() -> ScrollbackOutput:
-    dock = ScrollbackOutput()
-    dock._pending_output = []  # type: ignore[attr-defined]
-    dock._pending_lock = threading.Lock()  # type: ignore[attr-defined]
-    dock._app_thread = None  # type: ignore[attr-defined]
-    return dock
-
-
-class _Screen:
-    def __init__(self, width: int, height: int) -> None:
-        self.outer_size = SimpleNamespace(width=width, height=height)
-
-
-def test_frame_wider_than_the_terminal_is_not_painted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A frame painted wider than the pty wraps into rows nothing ever erases."""
-    dock = _dock_like()
-    dock._driver = _RecordingDriver()  # type: ignore[attr-defined]
-    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
-
-    assert dock._frame_matches_terminal(_Screen(44, 6)) is True
-    assert dock._frame_matches_terminal(_Screen(100, 5)) is False
-
-
-def test_frame_width_is_unchecked_without_an_inline_driver(monkeypatch: pytest.MonkeyPatch) -> None:
-    dock = _dock_like()
-    dock._driver = SimpleNamespace(is_inline=False)  # type: ignore[attr-defined]
-    monkeypatch.setattr("quartz.tui.textual_output.terminal_size", lambda *a, **k: (44, 34))
-
-    assert dock._frame_matches_terminal(_Screen(100, 5)) is True
-
-
-def test_rebuild_scrollback_clears_and_rerenders_at_new_width() -> None:
-    """Width changes clear the viewport/scrollback and re-render buffered blocks at the new width."""
-    from rich.text import Text
-    from textual.geometry import Offset
-
-    dock = _dock_like()
-    driver = _RecordingDriver()
-    dock._driver = driver  # type: ignore[attr-defined]
-    dock._painted_width = 100
-    dock._previous_cursor_position = Offset(2, 1)
-    dock.is_running = False  # type: ignore[attr-defined]
-    dock.refresh = lambda: None  # type: ignore[attr-defined]
-
-    dock.emit_renderable(Text("alpha beta gamma delta epsilon zeta eta theta iota kappa"))
-    dock._print("raw line")
-    assert dock._pending_output  # queued before resize
-
-    rebuilt = dock.rebuild_scrollback_for_width(30)
-
-    assert rebuilt is True
-    assert len(driver.written) == 1
-    written = driver.written[0]
-    assert written.startswith("\x1b[3J\x1b[2J\x1b[H")
-    assert "alpha beta" in written
-    assert "kappa" in written
-    assert "raw line" in written
-    # Re-rendered at 30 columns so the long sentence wrapped across multiple lines.
-    body_lines = written.removeprefix("\x1b[3J\x1b[2J\x1b[H").splitlines()
-    assert len(body_lines) >= 3
-    assert dock._previous_cursor_position == Offset(0, 0)
-    assert dock._painted_width == 30
-    assert dock._pending_output == []
-
-    # Calling again at the same width is a no-op.
-    assert dock.rebuild_scrollback_for_width(30) is False
-    assert len(driver.written) == 1
-
-
-def test_rebuild_scrollback_is_a_no_op_when_the_width_is_unchanged() -> None:
-    dock = _dock_like()
-    driver = _RecordingDriver()
-    dock._driver = driver  # type: ignore[attr-defined]
-    dock._painted_width = 100
-
-    assert dock.rebuild_scrollback_for_width(100) is False
-    assert driver.written == []
-
-
-def test_rebuild_scrollback_needs_a_previous_frame() -> None:
-    dock = _dock_like()
-    driver = _RecordingDriver()
-    dock._driver = driver  # type: ignore[attr-defined]
-
-    assert dock.rebuild_scrollback_for_width(44) is False
-    assert driver.written == []
-
-
-async def test_progress_pane_does_not_clip_todo_list_at_ten_rows(tmp_path: Path) -> None:
-    from rich.console import Group
-    from rich.text import Text
-
-    dock = _dock_test_dock_status_wake(tmp_path)
-    async with dock.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        lines = [Text(f"summary {i}") for i in range(7)] + [
-            Text("0/4 steps"),
-            Text("  ● step 1"),
-            Text("  ○ step 2"),
-            Text("  ○ step 3"),
-            Text("  ○ step 4"),
-        ]
-        dock.set_live_renderable(Group(*lines))
-        await pilot.pause()
-        assert dock.progress_pane.display is True
-        assert dock.progress_pane.size.height == 12
-        dock.exit()

@@ -194,16 +194,9 @@ def _run_headless(rt: AgentRuntime, prompt: str, image_args: list[str]) -> int:
 
 
 def _select_tui() -> str:
-    """Pick the interactive front end: `textual` (default) or `plain`.
-
-    Textual has no inline driver on Windows, so Windows falls back to the line REPL.
-    """
-    tui = os.environ.get("QUARTZ_TUI", "textual").strip().lower()
-    if tui not in {"textual", "plain"}:
-        tui = "textual"
-    if tui == "textual" and sys.platform == "win32":
-        tui = "plain"
-    return tui
+    """Pick the interactive front end: `native` (default) or `plain`."""
+    tui = os.environ.get("QUARTZ_TUI", "native").strip().lower()
+    return "plain" if tui == "plain" else "native"
 
 
 def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
@@ -305,10 +298,10 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
 
 
 def _run_interactive(rt: AgentRuntime, resumed: bool) -> None:
-    if not rt.plain_output and sys.stdin.isatty() and sys.stdout.isatty() and _select_tui() == "textual":
-        from quartz.tui.textual_dock import TextualDock
+    if not rt.plain_output and sys.stdin.isatty() and sys.stdout.isatty() and _select_tui() == "native":
+        from quartz.tui.native_dock import NativeDock
 
-        TextualDock(rt, resumed=resumed).run()
+        NativeDock(rt, resumed=resumed).run()
         return
     _run_plain_repl(rt, resumed)
 

@@ -162,19 +162,20 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
 
 
 async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
+    from quartz.tui.native_terminal import theme_name
     from quartz.tui.palette import THEME_NAMES, theme_names, uses_terminal_palette
-    from quartz.tui.textual_support import theme_name
 
     dock = get_active_dock()
+    available = theme_names()
     requested = arg.strip()
     if requested == "list":
-        console_print(f"[bold]Themes[/bold] {', '.join(theme_names())}")
+        console_print(f"[bold]Themes[/bold] {', '.join(available)}")
         return
     if requested:
         if requested not in THEME_NAMES:
             console_print(
                 f"[red]Unknown theme '{escape(requested)}'.[/red] "
-                f"Available: {escape(', '.join(theme_names()))}"
+                f"Available: {escape(', '.join(available))}"
             )
             return
         if dock is not None and hasattr(dock, "apply_theme"):
@@ -317,9 +318,9 @@ async def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
     trimmed = arg.strip()
     dock = get_active_dock()
     if not trimmed and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
-        from quartz.tui.settings_screen import SettingsScreen
+        from quartz.tui.native_screens import NativeSettingsScreen
 
-        await _ask(SettingsScreen(rt))
+        await _ask(NativeSettingsScreen(rt))
         return
     result = await _run_core_handler("/settings", cmd_settings, rt, trimmed)
     if result is not None:
@@ -334,9 +335,9 @@ async def _terminal_jobs(rt: AgentRuntime, arg: str) -> None:
         if result is not None:
             _render_jobs(rt, result)
         return
-    from quartz.tui.activity_screen import ActivityScreen
+    from quartz.tui.native_screens import NativeActivityScreen
 
-    await _ask(ActivityScreen(rt))
+    await _ask(NativeActivityScreen(rt))
     dock._refresh_bg_count()
 
 
@@ -344,9 +345,9 @@ async def _terminal_mcp(rt: AgentRuntime, arg: str) -> None:
     """Open the MCP server screen, or print the list when there is no dock."""
     dock = get_active_dock()
     if not arg.strip() and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
-        from quartz.tui.mcp_screen import McpScreen
+        from quartz.tui.native_screens import NativeMcpScreen
 
-        await _ask(McpScreen(rt))
+        await _ask(NativeMcpScreen(rt))
         return
     result = await _run_core_handler("/mcp", cmd_mcp, rt, arg.strip())
     if result is not None:

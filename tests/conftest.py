@@ -143,14 +143,3 @@ class FakeStream:
 
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
-
-
-def screen_host(screen: Any) -> Any:
-    """Minimal Textual app whose only job is to push ``screen`` on mount."""
-    from textual.app import App  # local: most tests never touch Textual
-
-    class _Host(App[None]):
-        def on_mount(self) -> None:
-            self.push_screen(screen)
-
-    return _Host()

@@ -1,0 +1,491 @@
+"""Lightweight scrollback-native interactive dock built on Rich + ANSI VT100.
+
+Zero Textual dependency: owns raw stdin, bottom-region rendering, scrollback
+emission above the dock, and inline modals directly on ``asyncio``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import logging
+import sys
+import threading
+from collections.abc import Awaitable, Callable, Coroutine
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO, cast
+
+from rich.text import Text
+
+from quartz.core.loop_model import SteeringQueue
+from quartz.tui.banner import BannerState, branch_for, format_banner_text
+from quartz.tui.completion import CompletionEngine
+from quartz.tui.dock_completions import CompletionPopup
+from quartz.tui.dock_history import HistoryNavigator
+from quartz.tui.dock_input_flow import DockInputFlowMixin
+from quartz.tui.dock_turn import (
+    execute_dock_turn,
+    handle_submitted_idle,
+    query_running_bash,
+    refresh_tick,
+    replay_and_drain,
+    run_bg_watcher_loop,
+    signal_abort_turn,
+)
+from quartz.tui.native_editor import TextBuffer
+from quartz.tui.native_keys import InputEvent, KeyDecoder, KeyEvent, PasteEvent
+from quartz.tui.native_modals import NativeModal
+from quartz.tui.native_pickers import NativeCommandPalette
+from quartz.tui.native_renderer import (
+    InlineRenderer,
+    _CompletionsSlot,
+    build_progress_renderable,
+    format_divider_text,
+    render_dock_frame,
+)
+from quartz.tui.native_terminal import TerminalSession, finish_dock_exit, terminal_size
+from quartz.tui.palette import active_palette, palette_for_name, resolve_theme_name, set_active_palette
+from quartz.tui.render import _active_printer, set_active_dock
+
+logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from quartz.tui.dock_turn import DockHost
+
+_ESC_TIMEOUT_S = 0.03
+
+
+class NativeDock(DockInputFlowMixin):
+    """Scrollback-native inline dock running directly on asyncio + Rich + VT100."""
+
+    is_native: bool = True
+
+    def __init__(
+        self,
+        rt: Any,
+        *,
+        resumed: bool = False,
+        history_path: Path | None = None,
+        stream: TextIO | None = None,
+        size_fn: Callable[[], tuple[int, int]] | None = None,
+    ) -> None:
+        self.rt = rt
+        self.resumed = resumed
+        self._history_path = history_path or (Path.home() / ".quartz" / "history")
+        self._history = HistoryNavigator(self._history_path)
+        self._stream: TextIO = stream if stream is not None else (sys.__stdout__ or sys.stdout)
+        self._size_fn = size_fn or terminal_size
+        self._renderer = InlineRenderer(self._stream)
+        self._terminal = TerminalSession(self._stream)
+        self._decoder = KeyDecoder()
+
+        self._theme_name = resolve_theme_name()
+        set_active_palette(palette_for_name(self._theme_name))
+
+        self._lock = threading.RLock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._app_thread: int | None = None
+        self._worker_lock: asyncio.Lock | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._abort_event: asyncio.Event | None = None
+        self._steering_queue: asyncio.Queue[str] | None = None
+        self._submit_mode: str = "steer"
+        self._queued_prompts: list[str] = []
+        self._replaying, self._turn_running, self._aborting = False, False, False
+        self._replay_buffer: list[str] = []
+        self._bg_count = 0
+        self._bg_jobs: list[dict[str, Any]] = []
+        self._live_renderable: Any | None = None
+        self._transient_status: Any | None = None
+        self._active_tracker: Any | None = None
+        self._turn_task: asyncio.Task[None] | None = None
+
+        self._editor = TextBuffer("", multiline=True)
+        self._completions = CompletionPopup()
+        self._completions_slot = _CompletionsSlot(self._schedule_paint)
+        self._engine = CompletionEngine(self.rt.cwd)
+
+        self._modal_stack: list[NativeModal] = []
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._paint_scheduled = False
+        self._esc_timer: asyncio.TimerHandle | None = None
+        self._exiting = False
+
+    # -- DockInputFlowMixin & DockHost properties -------------------------
+
+    @property
+    def input(self) -> Any:
+        return self._editor
+    @property
+    def completions_pane(self) -> Any:
+        return self._completions_slot
+    @property
+    def is_turn_running(self) -> bool:
+        with self._lock:
+            return self._turn_running
+    @property
+    def modal_open(self) -> bool:
+        return bool(getattr(self, "_modal_stack", None))
+    @property
+    def is_running(self) -> bool:
+        return self._loop is not None and not self._exiting
+    @property
+    def theme(self) -> str:
+        return self._theme_name
+    @property
+    def terminal_width(self) -> int:
+        try:
+            return max(20, int(self._size_fn()[0]))
+        except Exception:
+            return 80
+
+    # -- Lifecycle --------------------------------------------------------
+    def run(self, **kwargs: Any) -> None:
+        del kwargs
+        interrupted = False
+        try:
+            asyncio.run(self._run_async())
+        except KeyboardInterrupt:
+            interrupted = True
+        except BaseException:
+            interrupted = True
+            raise
+        finally:
+            finish_dock_exit(self.rt, interrupted=interrupted)
+
+    async def _run_async(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._app_thread = threading.get_ident()
+        self._stop_event = asyncio.Event()
+        self._abort_event = asyncio.Event()
+        self._steering_queue = SteeringQueue()
+        self._worker_lock = asyncio.Lock()
+        self._exiting = False
+
+        self._terminal.enter(self._loop, on_bytes=self._on_stdin_bytes, on_resize=self._on_resize)
+        set_active_dock(self)
+        self._refresh_bg_count()
+        self._paint_now()
+
+        if self.resumed:
+            self._replaying = True
+            self._spawn(self._replay_and_drain())
+
+        self._engine.prewarm()
+        bg_task = self._spawn(self._bg_watcher_loop())
+        tick_task = self._spawn(self._tick_loop())
+
+        try:
+            await self._stop_event.wait()
+        finally:
+            self._exiting = True
+            set_active_dock(None)
+            if self._esc_timer is not None:
+                self._esc_timer.cancel()
+                self._esc_timer = None
+            for task in (bg_task, tick_task, *list(self._tasks)):
+                if not task.done():
+                    task.cancel()
+            if self._tasks:
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._renderer.clear_region()
+            self._terminal.leave(self._loop)
+            self._loop = None
+
+    def exit(self, result: Any = None, return_code: int = 0, message: Any = None) -> None:
+        del result, return_code, message
+        self._exiting = True
+        if self._stop_event is not None:
+            if self._on_app_thread():
+                self._stop_event.set()
+            elif self._loop is not None and not self._loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    self._loop.call_soon_threadsafe(self._stop_event.set)
+
+    # -- Stdin & key dispatch ---------------------------------------------
+
+    def _on_stdin_bytes(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self._esc_timer is not None:
+            self._esc_timer.cancel()
+            self._esc_timer = None
+        for evt in self._decoder.feed(chunk):
+            self.dispatch_event(evt)
+        if self._decoder.has_pending_escape and self._loop is not None:
+            self._esc_timer = self._loop.call_later(_ESC_TIMEOUT_S, self._flush_escape)
+
+    def _flush_escape(self) -> None:
+        self._esc_timer = None
+        for evt in self._decoder.flush_escape():
+            self.dispatch_event(evt)
+
+    def dispatch_event(self, event: InputEvent) -> None:
+        """Route one decoded key or paste event to the active modal or composer."""
+        if self._modal_stack:
+            modal = self._modal_stack[-1]
+            modal.handle_event(event)
+            self._schedule_paint()
+            return
+        if isinstance(event, PasteEvent):
+            self._editor.insert(event.text)
+            self._refresh_completions()
+            self._schedule_paint()
+            return
+        self._handle_composer_key(event)
+
+    def _handle_composer_key(self, event: KeyEvent) -> None:
+        key = event.key
+        if key == "ctrl+shift+p":
+            self._launch_immediate(self._open_command_palette)
+            return
+        if key in ("ctrl+j", "shift+enter", "alt+enter"):
+            self._editor.insert("\n")
+            self._refresh_completions()
+            self._schedule_paint()
+            return
+        handlers: dict[str, Callable[[], Any]] = {
+            "enter": self.input_submit,
+            "tab": lambda: self.cycle_completion(1),
+            "shift+tab": lambda: self.cycle_completion(-1),
+            "up": self._cursor_up_or_history,
+            "ctrl+p": self._cursor_up_or_history,
+            "down": self._cursor_down_or_history,
+            "ctrl+n": self._cursor_down_or_history,
+            "ctrl+c": self.handle_ctrl_c,
+            "ctrl+d": self.handle_ctrl_d,
+            "ctrl+q": self.toggle_submit_mode,
+            "escape": self.handle_escape,
+        }
+        handler = handlers.get(key)
+        if handler is not None:
+            handler()
+        elif self._editor.handle_edit_event(event):
+            self._refresh_completions()
+        self._schedule_paint()
+
+    def _cursor_up_or_history(self) -> None:
+        if self.completions_visible():
+            self.cycle_completion(-1)
+            return
+        row, _col = self._editor.cursor_location
+        if row == 0 and self.history_prev():
+            return
+        self._editor.move_up()
+        self._refresh_completions()
+
+    def _cursor_down_or_history(self) -> None:
+        if self.completions_visible():
+            self.cycle_completion(1)
+            return
+        row, col = self._editor.cursor_location
+        last_row = self._editor.document.line_count - 1
+        if row == last_row and col >= len(self._editor.document.get_line(last_row)) and self.history_next():
+            return
+        self._editor.move_down()
+        self._refresh_completions()
+
+    async def _open_command_palette(self) -> None:
+        chosen = await self.ask(NativeCommandPalette())
+        if isinstance(chosen, str) and chosen:
+            self.run_command_text(chosen)
+
+    # -- Frame composition & painting -------------------------------------
+
+    def render_frame(self) -> tuple[list[str], tuple[int, int] | None]:
+        """Build the ANSI lines and optional cursor position for the current frame."""
+        width = self.terminal_width
+        if self._modal_stack:
+            return self._modal_stack[-1].render(width)
+        return render_dock_frame(
+            width=width,
+            progress=self._progress_renderable(),
+            divider_top=self._divider_text(width),
+            editor=self._editor,
+            completions=self._completions_slot.content,
+            banner=self._banner_text(width),
+        )
+
+    def _paint_now(self) -> None:
+        self._paint_scheduled = False
+        if self._exiting:
+            return
+        lines, cursor = self.render_frame()
+        self._renderer.paint(lines, cursor, width=self.terminal_width)
+
+    def _schedule_paint(self) -> None:
+        if self._exiting:
+            return
+        if self._loop is None or self._loop.is_closed():
+            return
+        if not self._on_app_thread():
+            with contextlib.suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self._schedule_paint)
+            return
+        if not self._paint_scheduled:
+            self._paint_scheduled = True
+            self._loop.call_soon(self._paint_now)
+
+    def emit_renderable(self, *objects: Any, leading_newline: bool = False, **kwargs: Any) -> None:
+        """Render Rich object(s) offscreen and queue them for real scrollback."""
+        self._renderer.queue_renderable(
+            *objects,
+            width=self.terminal_width,
+            leading_newline=leading_newline,
+            **kwargs,
+        )
+        self._schedule_paint()
+
+    # -- Dock state & panelling -------------------------------------------
+
+    def _banner_text(self, width: int) -> Text:
+        with self._lock:
+            bg_count = self._bg_count
+        state = BannerState(
+            model=self.rt.model,
+            effort=self.rt.effort,
+            cwd=self.rt.cwd,
+            usage=self.rt.usage_stats,
+            max_context_tokens=self.rt.max_context_tokens,
+            bg_count=bg_count,
+            branch=branch_for(self.rt.cwd),
+        )
+        return format_banner_text(state, width, active_palette())
+
+    def _progress_renderable(self) -> Any | None:
+        with self._lock:
+            return build_progress_renderable(
+                aborting=self._aborting,
+                replaying=self._replaying,
+                replay_queued=len(self._replay_buffer),
+                live=self._live_renderable,
+                status=self._transient_status,
+                jobs=list(self._bg_jobs),
+            )
+
+    def _divider_text(self, width: int) -> Text:
+        with self._lock:
+            aborting = self._aborting
+            queued_count = len(self._queued_prompts)
+        return format_divider_text(width=width, aborting=aborting, queued_count=queued_count)
+
+    def _invalidate(self) -> None:
+        self._schedule_paint()
+
+    def _refresh_bg_count(self) -> None:
+        count, jobs = query_running_bash(self.rt)
+        with self._lock:
+            changed = count != self._bg_count or jobs != self._bg_jobs
+            self._bg_count = count
+            self._bg_jobs = jobs
+        if changed:
+            self._invalidate()
+
+    def set_live_renderable(self, renderable: Any | None) -> None:
+        with self._lock:
+            self._live_renderable = renderable
+        self._invalidate()
+
+    def set_transient_status(self, status: Any | None) -> None:
+        with self._lock:
+            self._transient_status = status
+        self._invalidate()
+
+    def toggle_submit_mode(self) -> str:
+        with self._lock:
+            self._submit_mode = "queue" if self._submit_mode == "steer" else "steer"
+            mode = self._submit_mode
+        self._invalidate()
+        return mode
+
+    def apply_theme(self, name: str) -> str:
+        self._theme_name = name
+        set_active_palette(palette_for_name(name))
+        self._invalidate()
+        return name
+
+    async def ask(self, modal: NativeModal) -> Any:
+        """Push an inline modal and await its dismissal."""
+        loop = asyncio.get_running_loop()
+        fut = modal.attach(self, loop)
+        self._modal_stack.append(modal)
+        self._schedule_paint()
+        try:
+            return await fut
+        finally:
+            if modal in self._modal_stack:
+                self._modal_stack.remove(modal)
+            self._schedule_paint()
+
+    # -- Workers, turns, ticks, resize ------------------------------------
+
+    def _on_app_thread(self) -> bool:
+        return self._app_thread is not None and threading.get_ident() == self._app_thread
+
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        assert self._loop is not None
+        task = self._loop.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _get_worker_lock(self) -> asyncio.Lock:
+        if self._worker_lock is None:
+            self._worker_lock = asyncio.Lock()
+        return self._worker_lock
+    def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None:
+        self._spawn(self._run_worker(fn, use_lock=True))
+    def _launch_immediate(self, fn: Callable[[], Awaitable[None] | None]) -> None:
+        self._spawn(self._run_worker(fn, use_lock=False))
+
+    async def _run_worker(self, fn: Callable[[], Awaitable[None] | None], *, use_lock: bool) -> None:
+        try:
+            if use_lock:
+                async with self._get_worker_lock():
+                    res = fn()
+                    if inspect.isawaitable(res):
+                        await res
+            else:
+                res = fn()
+                if inspect.isawaitable(res):
+                    await res
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("NativeDock worker failed")
+
+    async def _tick_loop(self) -> None:
+        while self._stop_event is not None and not self._stop_event.is_set():
+            await asyncio.sleep(0.1)
+            if self._modal_stack:
+                if self._modal_stack[-1].on_tick():
+                    self._schedule_paint()
+            else:
+                refresh_tick(cast("DockHost", self))
+
+    async def _bg_watcher_loop(self) -> None:
+        await run_bg_watcher_loop(cast("DockHost", self))
+    async def _replay_and_drain(self) -> None:
+        await replay_and_drain(cast("DockHost", self))
+    async def _handle_submitted_idle(self, text: str) -> None:
+        await handle_submitted_idle(cast("DockHost", self), text, active_printer=_active_printer())
+    async def _execute_dock_turn(self) -> None:
+        await execute_dock_turn(cast("DockHost", self), active_printer=_active_printer())
+    def abort_turn(self) -> None:
+        with self._lock:
+            if not self._turn_running:
+                return
+            self._aborting = True
+        signal_abort_turn(self.rt, self._abort_event, self._turn_task, self._loop)
+        self._invalidate()
+    def _notify(self, title: str, body: str = "") -> None:
+        if getattr(self.rt, "plain_output", False) or not getattr(self.rt, "notifications", True):
+            return
+        from quartz.tui.notify import notify_desktop
+        notify_desktop(title, body, enabled=True)
+    def _printer(self) -> Any:
+        return _active_printer()
+    def _on_resize(self) -> None:
+        self._renderer.rebuild_scrollback(self.terminal_width)
+        self._paint_now()
