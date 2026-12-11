@@ -218,4 +218,9 @@ def rich_theme(palette: Palette | None = None) -> RichTheme:
     for name, role in _TRANSCRIPT_ROLES.items():
         color = getattr(source, role).color
         styles[name] = color.name if color is not None else name
+    # Rich's default ``markdown.code`` is bold cyan on a black background,
+    # which is near-unreadable on the light terminal palettes. Inline code
+    # instead follows the accent role with no fill, so it reads on any
+    # theme background while still standing out from plain text.
+    styles["markdown.code"] = f"bold {styles['cyan']}"
     return RichTheme(styles)

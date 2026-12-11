@@ -643,6 +643,46 @@ def test_rich_theme_maps_the_names_the_renderers_use() -> None:
     assert theme.styles["red"].color == palette.error.color
 
 
+def test_rich_theme_inline_code_has_no_background() -> None:
+    """Inline code must not inherit Rich's bold-cyan-on-black default."""
+    for palette in (ANSI_PALETTE, palette_for(BUILTIN_THEMES["nord"])):
+        style = rich_theme(palette).styles["markdown.code"]
+        assert style.bgcolor is None
+        assert style.bold
+        assert style.color == palette.accent.color
+
+
+def test_markdown_inline_code_renders_in_accent_without_fill() -> None:
+    import io
+
+    from rich.console import Console
+    from rich.markdown import Markdown
+
+    from quartz.tui.render import render_markdown_block
+    from quartz.tui.textual_output import render_to_ansi
+
+    palette = palette_for(BUILTIN_THEMES["nord"])
+    set_active_palette(palette)
+
+    target = Console(file=io.StringIO(), width=80, force_terminal=True, color_system="truecolor")
+    text = render_markdown_block(target, "commit `2976ba5`")
+    assert text is not None
+    code_spans = [s for s in text.spans if text.plain[s.start : s.end] == "2976ba5"]
+    assert code_spans
+    for span in code_spans:
+        style = span.style
+        assert isinstance(style, Style)
+        assert style.bgcolor is None
+        assert style.color == palette.accent.color
+        assert style.bold
+
+    out = render_to_ansi(Markdown("commit `2976ba5`"), width=40)
+    assert ";40m" not in out
+    assert "48;2;0;0;0" not in out
+    rgb = palette.accent.color.get_truecolor()
+    assert f"38;2;{rgb.red};{rgb.green};{rgb.blue}" in out
+
+
 def test_transcript_markup_follows_the_active_palette() -> None:
     from textual.theme import BUILTIN_THEMES
 
