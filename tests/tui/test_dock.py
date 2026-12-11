@@ -17,7 +17,7 @@ import pytest
 from rich.console import Console, Group
 from rich.text import Text
 from textual.app import App
-from textual.widgets import OptionList, TextArea
+from textual.widgets import TextArea
 
 from quartz.core.images import ImageAttachment
 from quartz.core.loop import TurnUsage
@@ -429,7 +429,7 @@ async def test_ask_pushes_a_screen_and_returns_the_choice(tmp_path: Path) -> Non
             if isinstance(dock.screen, OptionPicker):
                 break
         assert isinstance(dock.screen, OptionPicker)
-        assert dock.screen.query_one(OptionList).highlighted == 1
+        assert dock.screen._cursor == 1
         await pilot.press("enter")
         for _ in range(100):
             await pilot.pause()

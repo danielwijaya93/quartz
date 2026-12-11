@@ -232,8 +232,9 @@ def test_stop_flushes_pending_reports(factory: RecordingRunner) -> None:
 
 
 def test_screen_title_reads_modal_labels() -> None:
+    from quartz.tui.form_prompt import TextPrompt
     from quartz.tui.modals import screen_title
-    from quartz.tui.textual_modals import OptionPicker, TextPrompt
+    from quartz.tui.textual_modals import OptionPicker
 
     assert screen_title(OptionPicker("Pick a model", [("a", "A")])) == "Pick a model"
     assert screen_title(TextPrompt("API key", secret=True)) == "API key"

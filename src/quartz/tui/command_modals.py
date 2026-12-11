@@ -139,7 +139,7 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         picked_provider: str | None = ready_providers[0]
     else:
         provider_opts = [
-            (pname, f"{pspec.label} ({provider_status_label(pname)})")
+            (pname, pspec.label, provider_status_label(pname))
             for pname, pspec in PROVIDERS.items()
         ]
         picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
