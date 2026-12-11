@@ -12,13 +12,13 @@ from functools import partial
 
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 
-from quartz.core.commands import COMMAND_REGISTRY
-
 
 class SlashCommandProvider(Provider):
     """Search ``COMMAND_REGISTRY`` with the palette's matcher."""
 
     async def discover(self) -> Hits:
+        from quartz.core.commands import COMMAND_REGISTRY
+
         for cmd in COMMAND_REGISTRY.list_commands():
             yield DiscoveryHit(
                 f"{cmd.name} — {cmd.description}",
@@ -28,6 +28,8 @@ class SlashCommandProvider(Provider):
             )
 
     async def search(self, query: str) -> Hits:
+        from quartz.core.commands import COMMAND_REGISTRY
+
         matcher = self.matcher(query)
         for cmd in COMMAND_REGISTRY.list_commands():
             label = f"{cmd.name} — {cmd.description}"

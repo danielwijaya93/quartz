@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import importlib
 import os
 import signal
 import sys
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from quartz import herdr
-from quartz.core.session_naming import emit_session_title
-
 if TYPE_CHECKING:
+    import argparse
+
     from quartz.bootstrap import BootstrapOptions
     from quartz.core.runtime import AgentRuntime
 
-_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "Path": ("pathlib", "Path"),
     "BootstrapOptions": ("quartz.bootstrap", "BootstrapOptions"),
     "build_runtime": ("quartz.bootstrap", "build_runtime"),
+    "herdr": ("quartz.herdr", None),
+    "emit_session_title": ("quartz.core.session_naming", "emit_session_title"),
     "_handle_auth_cli": ("quartz.cli.subcommands", "_handle_auth_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
     "_handle_serve_cli": ("quartz.server.cli", "_handle_serve_cli"),
@@ -43,7 +43,8 @@ def __getattr__(name: str) -> Any:
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     mod_name, attr_name = target
-    value = getattr(importlib.import_module(mod_name), attr_name)
+    mod = importlib.import_module(mod_name)
+    value = mod if attr_name is None else getattr(mod, attr_name)
     globals()[name] = value
     return value
 
@@ -142,6 +143,8 @@ async def _run_headless_async(
     prompt: str,
     image_args: list[str],
 ) -> int:
+    from pathlib import Path
+
     from quartz.core.images import (
         ImageAttachment,
         build_user_content,
@@ -166,7 +169,8 @@ async def _run_headless_async(
         _print_error(str(exc))
         return 1
     rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
-    emit_session_title(rt.active_session, rt.messages)
+    _get_attr("emit_session_title")(rt.active_session, rt.messages)
+    herdr = _get_attr("herdr")
     herdr.working()
     try:
         if getattr(rt, "plain_output", True) and not getattr(rt, "verbose", False):
@@ -230,6 +234,9 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             cell_meta=getattr(rt.active_session, "cell_meta", None),
             steering_indices=getattr(rt.active_session, "steering_indices", None),
         )
+
+    herdr = _get_attr("herdr")
+    emit_session_title = _get_attr("emit_session_title")
 
     async def _run_one_turn() -> None:
         herdr.working()
@@ -348,25 +355,16 @@ def _build_runtime(args: argparse.Namespace) -> tuple[AgentRuntime, bool]:
 
 
 def _load_env_files() -> None:
-    """Load ~/.quartz/.env then the project .env, without overriding real env vars.
+    """Load ~/.quartz/.env then the project .env, without overriding real env vars."""
+    from quartz.cli._dotenv import load_env_files
 
-    Loads non-secret configuration only (MODEL, QUARTZ_*). Compaction
-    preferences live in ~/.quartz/config.json (see /settings), not .env.
-    API-key credentials are never read from .env: they are login-only
-    (auth.json, via /login). Legacy keys such as OPENAI_API_KEY or
-    OPENAI_BASE_URL may still be loaded into the process environment by
-    dotenv, but they are silently ignored and never used.
-    Runs before any subcommand dispatch.
-    """
-    from dotenv import load_dotenv
-
-    quartz_env = Path.home() / ".quartz" / ".env"
-    if quartz_env.is_file():
-        load_dotenv(quartz_env, override=False)
-    load_dotenv(override=False)
+    load_env_files()
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
+    import argparse
+    from pathlib import Path
+
     from quartz import __version__
 
     providers = _get_attr("PROVIDERS")
@@ -470,19 +468,20 @@ def main() -> None:
     with contextlib.suppress(OSError, ValueError):
         signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    herdr.set_process_name()
-
     parser = _build_arg_parser()
     args = parser.parse_args()
     if args.fork and not args.resume and not args.cont:
         parser.error("--fork requires -r <session-id> (or -c)")
+
+    herdr = _get_attr("herdr")
+    herdr.set_process_name()
 
     from quartz.logging_config import configure_logging
 
     configure_logging()
     rt, resumed = _build_runtime(args)
     herdr.start(getattr(rt.active_session, "id", None))
-    emit_session_title(rt.active_session, rt.messages)
+    _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr.idle()
     try:
         if args.prompt:

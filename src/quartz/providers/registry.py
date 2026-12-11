@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cachetools import TTLCache
+from quartz._cache import TTLCache
 
 if TYPE_CHECKING:
     from quartz.providers.base import LLMProvider

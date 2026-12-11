@@ -84,7 +84,7 @@ def _last_expr_key(cell_id: str) -> str:
     return f"__last_expr_{safe_cid}__"
 
 
-def _compile_cell(code: str, cell_id: str) -> tuple[Any, bool, str]:
+def _compile_cell(code: str, cell_id: str) -> tuple[ast.Module, Any, bool, str]:
     """Parse *code*, rewrite a trailing expression to capture its value."""
     tree = ast.parse(code, "<ipython>", "exec")
     key = _last_expr_key(cell_id)
@@ -97,7 +97,7 @@ def _compile_cell(code: str, cell_id: str) -> tuple[Any, bool, str]:
         )
         ast.fix_missing_locations(tree)
     compiled = compile(tree, "<ipython>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-    return compiled, has_trailing_expr, key
+    return tree, compiled, has_trailing_expr, key
 
 
 def result_frame(
@@ -145,8 +145,8 @@ async def eval_cell(
     try:
         with warnings.catch_warnings(record=True) as syntax_warnings:
             warnings.simplefilter("always", category=SyntaxWarning)
-            compiled, has_trailing_expr, last_expr_key = _compile_cell(code, cell_id)
-            _auto_import_for_ast(ast.parse(code, "<ipython>", "exec"), code, namespace)
+            tree, compiled, has_trailing_expr, last_expr_key = _compile_cell(code, cell_id)
+            _auto_import_for_ast(tree, code, namespace)
             tok = bind_cell_output(stdout_buf, stderr_buf)
             tok_cid = bind_cell_scope(cell_id)
             tok_img = _IMAGES_VAR.set(cell_images)
