@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import inspect
 import os
 import sys
 from collections.abc import Callable
@@ -216,31 +217,32 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
-        "- `bash(command, timeout=600) -> BashHandle`: shell (`await handle -> BashResult(.exit_code, .output, .duration)`, "
-        "`.pid`, `.running`, `.tail(n=50)`, `.output()`, `.poll()`, `.kill()`). Use `bash_jobs()` / `job_output(pid)` / `wait_job(pid)` / "
-        "`kill_job(pid, sig=15, grace=5.0)` across cells (never `run('kill ...')` or `pgrep`). `run()` only for sub-10s calls; "
-        "`await bash()` / `wait()` for anything slower; never `sleep`. A process that does not exit on its own "
-        "(server, watcher, tail -f) must never be awaited: start it with `h = bash(cmd)`, keep `h.pid`, and poll "
-        "with `h.poll()` / `job_output(pid)` in a later cell."
+        "- `bash(command, timeout=600) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
+        "`BashResult(.exit_code, .output, .duration)` (never await `BashResult`); `.pid`, `.running`, `.tail(n=50)`, "
+        "`.output()`, `.poll()`, `.kill()`. Across cells: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
+        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s; `await bash()`/`wait()` if slower; "
+        "never `sleep`. Never await daemons (servers/watchers/`tail -f`): keep `h.pid`, poll `h.poll()`/`job_output(pid)`."
     )
     if headless:
-        bash_line += " Runs synchronously in `-p` mode."
+        bash_line += " Sync in `-p`."
     else:
         bash_line += (
-            " Emits `[bash-status]` / `[bash-done]`; use `launch_worker(prompt_file, cwd, session_id)` or `bash()` "
+            " Emits `[bash-status]`/`[bash-done]`; use `launch_worker(prompt_file, cwd, session_id)` or `bash()` "
             "(never `Popen`/`run()`) for `quartz -p` workers."
         )
     lines = [
         "## REPL Functions",
-        bash_line,
+        "### Sync helpers (never `await` or `gather`)",
         "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
-        "(r'...' for regex, fixed=True for literal search, context=3 for surrounding lines; keep outputs lean and "
-        "check `docs/` or the repo index before broad searches)",
-        "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (batch paths; `raw=True` for `edit()`), "
+        "(r'...' regex, fixed=True for literal search, context=3; keep outputs lean, check `docs/` or repo index first)",
+        "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
         "`find_skills(query='')`, `env_info(*tools, cwd='.')`, "
-        "`update_todo(todos)` (`[{text, status}]` with `pending`|`in_progress`|`completed`, or `[]` to clear), `gather(*coros)`",
-        "- Stdlib modules (`Path`, `os`, `json`, `re`, etc.) auto-import in `<ipython>` cells; use explicit imports in `.py` files.",
+        "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
+        "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
+        bash_line,
+        "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
+        "- Stdlib auto-imports in `<ipython>`; use explicit imports in `.py` files.",
     ]
 
     custom_helpers = [
@@ -249,6 +251,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
     if custom_helpers:
         lines.append("- Custom user helpers:")
         for ch in sorted(custom_helpers, key=lambda x: (x.source != "project", x.name)):
-            lines.append(f"  - `{ch.name}{ch.signature}`: {ch.doc} ({ch.source})")
+            prefix = "async " if inspect.iscoroutinefunction(ch.func) else ""
+            lines.append(f"  - `{prefix}{ch.name}{ch.signature}`: {ch.doc} ({ch.source})")
 
     return "\n".join(lines)

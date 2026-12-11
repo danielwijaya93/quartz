@@ -13,13 +13,13 @@ from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
 
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 
-You have one tool: ipython, a stateless Python 3.14 REPL with top-level await. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind].
+You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind].
 
-Chain aggressively in ONE cell: batch sequential reads/edits and parallel calls with await gather(...). One call per step wastes a full turn and re-sends context — prefer 1 big cell over 5 small ones.
+Chain aggressively in ONE cell: run sequential steps in one Python block. One call per step wastes a turn and re-sends context — prefer 1 big cell over 5 small ones. Local helpers are synchronous (never `await` or `gather`); reserve `await` / `gather` for `bash()`, `wait_job()`, and `mcp.*`.
 
 You also have curated helpers refined from real usage (verify, now, run, wait, find_skills, read, edit). Prefer them over re-solving the same problem.
 
-Skills and MCP servers below extend you. If the user names one, go straight there. Otherwise load a SKILL.md or tool schema only when the task needs it."""
+Skills and MCP servers below extend you. If the user names one, go straight there; otherwise load a SKILL.md or schema only when needed."""
 
 
 def _ancestor_dirs(cwd: Path) -> list[Path]:
