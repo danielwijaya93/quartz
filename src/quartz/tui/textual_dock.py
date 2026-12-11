@@ -191,7 +191,7 @@ class TextualDock(DockInputFlowMixin, ScrollbackOutput, StdoutInlineMixin, App[N
         yield ProgressPane(id="progress")
         yield DividerPane("", id="divider")
         with Horizontal(id="input-row"):
-            yield Static("▌", id="prompt")
+            yield Static("❯", id="prompt")
             yield DockInput(id="input")
         yield CompletionsPane(id="completions")
         yield DividerPane("", id="divider-lower")
