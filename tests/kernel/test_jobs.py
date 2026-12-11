@@ -288,12 +288,14 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
 
 
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
-    from quartz.tui.textual_dock import TextualDock
+    from quartz.tui.native_dock import NativeDock
 
-    dock = TextualDock.__new__(TextualDock)
+    dock = NativeDock.__new__(NativeDock)
     dock._lock = __import__("threading").RLock()
     dock._turn_running = False
     dock._aborting = False
+    dock._replaying = False
+    dock._replay_buffer = []
     dock._live_renderable = None
     dock._transient_status = None
     dock._bg_jobs = [{"pid": 4242, "command": "uv run pytest -q", "elapsed_s": 12.3}]
@@ -327,14 +329,16 @@ def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:
 
 
 def _bare_dock(turn_running: bool) -> Any:
-    """A dock with just the state `submit_input` touches, no Textual app."""
+    """A dock with just the state `submit_input` touches."""
     import queue
     import threading
 
-    from quartz.tui.textual_dock import TextualDock
+    from quartz.tui.native_dock import NativeDock
 
-    dock = TextualDock.__new__(TextualDock)
+    dock = NativeDock.__new__(NativeDock)
     dock._turn_running = turn_running
+    dock._replaying = False
+    dock._replay_buffer = []
     dock._submit_mode = "steer"
     dock._queued_prompts = []
     dock._bg_count = 0
@@ -422,7 +426,7 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
     """A kernel-reading command waits for the turn, and no longer waits silently."""
     import quartz.tui.command_modals as commands
-    import quartz.tui.textual_dock as dock_mod
+    import quartz.tui.native_dock as dock_mod
 
     dock = _bare_dock(turn_running=True)
     dock.rt = SimpleNamespace()  # type: ignore[assignment]

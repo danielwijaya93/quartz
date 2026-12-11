@@ -89,7 +89,7 @@ def test_decide_submit_queue_mode():
 
 
 def test_divider_is_hint_free_but_shows_transient_state():
-    from quartz.tui.textual_widgets import format_divider_text
+    from quartz.tui.native_renderer import format_divider_text
 
     # No permanent key hints while running: Esc/Enter behaviour is unchanged
     # and lives in /help; repeating it on every frame is noise.
@@ -109,13 +109,12 @@ def test_divider_is_hint_free_but_shows_transient_state():
 @pytest.mark.parametrize(
     ("env_value", "platform", "expected"),
     [
-        pytest.param(None, None, "textual", id="default"),
+        pytest.param(None, None, "native", id="default"),
         pytest.param("plain", None, "plain", id="plain"),
-        # `prompt` selected the deleted prompt_toolkit dock; it must not resurrect it.
-        pytest.param("prompt", None, "textual", id="retired-prompt-dock"),
-        pytest.param("something-else", None, "textual", id="unknown-falls-back"),
-        # Textual has no inline driver on Windows, and the prompt_toolkit dock is gone.
-        pytest.param("textual", "win32", "plain", id="windows-falls-back-to-line-repl"),
+        pytest.param("prompt", None, "native", id="retired-prompt-dock"),
+        pytest.param("textual", None, "native", id="retired-textual-dock"),
+        pytest.param("something-else", None, "native", id="unknown-falls-back"),
+        pytest.param("native", "win32", "native", id="windows-uses-native-vt100"),
     ],
 )
 def test_tui_selection(

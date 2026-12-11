@@ -22,8 +22,8 @@ from quartz.core.providers_service import (
     save_provider_auth,
     saved_provider_base_url,
 )
-from quartz.tui.form_prompt import FormField
 from quartz.tui.modals import _pick_option, _prompt_form, _prompt_input
+from quartz.tui.native_modals import FormField
 from quartz.tui.render import console, console_print, dock_status
 
 __all__ = ["_login_provider", "_logout_provider", "show_auth_status"]

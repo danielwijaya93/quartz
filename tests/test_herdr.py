@@ -232,20 +232,18 @@ def test_stop_flushes_pending_reports(factory: RecordingRunner) -> None:
 
 
 def test_screen_title_reads_modal_labels() -> None:
-    from quartz.tui.form_prompt import TextPrompt
     from quartz.tui.modals import screen_title
-    from quartz.tui.textual_modals import OptionPicker
+    from quartz.tui.native_modals import NativeOptionPicker, NativeTextPrompt
 
-    assert screen_title(OptionPicker("Pick a model", [("a", "A")])) == "Pick a model"
-    assert screen_title(TextPrompt("API key", secret=True)) == "API key"
+    assert screen_title(NativeOptionPicker("Pick a model", [("a", "A")])) == "Pick a model"
+    assert screen_title(NativeTextPrompt("API key", secret=True)) == "API key"
 
 
 def test_screen_title_falls_back_to_the_class_name() -> None:
-    from textual.screen import ModalScreen
-
     from quartz.tui.modals import screen_title
+    from quartz.tui.native_modals import NativeModal
 
-    class PlainScreen(ModalScreen[None]):
+    class PlainScreen(NativeModal):
         pass
 
     assert screen_title(PlainScreen()) == "Plain Screen"
@@ -255,8 +253,8 @@ async def test_ask_reports_blocked_while_the_modal_is_open(factory: RecordingRun
     import asyncio
 
     from quartz.tui import modals
+    from quartz.tui.native_modals import NativeOptionPicker
     from quartz.tui.render import set_active_dock
-    from quartz.tui.textual_modals import OptionPicker
 
     started = asyncio.Event()
     release = asyncio.Event()
@@ -272,7 +270,7 @@ async def test_ask_reports_blocked_while_the_modal_is_open(factory: RecordingRun
     assert reporter is not None
     set_active_dock(Dock())
     try:
-        task = asyncio.create_task(modals._ask(OptionPicker("Pick a model", [("a", "A")])))
+        task = asyncio.create_task(modals._ask(NativeOptionPicker("Pick a model", [("a", "A")])))
         await started.wait()
         reporter.flush(2.0)
         assert factory.states() == ["blocked"]

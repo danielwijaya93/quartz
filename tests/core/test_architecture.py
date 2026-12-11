@@ -503,7 +503,6 @@ _CONTROL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, a
 _FILE_BUDGET: dict[str, int] = {
     "src/quartz/core/session_index.py": 541,
     "src/quartz/storage/migrations.py": 570,
-    "src/quartz/tui/textual_dock.py": 781,
 }
 _DEFAULT_FILE_BUDGET = 500
 _FUNCTION_BUDGET = 100

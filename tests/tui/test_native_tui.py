@@ -1,0 +1,294 @@
+"""Unit tests for the zero-Textual native inline TUI (`QUARTZ_TUI=native`)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from rich.text import Text
+
+from quartz.tui.native_dock import NativeDock
+from quartz.tui.native_editor import TextBuffer
+from quartz.tui.native_keys import KeyDecoder, KeyEvent, PasteEvent
+from quartz.tui.native_modals import (
+    FormField,
+    NativeOptionPicker,
+    NativeSearchablePicker,
+    NativeTextPrompt,
+    NativeThemePicker,
+)
+from quartz.tui.native_pickers import (
+    NativeCommandPalette,
+    NativeFormPrompt,
+    NativeModelPicker,
+)
+from quartz.tui.native_renderer import InlineRenderer
+from quartz.tui.native_screens import NativeActivityScreen, NativeMcpScreen, NativeSettingsScreen
+from quartz.tui.palette import active_palette, set_active_palette
+
+# --- KeyDecoder ----------------------------------------------------------
+
+
+def test_key_decoder_basic_and_ctrl_keys() -> None:
+    dec = KeyDecoder()
+    assert dec.feed(b"a") == [KeyEvent("a", text="a")]
+    assert dec.feed(b"\r") == [KeyEvent("enter")]
+    assert dec.feed(b"\n") == [KeyEvent("ctrl+j")]
+    assert dec.feed(b"\x03") == [KeyEvent("ctrl+c")]
+    assert dec.feed(b"\x04") == [KeyEvent("ctrl+d")]
+    assert dec.feed(b"\x7f") == [KeyEvent("backspace")]
+    assert dec.feed(b"\t") == [KeyEvent("tab")]
+
+
+def test_key_decoder_csi_ss3_kitty_and_paste() -> None:
+    dec = KeyDecoder()
+    assert dec.feed(b"\x1b[A\x1b[B\x1b[C\x1b[D") == [
+        KeyEvent("up"),
+        KeyEvent("down"),
+        KeyEvent("right"),
+        KeyEvent("left"),
+    ]
+    assert dec.feed(b"\x1b[Z") == [KeyEvent("shift+tab")]
+    assert dec.feed(b"\x1b[5~\x1b[6~\x1b[3~") == [
+        KeyEvent("pageup"),
+        KeyEvent("pagedown"),
+        KeyEvent("delete"),
+    ]
+    assert dec.feed(b"\x1b[1;5D\x1b[1;5C") == [KeyEvent("ctrl+left"), KeyEvent("ctrl+right")]
+    assert dec.feed(b"\x1b[13;2u") == [KeyEvent("shift+enter")]
+    assert dec.feed(b"\x1b[112;6u") == [KeyEvent("ctrl+shift+p")]
+    assert dec.feed(b"\x1b[27;2;13~") == [KeyEvent("shift+enter")]
+    assert dec.feed(b"\x1bOA\x1bOH\x1bOF") == [KeyEvent("up"), KeyEvent("home"), KeyEvent("end")]
+    assert dec.feed(b"\x1b[200~hello\r\nworld\x1b[201~") == [PasteEvent("hello\nworld")]
+
+
+def test_key_decoder_utf8_and_escape_timeout() -> None:
+    dec = KeyDecoder()
+    raw = "日本語".encode()
+    # Split across chunks
+    assert dec.feed(raw[:2]) == []
+    assert dec.feed(raw[2:]) == [
+        KeyEvent("日", text="日"),
+        KeyEvent("本", text="本"),
+        KeyEvent("語", text="語"),
+    ]
+    assert dec.feed(b"\x1b") == []
+    assert dec.has_pending_escape
+    assert dec.flush_escape() == [KeyEvent("escape")]
+    assert not dec.has_pending_escape
+
+
+# --- TextBuffer ----------------------------------------------------------
+
+
+def test_text_buffer_multiline_edit_and_soft_wrap() -> None:
+    buf = TextBuffer()
+    buf.insert("hello world")
+    assert buf.text == "hello world"
+    assert buf.cursor_location == (0, 11)
+
+    buf.delete_word_backward()
+    assert buf.text == "hello "
+    buf.insert("quartz\nsecond line")
+    assert buf.document.line_count == 2
+    assert buf.cursor_location == (1, 11)
+
+    buf.move_up()
+    assert buf.cursor_location == (0, 11)
+    buf.replace("!", (0, 12), (0, 12))
+    assert buf.document.get_line(0) == "hello quartz!"
+
+    rendered = buf.render(width=6, max_height=8)
+    assert len(rendered.lines) >= 3
+    assert 0 <= rendered.cursor[0] < len(rendered.lines)
+    assert 0 <= rendered.cursor[1] < 6
+
+
+def test_text_buffer_single_line_password_and_scroll() -> None:
+    buf = TextBuffer("supersecretkey123", multiline=False, password=True)
+    rendered = buf.render(width=8)
+    assert len(rendered.lines) == 1
+    assert set(rendered.lines[0].plain) == {"•"}
+    assert len(rendered.lines[0].plain) <= 8
+
+
+# --- InlineRenderer ------------------------------------------------------
+
+
+def test_inline_renderer_paint_scrollback_resize_and_clear() -> None:
+    stream = io.StringIO()
+    renderer = InlineRenderer(stream)
+
+    renderer.paint(["line1", "line2"], (1, 2), width=40)
+    assert renderer.painted_height == 2
+    assert "line1" in stream.getvalue()
+    assert "line2" in stream.getvalue()
+
+    # Queue scrollback above the dock
+    renderer.queue_renderable(Text("agent reply"), width=40)
+    renderer.paint(["line1", "line2"], (1, 2), width=40)
+    out = stream.getvalue()
+    assert "agent reply" in out
+
+    # Resize rebuilds scrollback cleanly
+    assert renderer.rebuild_scrollback(60)
+    assert "\x1b[3J\x1b[2J\x1b[H" in stream.getvalue()
+
+    renderer.clear_region()
+    assert renderer.painted_height == 0
+
+
+# --- NativeModals & NativeScreens ---------------------------------------
+
+
+def _fake_rt(tmp_path: Path) -> Any:
+    return SimpleNamespace(
+        cwd=tmp_path,
+        model="gpt-5",
+        effort="medium",
+        usage_stats=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, cost_usd=0.0),
+        max_context_tokens=128000,
+        messages=[],
+        pending_images=[],
+        plain_output=False,
+        notifications=False,
+        verbose=False,
+        headless=False,
+        active_session=SimpleNamespace(id="sess-1", name=None),
+        kernel=SimpleNamespace(
+            running_bash_jobs=list,
+            bash_tail=lambda pid, lines=200: (True, ""),
+            kill_bash=lambda pid: (True, "killed"),
+            has_pending_events=lambda: False,
+        ),
+    )
+
+
+def test_native_modals_behavior_and_rendering() -> None:
+    picker = NativeOptionPicker("Pick", [("a", "Alpha", "on"), ("b", "Beta", "off")], current="a")
+    lines, cursor = picker.render(60)
+    assert cursor is None
+    assert any("Alpha" in line for line in lines)
+    picker.handle_event(KeyEvent("down"))
+    picker.handle_event(KeyEvent("enter"))
+    assert picker._done and picker._result == "b"
+
+    sp = NativeSearchablePicker("Find", [("m1", "claude-sonnet"), ("m2", "gpt-5")], allow_custom=True)
+    sp.handle_event(KeyEvent("g", text="g"))
+    sp.handle_event(KeyEvent("p", text="p"))
+    sp.handle_event(KeyEvent("enter"))
+    assert sp._done and sp._result == "m2"
+
+    tp = NativeTextPrompt("API Key", secret=True, default="abc")
+    tp.handle_event(KeyEvent("d", text="d"))
+    tp.handle_event(KeyEvent("enter"))
+    assert tp._done and tp._result == "abcd"
+
+    fp = NativeFormPrompt("Custom", [FormField("url", "URL"), FormField("key", "Key", required=False)])
+    fp.handle_event(KeyEvent("enter"))  # advances to field 2
+    fp.handle_event(KeyEvent("enter"))  # fails required check on url
+    assert not fp._done
+    fp.handle_event(KeyEvent("h", text="h"))
+    fp.handle_event(KeyEvent("down"))
+    fp.handle_event(KeyEvent("enter"))
+    assert fp._done and fp._result == {"url": "h", "key": ""}
+
+    mp = NativeModelPicker(
+        "Model",
+        ["gpt-5", "o3"],
+        efforts_for=lambda _m: ["low", "medium", "high"],
+        default_effort_for=lambda _m: "medium",
+    )
+    mp.handle_event(KeyEvent("right"))
+    mp.handle_event(KeyEvent("enter"))
+    assert mp._done and mp._result == ("gpt-5", "high")
+
+    pal_before = active_palette()
+    try:
+        theme_picker = NativeThemePicker("quartz-ansi")
+        theme_picker.handle_event(KeyEvent("down"))
+        theme_picker.handle_event(KeyEvent("escape"))
+        assert theme_picker._done and theme_picker._result is None
+    finally:
+        set_active_palette(pal_before)
+
+    cmd_pal = NativeCommandPalette()
+    cmd_lines, cmd_cursor = cmd_pal.render(60)
+    assert cmd_cursor is not None
+    assert any("Commands" in line for line in cmd_lines)
+    cmd_pal.handle_event(KeyEvent("escape"))
+    assert cmd_pal._done and cmd_pal._result is None
+
+
+def test_native_screens_render_and_dismiss(tmp_path: Path) -> None:
+    rt = _fake_rt(tmp_path)
+    for screen in (NativeSettingsScreen(rt), NativeActivityScreen(rt), NativeMcpScreen(rt)):
+        lines, _cursor = screen.render(80)
+        assert len(lines) >= 3
+        screen.handle_event(KeyEvent("escape"))
+        assert screen._done
+
+
+# --- NativeDock & CLI selection -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_native_dock_ask_modal_and_dispatch(tmp_path: Path) -> None:
+    rt = _fake_rt(tmp_path)
+    stream = io.StringIO()
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=stream, size_fn=lambda: (80, 24))
+    dock._loop = asyncio.get_running_loop()
+
+    lines, cursor = dock.render_frame()
+    assert cursor is not None
+    assert any("❯" in line for line in lines)
+
+    # Type into composer
+    dock.dispatch_event(KeyEvent("h", text="h"))
+    dock.dispatch_event(KeyEvent("i", text="i"))
+    assert dock.input.text == "hi"
+    rendered_lines, _ = dock.render_frame()
+    prompt_line = next(line for line in rendered_lines if "❯" in line)
+    assert "\x1b[0mhi" in prompt_line
+
+    # Push modal, drive with keys, verify result
+    picker = NativeOptionPicker("Choose", [("x", "X"), ("y", "Y")])
+    task = asyncio.create_task(dock.ask(picker))
+    await asyncio.sleep(0)
+    assert dock.modal_open
+    dock.dispatch_event(KeyEvent("down"))
+    dock.dispatch_event(KeyEvent("enter"))
+    assert await task == "y"
+    assert not dock.modal_open
+
+
+def test_select_tui_accepts_native(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.cli.app import _select_tui
+
+    monkeypatch.setenv("QUARTZ_TUI", "native")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _select_tui() == "native"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _select_tui() == "native"
+
+    monkeypatch.setenv("QUARTZ_TUI", "plain")
+    assert _select_tui() == "plain"
+
+
+def test_native_dock_imports_zero_textual_modules() -> None:
+    """Importing NativeDock + modals + screens must never pull in textual."""
+    code = (
+        "import sys; "
+        "import quartz.tui.native_dock, quartz.tui.native_modals, quartz.tui.native_screens, quartz.tui.modals; "
+        "loaded = [m for m in sys.modules if m == 'textual' or m.startswith('textual.')]; "
+        "assert not loaded, f'Unexpected textual imports: {loaded[:5]}'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr

@@ -1,4 +1,4 @@
-"""Input, completion, history, and submit-flow mixin for TextualDock."""
+"""Input, completion, history, and submit-flow mixin for NativeDock."""
 
 from __future__ import annotations
 
@@ -27,14 +27,12 @@ from quartz.tui.input_actions import (
     decide_escape,
     decide_submit,
 )
-from quartz.tui.textual_widgets import (
-    CompletionsPane,
-    DockInput,
-    format_completion_rows,
-)
+from quartz.tui.native_renderer import format_completion_rows
 
 if TYPE_CHECKING:
     from quartz.tui.dock_turn import DockHost
+    from quartz.tui.native_editor import TextBuffer
+    from quartz.tui.native_renderer import _CompletionsSlot
 
 
 class DockInputFlowMixin:
@@ -51,12 +49,13 @@ class DockInputFlowMixin:
         _steering_queue: asyncio.Queue[str] | None
         _active_tracker: Any
         _queued_prompts: list[str]
-        terminal_width: int
 
         @property
-        def input(self) -> DockInput: ...
+        def terminal_width(self) -> int: ...
         @property
-        def completions_pane(self) -> CompletionsPane: ...
+        def input(self) -> TextBuffer: ...
+        @property
+        def completions_pane(self) -> _CompletionsSlot: ...
         @property
         def is_turn_running(self) -> bool: ...
         @property
