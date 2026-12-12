@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var overlayMode: String = "none" // "none" | "offline"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -91,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         applyAppThemeChoice()
         pushFontSizeToWeb()
         if (result.resultCode == RESULT_OK) {
-            NotificationService.start(this)
+            MachineStatusMonitor.refresh(this)
             val resultId = result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID)
             val target = Prefs.getMachineById(this, resultId) ?: Prefs.getActiveMachine(this)
             if (target != null && (resultId != null || activeMachine == null)) {
@@ -125,7 +126,7 @@ class MainActivity : AppCompatActivity() {
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) NotificationService.start(this)
+        if (granted) MachineStatusMonitor.refresh(this)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -435,7 +436,7 @@ class MainActivity : AppCompatActivity() {
         if (targetMachine == null) {
             settingsLauncher.launch(Intent(this, SettingsActivity::class.java))
         } else {
-            NotificationService.start(this)
+            MachineStatusMonitor.refresh(this)
             loadMachine(targetMachine, intent?.getStringExtra("term_id"))
             handleIncomingShareIntent(intent)
         }
@@ -469,9 +470,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openCentralSettings() {
-        val onlineIds = ArrayList(lastSnapshots.filter { it.online }.map { it.machine.id })
         val intent = Intent(this, CentralSettingsActivity::class.java)
-            .putStringArrayListExtra(CentralSettingsActivity.EXTRA_ONLINE_IDS, onlineIds)
         settingsLauncher.launch(intent)
     }
 
@@ -518,7 +517,7 @@ class MainActivity : AppCompatActivity() {
             makeActive = true,
         )
         Toast.makeText(this, "Paired ${saved.name}", Toast.LENGTH_SHORT).show()
-        NotificationService.start(this)
+        MachineStatusMonitor.refresh(this)
         homeHub.close()
         loadMachine(saved, termId = null)
         homeHub.refreshAllMachines()
@@ -542,6 +541,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         loadMachine(machine, termId)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        homeHub.attachMonitor()
+        MachineStatusMonitor.onForeground(this)
+    }
+
+    override fun onPause() {
+        homeHub.detachMonitor()
+        MachineStatusMonitor.onBackground(this)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        homeHub.detachMonitor()
+        super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

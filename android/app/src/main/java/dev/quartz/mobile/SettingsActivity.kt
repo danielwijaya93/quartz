@@ -305,7 +305,7 @@ class SettingsActivity : AppCompatActivity() {
                 bold = false,
             ) {
                 Prefs.deleteMachine(this, existing.id)
-                NotificationService.start(this)
+                MachineStatusMonitor.refresh(this)
                 setResult(RESULT_OK)
                 finish()
             }

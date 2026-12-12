@@ -45,6 +45,7 @@ data class MachineSnapshot(
     val homeDir: String,
     val terminals: List<RemoteTerminal>,
     val errorDetail: String? = null,
+    val status: MachineStatus = if (online) MachineStatus.ONLINE else MachineStatus.OFFLINE,
 )
 
 /**

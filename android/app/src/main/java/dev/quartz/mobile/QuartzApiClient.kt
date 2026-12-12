@@ -61,6 +61,7 @@ object QuartzApiClient {
             return MachineSnapshot(
                 machine = machine,
                 online = false,
+                status = MachineStatus.OFFLINE,
                 homeDir = "",
                 terminals = emptyList(),
                 errorDetail = "HTTP $statusCode",
@@ -72,6 +73,7 @@ object QuartzApiClient {
         return MachineSnapshot(
             machine = machine,
             online = true,
+            status = MachineStatus.ONLINE,
             homeDir = homeDir,
             terminals = terminals,
         )

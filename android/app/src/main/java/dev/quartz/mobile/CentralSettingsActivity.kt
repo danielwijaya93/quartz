@@ -24,12 +24,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import okhttp3.ConnectionPool
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -38,20 +32,13 @@ import kotlin.math.roundToInt
  */
 class CentralSettingsActivity : AppCompatActivity() {
 
-    companion object {
-        const val EXTRA_ONLINE_IDS = "online_machine_ids"
-    }
-
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
     private var changedMachineId: String? = null
-    private var onlineIds: Set<String> = emptySet()
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val healthClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
-        .build()
+
+    private val statusListener = MachineStatusMonitor.StatusListener { _, _ ->
+        if (!isFinishing && !isDestroyed) render()
+    }
 
     private val machineEditorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -67,14 +54,12 @@ class CentralSettingsActivity : AppCompatActivity() {
                 },
             )
             render()
-            probeMachinesHealth()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        onlineIds = intent.getStringArrayListExtra(EXTRA_ONLINE_IDS)?.toSet() ?: emptySet()
 
         scroll = ScrollView(this).apply { isFillViewport = true }
         content = LinearLayout(this).apply {
@@ -91,42 +76,19 @@ class CentralSettingsActivity : AppCompatActivity() {
 
         setContentView(scroll)
         render()
-        probeMachinesHealth()
     }
 
-    private fun probeMachinesHealth() {
-        val machines = Prefs.getMachines(this)
-        if (machines.isEmpty()) return
-        Thread {
-            val foundOnline = ConcurrentHashMap.newKeySet<String>()
-            val latch = CountDownLatch(machines.size)
-            for (m in machines) {
-                Thread {
-                    try {
-                        val req = Request.Builder()
-                            .url("${m.url}/api/health")
-                            .header("Connection", "close")
-                            .apply {
-                                if (m.token.isNotBlank()) header("Authorization", "Bearer ${m.token}")
-                            }
-                            .build()
-                        healthClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) foundOnline.add(m.id)
-                        }
-                    } catch (_: Exception) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }.start()
-            }
-            latch.await(5, TimeUnit.SECONDS)
-            mainHandler.post {
-                if (!isFinishing && !isDestroyed) {
-                    onlineIds = foundOnline.toSet()
-                    render()
-                }
-            }
-        }.start()
+    override fun onResume() {
+        super.onResume()
+        MachineStatusMonitor.addStatusListener(statusListener)
+        MachineStatusMonitor.onForeground(this)
+        render()
+    }
+
+    override fun onPause() {
+        MachineStatusMonitor.removeStatusListener(statusListener)
+        MachineStatusMonitor.onBackground(this)
+        super.onPause()
     }
 
     private fun isDark(): Boolean {
@@ -189,11 +151,15 @@ class CentralSettingsActivity : AppCompatActivity() {
         val machines = Prefs.getMachines(this)
         for (m in machines) {
             val cleanHost = m.url.removePrefix("http://").removePrefix("https://")
-            val isOnline = onlineIds.contains(m.id)
+            val status = MachineStatusMonitor.statusOf(m.id)
             val row = makeMachineRow(
                 name = m.name,
-                sub = if (isOnline) cleanHost else "offline · $cleanHost",
-                online = isOnline,
+                sub = when (status) {
+                    MachineStatus.ONLINE -> cleanHost
+                    MachineStatus.OFFLINE -> "offline · $cleanHost"
+                    MachineStatus.UNKNOWN -> "checking · $cleanHost"
+                },
+                status = status,
                 okColor = ok,
                 fg = fg,
                 muted = muted,
@@ -296,7 +262,7 @@ class CentralSettingsActivity : AppCompatActivity() {
             ) {
                 val next = !notifyOn
                 Prefs.setNotificationsEnabled(this, next)
-                if (next) NotificationService.start(this) else NotificationService.stop(this)
+                MachineStatusMonitor.refresh(this)
                 setResult(RESULT_OK)
                 render()
             },
@@ -348,7 +314,7 @@ class CentralSettingsActivity : AppCompatActivity() {
     private fun makeMachineRow(
         name: String,
         sub: String,
-        online: Boolean,
+        status: MachineStatus,
         okColor: Int,
         fg: Int,
         muted: Int,
@@ -364,8 +330,8 @@ class CentralSettingsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dpF(1.5f)
-                    setColor(if (online) okColor else Color.TRANSPARENT)
-                    if (!online) setStroke(dp(1), muted)
+                    setColor(if (status == MachineStatus.ONLINE) okColor else Color.TRANSPARENT)
+                    if (status != MachineStatus.ONLINE) setStroke(dp(1), muted)
                 }
             }
             addView(sq, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(10) })
