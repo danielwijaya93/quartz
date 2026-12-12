@@ -320,6 +320,7 @@ def _namespace(**overrides: Any) -> argparse.Namespace:
         "cont": False,
         "verbose": False,
         "progress_every": None,
+        "efficient": False,
         "background_check_every": None,
     }
     base.update(overrides)
@@ -338,6 +339,42 @@ def test_adapter_maps_prompt_to_headless_and_plain_output(
     assert interactive.plain_output is False
     assert headless.headless is True
     assert headless.plain_output is True
+
+
+def test_adapter_maps_efficient_flag_to_bootstrap_options() -> None:
+    assert cli._bootstrap_options(_namespace()).efficient_mode is None
+    assert cli._bootstrap_options(_namespace(efficient=True)).efficient_mode is True
+
+
+def test_arg_parser_parses_efficient_flag() -> None:
+    parser = cli._build_arg_parser()
+    assert parser.parse_args([]).efficient is False
+    assert parser.parse_args(["--efficient"]).efficient is True
+    assert parser.parse_args(["-p", "hi", "--efficient"]).efficient is True
+
+
+def test_build_runtime_honours_efficient_mode(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
+
+    default_rt, _ = bootstrap.build_runtime(_options(env))
+    assert default_rt.efficient_mode is False
+    assert "Chain aggressively in ONE cell" in default_rt.system_prompt
+
+    efficient_rt, _ = bootstrap.build_runtime(_options(env, efficient_mode=True))
+    assert efficient_rt.efficient_mode is True
+    assert "Change files surgically" in efficient_rt.system_prompt
+    assert "Chain aggressively in ONE cell" not in efficient_rt.system_prompt
+
+    # Persisted setting is inherited when no override is given.
+    cfg = env / "config.json"
+    cfg.write_text('{"efficient_mode": true}', encoding="utf-8")
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    from quartz.settings import clear_settings_cache
+
+    clear_settings_cache()
+    persisted_rt, _ = bootstrap.build_runtime(_options(env))
+    assert persisted_rt.efficient_mode is True
+    assert "Change files surgically" in persisted_rt.system_prompt
 
 
 def test_adapter_exits_one_with_a_red_message_on_credential_error(
