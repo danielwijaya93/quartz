@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time as time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
@@ -48,6 +50,28 @@ def _spinner_frame(elapsed: float, interval: float = 0.08) -> str:
 
 _active_dock: Any | None = None
 _active_dock_lock = threading.RLock()
+_command_output_sink: ContextVar[list[Any] | None] = ContextVar("quartz_command_output_sink", default=None)
+
+
+@contextlib.contextmanager
+def capture_command_output() -> Generator[list[Any]]:
+    """Capture ``console_print`` / ``BlockPrinter`` output in the current async task."""
+    sink: list[Any] = []
+    token = _command_output_sink.set(sink)
+    try:
+        yield sink
+    finally:
+        _command_output_sink.reset(token)
+
+
+@contextlib.contextmanager
+def bypass_command_output_capture() -> Generator[None]:
+    """Temporarily route output straight to scrollback while a command capture is active."""
+    token = _command_output_sink.set(None)
+    try:
+        yield
+    finally:
+        _command_output_sink.reset(token)
 
 def set_active_dock(dock: Any | None) -> None:
     """Register or clear the active dock instance."""
@@ -83,7 +107,17 @@ class _DockStatus:
 
 
 def console_print(*objects: Any, **kwargs: Any) -> None:
-    """Print to the active dock scrollback if running, else `console.print`."""
+    """Print to the active command output sink, dock scrollback, or `console.print`."""
+    sink = _command_output_sink.get()
+    if sink is not None:
+        if not objects:
+            sink.append(Text(""))
+        elif len(objects) == 1:
+            sink.append(objects[0])
+        else:
+            sep = str(kwargs.get("sep", " "))
+            sink.append(sep.join(str(obj) for obj in objects))
+        return
     dock = get_active_dock()
     if dock is not None:
         dock.emit_renderable(*objects, **kwargs)
@@ -202,6 +236,9 @@ class BlockPrinter:
         text = render_markdown_block(self._console, block)
         if text is None:
             return
+        if self._console is console and (sink := _command_output_sink.get()) is not None:
+            sink.append(text)
+            return
         if self.before_print:
             self.before_print()
         dock = get_active_dock() if self._console is console else None
@@ -216,6 +253,9 @@ class BlockPrinter:
             self.after_print()
 
     def block(self, renderable: Any) -> None:
+        if self._console is console and (sink := _command_output_sink.get()) is not None:
+            sink.append(renderable)
+            return
         if self.before_print:
             self.before_print()
         dock = get_active_dock() if self._console is console else None

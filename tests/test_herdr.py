@@ -249,7 +249,7 @@ def test_screen_title_falls_back_to_the_class_name() -> None:
     assert screen_title(PlainScreen()) == "Plain Screen"
 
 
-async def test_ask_reports_blocked_while_the_modal_is_open(factory: RecordingRunner) -> None:
+async def test_ask_does_not_report_blocked_for_slash_modals(factory: RecordingRunner) -> None:
     import asyncio
 
     from quartz.tui import modals
@@ -271,6 +271,43 @@ async def test_ask_reports_blocked_while_the_modal_is_open(factory: RecordingRun
     set_active_dock(Dock())
     try:
         task = asyncio.create_task(modals._ask(NativeOptionPicker("Pick a model", [("a", "A")])))
+        await started.wait()
+        reporter.flush(2.0)
+        assert factory.states() == []
+
+        release.set()
+        assert await task == "chosen"
+        reporter.flush(2.0)
+        assert factory.states() == []
+    finally:
+        set_active_dock(None)
+        herdr.stop()
+
+
+async def test_ask_reports_blocked_when_opted_in(factory: RecordingRunner) -> None:
+    import asyncio
+
+    from quartz.tui import modals
+    from quartz.tui.native_modals import NativeOptionPicker
+    from quartz.tui.render import set_active_dock
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Dock:
+        async def ask(self, screen: object) -> str:
+            started.set()
+            await release.wait()
+            return "chosen"
+
+    env = {"HERDR_ENV": "1", "HERDR_PANE_ID": "p1", "HERDR_BIN_PATH": "/opt/herdr"}
+    reporter = herdr.start(env=env, runner=factory)
+    assert reporter is not None
+    set_active_dock(Dock())
+    try:
+        task = asyncio.create_task(
+            modals._ask(NativeOptionPicker("Pick a model", [("a", "A")]), report_blocked=True)
+        )
         await started.wait()
         reporter.flush(2.0)
         assert factory.states() == ["blocked"]

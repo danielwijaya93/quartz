@@ -268,6 +268,100 @@ async def test_native_dock_ask_modal_and_dispatch(tmp_path: Path) -> None:
     assert not dock.modal_open
 
 
+@pytest.mark.asyncio
+async def test_native_dock_history_cycling_through_slash_commands(tmp_path: Path) -> None:
+    rt = _fake_rt(tmp_path)
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (80, 24))
+    dock._loop = asyncio.get_running_loop()
+
+    for entry in ("hello world", "/usage", "/help", "follow up"):
+        dock._history.append(entry)
+
+    # Start with a draft and walk all the way up through slash commands without getting stuck.
+    dock.dispatch_event(KeyEvent("d", text="d"))
+    assert dock.input.text == "d"
+
+    for expected in ("follow up", "/help", "/usage", "hello world"):
+        dock.dispatch_event(KeyEvent("up"))
+        assert dock.input.text == expected
+        assert not dock.completions_visible()
+
+    # Pressing Up again at the oldest entry must not open completions or trap Down.
+    dock.dispatch_event(KeyEvent("up"))
+    assert dock.input.text == "hello world"
+    assert not dock.completions_visible()
+
+    # Walk back down even if cursor is moved left from end-of-line.
+    dock.dispatch_event(KeyEvent("left"))
+    for expected in ("/usage", "/help", "follow up", "d"):
+        dock.dispatch_event(KeyEvent("down"))
+        assert dock.input.text == expected
+        assert not dock.completions_visible()
+
+    # Ctrl+C clear draft resets history cursor so the next Up starts from newest entry.
+    dock.dispatch_event(KeyEvent("up"))
+    assert dock.input.text == "follow up"
+    dock.dispatch_event(KeyEvent("up"))
+    assert dock.input.text == "/help"
+    dock.dispatch_event(KeyEvent("ctrl+c"))
+    assert dock.input.text == ""
+    dock.dispatch_event(KeyEvent("up"))
+    assert dock.input.text == "follow up"
+
+
+@pytest.mark.asyncio
+async def test_native_dock_slash_command_output_below_composer_and_esc_dismiss(tmp_path: Path) -> None:
+    from quartz.core.pricing import TurnUsage
+    from quartz.tui.render import set_active_dock
+
+    rt = _fake_rt(tmp_path)
+    rt.usage_stats = TurnUsage()
+    stream = io.StringIO()
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=stream, size_fn=lambda: (80, 24))
+    dock._loop = asyncio.get_running_loop()
+
+    set_active_dock(dock)
+    try:
+        await dock._handle_submitted_idle("/usage")
+        assert dock.has_command_output
+        # Must NOT have been printed permanently to scrollback.
+        assert not dock._renderer._pending_scrollback
+        assert not dock._renderer._history
+
+        lines, _cursor = dock.render_frame()
+        plain = "\n".join(lines)
+        prompt_idx = next(i for i, line in enumerate(lines) if "❯" in line)
+        usage_idx = next(i for i, line in enumerate(lines) if "Last context:" in line)
+        assert usage_idx > prompt_idx
+        assert "Esc to dismiss" in plain
+
+        # Esc dismisses the transient output panel cleanly.
+        dock.dispatch_event(KeyEvent("escape"))
+        assert not dock.has_command_output
+        lines_after, _ = dock.render_frame()
+        assert "Last context:" not in "\n".join(lines_after)
+
+        # Long output is height-capped to terminal height.
+        dock.set_command_output(["\n".join(f"line {i}" for i in range(60))])
+        capped_lines, _ = dock.render_frame()
+        assert len(capped_lines) <= 24
+        assert any("more lines" in line for line in capped_lines)
+
+        # Submitting a normal chat prompt auto-clears transient command output.
+        called = False
+
+        async def _fake_turn() -> None:
+            nonlocal called
+            called = True
+
+        dock._execute_dock_turn = _fake_turn  # type: ignore[method-assign]
+        await dock._handle_submitted_idle("hello")
+        assert called
+        assert not dock.has_command_output
+    finally:
+        set_active_dock(None)
+
+
 def test_select_tui_accepts_native(monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.cli.app import _select_tui
 

@@ -49,6 +49,7 @@ class DockInputFlowMixin:
         _steering_queue: asyncio.Queue[str] | None
         _active_tracker: Any
         _queued_prompts: list[str]
+        _command_output: list[Any] | None
 
         @property
         def terminal_width(self) -> int: ...
@@ -143,17 +144,31 @@ class DockInputFlowMixin:
     def _load_history_entry(self, text: str) -> None:
         self.input.load_text(text)
         self.input.move_cursor(cast(Any, self.input.document).end)
-        self._refresh_completions()
+        self._close_completions()
 
     # ------------------------------------------------------------------
     # Input actions & turn execution
     # ------------------------------------------------------------------
+
+    @property
+    def has_command_output(self) -> bool:
+        with self._lock:
+            return bool(getattr(self, "_command_output", None))
+
+    def set_command_output(self, items: list[Any] | None) -> None:
+        with self._lock:
+            self._command_output = list(items) if items else None
+        self._invalidate()
+
+    def clear_command_output(self) -> None:
+        self.set_command_output(None)
 
     def _input_context(self) -> InputContext:
         return InputContext(
             turn_running=self.is_turn_running,
             has_completions=self._completions.visible,
             has_selected_completion=self._completions.index is not None,
+            has_command_output=getattr(self, "has_command_output", False),
             draft=self.input.text,
         )
 
@@ -161,6 +176,8 @@ class DockInputFlowMixin:
         action = decide_escape(self._input_context())
         if action is EscapeAction.CANCEL_COMPLETION:
             self._close_completions()
+        elif action is EscapeAction.DISMISS_COMMAND_OUTPUT:
+            self.clear_command_output()
         elif action is EscapeAction.ABORT_TURN:
             self.abort_turn()
 
@@ -171,6 +188,7 @@ class DockInputFlowMixin:
         elif action is CtrlCAction.CLEAR_DRAFT:
             self.input.clear()
             self._close_completions()
+            self._history.reset()
             self._invalidate()
         else:
             self.exit()
@@ -221,6 +239,8 @@ class DockInputFlowMixin:
         if action is SubmitAction.IGNORE:
             self._invalidate()
         elif action is SubmitAction.STEER:
+            if hasattr(self, "clear_command_output"):
+                self.clear_command_output()
             if self._steering_queue is not None:
                 self._steering_queue.put_nowait(text)
             with self._lock:
@@ -228,6 +248,8 @@ class DockInputFlowMixin:
             if tracker is not None:
                 tracker.add_steering_message(text)
         elif action is SubmitAction.QUEUE:
+            if hasattr(self, "clear_command_output"):
+                self.clear_command_output()
             with self._lock:
                 self._queued_prompts.append(text)
                 count = len(self._queued_prompts)

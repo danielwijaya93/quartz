@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 class EscapeAction(enum.Enum):
     CANCEL_COMPLETION = "cancel_completion"
+    DISMISS_COMMAND_OUTPUT = "dismiss_command_output"
     ABORT_TURN = "abort_turn"
     NOTHING = "nothing"
 
@@ -48,12 +49,15 @@ class InputContext:
     turn_running: bool = False
     has_completions: bool = False
     has_selected_completion: bool = False
+    has_command_output: bool = False
     draft: str = ""
 
 
 def decide_escape(ctx: InputContext) -> EscapeAction:
     if ctx.has_completions:
         return EscapeAction.CANCEL_COMPLETION
+    if ctx.has_command_output:
+        return EscapeAction.DISMISS_COMMAND_OUTPUT
     if ctx.turn_running:
         return EscapeAction.ABORT_TURN
     return EscapeAction.NOTHING

@@ -65,6 +65,7 @@ class DockHost(Protocol):
 
     def exit(self) -> None: ...
     def set_live_renderable(self, renderable: Any | None) -> None: ...
+    def set_command_output(self, items: list[Any] | None) -> None: ...
     def _refresh_bg_count(self) -> None: ...
     def _invalidate(self) -> None: ...
     def _notify(self, title: str, body: str = "") -> None: ...
@@ -74,11 +75,23 @@ class DockHost(Protocol):
     async def _run_slash_command_async(self, text: str) -> None: ...
 
 
+async def _execute_slash_command(dock: DockHost, text: str) -> bool | None:
+    """Run one slash command, routing its output to the dock's transient command pane."""
+    from quartz.tui.command_modals import _handle_slash_command_async
+    from quartz.tui.render import capture_command_output
+
+    with capture_command_output() as captured:
+        cmd_res = await _handle_slash_command_async(dock.rt, text)
+    if cmd_res is not None:
+        setter = getattr(dock, "set_command_output", None)
+        if callable(setter):
+            setter(captured or None)
+    return cmd_res
+
+
 async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: Any) -> None:
     """Handle idle user input: run a slash command or append user message and start a turn."""
-    from quartz.tui.command_modals import _handle_slash_command_async
-
-    cmd_res = await _handle_slash_command_async(dock.rt, text)
+    cmd_res = await _execute_slash_command(dock, text)
     if cmd_res is True:
         dock.exit()
         return
@@ -87,6 +100,9 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
         dock._invalidate()
         return
 
+    setter = getattr(dock, "set_command_output", None)
+    if callable(setter):
+        setter(None)
     active_printer.block(render_user_prompt(text, width=dock.terminal_width))
 
     try:
@@ -285,9 +301,7 @@ def signal_abort_turn(
 
 async def run_slash_command_async(dock: DockHost, text: str) -> None:
     """Run one slash command natively on the event loop without the worker lock."""
-    from quartz.tui.command_modals import _handle_slash_command_async
-
-    if await _handle_slash_command_async(dock.rt, text) is True:
+    if await _execute_slash_command(dock, text) is True:
         dock.exit()
         return
     dock._refresh_bg_count()
