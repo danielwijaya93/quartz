@@ -23,7 +23,6 @@ from quartz.tui import render
 from quartz.tui.render import (
     MarkdownBlockStreamer,
     TurnProgressTracker,
-    _render_bash_notice,
     _render_compaction,
     _render_tool_call,
     _render_tool_result,
@@ -123,8 +122,8 @@ class TuiTurnView(TurnView):
         _render_compaction(result)
 
     def on_bash_notice(self, notice: str) -> None:
+        # Agent-only: the full notice stays in messages, never in chat.
         self._tracker.refresh()
-        _render_bash_notice(notice)
 
     def on_steering(self, text: str) -> None:
         if self._steering_sink is not None:
