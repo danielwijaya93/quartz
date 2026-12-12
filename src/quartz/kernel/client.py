@@ -168,7 +168,34 @@ class KernelClient(KernelClientTransport):
         return self._bash_manager.running_count()
 
     def running_bash_jobs(self) -> list[BashJobInfo]:
-        return cast(list[BashJobInfo], self._live_bash_jobs())
+        """Return the live merged job list: manager jobs plus pushed extras.
+
+        The manager list is read fresh on every query because detached jobs
+        cannot refresh this client's pushed cache: their supervisor is an
+        independent process with no channel back, so a detached start in
+        another session, a fresh session's first query, and a detached
+        finish are all invisible to a cache-only read. The manager merges
+        tracked jobs with the on-disk detached registry. Pushed entries the
+        manager does not know (legacy ``bg_jobs`` frames) are kept, except
+        stale ``bash-detached`` copies, which the live list supersedes --
+        an already-finished detached job must not reappear from cache.
+        """
+        live: list[dict[str, Any]] = self._bash_manager.running_jobs()
+        # Compare pids as strings: a pushed frame may carry a pid as text
+        # while the manager carries it as an int (or the other way round).
+        live_pids = {str(job.get("pid")) for job in live if job.get("pid") is not None}
+        extra: list[dict[str, Any]] = []
+        for job in self._live_bash_jobs():
+            if job.get("kind") == "bash-detached":
+                continue
+            pid = job.get("pid")
+            if isinstance(pid, (int, str)) and not isinstance(pid, bool) and str(pid) in live_pids:
+                continue
+            extra.append(job)
+        merged: list[dict[str, Any]] = [*live, *extra]
+        self._update_bg_jobs(merged)
+        self._update_bg_count(len(merged))
+        return cast(list[BashJobInfo], merged)
 
     async def abash_tail(self, pid: int, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
         del timeout
