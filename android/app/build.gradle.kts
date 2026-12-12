@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -36,13 +38,27 @@ android {
     }
 
     signingConfigs {
-        val ksPath = System.getenv("KEYSTORE_PATH")
-        if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+        val envKsPath = System.getenv("KEYSTORE_PATH")
+        val localPropsFile = file("${System.getProperty("user.home")}/.android/quartz-release.properties")
+        val localProps = Properties().apply {
+            if (localPropsFile.isFile) {
+                localPropsFile.inputStream().use { load(it) }
+            }
+        }
+        val ksPath = envKsPath?.takeIf { it.isNotBlank() } ?: localProps.getProperty("storeFile")
+        val ksPass = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+            ?: localProps.getProperty("storePassword")
+        val ksAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+            ?: localProps.getProperty("keyAlias")
+        val ksKeyPass = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+            ?: localProps.getProperty("keyPassword")
+
+        if (!ksPath.isNullOrBlank() && file(ksPath).isFile && !ksAlias.isNullOrBlank()) {
             create("release") {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                storePassword = ksPass ?: ""
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass ?: ""
             }
         }
     }
