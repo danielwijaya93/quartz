@@ -437,10 +437,10 @@ def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.prompt import PROMPT_CORE
 
-    assert "Chain aggressively in ONE cell" in PROMPT_CORE
-    assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
+    assert "Batch sequential steps in one cell" in PROMPT_CORE
+    assert "Change files surgically" in PROMPT_CORE
     assert "curated helpers refined from real usage" in PROMPT_CORE
-    assert "Local helpers are synchronous" in PROMPT_CORE
+    assert "do not resend the whole cell" in PROMPT_CORE
 
 
 def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) -> None:
