@@ -928,3 +928,138 @@ async def test_detached_bash_appears_in_jobs_of_fresh_client(
         if c2 is not None:
             c2.close()
         c1.close()
+async def test_detached_bash_completion_wakes_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    client = KernelClient(cwd=tmp_path)
+    await client.astart()
+    try:
+        r = await client.exec_cell(
+            "h = bash('echo DETDONE; sleep 0.3; echo FIN', timeout=30, detach=True, "
+            "check_every=0.5); print(h.pid)"
+        )
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        ev = await _wait_for_event(client, "bash_done", timeout=6.0)
+        assert ev["pid"] == pid
+        assert ev["exit_code"] == 0
+        assert ev.get("detached") is True
+        assert "FIN" in str(ev.get("tail", ""))
+    finally:
+        await client.aclose()
+
+
+async def test_detached_bash_check_every_ticks_wake_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    client = KernelClient(cwd=tmp_path)
+    await client.astart()
+    try:
+        r = await client.exec_cell(
+            "h = bash('echo TICKSTART; sleep 2; echo TICKEND', timeout=30, detach=True, "
+            "check_every=0.5); print(h.pid)"
+        )
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        events: list[dict[str, object]] = []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 8.0
+        while loop.time() < deadline:
+            if await client.wait_event(timeout=0.5):
+                events.extend(client.drain_events())
+            if any(e.get("event") == "bash_done" and e.get("pid") == pid for e in events):
+                break
+        kinds = [str(e.get("event")) for e in events if e.get("pid") == pid]
+        assert "bash_tick" in kinds, kinds
+        assert "bash_done" in kinds, kinds
+        assert kinds.index("bash_tick") < kinds.index("bash_done"), kinds
+        tick = next(e for e in events if e.get("event") == "bash_tick")
+        assert tick["pid"] == pid
+        assert float(tick["elapsed"]) >= 0.4  # type: ignore[arg-type]
+        assert "TICKSTART" in str(tick.get("tail", ""))
+    finally:
+        await client.aclose()
+
+
+async def test_detached_bash_completion_wakes_without_check_every(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    events: list[dict[str, object]] = []
+    bm = HostBashManager(
+        cwd=tmp_path,
+        spawn_spec=lambda _cmd: (None, {}),
+        on_bg_update=lambda *_args: None,
+        on_event=events.append,
+    )
+    try:
+        started = bm.start_bash("echo ONLYDONE; sleep 0.2", timeout=30.0, detach=True)
+        pid = int(started["pid"])
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 6.0
+        while loop.time() < deadline:
+            if any(e.get("event") == "bash_done" and e.get("pid") == pid for e in events):
+                break
+            await asyncio.sleep(0.05)
+        done = [e for e in events if e.get("event") == "bash_done" and e.get("pid") == pid]
+        assert len(done) == 1, events
+        assert done[0]["exit_code"] == 0
+        assert "ONLYDONE" in str(done[0].get("tail", ""))
+        assert not [e for e in events if e.get("event") == "bash_tick" and e.get("pid") == pid]
+    finally:
+        bm.close_all()
+
+
+async def test_detached_bash_adoption_wakes_new_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    client_a = KernelClient(cwd=tmp_path)
+    await client_a.astart()
+    r = await client_a.exec_cell(
+        "h = bash('echo ADOPT1; sleep 2; echo ADOPT2', timeout=30, detach=True, "
+        "check_every=0.5); print(h.pid)"
+    )
+    assert r.ok, r.stderr
+    pid = int(r.stdout.strip().splitlines()[-1])
+    client_a.close()
+
+    client_b = KernelClient(cwd=tmp_path)
+    await client_b.astart()
+    try:
+        ev = await _wait_for_event(client_b, "bash_done", timeout=8.0)
+        assert ev["pid"] == pid
+        assert ev["exit_code"] == 0
+        assert "ADOPT2" in str(ev.get("tail", ""))
+    finally:
+        await client_b.aclose()
+
+    # Already-finished choice: a later session does not replay the completion.
+    client_c = KernelClient(cwd=tmp_path)
+    await client_c.astart()
+    try:
+        await asyncio.sleep(1.2)
+        replayed = [
+            e for e in client_c.drain_events() if e.get("event") == "bash_done" and e.get("pid") == pid
+        ]
+        assert replayed == []
+    finally:
+        await client_c.aclose()
+
+def test_bash_tick_event_formats_as_notice() -> None:
+    from quartz.core.background import format_bash_events
+
+    out = format_bash_events(
+        [
+            {
+                "event": "bash_tick",
+                "pid": 123,
+                "command": "sleep 30",
+                "elapsed": 30.0,
+                "tail": "hello\n",
+            }
+        ]
+    )
+    assert out is not None and "[bash-tick" in out and "hello" in out
