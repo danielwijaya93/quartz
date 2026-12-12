@@ -193,9 +193,16 @@ def test_palette_and_theme_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert palette_for_name("dracula").accent.color is not None
     names = theme_names()
     assert names[0] == DEFAULT_THEME
+    assert "quartz-teal" in names
+    assert "quartz-violet" in names
+    assert "quartz-rose" in names
+    assert "quartz-amber" in names
+    assert "quartz-mono" in names
     assert set(names) == THEME_NAMES
     assert uses_terminal_palette(DEFAULT_THEME)
+    assert not uses_terminal_palette("quartz-violet")
     assert not uses_terminal_palette("dracula")
+    assert palette_for_name("quartz-rose").accent.color != palette_for_name("quartz-teal").accent.color
 
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setenv("QUARTZ_THEME", "nord")

@@ -12,6 +12,40 @@ import {
   updateMruOrder,
 } from './terminal_protocol.js';
 
+const ACCENT_PRESETS = {
+  teal:    { light: '#0a7e8c', dark: '#2dd4bf', lightFg: '#ffffff', darkFg: '#051816' },
+  blue:    { light: '#2563eb', dark: '#60a5fa', lightFg: '#ffffff', darkFg: '#061326' },
+  violet:  { light: '#7c3aed', dark: '#a78bfa', lightFg: '#ffffff', darkFg: '#160a2e' },
+  rose:    { light: '#e11d48', dark: '#fb7185', lightFg: '#ffffff', darkFg: '#2a0610' },
+  amber:   { light: '#b45309', dark: '#fbbf24', lightFg: '#ffffff', darkFg: '#241403' },
+  emerald: { light: '#059669', dark: '#34d399', lightFg: '#ffffff', darkFg: '#041c13' },
+  mono:    { light: '#27272a', dark: '#e4e7ec', lightFg: '#ffffff', darkFg: '#0c0e11' },
+};
+
+function storedAccentChoice() {
+  try {
+    const v = (localStorage.getItem('quartz_accent') || '').trim().toLowerCase();
+    if (v && Object.prototype.hasOwnProperty.call(ACCENT_PRESETS, v)) return v;
+  } catch {}
+  return 'teal';
+}
+
+function applyAccentChoice(choice, { persist = true } = {}) {
+  const key = Object.prototype.hasOwnProperty.call(ACCENT_PRESETS, choice) ? choice : 'teal';
+  const preset = ACCENT_PRESETS[key];
+  const root = document.documentElement.style;
+  root.setProperty('--accent-light', preset.light);
+  root.setProperty('--accent-dark', preset.dark);
+  root.setProperty('--accent-fg-light', preset.lightFg);
+  root.setProperty('--accent-fg-dark', preset.darkFg);
+  if (persist) {
+    try {
+      if (key === 'teal') localStorage.removeItem('quartz_accent');
+      else localStorage.setItem('quartz_accent', key);
+    } catch {}
+  }
+}
+
 const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
 
 function storedThemeChoice() {
@@ -862,9 +896,11 @@ darkMql.addEventListener('change', () => {
 
 window.addEventListener('storage', (ev) => {
   if (ev.key === 'color-scheme') applyThemeChoice(storedThemeChoice(), { persist: false });
+  if (ev.key === 'quartz_accent') applyAccentChoice(storedAccentChoice(), { persist: false });
 });
 
 applyThemeChoice(storedThemeChoice(), { persist: false });
+applyAccentChoice(storedAccentChoice(), { persist: false });
 
 els.openPathForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -954,6 +990,11 @@ window.QuartzBridge = {
   setTheme(choice) {
     if (choice === 'system' || choice === 'dark' || choice === 'light') {
       applyThemeChoice(choice, { persist: true });
+    }
+  },
+  setAccent(choice) {
+    if (typeof choice === 'string') {
+      applyAccentChoice(choice.trim().toLowerCase(), { persist: true });
     }
   },
   setFontSize(size) {

@@ -82,9 +82,47 @@ def _hex_palette(
     )
 
 
+_QUARTZ_COLOR_THEMES: tuple[str, ...] = (
+    "quartz-teal",
+    "quartz-blue",
+    "quartz-violet",
+    "quartz-rose",
+    "quartz-amber",
+    "quartz-emerald",
+    "quartz-mono",
+)
+
 _NATIVE_PALETTES: dict[str, Palette] = {
     DEFAULT_THEME: ANSI_PALETTE,
     f"{DEFAULT_THEME}-light": ANSI_PALETTE,
+    "quartz-teal": _hex_palette(
+        primary="#2dd4bf", secondary="#5eead4", accent="#2dd4bf",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
+    "quartz-blue": _hex_palette(
+        primary="#60a5fa", secondary="#93c5fd", accent="#60a5fa",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
+    "quartz-violet": _hex_palette(
+        primary="#a78bfa", secondary="#c4b5fd", accent="#a78bfa",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
+    "quartz-rose": _hex_palette(
+        primary="#fb7185", secondary="#fda4af", accent="#fb7185",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
+    "quartz-amber": _hex_palette(
+        primary="#fbbf24", secondary="#fcd34d", accent="#fbbf24",
+        success="#34d399", warning="#f59e0b", error="#f87171",
+    ),
+    "quartz-emerald": _hex_palette(
+        primary="#34d399", secondary="#6ee7b7", accent="#34d399",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
+    "quartz-mono": _hex_palette(
+        primary="#a1a1aa", secondary="#71717a", accent="#e4e7ec",
+        success="#34d399", warning="#fbbf24", error="#f87171",
+    ),
     "ansi-dark": ANSI_PALETTE,
     "ansi-light": ANSI_PALETTE,
     "catppuccin-mocha": _hex_palette(
@@ -138,8 +176,8 @@ def palette_for_name(name: str) -> Palette:
 
 
 def native_theme_names() -> list[str]:
-    """Every selectable theme, Quartz ANSI themes first."""
-    quartz = [DEFAULT_THEME, f"{DEFAULT_THEME}-light"]
+    """Every selectable theme, Quartz ANSI and color themes first."""
+    quartz = [DEFAULT_THEME, f"{DEFAULT_THEME}-light", *_QUARTZ_COLOR_THEMES]
     return quartz + sorted(THEME_NAMES.difference(quartz))
 
 

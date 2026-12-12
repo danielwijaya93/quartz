@@ -284,6 +284,7 @@ class CommandCenterDrawer(
 
     fun applyTheme(dark: Boolean) {
         isDarkTheme = dark
+        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
         if (dark) {
             bg = Color.parseColor("#0C0E11")
             railBg = Color.parseColor("#111419")
@@ -292,8 +293,8 @@ class CommandCenterDrawer(
             border = Color.parseColor("#252B36")
             textPrimary = Color.parseColor("#E4E7EC")
             textMuted = Color.parseColor("#8B93A1")
-            accent = Color.parseColor("#2DD4BF")
-            accentFg = Color.parseColor("#051816")
+            accent = resolvedAccent.accent
+            accentFg = resolvedAccent.accentFg
             okColor = Color.parseColor("#34D399")
             dangerColor = Color.parseColor("#F87171")
         } else {
@@ -304,8 +305,8 @@ class CommandCenterDrawer(
             border = Color.parseColor("#D2D4CC")
             textPrimary = Color.parseColor("#141619")
             textMuted = Color.parseColor("#555B65")
-            accent = Color.parseColor("#0A7E8C")
-            accentFg = Color.parseColor("#FFFFFF")
+            accent = resolvedAccent.accent
+            accentFg = resolvedAccent.accentFg
             okColor = Color.parseColor("#157A3C")
             dangerColor = Color.parseColor("#C62828")
         }

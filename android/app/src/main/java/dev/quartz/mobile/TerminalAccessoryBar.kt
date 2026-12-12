@@ -239,7 +239,9 @@ class TerminalAccessoryBar @JvmOverloads constructor(
 
     fun applyTheme(dark: Boolean) {
         isDarkTheme = dark
-        palette = if (dark) darkPalette else lightPalette
+        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
+        val base = if (dark) darkPalette else lightPalette
+        palette = base.copy(accent = resolvedAccent.accent, accentBg = resolvedAccent.accentSoft)
 
         leftPill.background = makePillBackground(palette.pillFill, palette.pillStroke)
         rightPill.background = makeRipplePill(palette.pillFill, palette.pillStroke, palette.ripple)
