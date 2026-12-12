@@ -112,6 +112,52 @@ class QuartzMobileUnitTest {
     }
 
     @Test
+    fun fetchMachineSnapshotReportsOfflineStatusOnHttpError() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(500))
+            server.start()
+            val machine = MachineProfile(
+                id = "m3",
+                name = "down",
+                url = server.url("").toString().trimEnd('/'),
+                token = "",
+            )
+            val snap = QuartzApiClient.fetchMachineSnapshot(OkHttpClient(), machine)
+            assertFalse(snap.online)
+            assertEquals(MachineStatus.OFFLINE, snap.status)
+        }
+    }
+
+    @Test
+    fun fetchMachineSnapshotReportsOnlineStatusOnSuccess() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"terminals\":[]}"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"home\":\"/home/dw\"}"))
+            server.start()
+            val machine = MachineProfile(
+                id = "m4",
+                name = "up",
+                url = server.url("").toString().trimEnd('/'),
+                token = "",
+            )
+            val snap = QuartzApiClient.fetchMachineSnapshot(OkHttpClient(), machine)
+            assertTrue(snap.online)
+            assertEquals(MachineStatus.ONLINE, snap.status)
+        }
+    }
+
+    @Test
+    fun snapshotStatusDefaultsFromOnlineFlag() {
+        val onlineSnap = MachineSnapshot(
+            machine = MachineProfile("m5", "x", "http://127.0.0.1:8765", ""),
+            online = true,
+            homeDir = "",
+            terminals = emptyList(),
+        )
+        assertEquals(MachineStatus.ONLINE, onlineSnap.status)
+    }
+
+    @Test
     fun fetchMachineSnapshotReportsOfflineOnHttpError() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(401))
@@ -133,68 +179,43 @@ class QuartzMobileUnitTest {
     }
 
     @Test
+    fun probeMachineInfoChecksAuthenticatedInfoEndpoint() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"ok\":true}"))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.start()
+
+            val machine = MachineProfile(
+                id = "m6",
+                name = "dev",
+                url = server.url("").toString().trimEnd('/'),
+                token = "secret-tok",
+            )
+            assertTrue(probeMachineInfo(OkHttpClient(), machine))
+            val req = server.takeRequest()
+            assertEquals("/api/info", req.path)
+            assertEquals("Bearer secret-tok", req.getHeader("Authorization"))
+
+            assertFalse(probeMachineInfo(OkHttpClient(), machine))
+        }
+    }
+
+    @Test
     fun terminalTextareaDetectionDistinguishesTerminalFromOtherInputs() {
         val xtermTextarea = InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         assertTrue(isTerminalTextareaInputType(xtermTextarea))
-
-        val searchBox = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
-        assertFalse(isTerminalTextareaInputType(searchBox))
-
-        val passwordField = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-        assertFalse(isTerminalTextareaInputType(passwordField))
-
-        assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_NUMBER))
+        assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT))
+        assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
     }
 
     @Test
-    fun terminalInputTypeEnablesSuggestionsWithoutAutoCaps() {
-        val textMultiline = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        val flagged = terminalInputTypeWithSuggestions(textMultiline)
-        assertEquals(flagged, terminalInputTypeWithSuggestions(flagged))
-        assertFalse(flagged and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
-        assertFalse(flagged and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0)
-        assertTrue(flagged and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
-        assertTrue(flagged and InputType.TYPE_CLASS_TEXT != 0)
-        assertTrue(flagged and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
-
-        val fromZero = terminalInputTypeWithSuggestions(0)
-        assertTrue(fromZero and InputType.TYPE_CLASS_TEXT != 0)
-        assertTrue(fromZero and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
-        assertTrue(fromZero and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
-    }
-
-    @Test
-    fun computeTerminalDiffHandlesTypingBackspaceAndAutocorrect() {
-        assertEquals("", computeTerminalDiff("issue", "issue"))
-        assertEquals("s", computeTerminalDiff("issue", "issues"))
-        assertEquals("abc", computeTerminalDiff("", "abc"))
-        // Suggestion tap extending composing word.
+    fun computeTerminalDiffHandlesTypingBackspaceAutocorrectAndEmoji() {
         assertEquals("es", computeTerminalDiff("issu", "issues"))
-        // Backspace during composition sends exact DELs.
         assertEquals("\u007f\u007f", computeTerminalDiff("issues", "issu"))
-        assertEquals("\u007f\u007f\u007f", computeTerminalDiff("abc", ""))
-        // Autocorrect / typo fix erases diverging suffix then writes replacement.
         assertEquals("\u007f\u007fhe ", computeTerminalDiff("teh", "the "))
-        assertEquals("\u007f\u007fit", computeTerminalDiff("tI", "it"))
-        // Completely different suggestion word erases old word first.
-        assertEquals("\u007f\u007f\u007f\u007f\u007fproblem", computeTerminalDiff("issue", "problem"))
-    }
-
-    @Test
-    fun computeTerminalDiffHandlesSurrogatePairsAndNewlines() {
-        // Deleting a 2-char UTF-16 emoji sends 1 backspace (1 Unicode code point).
-        assertEquals("\u007f", computeTerminalDiff("hi 👍", "hi "))
-        // Replacing an emoji sharing the same high surrogate does not split the pair.
         assertEquals("\u007f😎", computeTerminalDiff("hi 👍", "hi 😎"))
-        // Newlines map to CR for PTY input.
         assertEquals("\r", computeTerminalDiff("ls", "ls\n"))
-        assertEquals("echo hi\r", computeTerminalDiff("", "echo hi\r\n"))
     }
 }

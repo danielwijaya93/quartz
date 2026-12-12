@@ -50,6 +50,10 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     var listener: Listener? = null
 
+    companion object {
+        private const val HUB_POLL_INTERVAL_MS = 5_000L
+    }
+
     private var activeMachineId: String? = null
     private var activeTermId: String? = null
     private var currentTab: String = "inbox" // "inbox" | "spaces"
@@ -62,14 +66,30 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollClient = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
         .build()
 
+    private var hubPollRunning = false
+    private val hubPollRunnable = object : Runnable {
+        override fun run() {
+            if (!isOpen()) {
+                hubPollRunning = false
+                return
+            }
+            refreshAllMachines()
+            mainHandler.postDelayed(this, HUB_POLL_INTERVAL_MS)
+        }
+    }
+
+    private val statusListener = MachineStatusMonitor.StatusListener { machineId, status ->
+        onMonitorStatusChanged(machineId, status)
+    }
+
     private val headerTitle: TextView
-    private val syncBtn: ImageView
     private val settingsBtn: ImageView
     private val searchWrap: LinearLayout
     private val searchBox: LinearLayout
@@ -104,7 +124,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         isClickable = true
         isFocusable = true
 
-        // Top Bar: Bold "Inbox" / "Spaces" + [sync] [settings gear]
+        // Top Bar: Bold "Inbox" / "Spaces" + [settings gear]
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -116,13 +136,6 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
         }
-        syncBtn = ImageView(context).apply {
-            setImageResource(R.drawable.ic_dir_sync)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Refresh"
-            setOnClickListener { refreshAllMachines() }
-        }
         settingsBtn = ImageView(context).apply {
             setImageResource(R.drawable.ic_settings)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -131,7 +144,6 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             setOnClickListener { listener?.onOpenSettings() }
         }
         header.addView(headerTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(syncBtn, LayoutParams(dp(36), dp(36)))
         header.addView(settingsBtn, LayoutParams(dp(36), dp(36)).apply { marginStart = dp(4) })
         addView(header)
 
@@ -255,10 +267,66 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         updateTabStyles()
         renderCurrentTab()
         refreshAllMachines()
+        if (!hubPollRunning) {
+            hubPollRunning = true
+            mainHandler.postDelayed(hubPollRunnable, HUB_POLL_INTERVAL_MS)
+        }
     }
 
     fun close() {
         visibility = GONE
+        hubPollRunning = false
+        mainHandler.removeCallbacks(hubPollRunnable)
+    }
+
+    /** Call from Activity onResume so SSE status updates dots and polling resumes when hub is open. */
+    fun attachMonitor() {
+        MachineStatusMonitor.addStatusListener(statusListener)
+        if (isOpen() && !hubPollRunning) {
+            hubPollRunning = true
+            mainHandler.postDelayed(hubPollRunnable, HUB_POLL_INTERVAL_MS)
+        }
+    }
+
+    /** Call from Activity onPause/onDestroy so zero polling runs in the background. */
+    fun detachMonitor() {
+        MachineStatusMonitor.removeStatusListener(statusListener)
+        hubPollRunning = false
+        mainHandler.removeCallbacks(hubPollRunnable)
+    }
+
+    private fun onMonitorStatusChanged(machineId: String, status: MachineStatus) {
+        var changed = false
+        val updated = lastSnapshots.map { snap ->
+            if (snap.machine.id != machineId) {
+                snap
+            } else {
+                changed = true
+                snap.copy(
+                    online = status == MachineStatus.ONLINE,
+                    status = status,
+                    terminals = if (status == MachineStatus.OFFLINE) emptyList() else snap.terminals,
+                )
+            }
+        }
+        if (!changed) {
+            val machine = Prefs.getMachineById(context, machineId) ?: return
+            lastSnapshots = reconciledSnapshots(Prefs.getMachines(context)).map {
+                if (it.machine.id == machineId) {
+                    it.copy(online = status == MachineStatus.ONLINE, status = status)
+                } else {
+                    it
+                }
+            }
+        } else {
+            lastSnapshots = updated
+        }
+        listener?.onSnapshotsUpdated(lastSnapshots)
+        if (isOpen()) renderCurrentTab()
+        if (status == MachineStatus.ONLINE) {
+            val machine = Prefs.getMachineById(context, machineId)
+            if (machine != null) fetchAndApplyMachine(machine)
+        }
     }
 
     private fun switchTab(tab: String) {
@@ -295,7 +363,6 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
         setBackgroundColor(bg)
         headerTitle.setTextColor(fg)
-        syncBtn.imageTintList = ColorStateList.valueOf(muted)
         settingsBtn.imageTintList = ColorStateList.valueOf(fg)
         searchBox.background = sharpBox(surface, border, 6f)
         searchIcon.imageTintList = ColorStateList.valueOf(muted)
@@ -334,7 +401,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 snap
             } else {
                 val existing = snap.terminals.filterNot { it.termId == term.termId }
-                snap.copy(online = true, terminals = existing + term)
+                snap.copy(online = true, status = MachineStatus.ONLINE, terminals = existing + term)
             }
         }
         lastSnapshots = updated
@@ -353,7 +420,22 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         val byId = lastSnapshots.associateBy { it.machine.id }
         return machines.map { m ->
             val prev = byId[m.id]
-            prev?.copy(machine = m) ?: MachineSnapshot(m, online = true, homeDir = "", terminals = emptyList())
+            val monitorStatus = MachineStatusMonitor.statusOf(m.id)
+            if (prev != null) {
+                prev.copy(
+                    machine = m,
+                    status = monitorStatus,
+                    online = monitorStatus == MachineStatus.ONLINE,
+                )
+            } else {
+                MachineSnapshot(
+                    machine = m,
+                    online = monitorStatus == MachineStatus.ONLINE,
+                    status = monitorStatus,
+                    homeDir = "",
+                    terminals = emptyList(),
+                )
+            }
         }
     }
 
@@ -396,6 +478,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 MachineSnapshot(
                     machine = machine,
                     online = false,
+                    status = MachineStatus.OFFLINE,
                     homeDir = "",
                     terminals = emptyList(),
                     errorDetail = exc.javaClass.simpleName,
@@ -573,9 +656,10 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
             if (!snap.online) {
                 val cleanHost = snap.machine.url.removePrefix("http://").removePrefix("https://")
+                val label = if (snap.status == MachineStatus.UNKNOWN) "checking · $cleanHost" else "offline · $cleanHost"
                 listContainer.addView(
                     TextView(context).apply {
-                        text = "offline · $cleanHost"
+                        text = label
                         typeface = Typeface.MONOSPACE
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setTextColor(muted)
