@@ -19,7 +19,7 @@ from quartz.kernel.client_transport import KernelClientTransport
 from quartz.kernel.helpers import load_helpers
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
 from quartz.kernel.host_rpc import _HOST_IMAGE_SINK, HostRpcHandler
-from quartz.kernel.types import BashJobInfo, HelperListResult, KernelRpcFrame
+from quartz.kernel.types import DEFAULT_CELL_TIMEOUT_S, BashJobInfo, HelperListResult, KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ class KernelClient(KernelClientTransport):
         finally:
             self._bash_manager.end_cell(cell_id)
 
-    async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult:
+    async def exec_cell(self, code: str, timeout: float | None = DEFAULT_CELL_TIMEOUT_S) -> CellResult:
         """Execute ``code`` in a fresh one-shot Python subprocess at ``self.cwd``."""
         cell_id = uuid.uuid4().hex[:8]
         io_loop = self._ensure_io_loop()

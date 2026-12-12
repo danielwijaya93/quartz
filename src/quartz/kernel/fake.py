@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.base import CellResult
+from quartz.kernel.types import DEFAULT_CELL_TIMEOUT_S
 
 
 class FakeKernel:
@@ -18,6 +19,7 @@ class FakeKernel:
         self.configured: dict[str, Any] = {}
         self.events: list[dict[str, Any]] = []
         self.cells: list[tuple[str, CellResult]] = []
+        self.timeouts: list[float | None] = []
         self.restart_notice: str | None = None
         self.helpers: dict[str, Any] = {}
         self._todo_handler: Any = None
@@ -44,8 +46,8 @@ class FakeKernel:
             self.configured["headless"] = headless
         self.configured.update(kwargs)
 
-    async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult:
-        del timeout
+    async def exec_cell(self, code: str, timeout: float | None = DEFAULT_CELL_TIMEOUT_S) -> CellResult:
+        self.timeouts.append(timeout)
         res = CellResult(ok=True, stdout="", stderr="", result=None)
         self.cells.append((code, res))
         return res

@@ -38,7 +38,8 @@ class _StubKernel:
     def drain_events(self) -> list[dict[str, Any]]:
         return []
 
-    async def exec_cell(self, code: str) -> CellResult:
+    async def exec_cell(self, code: str, timeout: float | None = None) -> CellResult:
+        del timeout
         self.executed.append(code)
         if code.startswith("TODO:"):
             payload = json.loads(code.removeprefix("TODO:"))

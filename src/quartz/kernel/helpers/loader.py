@@ -217,7 +217,7 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
-        "- `bash(command, timeout=600) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
+        "- `bash(command, timeout=120) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
         "`BashResult(.exit_code, .output, .duration)` (never await `BashResult`); `.pid`, `.running`, `.tail(n=50)`, "
         "`.output()`, `.poll()`, `.kill()`. Across cells: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
         "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s; `await bash()`/`wait()` if slower; "

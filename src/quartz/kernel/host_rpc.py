@@ -12,6 +12,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["_HOST_IMAGE_SINK", "HostRpcHandler"]
@@ -131,7 +133,7 @@ class HostRpcHandler:
         if method == "bash.start":
             return bm.start_bash(
                 str(params.get("command", "")),
-                timeout=params.get("timeout", 600.0),
+                timeout=params.get("timeout", DEFAULT_BASH_TIMEOUT_S),
                 cell_id=params.get("cell_id"),
                 cwd=params.get("cwd"),
             )

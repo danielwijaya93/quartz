@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from quartz.kernel.bash_jobs import BashHandle, BashResult
 from quartz.kernel.helpers import _truncate
-from quartz.kernel.types import DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
+from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S, DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
 __all__ = [
     "DEFAULT_INLINE_WAIT_S",
@@ -175,7 +175,7 @@ class HostBashManager:
         self,
         command: str,
         *,
-        timeout: float | None = 600.0,
+        timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
         cell_id: str | None = None,
         cwd: str | Path | None = None,
         is_worker: bool = False,
@@ -322,12 +322,17 @@ class HostBashManager:
             res = await self._await_inline(handle, chunks, cell_id=cell_id)
             if res is None:
                 continue
-            suffix = " · timed out" if res.timed_out else ""
+            suffix = " · timed out (killed)" if res.timed_out else ""
             chunks.append(
                 f"[bash] {handle.command}\nexit: {res.exit_code} · {res.duration}s{suffix}\n"
             )
             if res.output:
                 chunks.append(res.output if res.output.endswith("\n") else res.output + "\n")
+            if res.timed_out:
+                chunks.append(
+                    "[hint] Bash job timed out and was killed. Re-run with "
+                    "bash(cmd, timeout=<larger>) if it needs longer, or split the work.\n"
+                )
         return "".join(chunks)
 
     async def _await_inline(

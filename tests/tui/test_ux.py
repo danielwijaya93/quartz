@@ -156,7 +156,8 @@ async def test_keyboard_interrupt_preserves_valid_tool_history(tmp_path: Path) -
         def drain_events(self):
             return []
 
-        async def exec_cell(self, code: str):
+        async def exec_cell(self, code: str, timeout: float | None = None):
+            del timeout
             raise KeyboardInterrupt()
 
         def interrupt(self):

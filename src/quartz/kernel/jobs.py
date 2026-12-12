@@ -9,6 +9,7 @@ from typing import Any
 
 from quartz.kernel.bash_jobs import BashResult, RemoteBashHandle
 from quartz.kernel.host_channel import current_cell_id
+from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S
 
 __all__ = ["JobOps"]
 
@@ -19,7 +20,7 @@ class JobOps:
     def __init__(self, *, channel: Any) -> None:
         self._channel = channel
 
-    def start_bash(self, command: str, timeout: float | None = 600) -> RemoteBashHandle:
+    def start_bash(self, command: str, timeout: float | None = DEFAULT_BASH_TIMEOUT_S) -> RemoteBashHandle:
         info = self._channel.rpc_sync(
             "bash.start",
             {
