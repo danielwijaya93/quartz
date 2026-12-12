@@ -56,6 +56,7 @@ from quartz.tui.modals import (
 from quartz.tui.provider_setup import _login_provider, _logout_provider
 from quartz.tui.render import (
     _short_path,
+    bypass_command_output_capture,
     console_print,
     dock_status,
     get_active_dock,
@@ -289,14 +290,15 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             return
 
     if chosen_id == rt.active_session.id:
-        console_print(f"[dim]Already on session {rt.active_session.id} — replaying transcript.[/dim]")
-        await _areplay_session(
-            rt.messages,
-            rt.cell_history,
-            verbose=rt.verbose,
-            cell_meta=getattr(rt.active_session, "cell_meta", None),
-            steering_indices=getattr(rt.active_session, "steering_indices", None),
-        )
+        with bypass_command_output_capture():
+            console_print(f"[dim]Already on session {rt.active_session.id} — replaying transcript.[/dim]")
+            await _areplay_session(
+                rt.messages,
+                rt.cell_history,
+                verbose=rt.verbose,
+                cell_meta=getattr(rt.active_session, "cell_meta", None),
+                steering_indices=getattr(rt.active_session, "steering_indices", None),
+            )
         return
     try:
         await switch_session(rt, chosen_id)
@@ -304,14 +306,15 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         console_print(f"[red]Error: {escape(str(exc))}[/red]")
         return
 
-    console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
-    await _areplay_session(
-        rt.messages,
-        rt.cell_history,
-        verbose=rt.verbose,
-        cell_meta=getattr(rt.active_session, "cell_meta", None),
-        steering_indices=getattr(rt.active_session, "steering_indices", None),
-    )
+    with bypass_command_output_capture():
+        console_print(f"\n[bold cyan]Switched to session {rt.active_session.id}[/bold cyan]")
+        await _areplay_session(
+            rt.messages,
+            rt.cell_history,
+            verbose=rt.verbose,
+            cell_meta=getattr(rt.active_session, "cell_meta", None),
+            steering_indices=getattr(rt.active_session, "steering_indices", None),
+        )
 
 
 async def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
@@ -394,7 +397,8 @@ async def _terminal_image(rt: AgentRuntime, arg: str) -> None:
         f"([cyan]{escape(img.mime_type)}[/cyan]); "
         f"{len(rt.pending_images)} image(s) queued for next message.[/green]"
     )
-    show_image_preview(img)
+    with bypass_command_output_capture():
+        show_image_preview(img)
 
 
 async def _terminal_session(rt: AgentRuntime, arg: str) -> None:

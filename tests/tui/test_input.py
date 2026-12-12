@@ -27,7 +27,9 @@ from quartz.tui.input_actions import (
 @pytest.mark.parametrize(
     ("ctx", "expected"),
     [
-        (InputContext(has_completions=True, turn_running=True), EscapeAction.CANCEL_COMPLETION),
+        (InputContext(has_completions=True, has_command_output=True, turn_running=True), EscapeAction.CANCEL_COMPLETION),
+        (InputContext(has_command_output=True, turn_running=True), EscapeAction.DISMISS_COMMAND_OUTPUT),
+        (InputContext(has_command_output=True), EscapeAction.DISMISS_COMMAND_OUTPUT),
         (InputContext(turn_running=True), EscapeAction.ABORT_TURN),
         (InputContext(draft="x"), EscapeAction.NOTHING),
         (InputContext(), EscapeAction.NOTHING),

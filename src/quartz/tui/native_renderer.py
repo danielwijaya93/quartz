@@ -6,7 +6,7 @@ import contextlib
 import io
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TextIO
 
@@ -183,6 +183,33 @@ class _CompletionsSlot:
         self._on_change()
 
 
+def format_command_output_lines(
+    items: Sequence[Any],
+    width: int,
+    *,
+    max_lines: int = 24,
+) -> list[str]:
+    """Render transient slash-command output lines below the dock, capped to ``max_lines``."""
+    body_lines: list[str] = []
+    for item in items:
+        rendered = render_rich_lines(item, width)
+        while rendered and not rendered[-1].strip():
+            rendered.pop()
+        body_lines.extend(rendered)
+    if not body_lines:
+        return []
+
+    content_budget = max(1, max_lines - 1)
+    if len(body_lines) > content_budget:
+        shown = max(1, content_budget - 1)
+        hidden = len(body_lines) - shown
+        body_lines = body_lines[:shown]
+        body_lines.extend(render_rich_lines(Text(f"… ({hidden} more lines)", style="dim"), width))
+
+    footer = render_rich_lines(Text("Esc to dismiss", style="dim"), width)
+    return [*body_lines, *footer]
+
+
 def render_dock_frame(
     *,
     width: int,
@@ -191,8 +218,10 @@ def render_dock_frame(
     editor: Any,
     completions: Text | None,
     banner: Text,
+    command_output: Sequence[Any] | None = None,
+    max_height: int | None = None,
 ) -> tuple[list[str], tuple[int, int]]:
-    """Render the 6-part inline dock frame and return ``(ansi_lines, cursor)``."""
+    """Render the inline dock frame and return ``(ansi_lines, cursor)``."""
     lines: list[str] = []
     if progress is not None:
         lines.extend(render_rich_lines(progress, width))
@@ -214,6 +243,12 @@ def render_dock_frame(
         lines.extend(render_rich_lines(completions, width))
     lines.extend(render_rich_lines(format_divider_text(width=width), width))
     lines.extend(render_rich_lines(banner, width))
+    if command_output:
+        available = max(3, max_height - len(lines) - 2) if max_height is not None else 24
+        cmd_lines = format_command_output_lines(command_output, width, max_lines=available)
+        if cmd_lines:
+            lines.append("")
+            lines.extend(cmd_lines)
     return lines, cursor
 
 

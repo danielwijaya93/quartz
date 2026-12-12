@@ -98,6 +98,7 @@ class NativeDock(DockInputFlowMixin):
         self._bg_jobs: list[dict[str, Any]] = []
         self._live_renderable: Any | None = None
         self._transient_status: Any | None = None
+        self._command_output: list[Any] | None = None
         self._active_tracker: Any | None = None
         self._turn_task: asyncio.Task[None] | None = None
 
@@ -133,12 +134,14 @@ class NativeDock(DockInputFlowMixin):
     @property
     def theme(self) -> str:
         return self._theme_name
-    @property
-    def terminal_width(self) -> int:
+    def _terminal_dims(self) -> tuple[int, int]:
         try:
-            return max(20, int(self._size_fn()[0]))
+            cols, rows = self._size_fn()
+            return max(20, int(cols)), max(10, int(rows))
         except Exception:
-            return 80
+            return 80, 24
+    terminal_width = property(lambda self: self._terminal_dims()[0])
+    terminal_height = property(lambda self: self._terminal_dims()[1])
 
     # -- Lifecycle --------------------------------------------------------
     def run(self, **kwargs: Any) -> None:
@@ -272,19 +275,19 @@ class NativeDock(DockInputFlowMixin):
         row, _col = self._editor.cursor_location
         if row == 0 and self.history_prev():
             return
-        self._editor.move_up()
-        self._refresh_completions()
+        if self._editor.move_up():
+            self._refresh_completions()
 
     def _cursor_down_or_history(self) -> None:
         if self.completions_visible():
             self.cycle_completion(1)
             return
-        row, col = self._editor.cursor_location
+        row, _col = self._editor.cursor_location
         last_row = self._editor.document.line_count - 1
-        if row == last_row and col >= len(self._editor.document.get_line(last_row)) and self.history_next():
+        if row == last_row and self.history_next():
             return
-        self._editor.move_down()
-        self._refresh_completions()
+        if self._editor.move_down():
+            self._refresh_completions()
 
     async def _open_command_palette(self) -> None:
         chosen = await self.ask(NativeCommandPalette())
@@ -298,6 +301,8 @@ class NativeDock(DockInputFlowMixin):
         width = self.terminal_width
         if self._modal_stack:
             return self._modal_stack[-1].render(width)
+        with self._lock:
+            command_output = list(self._command_output) if self._command_output else None
         return render_dock_frame(
             width=width,
             progress=self._progress_renderable(),
@@ -305,6 +310,8 @@ class NativeDock(DockInputFlowMixin):
             editor=self._editor,
             completions=self._completions_slot.content,
             banner=self._banner_text(width),
+            command_output=command_output,
+            max_height=self.terminal_height,
         )
 
     def _paint_now(self) -> None:

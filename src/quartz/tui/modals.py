@@ -31,17 +31,24 @@ def screen_title(screen: Any) -> str | None:
     return " ".join(name.split()) or None
 
 
-async def _ask(screen: Any) -> Any:
-    """Await a modal inside the live dock, or run it standalone inline."""
+async def _ask(screen: Any, *, report_blocked: bool = False) -> Any:
+    """Await a modal inside the live dock, or run it standalone inline.
+
+    User-initiated slash-command modals do not emit ``herdr.blocked`` by default;
+    pass ``report_blocked=True`` only for agent-initiated prompts that genuinely
+    wait on user input.
+    """
     dock = get_active_dock()
-    herdr.blocked(screen_title(screen))
+    if report_blocked:
+        herdr.blocked(screen_title(screen))
     try:
         return await dock.ask(screen) if dock is not None else await run_standalone_async(screen)
     finally:
-        if dock is not None and getattr(dock, "_turn_running", False):
-            herdr.working()
-        else:
-            herdr.idle()
+        if report_blocked:
+            if dock is not None and getattr(dock, "_turn_running", False):
+                herdr.working()
+            else:
+                herdr.idle()
 
 
 async def _pick_option(
