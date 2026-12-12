@@ -16,6 +16,7 @@ from quartz.core.background import (
     drain_runtime_bash_events,
     has_pending_kernel_events,
     interrupt_kernel,
+    is_bash_notice_text,
     wait_kernel_event,
 )
 from quartz.core.background import (
@@ -26,7 +27,6 @@ from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
     _format_turn_timing,
-    _render_bash_notice,
     console,
     render_user_prompt,
 )
@@ -215,6 +215,16 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._launch_worker(lambda: dock._handle_submitted_idle(combined_queued))
 
 
+def _bash_notice_summary(notice: str) -> str:
+    """Return a short one-line summary from bash notice header line(s) only."""
+    headers = [line.strip() for line in notice.splitlines() if is_bash_notice_text(line)]
+    if not headers:
+        return "Background job finished"
+    if len(headers) == 1:
+        return headers[0]
+    return f"{headers[0]} (+{len(headers) - 1} more)"
+
+
 async def run_bg_watcher_loop(dock: DockHost) -> None:
     """Watch for completed background bash jobs while idle and trigger follow-up turns."""
     if dock._stop_event is None:
@@ -245,8 +255,7 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
                     async with dock._worker_lock:
                         notice = drain_runtime_bash_events(dock.rt)
                         if notice:
-                            dock._notify("Quartz: Background job finished", notice)
-                            _render_bash_notice(notice)
+                            dock._notify("Quartz: Background job finished", _bash_notice_summary(notice))
                             await dock._execute_dock_turn()
                 continue
         with contextlib.suppress(asyncio.TimeoutError):
