@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from quartz.kernel.bash_jobs import BashHandle, BashResult
 from quartz.kernel.detached_jobs import DetachedJobRegistry
+from quartz.kernel.detached_watcher import DetachedJobWatchers
 from quartz.kernel.helpers import _truncate
 from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S, DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
@@ -78,12 +79,18 @@ class HostBashManager:
         self._detached = DetachedJobRegistry(spawn_spec)
         self._on_bg_update = on_bg_update
         self._on_event = on_event
+        self._detached_watchers = DetachedJobWatchers(
+            self._detached, on_event=self._emit_detached_event
+        )
         self._running: dict[int, BashHandle] = {}
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
         self._pending_done_for_cell: dict[str, list[BashHandle]] = {}
         self.headless = False
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
+        # Adopt detached jobs from earlier sessions; errors must never block construction.
+        with contextlib.suppress(Exception):
+            self._detached_watchers.adopt()
 
     def configure(
         self,
@@ -95,8 +102,12 @@ class HostBashManager:
             self.headless = bool(headless)
         if inline_wait_s is not INLINE_WAIT_UNSET:
             self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(cast(float, inline_wait_s)))
+        with contextlib.suppress(Exception):
+            self._detached_watchers.ensure_adopted()
 
     def begin_cell(self, cell_id: str) -> None:
+        with contextlib.suppress(Exception):
+            self._detached_watchers.ensure_adopted()
         self._active_cell_ids.add(cell_id)
 
     def end_cell(self, cell_id: str) -> None:
@@ -152,6 +163,17 @@ class HostBashManager:
             }
         )
 
+    def _emit_detached_event(self, event: dict[str, Any]) -> None:
+        """Relay a detached watcher event; refresh bg state first on completion."""
+        if event.get("event") == "bash_done":
+            with contextlib.suppress(Exception):
+                self._notify_bg_state()
+        self._on_event(event)
+
+    # Public alias used by tests/callers that need adoption after restart.
+    def adopt_detached_jobs(self) -> None:
+        self._detached_watchers.adopt()
+
     def _on_bash_done(self, handle: BashHandle) -> None:
         self._running.pop(handle.pid, None)
         self._finished[handle.pid] = handle
@@ -188,17 +210,25 @@ class HostBashManager:
         is_worker: bool = False,
         extra_env: dict[str, str] | None = None,
         detach: bool = False,
+        check_every: float | None = None,
     ) -> dict[str, Any]:
         run_cwd = self._resolve_bash_cwd(cwd)
         if detach:
-            result = self._detached.start(
-                command, timeout=timeout, cwd=run_cwd, extra_env=extra_env
+            info = self._detached.start(
+                command,
+                timeout=timeout,
+                cwd=run_cwd,
+                extra_env=extra_env,
+                check_every=check_every,
             )
+            det = self._detached.find(int(info["pid"]))
+            if det is not None:
+                self._detached_watchers.watch(det[0], det[1], check_every=check_every)
             # Refresh the pushed cache now: detached starts emit no tracked
             # start/done callback, so without this the cache stays empty
             # until some unrelated tracked job starts or finishes.
             self._notify_bg_state()
-            return result
+            return info
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
         argv, env = self._spawn_spec(command)
@@ -256,6 +286,8 @@ class HostBashManager:
         if handle is None:
             det = self._detached.find(pid)
             if det is not None:
+                # Caller is awaiting the result itself; suppress the duplicate wake.
+                self._detached_watchers.suppress(pid)
                 return await self._detached.wait(det)
             raise KeyError(f"Unknown bash job pid: {pid}")
         res: BashResult = await handle
@@ -420,7 +452,11 @@ class HostBashManager:
         return None
 
     def close_all(self) -> None:
-        """Terminate every running background job and clear manager state."""
+        """Terminate every running background job and clear manager state.
+
+        Detached jobs are not killed; only their watcher tasks are cancelled.
+        """
+        self._detached_watchers.cancel_all()
         handles = list(self._running.values())
         self._running.clear()
         self._pending_done_for_cell.clear()

@@ -44,6 +44,10 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
     """Format background ``bash_done`` events as harness notices."""
     notices: list[str] = []
     for ev in events:
+        if ev.get("event") == "bash_tick":
+            header = f"[bash-tick pid:{ev.get('pid')} elapsed:{ev.get('elapsed')}s]"
+            notices.append(_notice(header, ev.get("command", ""), ev.get("tail") or ""))
+            continue
         if ev.get("event") != "bash_done":
             continue
         header = (
