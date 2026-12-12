@@ -99,11 +99,7 @@ class NativeSettingsScreen(NativeModal):
         self._cursor = min(self._cursor, max(0, len(self._visible) - 1))
 
     def _int_value(self, key: str) -> int:
-        attr = {
-            "reserve": "compact_reserve_tokens",
-            "keep": "keep_recent_tokens",
-            "progress": "progress_every",
-        }[key]
+        attr = {"reserve": "compact_reserve_tokens", "keep": "keep_recent_tokens", "progress": "progress_every"}[key]
         return int(getattr(self._rt, attr, 0))
 
     def _current_value(self, item: _SettingItem) -> str:
@@ -113,10 +109,9 @@ class NativeSettingsScreen(NativeModal):
             return f"{name} (terminal)" if uses_terminal_palette(name) else name
         if item.key == "agents":
             return settings.agents_profile or "default"
-        if item.key == "notifications":
-            return "on" if bool(getattr(self._rt, "notifications", settings.notifications)) else "off"
-        if item.key == "efficient":
-            return "on" if bool(getattr(self._rt, "efficient_mode", settings.efficient_mode)) else "off"
+        if item.kind == "bool":
+            attr = "efficient_mode" if item.key == "efficient" else "notifications"
+            return "on" if bool(getattr(self._rt, attr, getattr(settings, attr))) else "off"
         if item.kind == "int":
             return str(self._int_value(item.key))
         return "Restore defaults"
@@ -144,8 +139,7 @@ class NativeSettingsScreen(NativeModal):
             idx = (profiles.index(cur) + delta) % len(profiles) if cur in profiles else 0
             self._apply_cmd(f"agents {profiles[idx]}")
         elif item.kind == "bool":
-            current = settings.efficient_mode if item.key == "efficient" else settings.notifications
-            self._apply_cmd(f"{item.key} {'off' if current else 'on'}")
+            self._apply_cmd(f"{item.key} {'off' if (settings.efficient_mode if item.key == 'efficient' else settings.notifications) else 'on'}")
         elif item.kind == "int":
             cur_val = int(self._current_value(item))
             nxt_val = _step_preset(cur_val, item.presets, delta)
