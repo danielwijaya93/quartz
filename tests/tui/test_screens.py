@@ -159,6 +159,32 @@ def test_settings_screen_cycles_edits_and_escapes(
     assert screen._done
 
 
+def test_settings_screen_efficient_toggle_uses_own_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.settings import load_settings
+
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
+    rt = _rt(tmp_path)
+    rt.efficient_mode = False
+    rt.notifications = True  # opposite state catches hardcoded-notifications toggle bugs
+    screen = NativeSettingsScreen(rt)
+    lines, _ = screen.render(90)
+    assert any("Efficient Mode" in line for line in lines)
+
+    for ch in "effic":
+        screen.handle_event(KeyEvent(ch, text=ch))
+    assert len(screen._visible) == 1
+    assert screen._current_value(screen._visible[0]) == "off"
+    screen.handle_event(KeyEvent("enter"))
+    assert rt.efficient_mode is True
+    assert rt.notifications is True
+    assert load_settings().efficient_mode is True
+    screen.handle_event(KeyEvent("enter"))
+    assert rt.efficient_mode is False
+    assert rt.notifications is True
+
+
 # --- Model picker & Command palette --------------------------------------
 
 
