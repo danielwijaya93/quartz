@@ -21,10 +21,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-__all__ = ["DetachedJobRegistry"]
+__all__ = ["DetachedJobRegistry", "normalize_check_every"]
 
 type _Detached = tuple[Path, dict[str, Any]]
 type _SpawnSpec = Callable[[str], "tuple[list[str] | None, dict[str, str]]"]
+
+
+def normalize_check_every(value: Any) -> float | None:
+    """Return a positive tick interval in seconds, or None for completion-only watching."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 class DetachedJobRegistry:
@@ -104,14 +115,20 @@ class DetachedJobRegistry:
         except (OSError, ValueError, IndexError):
             return True
 
-    def _alive(self, job_dir: Path, meta: dict[str, Any]) -> bool:
-        if self._pid_alive(int(meta["pid"])):
+    @staticmethod
+    def is_alive(job_dir: Path, meta: dict[str, Any]) -> bool:
+        if DetachedJobRegistry._pid_alive(int(meta["pid"])):
             return True
         child_file = job_dir / "child.pid"
         if child_file.is_file():
             with contextlib.suppress(OSError, ValueError):
-                return self._pid_alive(int(child_file.read_text(encoding="utf-8").strip()))
+                return DetachedJobRegistry._pid_alive(
+                    int(child_file.read_text(encoding="utf-8").strip())
+                )
         return False
+
+    def _alive(self, job_dir: Path, meta: dict[str, Any]) -> bool:
+        return self.is_alive(job_dir, meta)
 
     def signal(self, job_dir: Path, meta: dict[str, Any], sig: int) -> bool:
         signaled = False
@@ -170,20 +187,27 @@ class DetachedJobRegistry:
             await asyncio.sleep(0.05)
         return True
 
+    def running_detached(self) -> list[tuple[Path, dict[str, Any]]]:
+        """Detached jobs with no ``result.json`` whose supervisor/child is still alive."""
+        return [
+            (job_dir, meta)
+            for job_dir, meta in self._metas()
+            if self.read_result(job_dir) is None and self._alive(job_dir, meta)
+        ]
+
     def running_entries(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for job_dir, meta in self._metas():
-            if self.read_result(job_dir) is None and self._alive(job_dir, meta):
-                started = float(meta.get("started_at") or time.time())
-                out.append(
-                    {
-                        "pid": int(meta["pid"]),
-                        "command": str(meta.get("command", "")),
-                        "elapsed_s": max(0.0, time.time() - started),
-                        "started_at": started,
-                        "kind": "bash-detached",
-                    }
-                )
+        for _job_dir, meta in self.running_detached():
+            started = float(meta.get("started_at") or time.time())
+            out.append(
+                {
+                    "pid": int(meta["pid"]),
+                    "command": str(meta.get("command", "")),
+                    "elapsed_s": max(0.0, time.time() - started),
+                    "started_at": started,
+                    "kind": "bash-detached",
+                }
+            )
         return out
 
     def start(
@@ -193,6 +217,7 @@ class DetachedJobRegistry:
         timeout: float | None,
         cwd: Path,
         extra_env: dict[str, str] | None = None,
+        check_every: float | None = None,
     ) -> dict[str, Any]:
         _, env = self._spawn_spec(command)
         if extra_env:
@@ -208,6 +233,7 @@ class DetachedJobRegistry:
             "started_at": time.time(),
             "timeout": timeout,
             "detached": True,
+            "check_every": normalize_check_every(check_every),
         }
         meta_path = job_dir / "meta.json"
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
@@ -230,4 +256,10 @@ class DetachedJobRegistry:
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         # Reap the supervisor when it exits so it never lingers as a zombie.
         threading.Thread(target=proc.wait, daemon=True).start()
-        return {"pid": proc.pid, "command": command, "detached": True, "job_id": job_dir.name}
+        return {
+            "pid": proc.pid,
+            "command": command,
+            "detached": True,
+            "job_id": job_dir.name,
+            "check_every": meta["check_every"],
+        }
