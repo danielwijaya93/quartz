@@ -840,3 +840,91 @@ async def test_detached_bash_kill_job(
         assert "True" in r2.stdout and "False" in r2.stdout
     finally:
         client.close()
+
+
+async def test_detached_bash_appears_in_jobs_same_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a detached start must reach ``/jobs`` in its own session.
+
+    Detached starts emit no tracked start/done callback, so the pushed
+    ``bg_jobs`` cache stayed empty and ``/jobs`` reported no jobs even though
+    the manager's live list already merged the on-disk registry entry.
+    """
+    from types import SimpleNamespace
+
+    from quartz.core.commands.session_cmds import cmd_jobs
+
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    client = KernelClient(cwd=tmp_path)
+    await client.astart()
+    pid: int | None = None
+    try:
+        r = await client.exec_cell(
+            "h = bash('sleep 20', timeout=None, detach=True); print(h.pid)"
+        )
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        # The cache is pushed synchronously on start, before any /jobs query.
+        assert any(job.get("pid") == pid for job in client._live_bash_jobs())
+        result = cmd_jobs(SimpleNamespace(kernel=client), "")
+        assert result is not None and result.kind == "list"
+        assert any(item.get("pid") == pid for item in result.items)
+        assert any("sleep 20" in str(item.get("command", "")) for item in result.items)
+        assert client.running_bash_count() == 1
+    finally:
+        if pid is not None:
+            client.kill_bash(pid)
+            for _ in range(50):
+                if all(job.get("pid") != pid for job in client.running_bash_jobs()):
+                    break
+                await asyncio.sleep(0.1)
+        client.close()
+
+
+async def test_detached_bash_appears_in_jobs_of_fresh_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a detached job started by client A lists for client B.
+
+    Client B never launched the job, so no push can ever reach its cache:
+    only a live read of the shared on-disk registry (via ``/jobs``) can
+    show the job, and only a live read can drop it again after it ends.
+    """
+    from types import SimpleNamespace
+
+    from quartz.core.commands.session_cmds import cmd_jobs
+
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    c1 = KernelClient(cwd=tmp_path)
+    await c1.astart()
+    c2: KernelClient | None = None
+    pid: int | None = None
+    try:
+        r = await c1.exec_cell(
+            "h = bash('sleep 20', timeout=None, detach=True); print(h.pid)"
+        )
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        c2 = KernelClient(cwd=tmp_path)
+        await c2.astart()
+        jobs = c2.running_bash_jobs()
+        assert any(job.get("pid") == pid for job in jobs)
+        assert any(job.get("kind") == "bash-detached" for job in jobs if job.get("pid") == pid)
+        result = cmd_jobs(SimpleNamespace(kernel=c2), "")
+        assert result is not None and result.kind == "list"
+        assert any(item.get("pid") == pid for item in result.items)
+        assert c2.running_bash_count() == 1
+        # Finish is also invisible to B's cache: the live read must drop it.
+        c2.kill_bash(pid)
+        for _ in range(50):
+            if all(job.get("pid") != pid for job in c2.running_bash_jobs()):
+                break
+            await asyncio.sleep(0.1)
+        assert all(job.get("pid") != pid for job in c2.running_bash_jobs())
+    finally:
+        if pid is not None:
+            (c2 or c1).kill_bash(pid)
+        if c2 is not None:
+            c2.close()
+        c1.close()

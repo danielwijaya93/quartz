@@ -115,7 +115,10 @@ class HostBashManager:
         self._on_bg_update(len(jobs), jobs)
 
     def running_count(self) -> int:
-        return sum(1 for h in self._running.values() if h.running)
+        # len(running_jobs()) includes detached registry entries, so the count
+        # always matches the list /jobs shows (it previously counted tracked
+        # jobs only and hid detached ones).
+        return len(self.running_jobs())
 
     def running_jobs(self) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -188,9 +191,14 @@ class HostBashManager:
     ) -> dict[str, Any]:
         run_cwd = self._resolve_bash_cwd(cwd)
         if detach:
-            return self._detached.start(
+            result = self._detached.start(
                 command, timeout=timeout, cwd=run_cwd, extra_env=extra_env
             )
+            # Refresh the pushed cache now: detached starts emit no tracked
+            # start/done callback, so without this the cache stays empty
+            # until some unrelated tracked job starts or finishes.
+            self._notify_bg_state()
+            return result
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
         argv, env = self._spawn_spec(command)
