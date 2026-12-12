@@ -26,7 +26,7 @@ from quartz.settings import (
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-__all__ = ["cmd_efficient", "cmd_settings", "cmd_theme"]
+__all__ = ["cmd_settings", "cmd_theme"]
 
 _SETTING_ALIASES: dict[str, str] = {
     "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
@@ -101,7 +101,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
         f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n"
-        f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /efficient)\n\n"
+        f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /settings efficient)\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
     )
 
@@ -229,36 +229,3 @@ def cmd_theme(rt: AgentRuntime, arg: str) -> CommandResult:
         "Headless runs read `theme` from ~/.quartz/config.json."
     )
 
-
-@COMMAND_REGISTRY.register(
-    "/efficient",
-    "Toggle efficient mode (surgical-edit prompt; persisted, applies next turn)",
-    usage="[on|off]",
-    immediate=True,
-)
-def cmd_efficient(rt: AgentRuntime, arg: str) -> CommandResult:
-    """Toggle efficient mode for the session; persist it and rebuild the prompt.
-
-    The running turn keeps the prompt it started with: ``agent_loop`` receives
-    ``system_prompt`` by value, so the new variant applies from the next turn.
-    """
-    raw = (arg or "").strip().lower()
-    stored = load_settings()
-    current = bool(getattr(rt, "efficient_mode", stored.efficient_mode))
-    if raw in ("", "toggle"):
-        enabled = not current
-    elif raw in ("on", "true", "yes", "1"):
-        enabled = True
-    elif raw in ("off", "false", "no", "0"):
-        enabled = False
-    else:
-        return CommandResult.error(
-            f"Invalid value {arg!r}: expected on, off, or no argument to toggle.",
-            body="Usage: /efficient [on|off]",
-        )
-    save_settings(dataclasses.replace(stored, efficient_mode=enabled))
-    rt.efficient_mode = enabled
-    _rebuild_system_prompt(rt)
-    state = "on" if enabled else "off"
-    variant = "surgical-edit prompt" if enabled else "aggressive-batching prompt"
-    return CommandResult.text(f"Efficient mode {state} ({variant}). Applies from your next message.")
