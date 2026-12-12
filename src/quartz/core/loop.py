@@ -63,6 +63,9 @@ __all__ = [
 ]
 
 
+# Tool text stays neutral for both prompt variants: the mode routing lives in
+# PROMPT_CORE / PROMPT_CORE_EFFICIENT. A mode-rendered description here would
+# split the provider prompt cache and need mode plumbing through agent_loop.
 TOOLS: list[ToolDef] = [
     {
         "type": "function",
@@ -71,7 +74,6 @@ TOOLS: list[ToolDef] = [
             "description": (
                 "Execute Python code in a fresh stateless CPython process with top-level `await`. "
                 "Variables do not persist across calls; batch related steps in one cell. "
-                "Use `edit()` for file changes instead of rewriting file contents in code. "
                 "Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for "
                 "known long work (builds, tests, installs). On timeout the cell is killed: re-call "
                 "with a larger `timeout`, split the work, or use bash(...) jobs and poll them."
