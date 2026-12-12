@@ -35,8 +35,8 @@ class KernelClient(KernelClientTransport):
     """Stateless one-shot Python execution kernel with host-managed background bash jobs.
 
     Spawns a fresh Python process per ``exec_cell()`` call (0 MB idle kernel RAM,
-    no persistent namespace or dill snapshots), while keeping ``bash()`` /
-    ``launch_worker()`` jobs and the ``git``/``gh``/``quartz`` host bridge alive
+    no persistent namespace or dill snapshots), while keeping ``bash()`` jobs
+    and the ``git``/``gh``/``quartz`` host bridge alive
     on the host across cells.
     """
 

@@ -1366,8 +1366,10 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "**ALWAYS** use `update_todo` as you work" in interactive
     assert "## Workflow" not in headless
     assert "Explore and Analyze > Plan > Wait for Approval > Work" not in headless
-    assert "launch_worker(" in interactive
-    assert "launch_worker(" not in headless
+    stale_helper = "launch_" "worker("
+    assert stale_helper not in interactive
+    assert stale_helper not in headless
+    assert "bash('... quartz -p ...')" in interactive
 
 
 async def test_parallel_cells_isolate_trailing_expr(tmp_path: Path) -> None:

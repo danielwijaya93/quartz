@@ -139,17 +139,6 @@ class HostRpcHandler:
                 detach=bool(params.get("detach", False)),
                 check_every=params.get("check_every"),
             )
-        if method == "bash.launch_worker":
-            return bm.start_launch_worker(
-                prompt_file=str(params.get("prompt_file", "")),
-                cwd=str(params.get("cwd", ".")),
-                session_id=str(params.get("session_id", "")),
-                timeout=params.get("timeout", 600.0),
-                provider=params.get("provider"),
-                model=params.get("model"),
-                effort=params.get("effort"),
-                cell_id=params.get("cell_id"),
-            )
         if method == "bash.wait":
             return await bm.wait_job(int(params["pid"]))
         if method == "bash.poll":

@@ -22,7 +22,6 @@ from .todo import update_todo
 
 PROTECTED_NAMES: frozenset[str] = frozenset({
     "bash",
-    "launch_worker",
     "BashHandle",
     "BashResult",
     "mcp",
@@ -228,8 +227,8 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         bash_line += " Sync in `-p`."
     else:
         bash_line += (
-            " Emits `[bash-status]`/`[bash-done]`; use `launch_worker(prompt_file, cwd, session_id)` or `bash()` "
-            "(never `Popen`/`run()`) for `quartz -p` workers."
+            " Emits `[bash-status]`/`[bash-done]`; run headless workers inline with "
+            "`bash('... quartz -p ...')` (never `Popen`/`run()`)."
         )
     lines = [
         "## REPL Functions",
