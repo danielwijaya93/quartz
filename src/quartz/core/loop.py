@@ -42,6 +42,7 @@ from quartz.core.todo import (
 )
 from quartz.errors import ContextOverflowError
 from quartz.kernel.base import CellExecutor, CellResult, Kernel
+from quartz.kernel.types import DEFAULT_CELL_TIMEOUT_S, MAX_TIMEOUT_S
 from quartz.providers.base import LLMProvider
 from quartz.providers.types import ChatMessage, ToolCallDict, ToolDef
 
@@ -69,7 +70,10 @@ TOOLS: list[ToolDef] = [
             "name": "ipython",
             "description": (
                 "Execute Python code in a fresh stateless CPython process with top-level `await`. "
-                "Variables do not persist across calls; batch related steps in one cell."
+                "Variables do not persist across calls; batch related steps in one cell. "
+                "Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for "
+                "known long work (builds, tests, installs). On timeout the cell is killed: re-call "
+                "with a larger `timeout`, split the work, or use bash(...) jobs and poll them."
             ),
             "parameters": {
                 "type": "object",
@@ -77,6 +81,14 @@ TOOLS: list[ToolDef] = [
                     "code": {
                         "type": "string",
                         "description": "Python code to execute in a stateless CPython cell.",
+                    },
+                    "timeout": {
+                        "type": "number",
+                        "description": (
+                            "Optional cell execution timeout in seconds (default 120, max 3600). "
+                            "Set higher upfront for known long work. On timeout the cell is killed; "
+                            "the result says to re-call with a larger timeout or split the work."
+                        ),
                     }
                 },
                 "required": ["code"],
@@ -122,33 +134,48 @@ def _drain_steering(
 
 def _parse_tool_calls(
     tool_calls: Sequence[ToolCallDict],
-) -> tuple[list[tuple[str, str, str | None]], dict[int, str]]:
-    """Parse tool calls into `(id, name, payload)` triples plus validation errors."""
-    parsed: list[tuple[str, str, str | None]] = []
+) -> tuple[list[tuple[str, str, str | None, float]], dict[int, str]]:
+    """Parse tool calls into `(id, name, code, timeout_s)` quadruples plus validation errors."""
+    parsed: list[tuple[str, str, str | None, float]] = []
     errors: dict[int, str] = {}
     for idx, tc in enumerate(tool_calls):
         fn_name = tc["function"]["name"]
         tc_id = tc["id"]
         if fn_name != "ipython":
-            parsed.append((tc_id, fn_name, None))
+            parsed.append((tc_id, fn_name, None, DEFAULT_CELL_TIMEOUT_S))
             continue
         try:
             args = json.loads(tc["function"]["arguments"] or "{}")
         except json.JSONDecodeError as exc:
             errors[idx] = f"Invalid JSON arguments for ipython: {exc}. Pass a JSON object with a 'code' string."
-            parsed.append((tc_id, fn_name, None))
+            parsed.append((tc_id, fn_name, None, DEFAULT_CELL_TIMEOUT_S))
             continue
         if not isinstance(args, dict) or not isinstance(args.get("code", ""), str):
             errors[idx] = "Invalid arguments for ipython: expected a JSON object with a string 'code' field."
-            parsed.append((tc_id, fn_name, None))
+            parsed.append((tc_id, fn_name, None, DEFAULT_CELL_TIMEOUT_S))
             continue
-        parsed.append((tc_id, fn_name, args.get("code", "")))
+        raw_timeout = args.get("timeout")
+        timeout = DEFAULT_CELL_TIMEOUT_S
+        if raw_timeout is not None:
+            if (
+                isinstance(raw_timeout, bool)
+                or not isinstance(raw_timeout, (int, float))
+                or raw_timeout <= 0
+            ):
+                errors[idx] = (
+                    "Invalid arguments for ipython: 'timeout' must be a positive number of seconds. "
+                    "Omit it for the default."
+                )
+                parsed.append((tc_id, fn_name, None, timeout))
+                continue
+            timeout = min(float(raw_timeout), MAX_TIMEOUT_S)
+        parsed.append((tc_id, fn_name, args.get("code", ""), timeout))
     return parsed, errors
 
 
 async def _execute_ipython_calls(
     kernel: Kernel,
-    parsed_calls: list[tuple[str, str, str | None]],
+    parsed_calls: list[tuple[str, str, str | None, float]],
     ipython_indices: list[int],
     tool_calls: Sequence[ToolCallDict],
     assistant_dict: ChatMessage,
@@ -162,19 +189,22 @@ async def _execute_ipython_calls(
     if not ipython_indices:
         return results_by_idx
     for i in ipython_indices:
-        tc_id, _, code = parsed_calls[i]
+        tc_id, _, code, cell_timeout = parsed_calls[i]
         observer.on_tool_call(tc_id, code or "")
     observer.on_status("Running ipython...")
     try:
         if len(ipython_indices) > 1:
             results = await asyncio.gather(
-                *(kernel.exec_cell(parsed_calls[i][2] or "") for i in ipython_indices)
+                *(
+                    kernel.exec_cell(parsed_calls[i][2] or "", timeout=parsed_calls[i][3])
+                    for i in ipython_indices
+                )
             )
             for i, cell_res in zip(ipython_indices, results, strict=True):
                 results_by_idx[i] = cell_res
         else:
             i = ipython_indices[0]
-            results_by_idx[i] = await kernel.exec_cell(parsed_calls[i][2] or "")
+            results_by_idx[i] = await kernel.exec_cell(parsed_calls[i][2] or "", timeout=cell_timeout)
     except (KeyboardInterrupt, TurnAborted, asyncio.CancelledError) as exc:
         observer.on_status(None)
         kernel.interrupt()
@@ -199,14 +229,14 @@ async def _execute_ipython_calls(
 
 
 def _append_tool_results(
-    parsed_calls: list[tuple[str, str, str | None]],
+    parsed_calls: list[tuple[str, str, str | None, float]],
     results_by_idx: dict[int, CellResult],
     messages: _MessageList,
     observer: TurnObserver,
     parse_errors: dict[int, str] | None = None,
 ) -> None:
     step_images: list[dict[str, str]] = []
-    for i, (tc_id, fn_name, _) in enumerate(parsed_calls):
+    for i, (tc_id, fn_name, _, _) in enumerate(parsed_calls):
         if fn_name != "ipython" or (parse_errors is not None and i in parse_errors):
             if parse_errors is not None and i in parse_errors:
                 content = parse_errors[i]
@@ -356,7 +386,7 @@ async def _run_tool_step(
     """Execute one assistant tool-call step and append every tool result."""
     parsed_calls, parse_errors = _parse_tool_calls(tool_calls)
     ipython_indices = [
-        i for i, (_, fn, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors
+        i for i, (_, fn, _, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors
     ]
     step_todo_applied[0] = False
     results_by_idx = await _execute_ipython_calls(

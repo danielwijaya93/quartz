@@ -656,7 +656,8 @@ async def test_agent_loop_records_explicit_abort_reason_on_tool_message(tmp_path
         def __init__(self) -> None:
             self.interrupted = False
 
-        async def exec_cell(self, code: str):
+        async def exec_cell(self, code: str, timeout: float | None = None):
+            del timeout
             del code
             await asyncio.sleep(5)
             raise AssertionError("should be cancelled")
@@ -846,11 +847,12 @@ class _FakeKernel:
 
     def __init__(self) -> None:
         self.executed: list[str] = []
+        self.timeouts: list[float | None] = []
         self.interrupted = 0
         self.vars = {"x": "int"}
 
     async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult:
-        del timeout
+        self.timeouts.append(timeout)
         self.executed.append(code)
         return CellResult(ok=True, stdout="42\n", stderr="", result=None)
 
@@ -2080,3 +2082,57 @@ def test_kernel_close_is_idempotent(tmp_path: Path) -> None:
     assert not kernel._active_procs
     kernel.close()
     kernel.close()
+
+
+def test_parse_tool_calls_timeout_default_clamp_and_invalid() -> None:
+    from quartz.core.loop import _parse_tool_calls
+    from quartz.kernel.types import DEFAULT_CELL_TIMEOUT_S, MAX_TIMEOUT_S
+
+    def tc(call_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "ipython", "arguments": json.dumps(args)},
+        }
+
+    parsed, errors = _parse_tool_calls(
+        [
+            tc("a", {"code": "x", "timeout": 99999}),
+            tc("b", {"code": "y"}),
+            tc("c", {"code": "z", "timeout": -5}),
+            tc("d", {"code": "w", "timeout": 45}),
+        ]
+    )
+    assert not errors.get(0) and not errors.get(1) and not errors.get(3)
+    assert parsed[0][3] == MAX_TIMEOUT_S
+    assert parsed[1][3] == DEFAULT_CELL_TIMEOUT_S == 120.0
+    assert parsed[3][3] == 45.0
+    assert "timeout" in errors[2]
+
+
+async def test_agent_loop_forwards_ipython_timeout_to_kernel() -> None:
+    stream1 = FakeStream(
+        [
+            ToolCallDelta(
+                index=0,
+                id="tc_to",
+                name="ipython",
+                arguments_delta=json.dumps({"code": "print(1)", "timeout": 600}),
+            ),
+            UsageEvent(Usage()),
+        ]
+    )
+    stream2 = FakeStream([TextDelta("ok"), UsageEvent(Usage())])
+    provider = _FakeAsyncProvider(streams=[stream1, stream2])
+    kernel = _FakeKernel()
+    await agent_loop(
+        provider,  # type: ignore[arg-type]
+        "test-model",
+        "sys",
+        [{"role": "user", "content": "x"}],
+        kernel,  # type: ignore[arg-type]
+        observer=RecordingObserver(),
+        usage_stats=TurnUsage(),
+    )
+    assert kernel.executed == ["print(1)"]
+    assert kernel.timeouts == [600.0]

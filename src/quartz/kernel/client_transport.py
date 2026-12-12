@@ -17,7 +17,7 @@ from typing import Any
 from quartz.asyncbridge import get_kernel_bridge
 from quartz.kernel.base import BaseKernel
 from quartz.kernel.host_rpc import HostRpcHandler
-from quartz.kernel.types import KernelRpcFrame
+from quartz.kernel.types import MAX_TIMEOUT_S, KernelRpcFrame
 from quartz.kernel.warm_pool import WarmWorkerPool
 from quartz.kernel.zygote import get_shared_zygote, zygote_supported
 
@@ -213,12 +213,24 @@ class KernelClientTransport(BaseKernel):
             }
         if proc.returncode is None:
             self._kill_proc_group(proc, signal.SIGKILL)
+            secs = f"{timeout:g}" if isinstance(timeout, (int, float)) else "?"
+            nxt = (
+                min(max(float(timeout) * 3, 60.0), MAX_TIMEOUT_S)
+                if isinstance(timeout, (int, float))
+                else 600.0
+            )
+            hint = (
+                f"[hint] Cell timed out after {secs}s and was killed. Decide: re-call with a larger "
+                f"timeout (timeout={nxt:g}) if the work just needs longer, split it into smaller cells, "
+                "or run long work via bash(..., timeout=...) and poll with wait_job(pid). "
+                "Set timeout upfront for known long builds/tests/installs.\n"
+            )
             return {
                 "type": "exec_result",
                 "id": cell_id,
                 "ok": False,
                 "stdout": "",
-                "stderr": f"KeyboardInterrupt: cell execution timed out after {timeout}s\n",
+                "stderr": f"TimeoutError: cell execution timed out after {secs}s\n{hint}",
                 "result": None,
             }
         tail_txt = "\n".join(stderr_tail)

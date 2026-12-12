@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from quartz.kernel.types import DEFAULT_CELL_TIMEOUT_S
+
 __all__ = [
     "BaseKernel",
     "CellExecutor",
@@ -45,7 +47,7 @@ class CellResult:
 class CellExecutor(Protocol):
     """Executes code cells, interrupts execution, and drains async events."""
 
-    async def exec_cell(self, code: str, timeout: float | None = 300.0) -> CellResult: ...
+    async def exec_cell(self, code: str, timeout: float | None = DEFAULT_CELL_TIMEOUT_S) -> CellResult: ...
     def interrupt(self) -> None: ...
     def drain_events(self) -> list[dict[str, Any]]: ...
     def has_pending_events(self) -> bool: ...

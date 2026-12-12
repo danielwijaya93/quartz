@@ -243,10 +243,10 @@ async def test_kernel_client_exec_cell_nonblocking_and_errors(tmp_path: Path) ->
 async def test_kernel_client_exec_cell_timeout_and_cancel(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     try:
-        # Timeout interrupts the long-running cell and returns KeyboardInterrupt result
+        # Timeout interrupts the long-running cell and returns TimeoutError result with retry hint
         res = await client.exec_cell("import time; time.sleep(5.0)", timeout=0.2)
         assert res.ok is False
-        assert "KeyboardInterrupt" in res.stderr
+        assert "TimeoutError" in res.stderr
         assert client._active_procs == {}
 
         # Task cancellation leaves kernel usable and cleans up active processes
@@ -777,3 +777,17 @@ async def test_prewarm_reuses_fresh_worker_preserves_isolation_and_reaps_on_clos
     finally:
         await kernel.aclose()
         assert not kernel._warm_pool.has_warm_worker
+
+
+async def test_cell_timeout_message_tells_model_how_to_retry(tmp_path: Path) -> None:
+    client = KernelClient(cwd=tmp_path)
+    await client.astart()
+    try:
+        res = await client.exec_cell("import time; time.sleep(5.0)", timeout=0.2)
+    finally:
+        client.close()
+    assert not res.ok
+    assert "timed out after 0.2s" in res.stderr
+    assert "[hint]" in res.stderr
+    assert "timeout=" in res.stderr
+    assert "wait_job" in res.stderr
