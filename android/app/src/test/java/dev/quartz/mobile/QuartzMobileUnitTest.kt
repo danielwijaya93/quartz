@@ -1,5 +1,6 @@
 package dev.quartz.mobile
 
+import android.text.InputType
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -129,5 +130,71 @@ class QuartzMobileUnitTest {
             assertTrue(snap.terminals.isEmpty())
             assertNull(QuartzApiClient.resolveFirstAliveTerminalId(OkHttpClient(), machine.url, machine.token))
         }
+    }
+
+    @Test
+    fun terminalTextareaDetectionDistinguishesTerminalFromOtherInputs() {
+        val xtermTextarea = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        assertTrue(isTerminalTextareaInputType(xtermTextarea))
+
+        val searchBox = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
+        assertFalse(isTerminalTextareaInputType(searchBox))
+
+        val passwordField = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        assertFalse(isTerminalTextareaInputType(passwordField))
+
+        assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_NUMBER))
+    }
+
+    @Test
+    fun terminalInputTypeEnablesSuggestionsWithoutAutoCaps() {
+        val textMultiline = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        val flagged = terminalInputTypeWithSuggestions(textMultiline)
+        assertEquals(flagged, terminalInputTypeWithSuggestions(flagged))
+        assertFalse(flagged and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
+        assertFalse(flagged and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0)
+        assertTrue(flagged and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
+        assertTrue(flagged and InputType.TYPE_CLASS_TEXT != 0)
+        assertTrue(flagged and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+
+        val fromZero = terminalInputTypeWithSuggestions(0)
+        assertTrue(fromZero and InputType.TYPE_CLASS_TEXT != 0)
+        assertTrue(fromZero and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
+        assertTrue(fromZero and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+    }
+
+    @Test
+    fun computeTerminalDiffHandlesTypingBackspaceAndAutocorrect() {
+        assertEquals("", computeTerminalDiff("issue", "issue"))
+        assertEquals("s", computeTerminalDiff("issue", "issues"))
+        assertEquals("abc", computeTerminalDiff("", "abc"))
+        // Suggestion tap extending composing word.
+        assertEquals("es", computeTerminalDiff("issu", "issues"))
+        // Backspace during composition sends exact DELs.
+        assertEquals("\u007f\u007f", computeTerminalDiff("issues", "issu"))
+        assertEquals("\u007f\u007f\u007f", computeTerminalDiff("abc", ""))
+        // Autocorrect / typo fix erases diverging suffix then writes replacement.
+        assertEquals("\u007f\u007fhe ", computeTerminalDiff("teh", "the "))
+        assertEquals("\u007f\u007fit", computeTerminalDiff("tI", "it"))
+        // Completely different suggestion word erases old word first.
+        assertEquals("\u007f\u007f\u007f\u007f\u007fproblem", computeTerminalDiff("issue", "problem"))
+    }
+
+    @Test
+    fun computeTerminalDiffHandlesSurrogatePairsAndNewlines() {
+        // Deleting a 2-char UTF-16 emoji sends 1 backspace (1 Unicode code point).
+        assertEquals("\u007f", computeTerminalDiff("hi 👍", "hi "))
+        // Replacing an emoji sharing the same high surrogate does not split the pair.
+        assertEquals("\u007f😎", computeTerminalDiff("hi 👍", "hi 😎"))
+        // Newlines map to CR for PTY input.
+        assertEquals("\r", computeTerminalDiff("ls", "ls\n"))
+        assertEquals("echo hi\r", computeTerminalDiff("", "echo hi\r\n"))
     }
 }
