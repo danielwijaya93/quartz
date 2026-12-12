@@ -136,6 +136,7 @@ class HostRpcHandler:
                 timeout=params.get("timeout", DEFAULT_BASH_TIMEOUT_S),
                 cell_id=params.get("cell_id"),
                 cwd=params.get("cwd"),
+                detach=bool(params.get("detach", False)),
             )
         if method == "bash.launch_worker":
             return bm.start_launch_worker(

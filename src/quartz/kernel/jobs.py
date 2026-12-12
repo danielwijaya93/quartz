@@ -20,17 +20,21 @@ class JobOps:
     def __init__(self, *, channel: Any) -> None:
         self._channel = channel
 
-    def start_bash(self, command: str, timeout: float | None = DEFAULT_BASH_TIMEOUT_S) -> RemoteBashHandle:
-        info = self._channel.rpc_sync(
-            "bash.start",
-            {
-                "command": command,
-                "timeout": timeout,
-                "cell_id": current_cell_id(),
-                "cwd": os.getcwd(),
-            },
-            30.0,
-        )
+    def start_bash(
+        self,
+        command: str,
+        timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
+        detach: bool = False,
+    ) -> RemoteBashHandle:
+        params: dict[str, Any] = {
+            "command": command,
+            "timeout": timeout,
+            "cell_id": current_cell_id(),
+            "cwd": os.getcwd(),
+        }
+        if detach:
+            params["detach"] = True
+        info = self._channel.rpc_sync("bash.start", params, 30.0)
         return RemoteBashHandle(
             pid=int(info["pid"]),
             command=str(info.get("command", command)),

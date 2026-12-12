@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from quartz.kernel.bash_jobs import BashHandle, BashResult
+from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.helpers import _truncate
 from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S, DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
@@ -74,6 +75,7 @@ class HostBashManager:
     ) -> None:
         self._cwd = cwd
         self._spawn_spec = spawn_spec
+        self._detached = DetachedJobRegistry(spawn_spec)
         self._on_bg_update = on_bg_update
         self._on_event = on_event
         self._running: dict[int, BashHandle] = {}
@@ -117,7 +119,7 @@ class HostBashManager:
 
     def running_jobs(self) -> list[dict[str, Any]]:
         now = time.monotonic()
-        return [
+        jobs: list[dict[str, Any]] = [
             {
                 "pid": h.pid,
                 "command": h.command,
@@ -128,6 +130,8 @@ class HostBashManager:
             for h in self._running.values()
             if h.running
         ]
+        jobs.extend(self._detached.running_entries())
+        return jobs
 
     def _emit_done_event(self, handle: BashHandle) -> None:
         if handle._result is None:
@@ -180,8 +184,13 @@ class HostBashManager:
         cwd: str | Path | None = None,
         is_worker: bool = False,
         extra_env: dict[str, str] | None = None,
+        detach: bool = False,
     ) -> dict[str, Any]:
         run_cwd = self._resolve_bash_cwd(cwd)
+        if detach:
+            return self._detached.start(
+                command, timeout=timeout, cwd=run_cwd, extra_env=extra_env
+            )
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
         argv, env = self._spawn_spec(command)
@@ -237,6 +246,9 @@ class HostBashManager:
     async def wait_job(self, pid: int) -> dict[str, Any]:
         handle = self._lookup(pid)
         if handle is None:
+            det = self._detached.find(pid)
+            if det is not None:
+                return await self._detached.wait(det)
             raise KeyError(f"Unknown bash job pid: {pid}")
         res: BashResult = await handle
         return {
@@ -250,6 +262,25 @@ class HostBashManager:
     def poll_job(self, pid: int) -> dict[str, Any]:
         handle = self._lookup(pid)
         if handle is None:
+            det = self._detached.find(pid)
+            if det is not None:
+                job_dir, _meta = det
+                res = self._detached.read_result(job_dir)
+                return {
+                    "found": True,
+                    "running": res is None,
+                    "dropped_lines": 0,
+                    "result": (
+                        {
+                            "exit_code": int(res.get("exit_code", -1)),
+                            "output": self._detached.output(job_dir),
+                            "duration": float(res.get("duration", 0.0)),
+                            "timed_out": bool(res.get("timed_out", False)),
+                        }
+                        if res is not None
+                        else None
+                    ),
+                }
             return {"found": False, "running": False, "dropped_lines": 0, "result": None}
         res = handle.poll()
         return {
@@ -271,26 +302,39 @@ class HostBashManager:
     def tail_job(self, pid: int, lines: int = 50) -> tuple[bool, str]:
         handle = self._lookup(pid)
         if handle is None:
-            return False, ""
+            det = self._detached.find(pid)
+            if det is None:
+                return False, ""
+            text = self._detached.output(det[0])
+            return True, "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
         return True, handle.tail(lines)
 
     def output_job(self, pid: int) -> tuple[bool, str]:
         handle = self._lookup(pid)
         if handle is None:
-            return False, ""
+            det = self._detached.find(pid)
+            if det is None:
+                return False, ""
+            return True, self._detached.output(det[0])
         return True, handle.output()
 
     def kill_job(self, pid: int, *, sig: int = signal.SIGTERM, grace: float = 5.0) -> bool:
         handle = self._running.get(pid)
         if handle is None:
-            return False
+            det = self._detached.find(pid)
+            if det is None:
+                return False
+            return self._detached.signal(det[0], det[1], sig)
         handle.kill(sig=sig, grace=grace)
         return True
 
     async def akill_job(self, pid: int, *, sig: int = signal.SIGTERM, grace: float = 1.5) -> bool:
         handle = self._running.get(pid)
         if handle is None:
-            return False
+            det = self._detached.find(pid)
+            if det is None:
+                return False
+            return await self._detached.akill(det, sig=sig, grace=grace)
         handle.kill(sig=sig, grace=grace)
         try:
             await asyncio.wait_for(asyncio.shield(handle._task), timeout=grace + 1.0)
