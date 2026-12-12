@@ -445,12 +445,21 @@ def test_render_jobs_labels_each_kind_and_detached_interval(
         ),
     )
     out = captured_output.getvalue()
-    assert "[bash] pid 42" in out
-    assert "[detached] pid 43" in out
-    assert "[subagent] pid 44" in out
-    assert "[bash] pid 45" in out  # legacy jobs default to bash
+    for header in ("KIND", "PID", "JOB", "ELAPSED", "EVERY"):
+        assert header in out
+    assert "[bash]" in out
+    assert "[detached]" in out
+    assert "[subagent]" in out
+    assert out.count("[bash]") == 2  # legacy jobs default to bash
+    for pid in ("42", "43", "44", "45"):
+        assert pid in out
     assert "every 5s" in out
     assert out.count("every 5s") == 1
+    assert "\u2014" in out
+    assert "pytest -q" in out
+    assert "sleep 9" in out
+    assert "quartz -p hi" in out
+    assert "git log" in out
 
 
 def test_native_job_surfaces_label_kind_and_detached_interval() -> None:

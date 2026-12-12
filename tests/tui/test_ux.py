@@ -545,7 +545,7 @@ def test_cell_intent_sh_bash() -> None:
     assert describe_cell_intent("bash('python -m pytest tests/')") == "Run pytest"
     assert describe_cell_intent("sh('git log --oneline -5')") == "git log"
     assert describe_cell_intent("sh('gh pr list')") == "gh pr list"
-    assert describe_cell_intent("sh('uv run ruff check')") == "Run ruff"
+    assert describe_cell_intent("sh('uv run ruff check')") == "ruff check"
     assert describe_cell_intent("sh('cat agent/ui.py')") == "Read agent/ui.py"
     assert describe_cell_intent("sh('grep -rn foo agent/')") == 'Search "foo" in agent/'
     assert describe_cell_intent("sh('ls /tmp')") == "List /tmp"
@@ -1569,7 +1569,8 @@ def test_jobs_renderer_labels_each_job(output: io.StringIO) -> None:
         CommandResult.listing([{"pid": 42, "command": "pytest -q", "elapsed_s": 3.5}]),
     )
     drawn = output.getvalue()
-    assert "pid 42" in drawn
+    assert "KIND" in drawn
+    assert "42" in drawn
     assert "pytest -q" in drawn
     assert "3s" in drawn
 

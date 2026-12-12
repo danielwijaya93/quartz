@@ -10,11 +10,13 @@ import ast
 import contextlib
 import logging
 import os
+import shlex
 from pathlib import Path
 from urllib.parse import urlparse
 
 from .actions import (
     _CATEGORY_ORDER,
+    _ENV_VAR_RE,
     _LIST_PROGS,
     _PATH_HELPER_VERBS,
     _SEARCH_VALUE_FLAGS,
@@ -26,8 +28,6 @@ from .actions import (
     _intent_const,
     _kw_str,
     _parse_ast,
-    _strip_env_prefix,
-    _tokenize_segment,
     classify_cell_actions,
 )
 
@@ -158,41 +158,134 @@ def _describe_quartz_command(args: list[str]) -> str:
     return _truncate_intent(" · ".join(parts))
 
 
-def _describe_shell_command(cmd_str: str) -> str | None:
-    """Map one shell command string to a short intent label (or None)."""
-    if not cmd_str or not cmd_str.strip():
-        return None
-    head = _SEGMENT_SPLIT_RE.split(cmd_str.strip(), maxsplit=1)[0]
-    parsed = _tokenize_segment(head, strict_ident=True)
-    if parsed is None:
-        return None
-    prog, args = parsed
+def _clean_shell_token(token: str) -> str:
+    """Strip surrounding quotes from one shell token; never raises."""
+    text = str(token).strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    return text.strip("'\"")
 
-    if prog == "uv" and args and args[0] == "run":
-        rest = _strip_env_prefix(args[1:])
-        if not rest:
-            return "Run uv"
-        sub = rest[0].rsplit("/", 1)[-1]
-        if sub == "pytest" or (sub == "python" and "-m" in rest and "pytest" in rest):
-            return "Run pytest"
-        return _describe_quartz_command(rest[1:]) if sub == "quartz" else f"Run {sub}"
+
+def _shell_tokens(segment: str) -> list[str]:
+    """Tokenize one shell segment; fall back to a plain split on bad quoting."""
+    seg = segment.strip()
+    if not seg:
+        return []
+    try:
+        return shlex.split(seg)
+    except Exception:
+        return seg.split()
+
+
+def _basename_token(token: str) -> str:
+    """Return the final path component of a cleaned shell token."""
+    cleaned = _clean_shell_token(token).rstrip("/")
+    return cleaned.rsplit("/", 1)[-1] if cleaned else cleaned
+
+
+def _is_env_assignment(token: str) -> bool:
+    """Return True when *token* looks like a ``NAME=value`` assignment."""
+    cleaned = _clean_shell_token(token)
+    if "=" not in cleaned or cleaned.startswith(("-", "=")):
+        return False
+    head = cleaned.split("=", 1)[0]
+    return bool(head and _ENV_VAR_RE.fullmatch(head))
+
+
+def _strip_setup_tokens(tokens: list[str]) -> list[str]:
+    """Drop leading ``env``/``sudo`` wrappers and ``K=V`` assignments."""
+    idx = 0
+    while idx < len(tokens):
+        base = _basename_token(tokens[idx])
+        if base == "env":
+            idx += 1
+            # Skip env flags such as -i, -u NAME, -C DIR.
+            while idx < len(tokens):
+                flag = _clean_shell_token(tokens[idx])
+                if not flag.startswith("-") or flag == "-":
+                    break
+                idx += 1
+                if flag in ("-u", "-C", "--unset", "--chdir") and idx < len(tokens):
+                    idx += 1
+            continue
+        if base == "sudo":
+            idx += 1
+            continue
+        if _is_env_assignment(tokens[idx]):
+            idx += 1
+            continue
+        break
+    return tokens[idx:]
+
+
+def _cd_basename_from_tokens(tokens: list[str]) -> str | None:
+    """Return the basename of the directory in a ``cd <dir>`` token list."""
+    dir_arg = next(
+        (_clean_shell_token(a) for a in tokens[1:] if not _clean_shell_token(a).startswith("-")),
+        None,
+    )
+    if not dir_arg:
+        return None
+    stripped = dir_arg.rstrip("/")
+    return (stripped.rsplit("/", 1)[-1] if stripped else dir_arg) or dir_arg
+
+
+def _select_effective_segment(cmd_str: str) -> tuple[list[str] | None, str | None]:
+    """Pick the first non-setup segment; also return the last ``cd`` basename."""
+    segments = [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(cmd_str.strip()) if seg.strip()]
+    last_cd: str | None = None
+    for segment in segments:
+        tokens = _strip_setup_tokens(_shell_tokens(segment))
+        if not tokens:
+            continue
+        prog_base = _basename_token(tokens[0])
+        if prog_base == "cd":
+            last_cd = _cd_basename_from_tokens(tokens) or last_cd
+            continue
+        if prog_base == "export":
+            continue
+        return tokens, last_cd
+    return None, last_cd
+
+
+def _unwrap_shell_wrappers(tokens: list[str]) -> tuple[list[str], bool]:
+    """Strip leading ``env``/assignments and ``uv run`` wrappers repeatedly."""
+    saw_uv_run = False
+    while tokens:
+        tokens = _strip_setup_tokens(tokens)
+        if not tokens:
+            break
+        if _basename_token(tokens[0]) == "uv" and len(tokens) >= 2 and _clean_shell_token(tokens[1]) == "run":
+            saw_uv_run = True
+            if len(tokens) == 2:
+                return [], True
+            tokens = tokens[2:]
+            if tokens and _clean_shell_token(tokens[0]) == "--":
+                tokens = tokens[1:]
+            continue
+        break
+    return tokens, saw_uv_run
+
+
+def _special_shell_label(prog: str, args: list[str]) -> tuple[bool, str | None]:
+    """Label the pre-existing special cases; ``(False, None)`` means no match."""
     if prog == "quartz":
-        return _describe_quartz_command(args)
+        return True, _describe_quartz_command(args)
     if prog.startswith("python") and len(args) >= 2 and args[:2] == ["-m", "quartz"]:
-        return _describe_quartz_command(args[2:])
-    if prog == "pytest" or (prog == "python" and "-m" in args and "pytest" in args):
-        return "Run pytest"
+        return True, _describe_quartz_command(args[2:])
+    if prog == "pytest" or (prog.startswith("python") and "-m" in args and "pytest" in args):
+        return True, "Run pytest"
     if prog == "git":
         sub = next((a for a in args if not a.startswith("-")), None)
-        return f"git {sub}" if sub else "git"
+        return True, f"git {sub}" if sub else "git"
     if prog == "gh":
         if len(args) >= 2 and args[0] == "pr" and not args[1].startswith("-"):
-            return f"gh pr {args[1]}"
+            return True, f"gh pr {args[1]}"
         sub = next((a for a in args if not a.startswith("-")), None)
-        return f"gh {sub}" if sub else "gh"
+        return True, f"gh {sub}" if sub else "gh"
     if prog in ("cat", "head", "tail"):
         files = [a for a in args if not a.startswith("-")]
-        return f"Read {_shorten_path(files[-1])}" if files else f"Run {prog}"
+        return True, f"Read {_shorten_path(files[-1])}" if files else f"Run {prog}"
     if prog in ("grep", "rg"):
         skip_next = False
         cleaned: list[str] = []
@@ -204,12 +297,74 @@ def _describe_shell_command(cmd_str: str) -> str | None:
             elif not a.startswith("-"):
                 cleaned.append(a)
         if not cleaned:
-            return f"Run {prog}"
-        return f'Search "{cleaned[0]}" in {_shorten_path(cleaned[-1])}' if len(cleaned) > 1 else f'Search "{cleaned[0]}"'
+            return True, f"Run {prog}"
+        label = f'Search "{cleaned[0]}" in {_shorten_path(cleaned[-1])}' if len(cleaned) > 1 else f'Search "{cleaned[0]}"'
+        return True, label
     if prog in _LIST_PROGS:
         paths = [a for a in args if not a.startswith("-")]
-        return f"List {_shorten_path(paths[-1])}" if paths else "List"
-    return None if prog in ("echo", "printf") else f"Run {prog}"
+        return True, f"List {_shorten_path(paths[-1])}" if paths else "List"
+    if prog in ("echo", "printf"):
+        return True, None
+    return False, None
+
+
+def _describe_shell_command(cmd_str: str) -> str | None:
+    """Map one shell command string to a short intent label (or None)."""
+    if not cmd_str or not cmd_str.strip():
+        return None
+    effective, last_cd = _select_effective_segment(cmd_str)
+    if effective is None:
+        return _truncate_intent(last_cd) if last_cd else None
+    tokens, saw_uv_run = _unwrap_shell_wrappers(effective)
+    if not tokens:
+        if saw_uv_run:
+            return "Run uv"
+        return _truncate_intent(last_cd) if last_cd else None
+
+    prog_raw = _clean_shell_token(tokens[0])
+    prog = _basename_token(tokens[0])
+    args = [_clean_shell_token(a) for a in tokens[1:]]
+    if prog == "cd":
+        last_cd = _cd_basename_from_tokens(tokens) or last_cd
+        return _truncate_intent(last_cd) if last_cd else None
+    if prog in ("export", "env"):
+        return _truncate_intent(last_cd) if last_cd else None
+
+    handled, label = _special_shell_label(prog, args)
+    if handled:
+        return label
+
+    # Named jobs: "harbor run --job-name ab074-x" -> "harbor: ab074-x".
+    for idx, arg in enumerate(args):
+        value: str | None = None
+        if arg in ("--job-name", "--name") and idx + 1 < len(args):
+            value = _clean_shell_token(args[idx + 1])
+        elif arg.startswith(("--job-name=", "--name=")):
+            value = _clean_shell_token(arg.split("=", 1)[1])
+        if value:
+            return _truncate_intent(f"{prog}: {value}")
+
+    # "python -m <mod>" -> "<mod>".
+    if prog.startswith("python") and len(args) >= 2 and args[0] == "-m":
+        mod = _clean_shell_token(args[1])
+        if mod:
+            return _truncate_intent(mod)
+    # "python <path>.py ..." -> script basename.
+    if prog.startswith("python"):
+        for arg in args:
+            cleaned = _clean_shell_token(arg)
+            if cleaned.startswith("-"):
+                continue
+            if cleaned.endswith(".py"):
+                return _truncate_intent(_basename_token(cleaned))
+            break
+
+    if "/" in prog_raw:
+        return _truncate_intent(prog)
+    first_arg = next((a for a in args if a and not a.startswith("-")), None)
+    if first_arg:
+        return _truncate_intent(f"{prog} {_clean_shell_token(first_arg)}")
+    return f"Run {prog}"
 
 
 def _describe_call_intent(node: ast.Call) -> str | None:
@@ -326,12 +481,6 @@ def describe_job_label(command: str) -> str:
     """Return a short label for a background shell command (pure, never raises)."""
     with contextlib.suppress(Exception):
         label = _describe_shell_command(command or "")
-        if label:
-            return label
-    with contextlib.suppress(Exception):
-        head = _SEGMENT_SPLIT_RE.split((command or "").strip(), maxsplit=1)[0]
-        parsed = _tokenize_segment(head, strict_ident=True)
-        if parsed is not None:
-            return _truncate_intent(f"Run {parsed[0]}")
+        if label and label.strip() not in {"Run cd", "Run export", "Run env"}:
+            return _truncate_intent(label)
     return "Background job"
-
