@@ -1,5 +1,8 @@
 package dev.quartz.mobile
 
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -94,6 +97,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         onTerminalStatusEvent(machineId, payload)
     }
 
+    private val activePulseAnimators = mutableListOf<AnimatorSet>()
     private val headerTitle: TextView
     private val settingsBtn: ImageView
     private val searchWrap: LinearLayout
@@ -101,6 +105,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private val searchIcon: ImageView
     private val searchInput: EditText
     private val listContainer: LinearLayout
+    private val legendDivider: View
+    private val legendBar: LinearLayout
+    private val legendWorkingDot: View
+    private val legendDoneDot: View
+    private val legendErrorDot: View
+    private val legendLabels = mutableListOf<TextView>()
     private val bottomDivider: View
     private val bottomBar: LinearLayout
     private val tabInboxBtn: LinearLayout
@@ -199,6 +209,43 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         scroll.addView(listContainer)
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Subtle status legend bar
+        legendDivider = View(context)
+        addView(legendDivider, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
+
+        legendWorkingDot = View(context)
+        legendDoneDot = View(context)
+        legendErrorDot = View(context)
+        legendBar = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            fun addLegendItem(dot: View, label: String, addGap: Boolean) {
+                val item = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(dot, LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) })
+                    val tv = TextView(context).apply {
+                        text = label
+                        typeface = Typeface.MONOSPACE
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    }
+                    legendLabels.add(tv)
+                    addView(tv)
+                }
+                addView(
+                    item,
+                    LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        if (addGap) marginEnd = dp(16)
+                    },
+                )
+            }
+            addLegendItem(legendWorkingDot, "working", addGap = true)
+            addLegendItem(legendDoneDot, "done", addGap = true)
+            addLegendItem(legendErrorDot, "error", addGap = false)
+        }
+        addView(legendBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
         // Bottom 2-Tab Navigation Bar: Inbox | Spaces
         bottomDivider = View(context)
         addView(bottomDivider, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
@@ -284,6 +331,19 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         visibility = GONE
         hubPollRunning = false
         mainHandler.removeCallbacks(hubPollRunnable)
+        cancelPulseAnimators()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPulseAnimators()
+        super.onDetachedFromWindow()
+    }
+
+    private fun cancelPulseAnimators() {
+        for (anim in activePulseAnimators) {
+            anim.cancel()
+        }
+        activePulseAnimators.clear()
     }
 
     /** Call from Activity onResume so SSE status updates dots and polling resumes when hub is open. */
@@ -401,6 +461,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     fun applyTheme(dark: Boolean) {
         isDarkTheme = dark
+        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
         if (dark) {
             bg = Color.parseColor("#0C0E11")
             surface = Color.parseColor("#151920")
@@ -408,9 +469,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             border = Color.parseColor("#252B36")
             fg = Color.parseColor("#E4E7EC")
             muted = Color.parseColor("#8B93A1")
-            accent = Color.parseColor("#2DD4BF")
-            accentFg = Color.parseColor("#051816")
-            accentSoft = Color.parseColor("#222DD4BF")
+            accent = resolvedAccent.accent
+            accentFg = resolvedAccent.accentFg
+            accentSoft = resolvedAccent.accentSoft
             okColor = Color.parseColor("#34D399")
             workingColor = Color.parseColor("#FBBF24")
             dangerColor = Color.parseColor("#F87171")
@@ -421,12 +482,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             border = Color.parseColor("#D2D4CC")
             fg = Color.parseColor("#141619")
             muted = Color.parseColor("#555B65")
-            accent = Color.parseColor("#0A7E8C")
-            accentFg = Color.parseColor("#FFFFFF")
-            accentSoft = Color.parseColor("#1A0A7E8C")
+            accent = resolvedAccent.accent
+            accentFg = resolvedAccent.accentFg
+            accentSoft = resolvedAccent.accentSoft
             okColor = Color.parseColor("#157A3C")
-            workingColor = Color.parseColor("#B45309")
-            dangerColor = Color.parseColor("#C62828")
+            workingColor = Color.parseColor("#D97706")
+            dangerColor = Color.parseColor("#DC2626")
         }
 
         setBackgroundColor(bg)
@@ -436,6 +497,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         searchIcon.imageTintList = ColorStateList.valueOf(muted)
         searchInput.setTextColor(fg)
         searchInput.setHintTextColor(muted)
+        legendDivider.setBackgroundColor(border)
+        legendBar.setBackgroundColor(bg)
+        legendWorkingDot.background = sharpBox(workingColor, null, 1.5f)
+        legendDoneDot.background = sharpBox(okColor, null, 1.5f)
+        legendErrorDot.background = sharpBox(dangerColor, null, 1.5f)
+        for (tv in legendLabels) tv.setTextColor(muted)
         bottomDivider.setBackgroundColor(border)
         bottomBar.setBackgroundColor(bg)
 
@@ -594,6 +661,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         QuartzApiClient.fetchMachineSnapshot(pollClient, machine, closingKeys)
 
     private fun renderCurrentTab() {
+        cancelPulseAnimators()
         listContainer.removeAllViews()
         if (currentTab == "inbox") renderInbox() else renderSpaces()
     }
@@ -848,11 +916,34 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun statusBadgeInfo(term: RemoteTerminal): Pair<String, Int>? = when (term.status) {
-        "working" -> "working" to workingColor
-        "error" -> "error" to dangerColor
-        "done" -> if (term.inInbox) "done" to okColor else null
+    private fun statusDotInfo(term: RemoteTerminal): Pair<Int, Boolean>? = when (term.status) {
+        "working" -> workingColor to true
+        "error" -> dangerColor to false
+        "done" -> if (term.inInbox) okColor to false else null
         else -> null
+    }
+
+    private fun startPulseAnimation(target: View) {
+        val alpha = ObjectAnimator.ofFloat(target, View.ALPHA, 1f, 0.28f).apply {
+            duration = 700L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+        }
+        val scaleX = ObjectAnimator.ofFloat(target, View.SCALE_X, 1f, 0.76f).apply {
+            duration = 700L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+        }
+        val scaleY = ObjectAnimator.ofFloat(target, View.SCALE_Y, 1f, 0.76f).apply {
+            duration = 700L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+        }
+        val set = AnimatorSet().apply {
+            playTogether(alpha, scaleX, scaleY)
+            start()
+        }
+        activePulseAnimators.add(set)
     }
 
     private fun makeSessionCard(
@@ -866,14 +957,10 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         val card = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(11), dp(10), dp(10), dp(10))
-            background = sharpBox(
-                fill = if (isCurrent) surface2 else surface,
-                stroke = if (isCurrent) accent else border,
-                radiusDp = 6f,
-            )
+            setPadding(dp(8), dp(10), dp(6), dp(10))
+            background = if (isCurrent) sharpBox(accentSoft, null, 7f) else null
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(2)
             }
             setOnClickListener {
                 close()
@@ -881,7 +968,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
 
-        // Sharp 4dp Monogram Avatar (like Herdr's "U" badge)
+        // Sharp 5dp Monogram Avatar
         val letter = title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "Q"
         val avatar = TextView(context).apply {
             text = letter
@@ -890,7 +977,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(if (isCurrent) accentFg else accent)
-            background = sharpBox(if (isCurrent) accent else accentSoft, null, 4f)
+            background = sharpBox(if (isCurrent) accent else accentSoft, null, 5f)
         }
         card.addView(avatar, LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(11) })
 
@@ -919,36 +1006,19 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         })
         card.addView(col, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        val badge = statusBadgeInfo(term)
-        if (badge != null) {
-            val (badgeLabel, badgeColor) = badge
-            val pill = TextView(context).apply {
-                text = badgeLabel
-                typeface = Typeface.MONOSPACE
-                setTypeface(typeface, Typeface.BOLD)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                setTextColor(badgeColor)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                background = sharpBox(Color.TRANSPARENT, badgeColor, 3f)
-            }
-            card.addView(
-                pill,
-                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = dp(6)
-                    marginEnd = dp(4)
-                },
-            )
-        }
-
-        if (isCurrent) {
+        val statusDot = statusDotInfo(term)
+        if (statusDot != null) {
+            val (dotColor, shouldPulse) = statusDot
             val dot = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(1.5f)
-                    setColor(accent)
+                    cornerRadius = dpF(2f)
+                    setColor(dotColor)
                 }
+                contentDescription = term.status
             }
-            card.addView(dot, LayoutParams(dp(6), dp(6)).apply { marginStart = dp(4); marginEnd = dp(6) })
+            card.addView(dot, LayoutParams(dp(8), dp(8)).apply { marginStart = dp(8); marginEnd = dp(6) })
+            if (shouldPulse) startPulseAnimation(dot)
         }
 
         val actionBtn = ImageView(context).apply {

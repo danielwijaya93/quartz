@@ -193,8 +193,9 @@ class OfflineOverlayView(
         val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
         val surface2 = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
         val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
-        val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
+        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
+        val accent = resolvedAccent.accent
+        val accentFg = resolvedAccent.accentFg
 
         setBackgroundColor(bgColor)
         inboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)

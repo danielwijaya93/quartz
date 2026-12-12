@@ -113,8 +113,9 @@ class SettingsActivity : AppCompatActivity() {
         val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
         val fg = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
         colorMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-        colorAccent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
-        val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
+        val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
+        colorAccent = resolvedAccent.accent
+        val accentFg = resolvedAccent.accentFg
         colorDanger = if (dark) Color.parseColor("#F87171") else Color.parseColor("#C62828")
         colorWarn = if (dark) Color.parseColor("#EAB308") else Color.parseColor("#A16207")
 

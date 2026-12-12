@@ -55,8 +55,9 @@ class NewSessionDialog(
     private val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
     private val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
     private val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-    private val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
-    private val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
+    private val resolvedAccent = QuartzTheme.resolveAccent(ctx, dark)
+    private val accent = resolvedAccent.accent
+    private val accentFg = resolvedAccent.accentFg
 
     fun show() {
         val d = Dialog(ctx).apply {

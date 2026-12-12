@@ -1,5 +1,6 @@
 package dev.quartz.mobile
 
+import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -14,6 +15,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -110,7 +112,8 @@ class CentralSettingsActivity : AppCompatActivity() {
         val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
         val fg = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
         val muted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-        val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
+        val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
+        val accent = resolvedAccent.accent
         val ok = if (dark) Color.parseColor("#34D399") else Color.parseColor("#157A3C")
 
         scroll.setBackgroundColor(bg)
@@ -221,6 +224,19 @@ class CentralSettingsActivity : AppCompatActivity() {
                 Prefs.setThemeChoice(this, next)
                 setResult(RESULT_OK)
                 render()
+            },
+        )
+        lookCard.addView(hairline(border))
+
+        lookCard.addView(
+            makeAccentRow(
+                swatchColor = accent,
+                badgeBg = badgeBg,
+                value = resolvedAccent.label,
+                fg = fg,
+                muted = muted,
+            ) {
+                showAccentPickerDialog(dark, bg, cardBg, border, fg, muted)
             },
         )
         lookCard.addView(hairline(border))
@@ -423,6 +439,156 @@ class CentralSettingsActivity : AppCompatActivity() {
                 )
             }
         }
+    }
+
+    private fun makeAccentRow(
+        swatchColor: Int,
+        badgeBg: Int,
+        value: String,
+        fg: Int,
+        muted: Int,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(11), dp(14), dp(11))
+            setOnClickListener { onClick() }
+
+            val badgeWrap = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(4f)
+                    setColor(badgeBg)
+                }
+            }
+            val swatch = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(3f)
+                    setColor(swatchColor)
+                }
+            }
+            badgeWrap.addView(swatch, LinearLayout.LayoutParams(dp(14), dp(14)))
+            addView(badgeWrap, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
+
+            addView(
+                TextView(context).apply {
+                    text = "Accent"
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    setTextColor(fg)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+
+            addView(TextView(context).apply {
+                text = value
+                typeface = Typeface.MONOSPACE
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(muted)
+            })
+
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.drawable.ic_rail_expand)
+                    imageTintList = ColorStateList.valueOf(muted)
+                },
+                LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) },
+            )
+        }
+    }
+
+    private fun showAccentPickerDialog(
+        dark: Boolean,
+        bg: Int,
+        cardBg: Int,
+        border: Int,
+        fg: Int,
+        muted: Int,
+    ) {
+        val currentId = QuartzTheme.presetFor(Prefs.getAccentChoice(this)).id
+        val dialog = Dialog(this).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCancelable(true)
+            setCanceledOnTouchOutside(true)
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(8f)
+                setColor(bg)
+                setStroke(dp(1), border)
+            }
+        }
+        root.addView(
+            TextView(this).apply {
+                text = "Accent color"
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(fg)
+                setPadding(dp(2), 0, dp(2), dp(10))
+            },
+        )
+        val listCard = makeCard(cardBg, border)
+        QuartzTheme.ACCENTS.forEachIndexed { idx, preset ->
+            val resolved = QuartzTheme.resolveAccent(preset.id, dark)
+            val isSelected = preset.id == currentId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                if (isSelected) setBackgroundColor(resolved.accentSoft)
+                setOnClickListener {
+                    Prefs.setAccentChoice(this@CentralSettingsActivity, preset.id)
+                    setResult(RESULT_OK)
+                    dialog.dismiss()
+                    render()
+                }
+            }
+            val sq = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(3f)
+                    setColor(resolved.accent)
+                }
+            }
+            row.addView(sq, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(12) })
+            row.addView(
+                TextView(this).apply {
+                    text = preset.label
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    setTextColor(if (isSelected) resolved.accent else fg)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            if (isSelected) {
+                row.addView(
+                    TextView(this).apply {
+                        text = "active"
+                        typeface = Typeface.MONOSPACE
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        setTextColor(muted)
+                    },
+                )
+            }
+            listCard.addView(row)
+            if (idx < QuartzTheme.ACCENTS.lastIndex) listCard.addView(hairline(border))
+        }
+        root.addView(listCard)
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.86f).roundToInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        dialog.show()
     }
 
     private fun dp(value: Int): Int =

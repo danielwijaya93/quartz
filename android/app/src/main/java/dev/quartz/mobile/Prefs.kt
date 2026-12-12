@@ -21,6 +21,7 @@ object Prefs {
     private const val KEY_MACHINES = "machines_json"
     private const val KEY_ACTIVE_ID = "active_machine_id"
     private const val KEY_THEME = "theme_choice"
+    private const val KEY_ACCENT = "accent_choice"
     private const val KEY_PINNED = "pinned_sessions_json"
     private const val KEY_FONT_SIZE = "term_font_size"
 
@@ -176,6 +177,13 @@ object Prefs {
 
     fun setThemeChoice(ctx: Context, choice: String) {
         prefs(ctx).edit().putString(KEY_THEME, choice).apply()
+    }
+
+    fun getAccentChoice(ctx: Context): String =
+        prefs(ctx).getString(KEY_ACCENT, QuartzTheme.DEFAULT_ACCENT).orEmpty().ifBlank { QuartzTheme.DEFAULT_ACCENT }
+
+    fun setAccentChoice(ctx: Context, choice: String) {
+        prefs(ctx).edit().putString(KEY_ACCENT, QuartzTheme.presetFor(choice).id).apply()
     }
 
     fun getTermFontSize(ctx: Context): Int =

@@ -246,4 +246,14 @@ class QuartzMobileUnitTest {
         assertEquals("\u007f😎", computeTerminalDiff("hi 👍", "hi 😎"))
         assertEquals("\r", computeTerminalDiff("ls", "ls\n"))
     }
+
+    @Test
+    fun quartzThemeAccentPresetsFallbackAndCycle() {
+        assertEquals("teal", QuartzTheme.presetFor(null).id)
+        assertEquals("teal", QuartzTheme.presetFor("unknown").id)
+        assertEquals("violet", QuartzTheme.presetFor("VIOLET").id)
+        assertEquals("blue", QuartzTheme.nextAccentId("teal"))
+        assertEquals("teal", QuartzTheme.nextAccentId("mono"))
+        assertEquals(7, QuartzTheme.ACCENTS.size)
+    }
 }

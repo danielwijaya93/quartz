@@ -170,6 +170,7 @@ class MainActivity : AppCompatActivity() {
                     if (overlayMode == "offline") hideStatusOverlay()
                     injectNativeCompatibilityShim()
                     pushAppThemeToWeb()
+                    pushAppAccentToWeb()
                     pushFontSizeToWeb()
                     updateTerminalHeader()
                     homeHub.refreshAllMachines()
@@ -756,12 +757,21 @@ class MainActivity : AppCompatActivity() {
         }
         applyNativeTheme(resolvedDark)
         pushAppThemeToWeb()
+        pushAppAccentToWeb()
     }
 
     private fun pushAppThemeToWeb() {
         val choice = Prefs.getThemeChoice(this)
         webView.evaluateJavascript(
             "window.QuartzBridge && typeof window.QuartzBridge.setTheme === 'function' && window.QuartzBridge.setTheme(${JSONObject.quote(choice)});",
+            null
+        )
+    }
+
+    private fun pushAppAccentToWeb() {
+        val accentId = QuartzTheme.presetFor(Prefs.getAccentChoice(this)).id
+        webView.evaluateJavascript(
+            "window.QuartzBridge && typeof window.QuartzBridge.setAccent === 'function' && window.QuartzBridge.setAccent(${JSONObject.quote(accentId)});",
             null
         )
     }
@@ -789,8 +799,9 @@ class MainActivity : AppCompatActivity() {
         val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
         val surface2 = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
         val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val accent = if (dark) Color.parseColor("#2DD4BF") else Color.parseColor("#0A7E8C")
-        val accentFg = if (dark) Color.parseColor("#051816") else Color.parseColor("#FFFFFF")
+        val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
+        val accent = resolvedAccent.accent
+        val accentFg = resolvedAccent.accentFg
 
         outerContainer.setBackgroundColor(bgColor)
         rootLayout.setBackgroundColor(bgColor)

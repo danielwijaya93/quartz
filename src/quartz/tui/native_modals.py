@@ -253,11 +253,38 @@ class NativeThemePicker(NativeModal):
             self.dismiss(self._names[self._cursor])
 
     def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
-        rows = [
-            (name, "terminal palette" if uses_terminal_palette(name) else "")
-            for name in self._names
-        ]
-        body = _chevron_rows(rows, self._cursor, empty_text="No themes available.")
+        pal = active_palette()
+        body: list[Text] = []
+        preview = Text()
+        preview.append("❯ ", style=pal.accent)
+        preview.append("user prompt", style=pal.accent)
+        preview.append("  ·  ", style=pal.muted)
+        preview.append("model · effort", style=pal.accent)
+        body.append(preview)
+        body.append(Text(""))
+
+        if not self._names:
+            body.append(Text("No themes available.", style=pal.muted))
+        else:
+            total = len(self._names)
+            window = min(13, total)
+            half = window // 2
+            start = max(0, min(self._cursor - half, total - window))
+            end = min(total, start + window)
+            max_name = max(len(name) for name in self._names)
+            for idx in range(start, end):
+                name = self._names[idx]
+                sel = idx == self._cursor
+                item_pal = palette_for_name(name)
+                row = Text()
+                row.append("> " if sel else "  ", style=pal.accent if sel else "")
+                row.append("■ ", style=item_pal.accent)
+                row.append(name.ljust(max_name), style=pal.accent if sel else "")
+                if uses_terminal_palette(name):
+                    row.append("  terminal palette", style=pal.muted)
+                body.append(row)
+            if end < total:
+                body.append(Text(f"  ↓ {total - end} more", style="dim"))
         return _modal_frame(
             self._title,
             body,
