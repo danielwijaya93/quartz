@@ -326,6 +326,7 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         verbose=args.verbose,
         plain_output=bool(args.prompt) or not sys.stdout.isatty(),
         progress_every=args.progress_every,
+        efficient_mode=True if getattr(args, "efficient", False) else None,
     )
 
 
@@ -390,6 +391,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--model", help="Override MODEL from environment.")
     parser.add_argument("--effort", help="Reasoning effort level (e.g. low, medium, high, max, xhigh).")
+    parser.add_argument(
+        "--efficient",
+        action="store_true",
+        help="Use efficient mode for this session: surgical-edit prompt routing instead of aggressive batching (default off; follows the persisted setting when omitted).",
+    )
     parser.add_argument(
         "--verbose",
         action="store_true",

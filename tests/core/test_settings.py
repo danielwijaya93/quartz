@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
-from quartz.core.commands.settings_cmds import cmd_settings
+from quartz.core.commands.settings_cmds import cmd_efficient, cmd_settings
 from quartz.settings import (
     DEFAULT_COMPACT_RESERVE_TOKENS,
     DEFAULT_KEEP_RECENT_TOKENS,
@@ -42,6 +42,17 @@ def test_roundtrip_save_load(tmp_path: Path) -> None:
     loaded = load_settings(path)
     assert loaded.compact_reserve_tokens == 32768
     assert loaded.keep_recent_tokens == 50000
+
+
+def test_efficient_mode_roundtrip_and_coercion(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    save_settings(Settings(efficient_mode=True), path=path)
+    assert load_settings(path).efficient_mode is True
+    save_settings(Settings(efficient_mode=False), path=path)
+    assert load_settings(path).efficient_mode is False
+    for raw, expected in [("on", True), ("true", True), ("off", False), ("bogus", False), (1, False), (True, True)]:
+        path.write_text(json.dumps({"efficient_mode": raw}), encoding="utf-8")
+        assert load_settings(path).efficient_mode is expected, raw
 
 
 def test_invalid_json_is_tolerated(tmp_path: Path) -> None:
@@ -104,6 +115,7 @@ def test_settings_as_dict() -> None:
         "notifications": True,
         "theme": "quartz-ansi",
         "agents_profile": "default",
+        "efficient_mode": False,
     }
 
 
@@ -303,6 +315,8 @@ class _FakeRuntime:
         self.keep_recent_tokens = 32_000
         self.progress_every = 5
         self.notifications = True
+        self.efficient_mode = False
+        self.headless = False
         self.kernel = SimpleNamespace(configure=lambda **_kw: None)
         self.cwd = cwd or Path(".")
         self.system_prompt = ""
@@ -399,3 +413,50 @@ def test_agents_profile_discovery_resolution_and_settings_switch(
     assert res_reset is not None and res_reset.kind != "error"
     assert load_settings(path=cfg).agents_profile == "default"
     assert "DEFAULT_STYLE_RULE" in rt.system_prompt
+
+
+def test_efficient_command_toggles_prompt_variant_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.core.prompt import build_system_prompt
+
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    work = tmp_path / "work"
+    work.mkdir()
+    rt = _fake_runtime(cwd=work)
+    rt.system_prompt = build_system_prompt(work, efficient_mode=False)
+    assert "Chain aggressively in ONE cell" in rt.system_prompt
+
+    res = cmd_efficient(rt, "")
+    assert res is not None and res.kind == "text"
+    assert "Efficient mode on" in res.body
+    assert "next message" in res.body
+    assert rt.efficient_mode is True
+    assert load_settings(path=cfg).efficient_mode is True
+    # Rebuilt prompt carries variant B, not A: the next turn sees the toggle.
+    assert "Change files surgically" in rt.system_prompt
+    assert "Chain aggressively in ONE cell" not in rt.system_prompt
+
+    res_off = cmd_efficient(rt, "off")
+    assert res_off is not None and res_off.kind == "text"
+    assert "Efficient mode off" in res_off.body
+    assert rt.efficient_mode is False
+    assert load_settings(path=cfg).efficient_mode is False
+    assert "Chain aggressively in ONE cell" in rt.system_prompt
+    assert "Change files surgically" not in rt.system_prompt
+
+    res_on = cmd_efficient(rt, "on")
+    assert res_on is not None and res_on.kind == "text"
+    assert rt.efficient_mode is True
+
+    res_bad = cmd_efficient(rt, "bogus")
+    assert res_bad is not None and res_bad.kind == "error"
+    assert rt.efficient_mode is True
+
+    # /settings efficient routes through the same persisted flag and rebuilds.
+    res_settings = cmd_settings(rt, "efficient off")
+    assert res_settings is not None and res_settings.kind == "text"
+    assert rt.efficient_mode is False
+    assert load_settings(path=cfg).efficient_mode is False
+    assert "Chain aggressively in ONE cell" in rt.system_prompt
