@@ -20,8 +20,10 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "drain_runtime_bash_events",
     "format_bash_events",
+    "format_job_check_every",
     "has_pending_kernel_events",
     "interrupt_kernel",
+    "job_kind_tag",
     "kill_bash_job",
     "normalize_tail_body",
     "query_running_bash",
@@ -75,6 +77,25 @@ def running_bash_count(rt: AgentRuntime) -> int:
         return int(getattr(rt.kernel, "running_bash_count", lambda: 0)())
     except Exception:
         return 0
+
+
+def job_kind_tag(kind: object) -> str:
+    """Return the explicit ``[tag]`` for a job kind (``bash-detached`` shows as ``detached``)."""
+    raw = str(kind or "bash").strip() or "bash"
+    tag = "detached" if raw == "bash-detached" else raw
+    return f"[{tag}]"
+
+
+def format_job_check_every(job: dict[str, Any]) -> str:
+    """Return ``"every 5s"`` for a detached tick interval, or ``""`` when unset."""
+    raw = job.get("check_every")
+    if raw is None or isinstance(raw, bool):
+        return ""
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    return f"every {seconds:g}s" if seconds > 0 else ""
 
 
 def running_bash_jobs(rt: AgentRuntime) -> list[dict[str, Any]]:

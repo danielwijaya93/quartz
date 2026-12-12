@@ -83,6 +83,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     if not result.items:
         _active_printer().block(Text(result.body, style="dim"))
         return
+    from quartz.core.background import format_job_check_every, job_kind_tag
     from quartz.core.cell_summary import describe_job_label
     from quartz.tui.render import _fmt_stopwatch
 
@@ -90,8 +91,12 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
         command = str(job.get("command", ""))
         label = describe_job_label(command)
         elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
+        check_every = format_job_check_every(job)
+        suffix = f" · {check_every}" if check_every else ""
         header = Text(
-            f"pid {job.get('pid', '?')} · {label} · {_fmt_stopwatch(elapsed_s)}", style="bold"
+            f"{job_kind_tag(job.get('kind'))} pid {job.get('pid', '?')} · {label} · "
+            f"{_fmt_stopwatch(elapsed_s)}{suffix}",
+            style="bold",
         )
         _active_printer().block(header)
         _active_printer().block(Text(command, style="dim"))

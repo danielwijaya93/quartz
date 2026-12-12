@@ -224,7 +224,34 @@ def test_jobs_returns_raw_rows_the_label_is_the_transport_s_job(
     rt.kernel.jobs = [{"pid": 42, "command": "pytest -q", "elapsed_s": 3.5}]  # type: ignore[attr-defined]
     busy = _run(rt, "/jobs")
     assert isinstance(busy, CommandResult)
-    assert busy.items == [{"pid": 42, "command": "pytest -q", "elapsed_s": 3.5}]
+    # Legacy jobs carry no kind; cmd_jobs defaults them to "bash".
+    assert busy.items == [
+        {"pid": 42, "command": "pytest -q", "elapsed_s": 3.5, "kind": "bash"}
+    ]
+
+
+def test_jobs_preserves_kind_and_detached_check_every(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = _make_rt(tmp_path, monkeypatch)
+    rt.kernel.jobs = [  # type: ignore[attr-defined]
+        {"pid": 43, "command": "sleep 9", "elapsed_s": 1.0, "kind": "bash"},
+        {
+            "pid": 44,
+            "command": "sleep 9",
+            "elapsed_s": 2.0,
+            "kind": "bash-detached",
+            "check_every": 5,
+        },
+        {"pid": 45, "command": "quartz -p hi", "elapsed_s": 3.0, "kind": "subagent"},
+    ]
+    busy = _run(rt, "/jobs")
+    assert isinstance(busy, CommandResult)
+    assert [item["kind"] for item in busy.items] == ["bash", "bash-detached", "subagent"]
+    assert busy.items[1]["check_every"] == 5
+    # check_every is only carried when set, to keep the generic list renderer quiet.
+    assert "check_every" not in busy.items[0]
+    assert "check_every" not in busy.items[2]
 
 
 def test_prompt_and_usage_are_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

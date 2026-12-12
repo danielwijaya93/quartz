@@ -206,6 +206,7 @@ class DetachedJobRegistry:
                     "elapsed_s": max(0.0, time.time() - started),
                     "started_at": started,
                     "kind": "bash-detached",
+                    "check_every": normalize_check_every(meta.get("check_every")),
                 }
             )
         return out
