@@ -138,6 +138,7 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         active_printer.block(Text(f"[steered] {preview}", style=active_palette().accent))
 
     should_drain_queued = False
+    final_state: tuple[str, str | None] = ("idle", None)
     try:
         from quartz.core.turn import TurnStatus, run_interactive_turn
         from quartz.tui.turn_view import make_turn_view
@@ -154,8 +155,10 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
         elif outcome.status is TurnStatus.INTERRUPTED:
             active_printer.block(Text("Interrupted.", style=active_palette().warning))
         elif outcome.status is TurnStatus.ERROR:
+            err_msg = str(outcome.error or "An error occurred")
             active_printer.block(Text(f"Error: {outcome.error}", style=active_palette().error))
-            dock._notify("Quartz: Turn failed", str(outcome.error or "An error occurred"))
+            dock._notify("Quartz: Turn failed", err_msg)
+            final_state = ("error", err_msg)
         else:
             timing = _format_turn_timing(
                 outcome.elapsed_s,
@@ -164,7 +167,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
                 completion_tokens=outcome.completion_tokens,
             )
             active_printer.block(Text(timing, style="dim"))
-            dock._notify("Quartz: Turn finished", f"Completed in {outcome.elapsed_s:.1f}s")
+            done_msg = f"Completed in {outcome.elapsed_s:.1f}s"
+            dock._notify("Quartz: Turn finished", done_msg)
+            final_state = ("done", done_msg)
             should_drain_queued = True
     except asyncio.CancelledError:
         active_printer.block(Text("Aborted (Esc).", style=active_palette().warning))
@@ -175,7 +180,12 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._aborting = False
             dock._active_tracker = None
             dock._turn_task = None
-        herdr.idle()
+        if final_state[0] == "done":
+            herdr.done(final_state[1])
+        elif final_state[0] == "error":
+            herdr.error(final_state[1])
+        else:
+            herdr.idle()
         dock.set_live_renderable(None)
         dock._refresh_bg_count()
         combined_queued: str | None = None

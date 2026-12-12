@@ -102,6 +102,8 @@ export function buildRailItems(
         label,
         active: t.term_id === activeTermId,
         pinned: pinnedIds.has(t.term_id),
+        status: t.status || 'idle',
+        inInbox: Boolean(t.in_inbox),
       };
     });
   return { items, totalCount: alive.length };
@@ -129,6 +131,12 @@ export function buildStreamUrl(termId, afterSeq = null) {
 export function isValidFontSize(size) {
   const n = Number(size);
   return Number.isFinite(n) && n >= 9 && n <= 24;
+}
+
+export function selectInboxTerminals(terminals) {
+  return (terminals || [])
+    .filter((t) => t.alive && Boolean(t.in_inbox))
+    .sort((a, b) => Number(b.status_updated_at || 0) - Number(a.status_updated_at || 0));
 }
 
 export function terminalDisplayTitle(term) {

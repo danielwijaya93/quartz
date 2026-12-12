@@ -233,6 +233,7 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
 
     async def _run_one_turn() -> None:
         herdr.working()
+        final_state, final_msg = "idle", None
         try:
             outcome = await run_interactive_turn(rt, make_turn_view(rt))
             if outcome.status is TurnStatus.ABORTED:
@@ -240,17 +241,16 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             elif outcome.status is TurnStatus.INTERRUPTED:
                 console.print("\n[yellow]Interrupted.[/yellow]")
             elif outcome.status is TurnStatus.ERROR:
+                final_state, final_msg = "error", str(outcome.error or "An error occurred")
                 console.print(f"[red]Error: {escape(str(outcome.error))}[/red]")
             else:
                 timing = _format_turn_timing(
-                    outcome.elapsed_s,
-                    rt.total_elapsed_s,
-                    rt.turn_count,
-                    completion_tokens=outcome.completion_tokens,
+                    outcome.elapsed_s, rt.total_elapsed_s, rt.turn_count, completion_tokens=outcome.completion_tokens
                 )
                 _active_printer().block(Text(timing, style="dim"))
+                final_state, final_msg = "done", f"Completed in {outcome.elapsed_s:.1f}s"
         finally:
-            herdr.idle()
+            getattr(herdr, final_state)(final_msg)
 
     async def _plain_loop() -> None:
         import asyncio

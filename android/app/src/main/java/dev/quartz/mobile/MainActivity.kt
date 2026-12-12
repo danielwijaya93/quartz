@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var termHeader: LinearLayout
     private lateinit var termHeaderDivider: View
     private lateinit var inboxBtn: ImageView
+    private lateinit var inboxBadge: TextView
     private lateinit var termTitle: TextView
     private lateinit var termSub: TextView
     private lateinit var attachBtn: ImageView
@@ -209,6 +210,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(6), dp(6), dp(6))
         }
+        val inboxWrap = FrameLayout(this)
         inboxBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_inbox)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -219,6 +221,27 @@ class MainActivity : AppCompatActivity() {
                 homeHub.open("inbox")
             }
         }
+        inboxBadge = TextView(this).apply {
+            visibility = View.GONE
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            gravity = Gravity.CENTER
+            setPadding(dp(4), 0, dp(4), 0)
+            minWidth = dp(15)
+        }
+        inboxWrap.addView(inboxBtn, FrameLayout.LayoutParams(dp(36), dp(36)))
+        inboxWrap.addView(
+            inboxBadge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                dp(15),
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                topMargin = dp(2)
+                marginEnd = dp(1)
+            },
+        )
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -280,7 +303,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showTerminalOverflowMenu(it) }
         }
 
-        termHeader.addView(inboxBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        termHeader.addView(inboxWrap, LinearLayout.LayoutParams(dp(36), dp(36)))
         termHeader.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         termHeader.addView(attachBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
         termHeader.addView(filesBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
@@ -489,6 +512,13 @@ class MainActivity : AppCompatActivity() {
         val hostStr = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
         termTitle.text = titleText
         termSub.text = if (m != null) "${m.name} · $hostStr" else ""
+        val pending = lastSnapshots.sumOf { s -> if (!s.online) 0 else s.terminals.count { it.inInbox } }
+        if (pending > 0) {
+            inboxBadge.text = if (pending > 99) "99+" else pending.toString()
+            inboxBadge.visibility = View.VISIBLE
+        } else {
+            inboxBadge.visibility = View.GONE
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -769,6 +799,8 @@ class MainActivity : AppCompatActivity() {
         termTitle.setTextColor(textPrimary)
         termSub.setTextColor(textMuted)
         inboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
+        inboxBadge.setTextColor(accentFg)
+        inboxBadge.background = inboxBadge.sharpBox(accent, null, 3f)
         attachBtn.imageTintList = ColorStateList.valueOf(textMuted)
         filesBtn.imageTintList = ColorStateList.valueOf(textMuted)
         moreBtn.imageTintList = ColorStateList.valueOf(textMuted)

@@ -189,8 +189,12 @@ html, body {
   width: 4px;
   height: 4px;
   border-radius: 1px;
-  background: var(--ok);
+  background: var(--muted);
 }
+.RailSlot-pip.is-working { background: var(--warn); }
+.RailSlot-pip.is-done { background: var(--ok); }
+.RailSlot-pip.is-error { background: var(--danger); }
+.RailSlot-pip.is-idle { background: var(--muted); opacity: 0.45; }
 
 .RailSlot-pin {
   position: absolute;
@@ -563,6 +567,20 @@ html, body {
 
 .ListRow:last-child { border-bottom: 0; }
 .ListRow.is-active { background: var(--surface-2); }
+
+.StatusPill {
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.StatusPill.is-working { border-color: var(--warn); color: var(--warn); }
+.StatusPill.is-done { border-color: var(--ok); color: var(--ok); }
+.StatusPill.is-error { border-color: var(--danger); color: var(--danger); }
 
 .ListBtn {
   flex: 1;

@@ -8,6 +8,7 @@ import {
   decodeB64Bytes,
   filterTerminals,
   isValidFontSize,
+  selectInboxTerminals,
   sessionCode,
   shortPath,
   terminalDisplayTitle,
@@ -107,4 +108,14 @@ test('isValidFontSize and terminalDisplayTitle handle edge cases', () => {
 
   assert.equal(terminalDisplayTitle({ cwd: '/home/u/repo', title: 'Custom' }), 'Custom');
   assert.equal(terminalDisplayTitle({ cwd: '/home/u/repo' }), 'repo');
+});
+
+test('selectInboxTerminals returns only alive in_inbox sessions sorted newest first', () => {
+  const terms = [
+    { term_id: 't1', cwd: '/a', alive: true, status: 'done', in_inbox: true, status_updated_at: 100 },
+    { term_id: 't2', cwd: '/b', alive: true, status: 'working', in_inbox: false, status_updated_at: 300 },
+    { term_id: 't3', cwd: '/c', alive: true, status: 'error', in_inbox: true, status_updated_at: 250 },
+    { term_id: 't4', cwd: '/d', alive: false, status: 'done', in_inbox: true, status_updated_at: 400 },
+  ];
+  assert.deepEqual(selectInboxTerminals(terms).map((t) => t.term_id), ['t3', 't1']);
 });

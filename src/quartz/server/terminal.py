@@ -31,13 +31,26 @@ _FULL_CLEAR_MARKER = b"\x1b[3J\x1b[2J\x1b[H"
 _RING_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB replay buffer for mobile reconnects
 
 
+def _decode_b64_text(raw: str) -> str:
+    try:
+        return base64.b64decode(raw.encode("ascii"), validate=True).decode("utf-8", errors="replace").strip()
+    except Exception:
+        return raw.strip()
+
+
 def _parse_osc7501_payload(raw: bytes) -> dict[str, str]:
     text = raw.decode("utf-8", errors="replace")
+    colon_format = ";" not in text and ":" in text
+    sep = ":" if colon_format else ";"
     fields: dict[str, str] = {}
-    for part in text.split(";"):
+    for part in text.split(sep):
         if "=" in part:
             k, v = part.split("=", 1)
             fields[k.strip()] = v.strip()
+    if colon_format:
+        for key in ("title", "msg"):
+            if fields.get(key):
+                fields[key] = _decode_b64_text(fields[key])
     return fields
 
 
@@ -61,6 +74,10 @@ class LiveTerminal:
     rows: int = 24
     session_id: str | None = None
     title: str | None = None
+    status: str = "idle"
+    status_message: str | None = None
+    status_updated_at: float = dataclasses.field(default_factory=time.time)
+    in_inbox: bool = False
     created_at: float = dataclasses.field(default_factory=time.time)
     last_activity: float = dataclasses.field(default_factory=time.time)
     alive: bool = True
@@ -68,7 +85,22 @@ class LiveTerminal:
     seq: int = 0
     ring: deque[tuple[int, bytes]] = dataclasses.field(default_factory=deque)
     ring_bytes: int = 0
+    _osc_carry: bytes = b""
     subscribers: set[asyncio.Queue[tuple[str, dict[str, Any], str | None]]] = dataclasses.field(default_factory=set)
+
+    def status_dict(self) -> dict[str, Any]:
+        return {
+            "term_id": self.term_id,
+            "cwd": str(self.cwd),
+            "session_id": self.session_id,
+            "title": self.title,
+            "status": self.status,
+            "status_message": self.status_message,
+            "status_updated_at": self.status_updated_at,
+            "in_inbox": self.in_inbox,
+            "alive": self.alive,
+            "exit_code": self.exit_code,
+        }
 
     def append_output(self, chunk: bytes) -> int:
         self.last_activity = time.time()
@@ -128,19 +160,27 @@ class TerminalManager:
     def list_terminals(self) -> list[dict[str, Any]]:
         return [
             {
-                "term_id": t.term_id,
-                "cwd": str(t.cwd),
-                "session_id": t.session_id,
-                "title": t.title,
+                **t.status_dict(),
                 "cols": t.cols,
                 "rows": t.rows,
-                "alive": t.alive,
-                "exit_code": t.exit_code,
                 "created_at": t.created_at,
                 "last_activity": t.last_activity,
             }
             for t in sorted(self._terminals.values(), key=lambda x: x.created_at)
         ]
+
+    def dismiss(self, term_id: str) -> bool:
+        """Clear a terminal from Inbox without closing or exiting the session."""
+        term = self._terminals.get(term_id)
+        if term is None:
+            return False
+        if term.in_inbox:
+            term.in_inbox = False
+            self._publish_terminal_status(term)
+        return True
+
+    def _publish_terminal_status(self, term: LiveTerminal) -> None:
+        self.broker.publish_notification("terminal_status", term.status_dict())
 
     def get(self, term_id: str) -> LiveTerminal | None:
         return self._terminals.get(term_id)
@@ -220,12 +260,24 @@ class TerminalManager:
         term.broadcast("output", {"b64": base64.b64encode(chunk).decode("ascii"), "seq": seq}, event_id=str(seq))
 
     def _inspect_osc7501(self, term: LiveTerminal, chunk: bytes) -> None:
-        if b"\x1b]7501;" not in chunk:
+        buf = term._osc_carry + chunk
+        term._osc_carry = b""
+        if b"\x1b]7501;" not in buf:
+            # Preserve a trailing partial OSC 7501 introducer across chunk boundaries.
+            tail = buf[-8:]
+            for prefix_len in range(min(len(tail), 7), 0, -1):
+                if b"\x1b]7501;".startswith(tail[-prefix_len:]):
+                    term._osc_carry = tail[-prefix_len:]
+                    break
             return
-        for match in _OSC7501_RE.finditer(chunk):
+
+        last_end = 0
+        for match in _OSC7501_RE.finditer(buf):
+            last_end = match.end()
             fields = _parse_osc7501_payload(match.group(1))
             state = fields.get("state", "")
             if state == "session":
+                prev_sid, prev_title = term.session_id, term.title
                 if "session_id" in fields:
                     term.session_id = fields["session_id"] or None
                 if "title_b64" in fields:
@@ -238,9 +290,34 @@ class TerminalManager:
                             term.title = decoded or None
                 elif "title" in fields:
                     term.title = fields["title"] or None
-            elif state in {"done", "error", "blocked"}:
-                title = fields.get("title") or term.title or f"Quartz terminal ({term.cwd.name})"
-                body = fields.get("msg") or f"Terminal state: {state}"
+                if (term.session_id, term.title) != (prev_sid, prev_title):
+                    self._publish_terminal_status(term)
+            elif state == "working":
+                term.status = "working"
+                term.status_message = fields.get("msg") or None
+                term.status_updated_at = time.time()
+                term.in_inbox = False
+                self._publish_terminal_status(term)
+            elif state in {"idle", "clear"}:
+                term.status = "idle"
+                term.status_message = None
+                term.status_updated_at = time.time()
+                if state == "clear":
+                    term.in_inbox = False
+                self._publish_terminal_status(term)
+            elif state in {"done", "error"}:
+                term.status = state
+                term.status_message = fields.get("msg") or None
+                term.status_updated_at = time.time()
+                term.in_inbox = True
+                self._publish_terminal_status(term)
+                raw_title = fields.get("title") or ""
+                title = (
+                    raw_title
+                    if raw_title and raw_title.lower() != "quartz"
+                    else (term.title or f"Quartz terminal ({term.cwd.name})")
+                )
+                body = term.status_message or f"Terminal state: {state}"
                 ev_name = "turn_error" if state == "error" else "turn_done"
                 self.broker.publish_notification(
                     ev_name,
@@ -253,19 +330,29 @@ class TerminalManager:
                     },
                 )
 
+        # Keep an unterminated OSC 7501 sequence at the tail for the next read.
+        rem = buf[last_end:]
+        osc_start = rem.rfind(b"\x1b]7501;")
+        if osc_start >= 0 and len(rem) - osc_start <= 4096:
+            term._osc_carry = rem[osc_start:]
+
     def _handle_pty_eof(self, term: LiveTerminal) -> None:
-        if self._loop is not None:
+        if self._loop is not None and term.master_fd >= 0:
             with contextlib.suppress(Exception):
                 self._loop.remove_reader(term.master_fd)
-        with contextlib.suppress(OSError):
-            os.close(term.master_fd)
+        if term.master_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(term.master_fd)
         exit_code: int | None = None
-        with contextlib.suppress(ChildProcessError, OSError):
-            _, status = os.waitpid(term.pid, os.WNOHANG)
-            if status:
-                exit_code = os.waitstatus_to_exitcode(status)
+        if term.pid > 1:
+            with contextlib.suppress(ChildProcessError, OSError):
+                _, status = os.waitpid(term.pid, os.WNOHANG)
+                if status:
+                    exit_code = os.waitstatus_to_exitcode(status)
         term.alive = False
+        term.in_inbox = False
         term.exit_code = exit_code
+        self._publish_terminal_status(term)
         term.broadcast("exit", {"exit_code": exit_code})
 
     def write_input(self, term_id: str, data: str) -> None:
@@ -288,14 +375,16 @@ class TerminalManager:
             _set_pty_winsize(term.master_fd, rows, cols)
 
     def _terminate_now(self, term: LiveTerminal) -> None:
-        if self._loop is not None:
+        if self._loop is not None and term.master_fd >= 0:
             with contextlib.suppress(Exception):
                 self._loop.remove_reader(term.master_fd)
         if term.alive:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(term.pid, signal.SIGTERM)
-            with contextlib.suppress(OSError):
-                os.close(term.master_fd)
+            if term.pid > 1:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.killpg(term.pid, signal.SIGTERM)
+            if term.master_fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(term.master_fd)
             term.alive = False
 
     @staticmethod
@@ -327,6 +416,8 @@ class TerminalManager:
         term = self._terminals.pop(term_id, None)
         if term is None:
             return False
+        term.in_inbox = False
+        self._publish_terminal_status(term)
         term.broadcast("exit", {"exit_code": term.exit_code})
         if not term.alive:
             return True
@@ -365,6 +456,10 @@ class TerminalManager:
                     "cwd": str(term.cwd),
                     "session_id": term.session_id,
                     "title": term.title,
+                    "status": term.status,
+                    "status_message": term.status_message,
+                    "status_updated_at": term.status_updated_at,
+                    "in_inbox": term.in_inbox,
                     "alive": term.alive,
                     "seq": term.seq,
                     "replay_mode": replay_mode,

@@ -190,6 +190,13 @@ class _ServerRoutes:
             return _unauthorized()
         return JSONResponse({"killed": self.terminals.kill(request.path_params["term_id"])})
 
+    async def dismiss_terminal(self, request: Request) -> JSONResponse:
+        if not self._authorized(request):
+            return _unauthorized()
+        if not self.terminals.dismiss(request.path_params["term_id"]):
+            return JSONResponse({"error": "Terminal not found"}, status_code=404)
+        return JSONResponse({"ok": True})
+
     async def stream_terminal(self, request: Request) -> Response:
         if not self._authorized(request):
             return _unauthorized()
@@ -334,6 +341,7 @@ def create_app(
         Route("/api/terminals", handlers.list_terminals, methods=["GET"]),
         Route("/api/terminals", handlers.create_terminal, methods=["POST"]),
         Route("/api/terminals/{term_id}", handlers.delete_terminal, methods=["DELETE"]),
+        Route("/api/terminals/{term_id}/dismiss", handlers.dismiss_terminal, methods=["POST"]),
         Route("/api/terminals/{term_id}/stream", handlers.stream_terminal, methods=["GET"]),
         Route("/api/terminals/{term_id}/input", handlers.terminal_input, methods=["POST"]),
         Route("/api/terminals/{term_id}/resize", handlers.terminal_resize, methods=["POST"]),
