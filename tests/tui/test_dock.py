@@ -315,7 +315,14 @@ async def _run_watcher(dock: NativeDock, turns: list[str], *, seconds: float = 1
     assert task.done(), "watcher loop did not stop"
 
 
-async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path) -> None:
+async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path, monkeypatch) -> None:
+    import quartz.tui.render as render_mod
+    from quartz.tui.render import BlockPrinter
+
+    buf = io.StringIO()
+    test_console = Console(file=buf, force_terminal=False, width=80, color_system=None)
+    monkeypatch.setattr(render_mod, "printer", BlockPrinter(test_console))
+
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
@@ -323,12 +330,25 @@ async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path) -> None:
         assert (await kernel.exec_cell("bg = bash('echo alive')")).ok
 
         dock = _dock(rt)
+        notifications: list[tuple[str, str]] = []
+        dock._notify = lambda title, body="": notifications.append((title, body))  # type: ignore[assignment]
         turns: list[str] = []
         await _run_watcher(dock, turns)
 
         assert turns == ["turn"], "a done event did not wake the session"
         assert rt.messages, "the notice never reached the conversation"
         assert "[bash-done" in rt.messages[-1]["content"]
+        assert "command: echo alive" in rt.messages[-1]["content"]
+        chat = buf.getvalue()
+        assert "[bash-done" not in chat
+        assert "echo alive" not in chat
+        assert "command:" not in chat
+        assert len(notifications) == 1
+        _title, body = notifications[0]
+        assert body.startswith("[bash-done pid:")
+        assert "echo alive" not in body
+        assert "command:" not in body
+        assert "\n" not in body
     finally:
         kernel.close()
 

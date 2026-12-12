@@ -10,12 +10,13 @@ from typing import Any
 
 from rich.text import Text
 
+from quartz.core.background import is_bash_notice_text
 from quartz.core.events import CellResult
 from quartz.core.images import content_to_text
 from quartz.tui.render import (
     CellGroupBuffer,
     _active_printer,
-    _render_bash_notice,
+    _render_gutter_block,
     _render_tool_call,
     _render_tool_result,
     render_user_prompt,
@@ -62,10 +63,11 @@ def _replay_chunks(
                 cell_group.flush()
                 # One aggregated block per user turn (see below).
                 text = content_to_text(content)
-                if (
-                    (text.startswith("[") and text.endswith("]")) or text.startswith(("[bash-done", "[bash-status", "[progress]", "[todo]", "[compaction-summary]", "[python-state"))
-                ):
-                    _render_bash_notice(text)
+                if is_bash_notice_text(text):
+                    # Bash notices are agent-only harness messages. Render nothing.
+                    pass
+                elif (text.startswith("[") and text.endswith("]")) or text.startswith(("[progress]", "[todo]", "[compaction-summary]", "[python-state")):
+                    _render_gutter_block("notice", text)
                 elif steering_indices and idx in steering_indices:
                     preview = text[:60] + ("..." if len(text) > 60 else "")
                     p.block(Text(f"[steering] {preview}", style="cyan"))

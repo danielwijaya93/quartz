@@ -23,6 +23,7 @@ __all__ = [
     "format_job_check_every",
     "has_pending_kernel_events",
     "interrupt_kernel",
+    "is_bash_notice_text",
     "job_kind_tag",
     "kill_bash_job",
     "normalize_tail_body",
@@ -61,6 +62,11 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
         header += "]"
         notices.append(_notice(header, ev.get("command", ""), ev.get("tail") or ""))
     return "\n\n".join(notices) if notices else None
+
+
+def is_bash_notice_text(text: str) -> bool:
+    """Return True when *text* is a harness bash notice (agent-only, not user chat)."""
+    return text.lstrip().startswith(("[bash-done", "[bash-tick", "[bash-status"))
 
 
 def normalize_tail_body(raw: Any) -> str:
