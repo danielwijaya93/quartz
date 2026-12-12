@@ -293,7 +293,7 @@ class NativeActivityScreen(NativeModal):
             suffix = f" · {check_every}" if check_every else ""
             rows.append(
                 (
-                    f"{job.get('pid', '?'):<7} {job_kind_tag(job.get('kind'))} "
+                    f"{job_kind_tag(job.get('kind')):<11}{job.get('pid', '?')!s:<7}"
                     f"{describe_job_label(str(job.get('command', '')))}{suffix}",
                     _fmt_stopwatch(float(job.get("elapsed_s", 0.0) or 0.0)),
                 )

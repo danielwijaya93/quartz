@@ -130,11 +130,28 @@ def test_describe_job_label_quartz_worker_empty_prompt() -> None:
 def test_describe_job_label_fallback_never_raises() -> None:
     assert describe_job_label("") == "Background job"
     assert describe_job_label("   ") == "Background job"
-    assert describe_job_label("sleep 10") == "Run sleep"
+    assert describe_job_label("sleep 10") == "sleep 10"
     assert describe_job_label("unknown-tool --flag") == "Run unknown-tool"
     # Defensive on weird input
     assert isinstance(describe_job_label("\x00\xff"), str)
     assert len(describe_job_label("\x00\xff")) <= 60
+
+
+def test_describe_job_label_strips_setup_prefixes() -> None:
+    assert "pytest" in describe_job_label("cd /some/worktree && .venv/bin/python -m pytest tests/ -q")
+    assert describe_job_label("export A=1; harbor run --job-name ab074-x") == "harbor: ab074-x"
+    assert describe_job_label("FOO=1 make test") == "make test"
+    assert describe_job_label("cd /tmp && sleep 10") == "sleep 10"
+    assert describe_job_label("env FOO=1 make test") == "make test"
+    assert describe_job_label("uv run make test") == "make test"
+    assert describe_job_label("cd /some/dir") == "dir"
+    assert describe_job_label("python -m http.server 8000") == "http.server"
+    assert describe_job_label("python scripts/run.py --x") == "run.py"
+    assert describe_job_label("./scripts/deploy.sh") == "deploy.sh"
+    assert describe_job_label("cd /tmp && python -m quartz -p \"fix it\"") == "Quartz: fix it"
+    assert describe_job_label("export A=1") == "Background job"
+    for command in ("cd /tmp", "export A=1", "env FOO=1"):
+        assert describe_job_label(command) not in {"Run cd", "Run export", "Run env"}
 
 
 def test_banner_shows_count_only_even_with_job_labels() -> None:
@@ -281,7 +298,7 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         buf.truncate(0)
         assert await _handle_slash_command_async(rt, "/jobs") is False
         out = buf.getvalue()
-        assert "pid" in out
+        assert "PID" in out
         assert "[bash]" in out
         assert "sleep 0.4" in out
     finally:
@@ -437,9 +454,18 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     )  # type: ignore[assignment]
 
     printed: list[str] = []
+
+    def _block(renderable: Any) -> None:
+        if hasattr(renderable, "plain"):
+            printed.append(renderable.plain)
+            return
+        buf = io.StringIO()
+        Console(file=buf, force_terminal=False, width=120, color_system=None).print(renderable)
+        printed.append(buf.getvalue())
+
     monkeypatch.setattr(
         "quartz.tui.command_render._active_printer",
-        lambda: SimpleNamespace(block=lambda r: printed.append(r.plain)),
+        lambda: SimpleNamespace(block=_block),
     )
 
     queued: list[Any] = []

@@ -87,19 +87,33 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     from quartz.core.cell_summary import describe_job_label
     from quartz.tui.render import _fmt_stopwatch
 
+    table = Table(show_header=True)
+    table.add_column("KIND")
+    table.add_column("PID")
+    table.add_column("JOB")
+    table.add_column("ELAPSED")
+    table.add_column("EVERY")
     for job in result.items:
         command = str(job.get("command", ""))
         label = describe_job_label(command)
         elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-        check_every = format_job_check_every(job)
-        suffix = f" · {check_every}" if check_every else ""
-        header = Text(
-            f"{job_kind_tag(job.get('kind'))} pid {job.get('pid', '?')} · {label} · "
-            f"{_fmt_stopwatch(elapsed_s)}{suffix}",
-            style="bold",
+        check_every = format_job_check_every(job) or "\u2014"
+        kind_raw = str(job.get("kind") or "bash")
+        kind_style = (
+            "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
         )
-        _active_printer().block(header)
-        _active_printer().block(Text(command, style="dim"))
+        job_cell = Text(label)
+        if command:
+            job_cell.append("\n")
+            job_cell.append(command, style="dim")
+        table.add_row(
+            Text(job_kind_tag(job.get("kind")), style=kind_style),
+            str(job.get("pid", "?")),
+            job_cell,
+            _fmt_stopwatch(elapsed_s),
+            check_every,
+        )
+    _active_printer().block(table)
 
 
 def _render_compact(rt: AgentRuntime, result: CommandResult) -> None:
