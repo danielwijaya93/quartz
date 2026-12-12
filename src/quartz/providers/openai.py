@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 from collections.abc import Iterator, Mapping, Sequence
@@ -13,6 +14,8 @@ from quartz.errors import ProviderError, parse_retry_after, provider_error
 from quartz.providers.base import (
     CompletionResult,
     ProviderCapabilities,
+    ReasoningContentDelta,
+    ReasoningDetailsDelta,
     SSEStreamHandle,
     StreamEvent,
     StreamHandle,
@@ -187,17 +190,27 @@ def _openai_events(payload: dict[str, Any]) -> Iterator[StreamEvent]:
         return
     raw_delta = raw_choices[0].get("delta") or {}
 
-    reasoning = raw_delta.get("reasoning_content") or raw_delta.get("reasoning")
+    reasoning_content = raw_delta.get("reasoning_content")
+    if isinstance(reasoning_content, str) and reasoning_content:
+        yield ReasoningContentDelta(text=reasoning_content)
+
+    reasoning = (
+        reasoning_content
+        if (isinstance(reasoning_content, str) and reasoning_content)
+        else raw_delta.get("reasoning")
+    )
     if isinstance(reasoning, str) and reasoning:
         yield ThinkingDelta(text=reasoning)
 
     # OpenRouter may stream summaries only via reasoning_details
-    # (e.g. muse-ember with tools); surface them as thinking too.
+    # (e.g. muse-ember with tools); surface them as thinking too, and
+    # emit raw reasoning_details deltas so assistant messages preserve them.
     details = raw_delta.get("reasoning_details")
     if isinstance(details, list):
-        for detail in details:
-            if not isinstance(detail, dict):
-                continue
+        valid_details = [d for d in details if isinstance(d, dict)]
+        if valid_details:
+            yield ReasoningDetailsDelta(details=valid_details)
+        for detail in valid_details:
             if detail.get("type") != "reasoning.summary":
                 continue
             summary = detail.get("summary")
@@ -227,9 +240,19 @@ def _parse_completion_payload(payload: dict[str, Any]) -> CompletionResult:
     raw_choices = payload.get("choices") or []
     text = ""
     tool_calls: list[ToolCall] = []
+    reasoning_content: str | None = None
+    reasoning_details: list[dict[str, Any]] | None = None
     if raw_choices:
         raw_msg = raw_choices[0].get("message") or {}
         text = str(raw_msg.get("content") or "")
+        raw_rc = raw_msg.get("reasoning_content")
+        if isinstance(raw_rc, str) and raw_rc:
+            reasoning_content = raw_rc
+        raw_rd = raw_msg.get("reasoning_details")
+        if isinstance(raw_rd, list):
+            cleaned_rd = [copy.deepcopy(d) for d in raw_rd if isinstance(d, dict)]
+            if cleaned_rd:
+                reasoning_details = cleaned_rd
         for tc in raw_msg.get("tool_calls") or []:
             fn = tc.get("function") or {}
             sig = tc.get("thought_signature")
@@ -242,7 +265,13 @@ def _parse_completion_payload(payload: dict[str, Any]) -> CompletionResult:
                     meta=meta,
                 )
             )
-    return CompletionResult(text=text, tool_calls=tool_calls, usage=usage)
+    return CompletionResult(
+        text=text,
+        tool_calls=tool_calls,
+        usage=usage,
+        reasoning_content=reasoning_content,
+        reasoning_details=reasoning_details,
+    )
 
 
 class OpenAIProvider:

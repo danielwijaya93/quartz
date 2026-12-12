@@ -380,6 +380,233 @@ async def test_openai_non_streaming_preserves_thought_signature_and_capability_f
     assert res.tool_calls[0].meta["thought_signature"] == "sig_nonstream"
 
 
+async def test_openai_stream_accumulates_reasoning_details_and_reasoning_content() -> None:
+    lines = [
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "reasoning_content": "Step 1. ",
+                            "reasoning_details": [
+                                {
+                                    "index": 1,
+                                    "id": "rs_enc",
+                                    "type": "reasoning.encrypted",
+                                    "format": "openai-responses-v1",
+                                    "data": "part1-",
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "reasoning_content": "Step 2.",
+                            "reasoning_details": [
+                                {
+                                    "index": 0,
+                                    "id": "rs_sum",
+                                    "type": "reasoning.summary",
+                                    "format": "openai-responses-v1",
+                                    "summary": "Brief ",
+                                },
+                                {
+                                    "index": 1,
+                                    "type": "reasoning.encrypted",
+                                    "data": "part2",
+                                },
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "reasoning_details": [
+                                {
+                                    "index": 0,
+                                    "id": "rs_sum",
+                                    "type": "reasoning.summary",
+                                    "summary": "plan.",
+                                },
+                                {
+                                    "index": 2,
+                                    "type": "reasoning.text",
+                                    "format": "anthropic-claude-v1",
+                                    "text": "Raw ",
+                                },
+                            ]
+                        }
+                    }
+                ]
+            }
+        ),
+        "",
+        "data: "
+        + json.dumps(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "reasoning_details": [
+                                {
+                                    "index": 2,
+                                    "type": "reasoning.text",
+                                    "text": "trace",
+                                },
+                                {
+                                    "index": 2,
+                                    "type": "reasoning.text",
+                                    "signature": "sig_123",
+                                },
+                            ]
+                        }
+                    }
+                ]
+            }
+        ),
+        "",
+        "data: " + json.dumps({"choices": [{"delta": {"content": "Answer"}}]}),
+        "",
+        "data: [DONE]",
+        "",
+    ]
+
+    p = _make_provider([_FakeStreamResp(200, lines=lines)])
+    res = await collect_completion(await p.stream("m", [{"role": "user", "content": "hi"}]))
+
+    assert res.text == "Answer"
+    assert res.reasoning_content == "Step 1. Step 2."
+    assert res.reasoning_details == [
+        {
+            "index": 0,
+            "id": "rs_sum",
+            "type": "reasoning.summary",
+            "format": "openai-responses-v1",
+            "summary": "Brief plan.",
+        },
+        {
+            "index": 1,
+            "id": "rs_enc",
+            "type": "reasoning.encrypted",
+            "format": "openai-responses-v1",
+            "data": "part1-part2",
+        },
+        {
+            "index": 2,
+            "type": "reasoning.text",
+            "format": "anthropic-claude-v1",
+            "text": "Raw trace",
+            "signature": "sig_123",
+        },
+    ]
+
+
+def test_reasoning_details_accumulator_handles_index_collisions_without_clobbering() -> None:
+    from quartz.providers.base import ReasoningDetailsAccumulator
+
+    acc = ReasoningDetailsAccumulator()
+    acc.extend(
+        [
+            {"index": 0, "id": "r1", "type": "reasoning.summary", "summary": "Plan "},
+            {"index": 0, "id": "r2", "type": "reasoning.encrypted", "data": "opaque_a"},
+        ]
+    )
+    acc.extend(
+        [
+            {"index": 0, "id": "r1", "type": "reasoning.summary", "summary": "done"},
+            {"index": 0, "id": "r2", "type": "reasoning.encrypted", "data": "_b"},
+        ]
+    )
+    assert acc.build() == [
+        {"index": 0, "id": "r1", "type": "reasoning.summary", "summary": "Plan done"},
+        {"index": 0, "id": "r2", "type": "reasoning.encrypted", "data": "opaque_a_b"},
+    ]
+
+
+async def test_openai_non_streaming_preserves_reasoning_fields_and_sends_verbatim() -> None:
+    from quartz.core.loop_model import _completion_to_dict
+
+    seen_bodies: list[dict[str, Any]] = []
+    expected_details = [
+        {"index": 0, "id": "rs_1", "type": "reasoning.summary", "summary": "Thought"},
+        {"index": 1, "id": "rs_2", "type": "reasoning.encrypted", "data": "cipher"},
+    ]
+
+    class _FakePostClient:
+        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str]) -> _FakePostResp:
+            del url, headers
+            seen_bodies.append(dict(json))
+            if len(seen_bodies) == 1:
+                return _FakePostResp(
+                    200,
+                    payload={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": None,
+                                    "reasoning_content": "Internal chain",
+                                    "reasoning_details": expected_details,
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_1",
+                                            "function": {"name": "ipython", "arguments": '{"code": "1+1"}'},
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    },
+                )
+            return _FakePostResp(
+                200,
+                payload={
+                    "choices": [{"message": {"content": "2"}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 2},
+                },
+            )
+
+    client = OpenAIProvider(
+        api_key="sk-test",
+        base_url="https://openrouter.ai/api/v1",
+        async_http_client=_FakePostClient(),  # type: ignore[arg-type]
+    )
+    res1 = await client.complete("meta/muse-ember", [{"role": "user", "content": "1+1"}])
+    assert res1.reasoning_content == "Internal chain"
+    assert res1.reasoning_details == expected_details
+
+    assistant_msg = _completion_to_dict(res1)
+    assert assistant_msg["reasoning_content"] == "Internal chain"
+    assert assistant_msg["reasoning_details"] == expected_details
+
+    history = [
+        {"role": "user", "content": "1+1"},
+        assistant_msg,
+        {"role": "tool", "tool_call_id": "call_1", "content": "2"},
+    ]
+    res2 = await client.complete("meta/muse-ember", history)
+    assert res2.text == "2"
+    sent_assistant = seen_bodies[1]["messages"][1]
+    assert sent_assistant["reasoning_content"] == "Internal chain"
+    assert sent_assistant["reasoning_details"] == expected_details
+
+
 def test_auth_store_thread_safety(tmp_path: Path, monkeypatch: Any) -> None:
     auth_path = tmp_path / "auth.json"
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(auth_path))

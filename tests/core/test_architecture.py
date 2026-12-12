@@ -473,6 +473,31 @@ def test_completion_to_dict_matches_chat_message_contract() -> None:
     assert len(tcs) == 1
     assert set(tcs[0].keys()) <= set(get_type_hints(ToolCallDict).keys())
     assert tcs[0]["thought_signature"] == "sig-abc"
+    assert "reasoning_content" not in msg
+    assert "reasoning_details" not in msg
+
+    empty_res = CompletionResult(
+        text="Ok",
+        tool_calls=[],
+        usage=Usage(),
+        reasoning_content="",
+        reasoning_details=[],
+    )
+    empty_msg = _completion_to_dict(empty_res)
+    assert "reasoning_content" not in empty_msg
+    assert "reasoning_details" not in empty_msg
+
+    rich_res = CompletionResult(
+        text="Done",
+        tool_calls=[],
+        usage=Usage(),
+        reasoning_content="step by step",
+        reasoning_details=[{"type": "reasoning.encrypted", "data": "abc", "index": 0}],
+    )
+    rich_msg = _completion_to_dict(rich_res)
+    assert set(rich_msg.keys()) <= set(get_type_hints(ChatMessage).keys())
+    assert rich_msg["reasoning_content"] == "step by step"
+    assert rich_msg["reasoning_details"] == [{"type": "reasoning.encrypted", "data": "abc", "index": 0}]
 
 
 def test_kernel_client_helpers_match_typed_contract(tmp_path: Path) -> None:

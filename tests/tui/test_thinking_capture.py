@@ -10,7 +10,15 @@ from quartz.core.compact import compact_messages, strip_reasoning
 from quartz.core.loop import TurnUsage, agent_loop
 from quartz.core.session import Session
 from quartz.kernel.client import KernelClient
-from quartz.providers.base import TextDelta, ThinkingDelta, ToolCallDelta, Usage, UsageEvent
+from quartz.providers.base import (
+    ReasoningContentDelta,
+    ReasoningDetailsDelta,
+    TextDelta,
+    ThinkingDelta,
+    ToolCallDelta,
+    Usage,
+    UsageEvent,
+)
 
 
 class _FakeClient:
@@ -156,15 +164,89 @@ async def test_compact_messages_strips_reasoning() -> None:
 
 def test_session_roundtrips_reasoning(tmp_path: Path) -> None:
     session = Session.create(tmp_path, sessions_dir=tmp_path / "sessions")
+    details = [
+        {"index": 0, "id": "rs_1", "type": "reasoning.summary", "summary": "plan..."},
+        {"index": 1, "id": "rs_2", "type": "reasoning.encrypted", "data": "opaque"},
+    ]
     msgs = [
         {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "hello", "reasoning": "plan..."},
+        {
+            "role": "assistant",
+            "content": "hello",
+            "reasoning": "plan...",
+            "reasoning_content": "raw plan",
+            "reasoning_details": details,
+        },
     ]
     session.save_messages(msgs)
     loaded, restored = Session.load(session.id, sessions_dir=tmp_path / "sessions")
     assert restored[1]["reasoning"] == "plan..."
+    assert restored[1]["reasoning_content"] == "raw plan"
+    assert restored[1]["reasoning_details"] == details
     assert restored[1]["content"] == "hello"
     del loaded
+
+
+async def test_streaming_loop_preserves_reasoning_details_and_resends_next_turn(tmp_path: Path) -> None:
+    seen_messages: list[list[dict[str, object]]] = []
+
+    class _TurnCapturingClient:
+        def __init__(self) -> None:
+            self.call_idx = 0
+
+        async def stream(self, model, messages, tools=None, *, effort=None):
+            del model, tools, effort
+            seen_messages.append([dict(m) for m in messages])
+            self.call_idx += 1
+            usage = Usage(input_tokens=10, output_tokens=5)
+            if self.call_idx == 1:
+                return FakeStream(
+                    [
+                        ReasoningContentDelta(text="Part 1. "),
+                        ReasoningContentDelta(text="Part 2."),
+                        ThinkingDelta(text="Part 1. Part 2."),
+                        ReasoningDetailsDelta(
+                            details=[
+                                {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "abc"}
+                            ]
+                        ),
+                        ReasoningDetailsDelta(
+                            details=[
+                                {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "def"}
+                            ]
+                        ),
+                        ToolCallDelta(index=0, id="tc1", name="ipython", arguments_delta='{"code": "6 * 7"}'),
+                        UsageEvent(usage=usage),
+                    ]
+                )
+            return FakeStream([TextDelta(text="42"), UsageEvent(usage=usage)])
+
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        _, msgs, _ = await agent_loop(
+            _TurnCapturingClient(),  # type: ignore[arg-type]
+            "meta/muse-ember",
+            "sys",
+            [{"role": "user", "content": "calc"}],
+            kernel,
+            stream=True,
+            usage_stats=TurnUsage(),
+        )
+        assistant = next(m for m in msgs if m.get("role") == "assistant")
+        assert assistant["reasoning_content"] == "Part 1. Part 2."
+        assert assistant["reasoning_details"] == [
+            {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "abcdef"}
+        ]
+        # Turn 2 must receive assistant reasoning_content + reasoning_details verbatim
+        assert len(seen_messages) == 2
+        sent_assistant = next(m for m in seen_messages[1] if m.get("role") == "assistant")
+        assert sent_assistant["reasoning_content"] == "Part 1. Part 2."
+        assert sent_assistant["reasoning_details"] == [
+            {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "abcdef"}
+        ]
+    finally:
+        kernel.close()
 
 
 def test_replay_ignores_reasoning_without_crashing() -> None:
