@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from conftest import FakeStream
 
-from quartz.core.background import format_bash_events
+from quartz.core.background import format_bash_events, is_bash_notice_text
 from quartz.core.loop import agent_loop, drain_bash_events
 from quartz.core.progress import (
     MAX_REFUSALS,
@@ -79,6 +79,24 @@ def test_format_events_with_nothing_usable_is_none() -> None:
     assert format_bash_events([{"event": "other"}]) is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[bash-done pid:1 exit:0 duration:2s]\ncommand: make\n",
+        "[bash-tick pid:2 elapsed:3s]\ncommand: make\n",
+        "[bash-status pid:42 elapsed:5m02s]\ncommand: make\n",
+        "  [bash-done pid:1 exit:0 duration:2s]",
+    ],
+)
+def test_is_bash_notice_text_matches_harness_prefixes(text: str) -> None:
+    assert is_bash_notice_text(text) is True
+
+
+@pytest.mark.parametrize("text", ["[bash] hello", "a real user message", "", "[progress] hi"])
+def test_is_bash_notice_text_rejects_ordinary_text(text: str) -> None:
+    assert is_bash_notice_text(text) is False
+
+
 # --- from test_background_notice.py ---
 
 async def test_drain_reports_done(tmp_path: Path) -> None:
@@ -104,22 +122,26 @@ async def test_drain_reports_done(tmp_path: Path) -> None:
         kernel.close()
 
 
-def test_replay_renders_a_historical_status_notice_as_a_notice(
+def test_replay_hides_historical_bash_notices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sessions written before the background clock was removed still replay cleanly."""
+    """Bash notices are agent-only: replay renders nothing for them."""
     from quartz.tui import replay as replay_mod
 
     rendered: list[str] = []
+    blocks: list[str] = []
 
     class _Printer:
         def reset(self) -> None: ...
-        def block(self, *args, **kwargs) -> None: ...
+        def block(self, *args, **kwargs) -> None:
+            for arg in args:
+                if arg is not None:
+                    blocks.append(str(getattr(arg, "plain", arg)))
         def flush(self) -> None: ...
 
     monkeypatch.setattr(replay_mod, "_active_printer", lambda: _Printer())
     monkeypatch.setattr(
-        replay_mod, "_render_bash_notice", lambda text: rendered.append(text)
+        replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text)
     )
     monkeypatch.setattr(
         replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}")
@@ -130,45 +152,69 @@ def test_replay_renders_a_historical_status_notice_as_a_notice(
             {
                 "role": "user",
                 "content": (
-                    "[bash-status pid:42 elapsed:5m02s]\ncommand: make\ntail:\nbuilding\n"
+                    "[bash-status pid:42 elapsed:5m02s]\ncommand: make-status\ntail:\nbuilding-status\n"
                 ),
-            }
+            },
+            {
+                "role": "user",
+                "content": "[bash-tick pid:43 elapsed:1s]\ncommand: make-tick\ntail:\nbuilding-tick\n",
+            },
+            {
+                "role": "user",
+                "content": "[bash-done pid:44 exit:0 duration:2s]\ncommand: make-done\ntail:\nbuilding-done\n",
+            },
         ],
         [],
     )
-    assert rendered and rendered[0].startswith("[bash-status")
-    assert not any(r.startswith("USER:") for r in rendered)
+    captured = "\n".join(rendered + blocks)
+    assert rendered == []
+    assert blocks == []
+    assert "make-status" not in captured
+    assert "building-tick" not in captured
+    assert "make-done" not in captured
+    assert "bash" not in captured
 
 
-def test_replay_renders_done_and_progress_notices(
+def test_replay_hides_done_notice_but_keeps_progress_and_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from quartz.tui import replay as replay_mod
 
     rendered: list[str] = []
+    blocks: list[str] = []
 
     class _Printer:
         def reset(self) -> None: ...
-        def block(self, *args, **kwargs) -> None: ...
+        def block(self, *args, **kwargs) -> None:
+            for arg in args:
+                if arg is not None:
+                    blocks.append(str(getattr(arg, "plain", arg)))
         def flush(self) -> None: ...
 
     monkeypatch.setattr(replay_mod, "_active_printer", lambda: _Printer())
-    monkeypatch.setattr(replay_mod, "_render_bash_notice", lambda text: rendered.append(text))
+    monkeypatch.setattr(
+        replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text)
+    )
     monkeypatch.setattr(
         replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}")
     )
 
     replay_mod._replay_session(
         [
-            {"role": "user", "content": "[bash-done pid:1 exit:0 duration:2s]\ncommand: make\n"},
+            {"role": "user", "content": "[bash-done pid:1 exit:0 duration:2s]\ncommand: make\ntail:\nsecret-tail\n"},
             {"role": "user", "content": "[progress] Update the user now on the progress, then continue working, do not stop unless you are done or need user feedback."},
             {"role": "user", "content": "a real message"},
         ],
         [],
     )
-    assert rendered[0].startswith("[bash-done")
-    assert rendered[1].startswith("[progress]")
-    assert rendered[2] == "USER:a real message"
+    assert rendered == [
+        "[progress] Update the user now on the progress, then continue working, do not stop unless you are done or need user feedback.",
+        "USER:a real message",
+    ]
+    captured = "\n".join(rendered + blocks)
+    assert "[bash-done" not in captured
+    assert "command: make" not in captured
+    assert "secret-tail" not in captured
 
 
 # --- from test_progress.py ---

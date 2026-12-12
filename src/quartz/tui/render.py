@@ -375,10 +375,6 @@ def _render_compaction(result: CompactionResult) -> None:
     _active_printer().block(Text(f"{label} · ~{_fmt_k(saved)} tokens freed", style="dim"))
 
 
-def _render_bash_notice(notice: str) -> None:
-    _render_gutter_block("notice", notice)
-
-
 def _fmt_duration(seconds: float) -> str:
     if seconds < 1.0:
         return f"{max(0.0, seconds):.1f}s"

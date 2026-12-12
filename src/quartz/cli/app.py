@@ -31,7 +31,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "load_settings": ("quartz.settings", "load_settings"),
     "_active_printer": ("quartz.tui.render", "_active_printer"),
     "_format_turn_timing": ("quartz.tui.render", "_format_turn_timing"),
-    "_render_bash_notice": ("quartz.tui.render", "_render_bash_notice"),
     "_short_path": ("quartz.tui.render", "_short_path"),
     "console": ("quartz.tui.render", "console"),
     "make_turn_view": ("quartz.tui.turn_view", "make_turn_view"),
@@ -211,7 +210,6 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
     console = _get_attr("console")
     _active_printer = _get_attr("_active_printer")
     _format_turn_timing = _get_attr("_format_turn_timing")
-    _render_bash_notice = _get_attr("_render_bash_notice")
     make_turn_view = _get_attr("make_turn_view")
 
     console.print(
@@ -261,7 +259,6 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             while rt.kernel.has_pending_events():
                 notice = drain_bash_events(rt.kernel, rt.messages)
                 if notice:
-                    _render_bash_notice(notice)
                     await _run_one_turn()
 
             raw_line = await asyncio.to_thread(sys.stdin.readline)
