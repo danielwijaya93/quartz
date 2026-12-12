@@ -294,6 +294,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             listener = object : TerminalAccessoryBar.Listener {
                 override fun onSendInput(data: String) {
+                    webView.resetImeBuffer()
                     sendToTerminal(data)
                 }
 
@@ -784,6 +785,7 @@ class MainActivity : AppCompatActivity() {
         fun onActiveTerminalChanged(termId: String) {
             runOnUiThread {
                 activeTermId = termId
+                webView.resetImeBuffer()
                 hideStatusOverlay()
                 homeHub.setActiveSession(activeMachine?.id, termId)
                 updateTerminalHeader()
