@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from quartz import herdr
 from quartz.core.background import running_bash_jobs
@@ -218,16 +218,18 @@ def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
     jobs = running_bash_jobs(rt)
     if not jobs:
         return CommandResult.text("No background jobs running.")
-    return CommandResult.listing(
-        [
-            {
-                "pid": job.get("pid", "?"),
-                "command": str(job.get("command", "")),
-                "elapsed_s": float(job.get("elapsed_s", 0.0) or 0.0),
-            }
-            for job in jobs
-        ]
-    )
+    items: list[dict[str, Any]] = []
+    for job in jobs:
+        item: dict[str, Any] = {
+            "pid": job.get("pid", "?"),
+            "command": str(job.get("command", "")),
+            "elapsed_s": float(job.get("elapsed_s", 0.0) or 0.0),
+            "kind": str(job.get("kind") or "bash"),
+        }
+        if job.get("check_every") is not None:
+            item["check_every"] = job.get("check_every")
+        items.append(item)
+    return CommandResult.listing(items)
 
 
 @COMMAND_REGISTRY.register(

@@ -422,6 +422,81 @@ async def test_jobs_without_a_dock_prints_the_snapshot(
     assert "No background jobs running." in captured_output.getvalue()
 
 
+def test_render_jobs_labels_each_kind_and_detached_interval(
+    captured_output: io.StringIO,
+) -> None:
+    from quartz.core.commands import CommandResult
+
+    commands._render_jobs(
+        SimpleNamespace(),
+        CommandResult.listing(
+            [
+                {"pid": 42, "command": "pytest -q", "elapsed_s": 3.5, "kind": "bash"},
+                {
+                    "pid": 43,
+                    "command": "sleep 9",
+                    "elapsed_s": 1.0,
+                    "kind": "bash-detached",
+                    "check_every": 5,
+                },
+                {"pid": 44, "command": "quartz -p hi", "elapsed_s": 2.0, "kind": "subagent"},
+                {"pid": 45, "command": "git log", "elapsed_s": 0.5},
+            ]
+        ),
+    )
+    out = captured_output.getvalue()
+    assert "[bash] pid 42" in out
+    assert "[detached] pid 43" in out
+    assert "[subagent] pid 44" in out
+    assert "[bash] pid 45" in out  # legacy jobs default to bash
+    assert "every 5s" in out
+    assert out.count("every 5s") == 1
+
+
+def test_native_job_surfaces_label_kind_and_detached_interval() -> None:
+    from quartz.tui.native_renderer import build_progress_renderable
+    from quartz.tui.native_screens import NativeActivityScreen
+
+    jobs = [
+        {
+            "pid": 43,
+            "command": "sleep 9",
+            "elapsed_s": 1.0,
+            "kind": "bash-detached",
+            "check_every": 5,
+        },
+        {"pid": 44, "command": "pytest -q", "elapsed_s": 2.0},
+    ]
+
+    progress_buf = io.StringIO()
+    Console(file=progress_buf, force_terminal=False, width=120, color_system=None).print(
+        build_progress_renderable(
+            aborting=False,
+            replaying=False,
+            replay_queued=0,
+            live=None,
+            status=None,
+            jobs=jobs,  # type: ignore[arg-type]
+        )
+    )
+    progress = progress_buf.getvalue()
+    assert "[detached]" in progress
+    assert "every 5s" in progress
+    assert "[bash]" in progress
+
+    screen = object.__new__(NativeActivityScreen)
+    screen._title = "Activity"  # type: ignore[attr-defined]
+    screen._jobs = jobs  # type: ignore[attr-defined]
+    screen._cursor = 0  # type: ignore[attr-defined]
+    screen._tail_lines = []  # type: ignore[attr-defined]
+    screen._status = ""  # type: ignore[attr-defined]
+    lines, _cursor = screen.render(100)
+    drawn = "\n".join(str(line) for line in lines)
+    assert "[detached]" in drawn
+    assert "every 5s" in drawn
+    assert "[bash]" in drawn
+
+
 async def test_theme_opens_the_preview_picker_and_persists_the_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_output: io.StringIO
 ) -> None:

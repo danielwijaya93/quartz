@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from rich.text import Text
 
-from quartz.core.background import kill_bash_job, read_bash_tail, running_bash_jobs
+from quartz.core.background import (
+    format_job_check_every,
+    job_kind_tag,
+    kill_bash_job,
+    read_bash_tail,
+    running_bash_jobs,
+)
 from quartz.core.cell_summary import describe_job_label
 from quartz.core.commands import CommandResult, cmd_mcp
 from quartz.core.commands.mcp_cmds import list_mcp_servers, save_mcp_server
@@ -281,13 +287,17 @@ class NativeActivityScreen(NativeModal):
             self._refresh()
 
     def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
-        rows = [
-            (
-                f"{job.get('pid', '?'):<7} {describe_job_label(str(job.get('command', '')))}",
-                _fmt_stopwatch(float(job.get("elapsed_s", 0.0) or 0.0)),
+        rows = []
+        for job in self._jobs:
+            check_every = format_job_check_every(job)
+            suffix = f" · {check_every}" if check_every else ""
+            rows.append(
+                (
+                    f"{job.get('pid', '?'):<7} {job_kind_tag(job.get('kind'))} "
+                    f"{describe_job_label(str(job.get('command', '')))}{suffix}",
+                    _fmt_stopwatch(float(job.get("elapsed_s", 0.0) or 0.0)),
+                )
             )
-            for job in self._jobs
-        ]
         body = _chevron_rows(rows, self._cursor, empty_text="No running background jobs.", max_visible=6)
         if self._tail_lines:
             body.append(Text("─" * max(1, min(width - 4, 60)), style="dim"))

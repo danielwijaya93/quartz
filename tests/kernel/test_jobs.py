@@ -282,9 +282,40 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         assert await _handle_slash_command_async(rt, "/jobs") is False
         out = buf.getvalue()
         assert "pid" in out
+        assert "[bash]" in out
         assert "sleep 0.4" in out
     finally:
         rt.kernel.close()
+
+
+def test_detached_running_entries_carry_check_every(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as _json
+    import os
+
+    from quartz.kernel.detached_jobs import DetachedJobRegistry
+
+    root = tmp_path / "bgjobs"
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(root))
+    job_dir = root / "job1"
+    job_dir.mkdir(parents=True)
+    meta_path = job_dir / "meta.json"
+    registry = DetachedJobRegistry(lambda command: (None, {}))
+
+    def _only_entry(meta: dict[str, Any]) -> dict[str, Any]:
+        meta_path.write_text(_json.dumps(meta), encoding="utf-8")
+        entries = registry.running_entries()
+        assert len(entries) == 1
+        return entries[0]
+
+    base = {"pid": os.getpid(), "command": "sleep 9", "started_at": time.time()}
+    entry = _only_entry({**base, "check_every": 5})
+    assert entry["kind"] == "bash-detached"
+    assert entry["check_every"] == 5
+
+    entry = _only_entry(base)
+    assert entry["check_every"] is None
 
 
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
