@@ -22,7 +22,7 @@ from harbor.agents.options import Cli, InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-DEFAULT_QUARTZ_VERSION = "0.72.0"
+DEFAULT_QUARTZ_VERSION = "0.73.0"
 
 _PROVIDER_KEY_ENV: dict[str, str] = {
     "openrouter": "OPENROUTER_API_KEY",
