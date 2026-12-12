@@ -791,3 +791,52 @@ async def test_cell_timeout_message_tells_model_how_to_retry(tmp_path: Path) -> 
     assert "[hint]" in res.stderr
     assert "timeout=" in res.stderr
     assert "wait_job" in res.stderr
+
+
+async def test_detached_bash_survives_client_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    c1 = KernelClient(cwd=tmp_path)
+    await c1.astart()
+    r = await c1.exec_cell(
+        "h = bash('echo DET1; sleep 0.3; echo DET2', timeout=30, detach=True); print(h.pid)"
+    )
+    assert r.ok, r.stderr
+    pid = int(r.stdout.strip().splitlines()[-1])
+    c1.close()
+    c2 = KernelClient(cwd=tmp_path)
+    await c2.astart()
+    try:
+        r2 = await c2.exec_cell(
+            f"res = await wait_job({pid}, timeout=25); print(res.exit_code); print(res.output)"
+        )
+        assert r2.ok, r2.stderr
+        assert "DET1" in r2.stdout and "DET2" in r2.stdout
+    finally:
+        c2.close()
+
+
+async def test_detached_bash_kill_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    client = KernelClient(cwd=tmp_path)
+    await client.astart()
+    try:
+        r = await client.exec_cell(
+            "h = bash('echo STARTED; sleep 20', timeout=None, detach=True); print(h.pid)"
+        )
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        r2 = await client.exec_cell(
+            "for _i in range(100):\n"
+            f"    if 'STARTED' in job_output({pid}): break\n"
+            "    time.sleep(0.1)\n"
+            f"print(kill_job({pid})); out = await wait_job({pid}, timeout=25); "
+            "print(out.timed_out); print(out.exit_code)"
+        )
+        assert r2.ok, r2.stderr
+        assert "True" in r2.stdout and "False" in r2.stdout
+    finally:
+        client.close()

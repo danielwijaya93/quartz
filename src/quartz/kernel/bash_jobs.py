@@ -85,6 +85,7 @@ class BashHandle:
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
         is_worker: bool = False,
+        output_path: Path | None = None,
     ) -> None:
         self.command = command
         self.is_worker = is_worker
@@ -99,6 +100,9 @@ class BashHandle:
         self._result: BashResult | None = None
         self._awaited = False
         self._timed_out = False
+        self._output_sink = (
+            output_path.open("a", encoding="utf-8") if output_path is not None else None
+        )
 
         spawn_cmd: str | list[str] = argv if argv is not None else command
         use_shell = argv is None
@@ -168,6 +172,10 @@ class BashHandle:
 
     def _feed(self, text: str) -> None:
         """Split decoded text into complete newline-delimited lines, keeping any trailing partial."""
+        if self._output_sink is not None:
+            with contextlib.suppress(OSError):
+                self._output_sink.write(text)
+                self._output_sink.flush()
         buf = (self._partial + text).replace("\r\n", "\n")
         self._partial = ""
         parts = buf.split("\n")
@@ -222,6 +230,10 @@ class BashHandle:
                 waiter.cancel()
             if self._escalate_task is not None and not self._escalate_task.done():
                 self._escalate_task.cancel()
+            if self._output_sink is not None:
+                with contextlib.suppress(OSError):
+                    self._output_sink.close()
+                self._output_sink = None
             self._flush_partial()
             self._result = BashResult(
                 exit_code=exit_code,

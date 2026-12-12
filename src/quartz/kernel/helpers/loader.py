@@ -217,11 +217,11 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
-        "- `bash(command, timeout=120) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
+        "- `bash(command, timeout=120, detach=False) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
         "`BashResult(.exit_code, .output, .duration)` (never await `BashResult`); `.pid`, `.running`, `.tail(n=50)`, "
         "`.output()`, `.poll()`, `.kill()`. Across cells: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
-        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s; `await bash()`/`wait()` if slower; "
-        "never `sleep`. Never await daemons (servers/watchers/`tail -f`): keep `h.pid`, poll `h.poll()`/`job_output(pid)`."
+        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s, else `await bash()`; "
+        "never `sleep`. `detach=True` survives session end. Never await daemons: keep `h.pid`; poll via `wait_job`/`job_output`."
     )
     if headless:
         bash_line += " Sync in `-p`."

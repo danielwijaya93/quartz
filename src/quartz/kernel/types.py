@@ -50,6 +50,7 @@ class HostRpcParams(TypedDict, total=False):
     command: str
     timeout: float | None
     cell_id: str | None
+    detach: bool
     pid: int
     n: int
     sig: int
