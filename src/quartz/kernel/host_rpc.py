@@ -137,6 +137,7 @@ class HostRpcHandler:
                 cell_id=params.get("cell_id"),
                 cwd=params.get("cwd"),
                 detach=bool(params.get("detach", False)),
+                check_every=params.get("check_every"),
             )
         if method == "bash.launch_worker":
             return bm.start_launch_worker(
