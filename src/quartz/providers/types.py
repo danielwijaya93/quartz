@@ -43,6 +43,8 @@ class ChatMessage(TypedDict, total=False):
     tool_calls: list[ToolCallDict]
     tool_call_id: str
     reasoning: str
+    reasoning_content: str
+    reasoning_details: list[dict[str, Any]]
 
 
 class ToolCallAccumulator(TypedDict):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import random
 import sys
 from collections.abc import Mapping, Sequence
@@ -14,13 +15,16 @@ from quartz.errors import AuthenticationError, ContextOverflowError, ProviderErr
 from quartz.providers.base import (
     CompletionResult,
     LLMProvider,
+    ReasoningContentDelta,
+    ReasoningDetailsDelta,
     TextDelta,
     ThinkingDelta,
     ToolCallDelta,
     Usage,
     UsageEvent,
+    _CompletionAccumulator,
 )
-from quartz.providers.types import ChatMessage, ToolCallAccumulator, ToolCallDict, ToolDef
+from quartz.providers.types import ChatMessage, ToolCallDict, ToolDef
 
 _TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 _MAX_TRANSIENT_RETRIES = 3
@@ -59,6 +63,10 @@ def _completion_to_dict(result: CompletionResult) -> ChatMessage:
         "role": "assistant",
         "content": result.text if result.text else None,
     }
+    if result.reasoning_content:
+        out["reasoning_content"] = result.reasoning_content
+    if result.reasoning_details:
+        out["reasoning_details"] = copy.deepcopy(result.reasoning_details)
     if result.tool_calls:
         tc_list: list[ToolCallDict] = []
         for tc in result.tool_calls:
@@ -193,9 +201,7 @@ async def _sleep_interruptible(
 async def _drain_stream_events(
     events: Any,
     *,
-    content_parts: list[str],
-    thinking_parts: list[str],
-    tool_calls_acc: dict[int, ToolCallAccumulator],
+    acc: _CompletionAccumulator,
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
@@ -211,9 +217,7 @@ async def _drain_stream_events(
             return usage, True
         ev_usage, status_cleared = _apply_stream_event(
             event,
-            content_parts=content_parts,
-            thinking_parts=thinking_parts,
-            tool_calls_acc=tool_calls_acc,
+            acc=acc,
             observer=observer,
             emitted=emitted,
             status_cleared=status_cleared,
@@ -226,21 +230,27 @@ async def _drain_stream_events(
 def _apply_stream_event(
     event: Any,
     *,
-    content_parts: list[str],
-    thinking_parts: list[str],
-    tool_calls_acc: dict[int, ToolCallAccumulator],
+    acc: _CompletionAccumulator,
     observer: TurnObserver,
     emitted: list[bool] | None,
     status_cleared: bool,
 ) -> tuple[Usage | None, bool]:
+    acc.feed(event)
     if isinstance(event, UsageEvent):
         return event.usage, status_cleared
     if isinstance(event, ThinkingDelta):
         if event.text:
             if emitted is not None:
                 emitted[0] = True
-            thinking_parts.append(event.text)
             observer.on_thinking_delta(event.text)
+        return None, status_cleared
+    if isinstance(event, ReasoningContentDelta):
+        if event.text and emitted is not None:
+            emitted[0] = True
+        return None, status_cleared
+    if isinstance(event, ReasoningDetailsDelta):
+        if event.details and emitted is not None:
+            emitted[0] = True
         return None, status_cleared
     if isinstance(event, TextDelta):
         if event.text:
@@ -249,59 +259,17 @@ def _apply_stream_event(
             if not status_cleared:
                 observer.on_status(None)
                 status_cleared = True
-            content_parts.append(event.text)
             observer.on_text_delta(event.text)
         return None, status_cleared
-    if isinstance(event, ToolCallDelta):
-        if emitted is not None:
-            emitted[0] = True
-        entry = tool_calls_acc.setdefault(
-            event.index, {"id": "", "name": "", "arguments": "", "meta": {}}
-        )
-        if event.id:
-            entry["id"] = event.id
-        if event.name:
-            entry["name"] += event.name
-        if event.arguments_delta:
-            entry["arguments"] += event.arguments_delta
-        if event.meta:
-            entry["meta"].update(event.meta)
+    if isinstance(event, ToolCallDelta) and emitted is not None:
+        emitted[0] = True
     return None, status_cleared
-
-
-def _assemble_assistant_message(
-    content_parts: list[str],
-    thinking_parts: list[str],
-    tool_calls_acc: dict[int, ToolCallAccumulator],
-) -> ChatMessage:
-    assistant_dict: ChatMessage = {
-        "role": "assistant",
-        "content": "".join(content_parts) if content_parts else None,
-    }
-    reasoning_text = "".join(thinking_parts)
-    if reasoning_text:
-        assistant_dict["reasoning"] = reasoning_text
-    if tool_calls_acc:
-        tc_list: list[ToolCallDict] = []
-        for _, entry in sorted(tool_calls_acc.items()):
-            tc_obj: ToolCallDict = {
-                "id": entry["id"],
-                "type": "function",
-                "function": {"name": entry["name"], "arguments": entry["arguments"]},
-            }
-            if entry["meta"].get("thought_signature"):
-                tc_obj["thought_signature"] = entry["meta"]["thought_signature"]
-            tc_list.append(tc_obj)
-        assistant_dict["tool_calls"] = tc_list
-    return assistant_dict
 
 
 async def _consume_stream_handle(
     stream_handle: Any,
     *,
-    content_parts: list[str],
-    thinking_parts: list[str],
-    tool_calls_acc: dict[int, ToolCallAccumulator],
+    acc: _CompletionAccumulator,
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
@@ -321,9 +289,7 @@ async def _consume_stream_handle(
         if preempt_task is None:
             return await _drain_stream_events(
                 events,
-                content_parts=content_parts,
-                thinking_parts=thinking_parts,
-                tool_calls_acc=tool_calls_acc,
+                acc=acc,
                 observer=observer,
                 abort_event=abort_event,
                 steering_queue=steering_queue,
@@ -333,9 +299,7 @@ async def _consume_stream_handle(
         drain_task = asyncio.create_task(
             _drain_stream_events(
                 events,
-                content_parts=content_parts,
-                thinking_parts=thinking_parts,
-                tool_calls_acc=tool_calls_acc,
+                acc=acc,
                 observer=observer,
                 abort_event=abort_event,
                 steering_queue=steering_queue,
@@ -395,9 +359,7 @@ async def _call_model_once(
 
     observer.on_status("Thinking...")
     preempted = False
-    content_parts: list[str] = []
-    thinking_parts: list[str] = []
-    tool_calls_acc: dict[int, ToolCallAccumulator] = {}
+    acc = _CompletionAccumulator()
     usage: Usage | None = None
     preempt_task: asyncio.Task[str] | None = None
     try:
@@ -408,9 +370,7 @@ async def _call_model_once(
             preempt_task = asyncio.create_task(_wait_preempt(abort_event, steering_queue))
         usage, preempted = await _consume_stream_handle(
             stream_handle,
-            content_parts=content_parts,
-            thinking_parts=thinking_parts,
-            tool_calls_acc=tool_calls_acc,
+            acc=acc,
             observer=observer,
             abort_event=abort_event,
             steering_queue=steering_queue,
@@ -436,10 +396,11 @@ async def _call_model_once(
         observer.on_status(None)
 
     if preempted:
-        tool_calls_acc.clear()
-        content_parts.clear()
-        thinking_parts.clear()
-    return _assemble_assistant_message(content_parts, thinking_parts, tool_calls_acc), usage
+        acc.clear()
+    msg = _completion_to_dict(acc.build())
+    if acc.thinking_text:
+        msg["reasoning"] = acc.thinking_text
+    return msg, usage
 
 
 async def _call_model(

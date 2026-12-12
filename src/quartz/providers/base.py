@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
@@ -45,6 +46,16 @@ class ThinkingDelta:
 
 
 @dataclasses.dataclass
+class ReasoningContentDelta:
+    text: str
+
+
+@dataclasses.dataclass
+class ReasoningDetailsDelta:
+    details: list[dict[str, Any]]
+
+
+@dataclasses.dataclass
 class ToolCallDelta:
     index: int
     id: str | None = None
@@ -58,14 +69,23 @@ class UsageEvent:
     usage: Usage
 
 
-type StreamEvent = TextDelta | ThinkingDelta | ToolCallDelta | UsageEvent
+type StreamEvent = (
+    TextDelta
+    | ThinkingDelta
+    | ReasoningContentDelta
+    | ReasoningDetailsDelta
+    | ToolCallDelta
+    | UsageEvent
+)
 
 
 @dataclasses.dataclass
 class CompletionResult:
     text: str
-    tool_calls: list[ToolCall]
-    usage: Usage
+    tool_calls: list[ToolCall] = dataclasses.field(default_factory=list)
+    usage: Usage = dataclasses.field(default_factory=Usage)
+    reasoning_content: str | None = None
+    reasoning_details: list[dict[str, Any]] | None = None
 
 
 class StreamHandle(Protocol):
@@ -284,17 +304,142 @@ class SSEStreamHandle:
             await self.aclose()
 
 
+_REASONING_APPEND_KEYS: frozenset[str] = frozenset({"text", "summary", "data", "signature"})
+
+
+def _same_nonempty_str(a: Any, b: Any) -> bool | None:
+    if isinstance(a, str) and a and isinstance(b, str) and b:
+        return a == b
+    return None
+
+
+def _find_matching_detail(
+    items: list[dict[str, Any]],
+    detail: dict[str, Any],
+    *,
+    single_item_delta: bool,
+    prior_count: int,
+) -> dict[str, Any] | None:
+    detail_id = detail.get("id")
+    if isinstance(detail_id, str) and detail_id:
+        for existing in reversed(items):
+            if existing.get("id") == detail_id:
+                return existing
+
+    detail_idx = detail.get("index")
+    if isinstance(detail_idx, int) and not isinstance(detail_idx, bool):
+        detail_type = detail.get("type")
+        for existing in reversed(items):
+            if existing.get("index") != detail_idx:
+                continue
+            if _same_nonempty_str(existing.get("id"), detail_id) is False:
+                continue
+            if _same_nonempty_str(existing.get("type"), detail_type) is False:
+                continue
+            return existing
+        return None
+
+    detail_type = detail.get("type")
+    if single_item_delta and prior_count > 0 and detail_type in ("reasoning.text", "reasoning.summary"):
+        tail = items[prior_count - 1]
+        tail_idx = tail.get("index")
+        tail_id = tail.get("id")
+        if (
+            tail.get("type") == detail_type
+            and not (isinstance(tail_id, str) and tail_id)
+            and not (isinstance(tail_idx, int) and not isinstance(tail_idx, bool))
+        ):
+            return tail
+    return None
+
+
+def _merge_reasoning_detail(target: dict[str, Any], delta: dict[str, Any]) -> None:
+    for key, val in delta.items():
+        if key in _REASONING_APPEND_KEYS:
+            if val is None:
+                if key not in target:
+                    target[key] = None
+            elif isinstance(val, str):
+                existing = target.get(key)
+                target[key] = (existing + val) if isinstance(existing, str) else val
+            else:
+                target[key] = copy.deepcopy(val)
+        elif val is not None or key not in target:
+            target[key] = copy.deepcopy(val)
+
+
+class ReasoningDetailsAccumulator:
+    """Merge streamed OpenRouter ``reasoning_details`` delta lists by ``id`` / ``index``."""
+
+    def __init__(self) -> None:
+        self._items: list[dict[str, Any]] = []
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def extend(self, details: Sequence[dict[str, Any]]) -> None:
+        prior_count = len(self._items)
+        single_item = len(details) == 1
+        for detail in details:
+            if not isinstance(detail, dict):
+                continue
+            target = _find_matching_detail(
+                self._items,
+                detail,
+                single_item_delta=single_item,
+                prior_count=prior_count,
+            )
+            if target is None:
+                self._items.append(copy.deepcopy(detail))
+            else:
+                _merge_reasoning_detail(target, detail)
+
+    def build(self) -> list[dict[str, Any]] | None:
+        if not self._items:
+            return None
+        items = [copy.deepcopy(item) for item in self._items]
+        if all(
+            isinstance(item.get("index"), int) and not isinstance(item.get("index"), bool)
+            for item in items
+        ):
+            items.sort(key=lambda item: int(item["index"]))
+        return items
+
+
 class _CompletionAccumulator:
     """Shared event accumulator for completion collection."""
 
     def __init__(self) -> None:
         self.text_parts: list[str] = []
+        self.thinking_parts: list[str] = []
+        self.reasoning_content_parts: list[str] = []
+        self.reasoning_details_acc = ReasoningDetailsAccumulator()
         self.tc_acc: dict[int, dict[str, Any]] = {}
         self.usage = Usage()
+
+    def clear(self) -> None:
+        self.text_parts.clear()
+        self.thinking_parts.clear()
+        self.reasoning_content_parts.clear()
+        self.reasoning_details_acc.clear()
+        self.tc_acc.clear()
+        self.usage = Usage()
+
+    @property
+    def thinking_text(self) -> str:
+        return "".join(self.thinking_parts)
 
     def feed(self, event: StreamEvent) -> None:
         if isinstance(event, TextDelta):
             self.text_parts.append(event.text)
+        elif isinstance(event, ThinkingDelta):
+            if event.text:
+                self.thinking_parts.append(event.text)
+        elif isinstance(event, ReasoningContentDelta):
+            if event.text:
+                self.reasoning_content_parts.append(event.text)
+        elif isinstance(event, ReasoningDetailsDelta):
+            self.reasoning_details_acc.extend(event.details)
         elif isinstance(event, ToolCallDelta):
             entry = self.tc_acc.setdefault(
                 event.index,
@@ -325,6 +470,8 @@ class _CompletionAccumulator:
             text="".join(self.text_parts),
             tool_calls=tool_calls,
             usage=self.usage,
+            reasoning_content="".join(self.reasoning_content_parts) or None,
+            reasoning_details=self.reasoning_details_acc.build(),
         )
 
 

@@ -988,6 +988,63 @@ def test_env_info_missing_cwd_raises(tmp_path: Path) -> None:
         env_info(cwd=missing)
 
 
+def test_env_info_detects_virtual_env_conda_prefix_and_container_envs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    import quartz.kernel.helpers.env as env_mod
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    monkeypatch.setattr(env_mod, "_CONDA_ENV_ROOTS", ())
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    # VIRTUAL_ENV matching sys.executable is ignored
+    monkeypatch.setenv("VIRTUAL_ENV", str(Path(sys.executable).parent.parent))
+    assert "venvs: none" in env_info(cwd=proj)
+
+    # Different VIRTUAL_ENV + CONDA_PREFIX are both reported
+    ext_venv = tmp_path / "ext_venv"
+    (ext_venv / "bin").mkdir(parents=True)
+    (ext_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    conda_prefix = tmp_path / "conda_prefix"
+    (conda_prefix / "bin").mkdir(parents=True)
+    (conda_prefix / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setenv("VIRTUAL_ENV", str(ext_venv))
+    monkeypatch.setenv("CONDA_PREFIX", str(conda_prefix))
+    out = env_info(cwd=proj)
+    assert f"VIRTUAL_ENV={ext_venv / 'bin' / 'python'}" in out
+    assert f"CONDA_PREFIX={conda_prefix / 'bin' / 'python'}" in out
+
+    # Container Conda envs detected when neither .venv nor CONDA_PREFIX is set; testbed first
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    mc_envs = tmp_path / "miniconda3" / "envs"
+    oc_envs = tmp_path / "conda" / "envs"
+    (mc_envs / "alpha" / "bin").mkdir(parents=True)
+    (mc_envs / "alpha" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (oc_envs / "testbed" / "bin").mkdir(parents=True)
+    (oc_envs / "testbed" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(env_mod, "_CONDA_ENV_ROOTS", (mc_envs, oc_envs))
+
+    out_conda = env_info(cwd=proj)
+    tb_str = f"conda:testbed={oc_envs / 'testbed' / 'bin' / 'python'}"
+    al_str = f"conda:alpha={mc_envs / 'alpha' / 'bin' / 'python'}"
+    assert tb_str in out_conda and al_str in out_conda
+    assert out_conda.index(tb_str) < out_conda.index(al_str)
+
+    # Local .venv suppresses container Conda scanning
+    (proj / ".venv" / "bin").mkdir(parents=True)
+    (proj / ".venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    out_local = env_info(cwd=proj)
+    assert ".venv/bin" in out_local
+    assert "conda:testbed" not in out_local
+
+
 # --- from test_outline.py ---
 
 def test_python_outline(tmp_path: Path) -> None:
@@ -1461,3 +1518,93 @@ async def test_concurrent_cells_are_serialized_without_cwd_interleaving(tmp_path
         assert ra.result == "'a'" and rb.result == "'b'"
     finally:
         kernel.close()
+
+
+async def test_eval_cell_module_not_found_hints_virtual_env_conda_and_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    import quartz.kernel.helpers.env as env_mod
+    from quartz.kernel.exec_cell import eval_cell
+
+    monkeypatch.setattr(env_mod, "_CONDA_ENV_ROOTS", ())
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    # 1. VIRTUAL_ENV != sys.executable -> hinted
+    venv_dir = tmp_path / "custom_venv"
+    (venv_dir / "bin").mkdir(parents=True)
+    venv_py = venv_dir / "bin" / "python"
+    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv_dir))
+    res = await eval_cell(
+        cell_id="c1",
+        code="import nonexistent_pkg_xyz_123",
+        namespace={},
+        base_cwd=tmp_path,
+    )
+    assert not res["ok"]
+    assert "VIRTUAL_ENV" in res["stderr"]
+    assert str(venv_py) in res["stderr"]
+
+    # 2. VIRTUAL_ENV matching sys.executable's env -> not hinted
+    monkeypatch.setenv("VIRTUAL_ENV", str(Path(sys.executable).parent.parent))
+    res_same = await eval_cell(
+        cell_id="c2",
+        code="import nonexistent_pkg_xyz_123",
+        namespace={},
+        base_cwd=tmp_path,
+    )
+    assert not res_same["ok"]
+    assert "[hint]" not in res_same["stderr"]
+
+    # 3. CONDA_PREFIX != sys.executable -> hinted
+    conda_dir = tmp_path / "conda_env"
+    (conda_dir / "bin").mkdir(parents=True)
+    conda_py = conda_dir / "bin" / "python"
+    conda_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("CONDA_PREFIX", str(conda_dir))
+    res_conda = await eval_cell(
+        cell_id="c3",
+        code="import nonexistent_pkg_xyz_123",
+        namespace={},
+        base_cwd=tmp_path,
+    )
+    assert not res_conda["ok"]
+    assert "CONDA_PREFIX" in res_conda["stderr"]
+    assert str(conda_py) in res_conda["stderr"]
+
+    # 4. Container Conda envs when neither .venv nor CONDA_PREFIX is set (prefers testbed)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    miniconda_envs = tmp_path / "opt_miniconda3" / "envs"
+    conda_envs = tmp_path / "opt_conda" / "envs"
+    (miniconda_envs / "alpha" / "bin").mkdir(parents=True)
+    (miniconda_envs / "alpha" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (conda_envs / "testbed" / "bin").mkdir(parents=True)
+    testbed_py = conda_envs / "testbed" / "bin" / "python"
+    testbed_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(env_mod, "_CONDA_ENV_ROOTS", (miniconda_envs, conda_envs))
+
+    res_container = await eval_cell(
+        cell_id="c4",
+        code="import nonexistent_pkg_xyz_123",
+        namespace={},
+        base_cwd=tmp_path,
+    )
+    assert not res_container["ok"]
+    assert str(testbed_py) in res_container["stderr"]
+    assert "conda:testbed" in res_container["stderr"]
+
+    # 5. If sys.executable is inside testbed, do not hint testbed
+    monkeypatch.setattr(env_mod, "_CONDA_ENV_ROOTS", (conda_envs,))
+    monkeypatch.setattr(sys, "executable", str(testbed_py))
+    res_same_conda = await eval_cell(
+        cell_id="c5",
+        code="import nonexistent_pkg_xyz_123",
+        namespace={},
+        base_cwd=tmp_path,
+    )
+    assert not res_same_conda["ok"]
+    assert "[hint]" not in res_same_conda["stderr"]

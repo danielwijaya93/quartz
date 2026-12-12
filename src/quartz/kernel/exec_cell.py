@@ -26,6 +26,7 @@ from typing import Any
 from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS
 from quartz.kernel.bash_jobs import spill_or_truncate as _spill_or_truncate
 from quartz.kernel.helpers import _FILES_VAR, _IMAGES_VAR
+from quartz.kernel.helpers.env import format_python_env_hint
 from quartz.kernel.host_channel import bind_cell_output, bind_cell_scope, unbind_cell_output, unbind_cell_scope
 from quartz.kernel.pycheck import (
     AUTO_IMPORT_BLOCKLIST as _AUTO_IMPORT_BLOCKLIST,
@@ -179,12 +180,9 @@ async def eval_cell(
         ok = False
         stderr_buf.write(traceback.format_exc())
         if isinstance(exc, ModuleNotFoundError):
-            venv_py = base_cwd / ".venv" / "bin" / "python"
-            if venv_py.exists() and str(venv_py) != sys.executable:
-                stderr_buf.write(
-                    "[hint] Project .venv detected at .venv/bin/python; "
-                    "run project scripts/tests via run('.venv/bin/python ...') or uv run.\n"
-                )
+            hint = format_python_env_hint(base_cwd)
+            if hint:
+                stderr_buf.write(hint)
     finally:
         if on_exit is not None:
             on_exit(cell_id)
