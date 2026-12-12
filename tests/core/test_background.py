@@ -79,6 +79,67 @@ def test_format_events_with_nothing_usable_is_none() -> None:
     assert format_bash_events([{"event": "other"}]) is None
 
 
+def test_format_tick_notice_includes_detached_and_interval() -> None:
+    notice = format_bash_events(
+        [
+            {
+                "event": "bash_tick",
+                "pid": 42,
+                "command": "make",
+                "elapsed": 5.0,
+                "tail": "building",
+                "detached": True,
+                "kind": "bash-detached",
+                "check_every": 5,
+            }
+        ]
+    )
+    assert notice == (
+        "[bash-tick pid:42] [detached] elapsed:5.0s every 5s\n"
+        "command: make\ntail:\nbuilding"
+    )
+
+
+def test_format_tick_notice_omits_interval_when_missing() -> None:
+    for extra in ({}, {"check_every": None}):
+        notice = format_bash_events(
+            [
+                {
+                    "event": "bash_tick",
+                    "pid": 42,
+                    "command": "make",
+                    "elapsed": 5.0,
+                    "tail": "building",
+                    "detached": True,
+                    **extra,
+                }
+            ]
+        )
+        assert notice is not None
+        assert notice.startswith("[bash-tick pid:42] [detached] elapsed:5.0s\n")
+        assert "every" not in notice
+
+
+def test_format_detached_done_notice_keeps_old_shape() -> None:
+    notice = format_bash_events(
+        [
+            {
+                "event": "bash_done",
+                "pid": 42,
+                "command": "make",
+                "exit_code": 0,
+                "duration": 1.25,
+                "tail": "ok",
+                "detached": True,
+                "kind": "bash-detached",
+            }
+        ]
+    )
+    assert notice is not None
+    assert notice.startswith("[bash-done pid:42 exit:0 duration:1.25s]\n")
+    assert "[detached]" not in notice
+
+
 # --- from test_background_notice.py ---
 
 async def test_drain_reports_done(tmp_path: Path) -> None:

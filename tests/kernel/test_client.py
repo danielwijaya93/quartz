@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1010,7 +1011,114 @@ def test_bash_tick_event_formats_as_notice() -> None:
                 "command": "sleep 30",
                 "elapsed": 30.0,
                 "tail": "hello\n",
+                "detached": True,
+                "kind": "bash-detached",
+                "check_every": 5,
             }
         ]
     )
-    assert out is not None and "[bash-tick" in out and "hello" in out
+    assert out is not None and "hello" in out
+    assert "[bash-tick pid:123] [detached] elapsed:30.0s every 5s" in out
+
+
+async def _wait_until(predicate: Callable[[], bool], timeout: float = 3.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("timed out waiting for detached watcher event")
+
+
+def _fake_detached_job(tmp_path: Path, output: str) -> tuple[Path, dict[str, Any]]:
+    import os
+
+    job_dir = tmp_path / "job"
+    job_dir.mkdir(exist_ok=True)
+    (job_dir / "output.log").write_text(output, encoding="utf-8")
+    meta: dict[str, Any] = {
+        "pid": os.getpid(),  # alive for DetachedJobRegistry.is_alive
+        "command": "fake",
+        "started_at": time.time(),
+        "check_every": 0.1,
+    }
+    return job_dir, meta
+
+
+def _finish_detached_job(job_dir: Path) -> None:
+    import json
+
+    (job_dir / "result.json").write_text(
+        json.dumps({"exit_code": 0, "duration": 1.0, "timed_out": False}),
+        encoding="utf-8",
+    )
+
+
+async def test_detached_watcher_suppresses_unchanged_tick_tail(tmp_path: Path) -> None:
+    from quartz.kernel.detached_watcher import watch_detached_job
+
+    job_dir, meta = _fake_detached_job(
+        tmp_path, "line1\nline2\nline3\nline4\nline5\n"
+    )
+    events: list[dict[str, Any]] = []
+    task = asyncio.create_task(
+        watch_detached_job(job_dir, meta, on_event=events.append, check_every=0.1)
+    )
+    try:
+        await _wait_until(
+            lambda: any(e.get("event") == "bash_tick" for e in events)
+        )
+        await asyncio.sleep(0.35)  # several further intervals, unchanged tail
+        ticks = [e for e in events if e.get("event") == "bash_tick"]
+        assert len(ticks) == 1, events
+        assert ticks[0]["tail"] == "line3\nline4\nline5\n"  # last 3 lines only
+        assert ticks[0].get("kind") == "bash-detached"
+        assert ticks[0].get("detached") is True
+        assert ticks[0].get("check_every") == 0.1
+        _finish_detached_job(job_dir)
+        await asyncio.wait_for(task, timeout=3.0)
+        kinds = [str(e.get("event")) for e in events]
+        assert kinds == ["bash_tick", "bash_done"], kinds
+        assert "line1" in str(events[-1].get("tail", ""))  # done tail stays 30 lines
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+async def test_detached_watcher_emits_tick_per_changed_tail(tmp_path: Path) -> None:
+    from quartz.kernel.detached_watcher import watch_detached_job
+
+    job_dir, meta = _fake_detached_job(tmp_path, "a1\na2\na3\na4\n")
+    events: list[dict[str, Any]] = []
+    task = asyncio.create_task(
+        watch_detached_job(job_dir, meta, on_event=events.append, check_every=0.1)
+    )
+
+    def ticks() -> list[dict[str, Any]]:
+        return [e for e in events if e.get("event") == "bash_tick"]
+
+    try:
+        await _wait_until(lambda: len(ticks()) >= 1)
+        assert ticks()[0]["tail"] == "a2\na3\na4\n"
+        (job_dir / "output.log").write_text("a1\na2\na3\na4\na5\n", encoding="utf-8")
+        await _wait_until(lambda: len(ticks()) >= 2)
+        assert ticks()[1]["tail"] == "a3\na4\na5\n"
+        (job_dir / "output.log").write_text(
+            "a1\na2\na3\na4\na5\na6\n", encoding="utf-8"
+        )
+        await _wait_until(lambda: len(ticks()) >= 3)
+        assert ticks()[2]["tail"] == "a4\na5\na6\n"
+        _finish_detached_job(job_dir)
+        await asyncio.wait_for(task, timeout=3.0)
+        kinds = [str(e.get("event")) for e in events]
+        assert kinds[-1] == "bash_done", kinds
+        assert kinds.index("bash_tick") < kinds.index("bash_done"), kinds
+        assert len({str(e.get("tail", "")) for e in ticks()}) == len(ticks())
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
