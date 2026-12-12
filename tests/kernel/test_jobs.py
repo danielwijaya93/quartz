@@ -484,13 +484,22 @@ def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -
     assert commands.COMMAND_REGISTRY.get("/jobs").immediate is True  # type: ignore[union-attr]
 
 
-async def test_launch_worker_uses_bash_tracking(tmp_path: Path) -> None:
+async def test_bash_worker_command_uses_subagent_tracking(tmp_path: Path) -> None:
+    # A `python -m quartz -p ...` command started via bash() is auto-detected
+    # as a worker. The trailing comment keeps the real process a harmless
+    # sleep; detection scans the full command string.
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        missing = await kernel.exec_cell("launch_worker('', '', '')")
-        assert not missing.ok
-        assert "session_id" in (missing.stderr or missing.stdout)
+        r = await kernel.exec_cell(
+            "h = bash('sleep 5 # python -m quartz -p hi')\n"
+            "jobs = bash_jobs()\n"
+            "mine = [j for j in jobs if j.get('pid') == h.pid]\n"
+            "print(mine[0].get('kind') if mine else 'missing')\n"
+            "h.kill()"
+        )
+        assert r.ok, r.stderr
+        assert "subagent" in r.stdout
     finally:
         kernel.close()
 

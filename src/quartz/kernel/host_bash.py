@@ -1,13 +1,11 @@
-"""Host-side background bash() and launch_worker() job manager for stateless kernels."""
+"""Host-side background bash() job manager for stateless kernels."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import re
-import shlex
 import signal
-import sys
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -24,7 +22,6 @@ __all__ = [
     "DEFAULT_INLINE_WAIT_S",
     "INLINE_WAIT_UNSET",
     "HostBashManager",
-    "build_launch_worker_command",
     "is_worker_command",
 ]
 
@@ -35,32 +32,6 @@ _WORKER_CMD_RE = re.compile(r"(?:^|[;&|\s])(?:quartz|\S*python\S*\s+-m\s+quartz)
 def is_worker_command(command: str) -> bool:
     """Return True when ``command`` invokes a headless ``quartz -p`` subagent worker."""
     return bool(_WORKER_CMD_RE.search(command or ""))
-
-
-def build_launch_worker_command(
-    prompt_file: str,
-    cwd: str,
-    session_id: str,
-    *,
-    provider: str | None = None,
-    model: str | None = None,
-    effort: str | None = None,
-) -> str:
-    """Build the shell command for launching a forked Quartz worker."""
-    if not session_id:
-        raise ValueError("launch_worker requires a session_id (pass Session.latest_id())")
-    prompt_path = shlex.quote(str(prompt_file))
-    cwd_path = shlex.quote(str(cwd))
-    sid = shlex.quote(str(session_id))
-    py_exe = shlex.quote(sys.executable)
-    command = f'{py_exe} -m quartz -p "$(cat {prompt_path})" -r {sid} --fork --cwd {cwd_path}'
-    if provider:
-        command += f" --provider {shlex.quote(str(provider))}"
-    if model:
-        command += f" --model {shlex.quote(str(model))}"
-    if effort:
-        command += f" --effort {shlex.quote(str(effort))}"
-    return command
 
 
 class HostBashManager:
@@ -247,39 +218,6 @@ class HostBashManager:
         self._running[handle.pid] = handle
         self._notify_bg_state()
         return {"pid": handle.pid, "command": handle.command}
-
-    def start_launch_worker(
-        self,
-        *,
-        prompt_file: str,
-        cwd: str,
-        session_id: str,
-        timeout: float | None = 600.0,
-        provider: str | None = None,
-        model: str | None = None,
-        effort: str | None = None,
-        cell_id: str | None = None,
-    ) -> dict[str, Any]:
-        if self.headless:
-            raise RuntimeError(
-                "launch_worker is not available in `-p` (headless) mode: a background "
-                "worker needs an interactive session to report back to. Run the command "
-                "inline with bash() instead."
-            )
-        command = build_launch_worker_command(
-            prompt_file,
-            cwd,
-            session_id,
-            provider=provider,
-            model=model,
-            effort=effort,
-        )
-        return self.start_bash(
-            command,
-            timeout=timeout,
-            cell_id=cell_id,
-            is_worker=True,
-        )
 
     async def wait_job(self, pid: int) -> dict[str, Any]:
         handle = self._lookup(pid)

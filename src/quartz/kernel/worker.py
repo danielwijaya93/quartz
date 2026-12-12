@@ -116,7 +116,6 @@ class KernelWorker:
             "job_output": self._jobs.job_output,
             "wait_job": self._jobs.wait_job,
             "kill_job": self._jobs.kill_job,
-            "launch_worker": self._launch_worker,
             "list_sessions": self._list_sessions,
             "search_history": self._search_history,
             "read_session": self._read_session,
@@ -148,28 +147,6 @@ class KernelWorker:
             self._mcp_servers_cache = list(mcp_servers)
             if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):
                 self._mcp_impl.set_servers(mcp_servers)
-
-    def _launch_worker(
-        self,
-        prompt_file: str,
-        cwd: str,
-        session_id: str,
-        timeout: float | None = 600,
-        provider: str | None = None,
-        model: str | None = None,
-        effort: str | None = None,
-    ) -> RemoteBashHandle:
-        """Launch a background Quartz worker as a bash job (headless mode refuses)."""
-        return self._jobs.launch_worker(
-            prompt_file,
-            cwd,
-            session_id,
-            timeout,
-            provider=provider,
-            model=model,
-            effort=effort,
-            headless=self.headless,
-        )
 
     def _list_sessions(
         self, limit: int = 20, offset: int = 0, cwd: str | None = None

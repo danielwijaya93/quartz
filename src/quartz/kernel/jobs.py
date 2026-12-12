@@ -45,40 +45,6 @@ class JobOps:
             rpc_async=self._channel.rpc,
         )
 
-    def launch_worker(
-        self,
-        prompt_file: str,
-        cwd: str,
-        session_id: str,
-        timeout: float | None = 600,
-        provider: str | None = None,
-        model: str | None = None,
-        effort: str | None = None,
-        *,
-        headless: bool = False,
-    ) -> RemoteBashHandle:
-        del headless
-        info = self._channel.rpc_sync(
-            "bash.launch_worker",
-            {
-                "prompt_file": prompt_file,
-                "cwd": cwd,
-                "session_id": session_id,
-                "timeout": timeout,
-                "provider": provider,
-                "model": model,
-                "effort": effort,
-                "cell_id": current_cell_id(),
-            },
-            30.0,
-        )
-        return RemoteBashHandle(
-            pid=int(info["pid"]),
-            command=str(info.get("command", "")),
-            rpc_sync=self._channel.rpc_sync,
-            rpc_async=self._channel.rpc,
-        )
-
     def bash_jobs(self) -> list[dict[str, Any]]:
         resp = self._channel.rpc_sync("bash.jobs", {}, 15.0)
         jobs = resp.get("jobs") if isinstance(resp, dict) else None

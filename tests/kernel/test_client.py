@@ -24,11 +24,7 @@ from quartz.kernel.base import CellExecutor, Kernel, KernelIntrospector
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
 from quartz.kernel.history import list_sessions, read_session, search_history
-from quartz.kernel.host_bash import (
-    HostBashManager,
-    build_launch_worker_command,
-    is_worker_command,
-)
+from quartz.kernel.host_bash import HostBashManager, is_worker_command
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.intent import _describe_shell_command
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
@@ -483,7 +479,7 @@ async def test_remote_bash_handle_methods_inside_cell(tmp_path: Path) -> None:
         await kernel.aclose()
 
 
-async def test_headless_bash_runs_inline_and_refuses_launch_worker(tmp_path: Path) -> None:
+async def test_headless_bash_runs_inline(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.configure(headless=True)
     kernel.start()
@@ -491,10 +487,6 @@ async def test_headless_bash_runs_inline_and_refuses_launch_worker(tmp_path: Pat
         r1 = await kernel.exec_cell("h = bash('echo HEADLESS_OK')")
         assert r1.ok, r1.stderr
         assert "HEADLESS_OK" in r1.stdout
-
-        r2 = await kernel.exec_cell("launch_worker('p.md', '.', 'sid-1')")
-        assert not r2.ok
-        assert "headless" in r2.stderr.lower() or "-p" in r2.stderr
     finally:
         await kernel.aclose()
 
@@ -641,35 +633,6 @@ def test_is_worker_command_detection() -> None:
     assert is_worker_command("echo quartz") is False
 
 
-def test_build_launch_worker_command() -> None:
-    cmd = build_launch_worker_command(
-        "/tmp/prompt.md",
-        "/repo",
-        "sess-123",
-        provider="openai",
-        model="gpt-5",
-        effort="high",
-    )
-    assert "-m quartz -p" in cmd
-    assert "-r sess-123 --fork --cwd /repo" in cmd
-    assert "--provider openai" in cmd
-    assert "--model gpt-5" in cmd
-    assert "--effort high" in cmd
-    assert "--steer-file" not in cmd
-
-
-def test_build_launch_worker_command_requires_session_id() -> None:
-    with pytest.raises(ValueError, match="session_id"):
-        build_launch_worker_command("/tmp/prompt.md", "/repo", "")
-
-
-def test_launch_worker_refused_in_headless(tmp_path: Path) -> None:
-    mgr = _make_manager(tmp_path)
-    mgr.configure(headless=True)
-    with pytest.raises(RuntimeError, match="headless"):
-        mgr.start_launch_worker(prompt_file="/tmp/prompt.md", cwd=str(tmp_path), session_id="sess-123")
-
-
 @pytest.mark.asyncio
 async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
     mgr = _make_manager(tmp_path)
@@ -690,18 +653,6 @@ async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
 
 
 # --- from test_worker_and_client_perf.py ---
-
-def test_launch_worker_uses_python_module_instead_of_uv_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The shim path is chosen by the bridge env; pin it off so the assertion
-    # describes the plain launch rather than whatever shell ran the tests.
-    monkeypatch.delenv("QUARTZ_HOST_BRIDGE_SOCK", raising=False)
-    cmd = build_launch_worker_command(str(tmp_path / "p.md"), str(tmp_path), "sess-123")
-    assert "uv run" not in cmd
-    assert "-m quartz -p" in cmd
-    assert "sess-123" in cmd
-
 
 def test_action_classifier_recognizes_python_m_quartz() -> None:
     label = _describe_shell_command(
