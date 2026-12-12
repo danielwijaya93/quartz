@@ -218,10 +218,10 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
         "- `bash(command, timeout=120, detach=False, check_every=None) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
-        "`BashResult(.exit_code, .output, .duration)` (never await `BashResult`); `.pid`, `.running`, `.tail(n=50)`, "
-        "`.output()`, `.poll()`, `.kill()`. Later cells: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
+        "`BashResult(.exit_code, .output, .duration)` (never await); `.pid`, `.running`, `.tail(n=50)`, "
+        "`.output()`, `.poll()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
         "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s, else `await bash()`; "
-        "never `sleep`. `detach=True` survives end, wakes on exit (`[bash-done]`); `check_every=<s>` also ticks. "
+        "never `sleep`. `detach=True` survives end, wakes on done; `check_every=<s>` ticks. "
         "Never await daemons: keep `h.pid`."
     )
     if headless:

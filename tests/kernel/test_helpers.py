@@ -441,7 +441,7 @@ def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     # Default variant A (aggressive batching); efficient variant B is opt-in.
     assert "Chain aggressively in ONE cell" in PROMPT_CORE
     assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
-    assert "Local helpers are synchronous" in PROMPT_CORE
+    assert "Helpers are synchronous" in PROMPT_CORE
     assert "Change files surgically" not in PROMPT_CORE
     assert "do not resend the whole cell" not in PROMPT_CORE
     assert "Batch sequential steps in one cell" in PROMPT_CORE_EFFICIENT
