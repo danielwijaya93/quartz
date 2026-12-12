@@ -62,6 +62,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private var lastSnapshots: List<MachineSnapshot> = emptyList()
     private val closingKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val closedAtByKey = ConcurrentHashMap<String, Long>()
+    private val dismissingKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val dismissedAtByKey = ConcurrentHashMap<String, Long>()
     private val machineFetchSeq = ConcurrentHashMap<String, AtomicLong>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -87,6 +89,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private val statusListener = MachineStatusMonitor.StatusListener { machineId, status ->
         onMonitorStatusChanged(machineId, status)
+    }
+    private val terminalStatusListener = MachineStatusMonitor.TerminalStatusListener { machineId, payload ->
+        onTerminalStatusEvent(machineId, payload)
     }
 
     private val headerTitle: TextView
@@ -117,6 +122,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private var accentFg = Color.parseColor("#051816")
     private var accentSoft = Color.parseColor("#222DD4BF")
     private var okColor = Color.parseColor("#34D399")
+    private var workingColor = Color.parseColor("#FBBF24")
+    private var dangerColor = Color.parseColor("#F87171")
 
     init {
         orientation = VERTICAL
@@ -282,6 +289,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     /** Call from Activity onResume so SSE status updates dots and polling resumes when hub is open. */
     fun attachMonitor() {
         MachineStatusMonitor.addStatusListener(statusListener)
+        MachineStatusMonitor.addTerminalStatusListener(terminalStatusListener)
         if (isOpen() && !hubPollRunning) {
             hubPollRunning = true
             mainHandler.postDelayed(hubPollRunnable, HUB_POLL_INTERVAL_MS)
@@ -291,8 +299,64 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     /** Call from Activity onPause/onDestroy so zero polling runs in the background. */
     fun detachMonitor() {
         MachineStatusMonitor.removeStatusListener(statusListener)
+        MachineStatusMonitor.removeTerminalStatusListener(terminalStatusListener)
         hubPollRunning = false
         mainHandler.removeCallbacks(hubPollRunnable)
+    }
+
+    fun inboxCount(): Int = lastSnapshots.sumOf { snap ->
+        if (!snap.online) 0 else snap.terminals.count { it.inInbox }
+    }
+
+    private fun onTerminalStatusEvent(machineId: String, payload: JSONObject) {
+        val termId = payload.optString("term_id", "").ifBlank { return }
+        val alive = payload.optBoolean("alive", true)
+        val rawTitle = if (payload.isNull("title")) "" else payload.optString("title", "")
+        val rawSessionId = if (payload.isNull("session_id")) "" else payload.optString("session_id", "")
+        val rawStatus = if (payload.isNull("status")) "idle" else payload.optString("status", "idle")
+        val rawStatusMsg = if (payload.isNull("status_message")) "" else payload.optString("status_message", "")
+        val statusUpdatedAt = payload.optDouble("status_updated_at", 0.0)
+        val inInbox = payload.optBoolean("in_inbox", false)
+        val cwd = payload.optString("cwd", "")
+
+        var found = false
+        val updated = lastSnapshots.map { snap ->
+            if (snap.machine.id != machineId) {
+                snap
+            } else if (!alive) {
+                found = true
+                snap.copy(terminals = snap.terminals.filterNot { it.termId == termId })
+            } else {
+                val idx = snap.terminals.indexOfFirst { it.termId == termId }
+                if (idx >= 0) {
+                    found = true
+                    val prev = snap.terminals[idx]
+                    val nextTerm = prev.copy(
+                        cwd = cwd.ifBlank { prev.cwd },
+                        title = rawTitle.trim().takeIf { it.isNotEmpty() },
+                        sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() } ?: prev.sessionId,
+                        status = rawStatus.trim().ifEmpty { prev.status },
+                        statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
+                        statusUpdatedAt = if (statusUpdatedAt.isNaN() || statusUpdatedAt <= 0.0) prev.statusUpdatedAt else statusUpdatedAt,
+                        inInbox = inInbox && !isSuppressedDismiss(machineId, termId, SystemClock.elapsedRealtime()),
+                    )
+                    val nextList = snap.terminals.toMutableList()
+                    nextList[idx] = nextTerm
+                    snap.copy(online = true, status = MachineStatus.ONLINE, terminals = nextList)
+                } else {
+                    snap
+                }
+            }
+        }
+        if (found) {
+            lastSnapshots = updated
+            updateTabStyles()
+            listener?.onSnapshotsUpdated(updated)
+            if (isOpen()) renderCurrentTab()
+        } else if (alive) {
+            val machine = Prefs.getMachineById(context, machineId)
+            if (machine != null) fetchAndApplyMachine(machine)
+        }
     }
 
     private fun onMonitorStatusChanged(machineId: String, status: MachineStatus) {
@@ -348,6 +412,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             accentFg = Color.parseColor("#051816")
             accentSoft = Color.parseColor("#222DD4BF")
             okColor = Color.parseColor("#34D399")
+            workingColor = Color.parseColor("#FBBF24")
+            dangerColor = Color.parseColor("#F87171")
         } else {
             bg = Color.parseColor("#F7F7F5")
             surface = Color.parseColor("#FFFFFF")
@@ -359,6 +425,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             accentFg = Color.parseColor("#FFFFFF")
             accentSoft = Color.parseColor("#1A0A7E8C")
             okColor = Color.parseColor("#157A3C")
+            workingColor = Color.parseColor("#B45309")
+            dangerColor = Color.parseColor("#C62828")
         }
 
         setBackgroundColor(bg)
@@ -377,9 +445,11 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private fun updateTabStyles() {
         val isInbox = currentTab == "inbox"
+        val pending = inboxCount()
         headerTitle.text = if (isInbox) "Inbox" else "Spaces"
         searchWrap.visibility = if (isInbox) VISIBLE else GONE
 
+        tabInboxLabel.text = if (pending > 0) "Inbox · $pending" else "Inbox"
         tabInboxIconWrap.background = if (isInbox) sharpBox(accentSoft, null, 4f) else null
         tabInboxIcon.imageTintList = ColorStateList.valueOf(if (isInbox) accent else muted)
         tabInboxLabel.setTextColor(if (isInbox) accent else muted)
@@ -468,6 +538,18 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         return fetchStartedAt <= closedAt || ageMs < 3_500L
     }
 
+    private fun isSuppressedDismiss(machineId: String, termId: String, fetchStartedAt: Long): Boolean {
+        val key = sessionKey(machineId, termId)
+        if (dismissingKeys.contains(key)) return true
+        val dismissedAt = dismissedAtByKey[key] ?: return false
+        val ageMs = SystemClock.elapsedRealtime() - dismissedAt
+        if (ageMs > 10_000L) {
+            dismissedAtByKey.remove(key, dismissedAt)
+            return false
+        }
+        return fetchStartedAt <= dismissedAt || ageMs < 3_500L
+    }
+
     private fun fetchAndApplyMachine(machine: MachineProfile) {
         val seq = machineFetchSeq.computeIfAbsent(machine.id) { AtomicLong(0L) }.incrementAndGet()
         val fetchStartedAt = SystemClock.elapsedRealtime()
@@ -488,11 +570,20 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 val latestSeq = machineFetchSeq[machine.id]?.get() ?: seq
                 if (seq < latestSeq) return@post
                 val filteredSnap = snap.copy(
-                    terminals = snap.terminals.filterNot { isSuppressedTerminal(machine.id, it.termId, fetchStartedAt) },
+                    terminals = snap.terminals
+                        .filterNot { isSuppressedTerminal(machine.id, it.termId, fetchStartedAt) }
+                        .map { t ->
+                            if (t.inInbox && isSuppressedDismiss(machine.id, t.termId, fetchStartedAt)) {
+                                t.copy(inInbox = false)
+                            } else {
+                                t
+                            }
+                        },
                 )
                 val base = reconciledSnapshots(Prefs.getMachines(context))
                 val updated = base.map { if (it.machine.id == machine.id) filteredSnap else it }
                 lastSnapshots = updated
+                updateTabStyles()
                 listener?.onSnapshotsUpdated(updated)
                 if (isOpen()) renderCurrentTab()
             }
@@ -509,6 +600,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private fun renderInbox() {
         val q = searchQuery.lowercase()
+        val isSearching = q.isNotEmpty()
         data class Item(
             val machine: MachineProfile,
             val term: RemoteTerminal,
@@ -518,8 +610,10 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         )
 
         val items = mutableListOf<Item>()
+        var totalLive = 0
         for (snap in lastSnapshots) {
             if (!snap.online) continue
+            totalLive += snap.terminals.size
             val unnamedCountsByCwd = snap.terminals
                 .filter { it.title.isNullOrBlank() }
                 .groupingBy { it.cwd }
@@ -528,8 +622,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             for (t in snap.terminals) {
                 val label = resolveTerminalTitle(t, unnamedCountsByCwd, seenUnnamedByCwd)
                 val shortCwd = shortPath(t.cwd, snap.homeDir)
+                if (!isSearching && !t.inInbox) continue
                 if (
-                    q.isNotEmpty() &&
+                    isSearching &&
                     !label.lowercase().contains(q) &&
                     !shortCwd.lowercase().contains(q) &&
                     !snap.machine.name.lowercase().contains(q) &&
@@ -542,43 +637,82 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
 
+        if (!isSearching) {
+            items.sortByDescending { it.term.statusUpdatedAt }
+        }
+
         if (items.isEmpty()) {
             val onlineMachine = lastSnapshots.firstOrNull { it.online }?.machine
             listContainer.addView(
                 TextView(context).apply {
-                    text = if (q.isNotEmpty()) "No matching terminals" else "No active terminals"
-                    typeface = Typeface.MONOSPACE
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setTextColor(muted)
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(36), 0, dp(14))
-                },
-            )
-            if (q.isEmpty() && onlineMachine != null) {
-                val newBtn = TextView(context).apply {
-                    text = "+ New Session"
+                    text = if (isSearching) "No matching terminals" else "All caught up"
                     typeface = Typeface.MONOSPACE
                     setTypeface(typeface, Typeface.BOLD)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setTextColor(accentFg)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(fg)
                     gravity = Gravity.CENTER
-                    setPadding(dp(18), dp(10), dp(18), dp(10))
-                    background = sharpBox(accent, accent, 4f)
-                    setOnClickListener { listener?.onOpenNewSession(onlineMachine) }
-                }
+                    setPadding(0, dp(40), 0, dp(6))
+                },
+            )
+            if (!isSearching) {
                 listContainer.addView(
-                    newBtn,
-                    LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                        gravity = Gravity.CENTER_HORIZONTAL
+                    TextView(context).apply {
+                        text = if (totalLive > 0) {
+                            "Finished sessions appear here · $totalLive running in Spaces"
+                        } else {
+                            "Finished sessions appear here"
+                        }
+                        typeface = Typeface.MONOSPACE
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextColor(muted)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(12), 0, dp(12), dp(18))
                     },
                 )
+                if (totalLive > 0) {
+                    val spacesBtn = TextView(context).apply {
+                        text = "View Spaces"
+                        typeface = Typeface.MONOSPACE
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setTextColor(accent)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(16), dp(9), dp(16), dp(9))
+                        background = sharpBox(surface, accent, 4f)
+                        setOnClickListener { switchTab("spaces") }
+                    }
+                    listContainer.addView(
+                        spacesBtn,
+                        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            gravity = Gravity.CENTER_HORIZONTAL
+                        },
+                    )
+                } else if (onlineMachine != null) {
+                    val newBtn = TextView(context).apply {
+                        text = "+ New Session"
+                        typeface = Typeface.MONOSPACE
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                        setTextColor(accentFg)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(18), dp(10), dp(18), dp(10))
+                        background = sharpBox(accent, accent, 4f)
+                        setOnClickListener { listener?.onOpenNewSession(onlineMachine) }
+                    }
+                    listContainer.addView(
+                        newBtn,
+                        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            gravity = Gravity.CENTER_HORIZONTAL
+                        },
+                    )
+                }
             }
             return
         }
 
         listContainer.addView(
             TextView(context).apply {
-                text = "ACTIVE (${items.size})"
+                text = if (isSearching) "MATCHES (${items.size})" else "DONE (${items.size})"
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 setTextColor(muted)
@@ -587,7 +721,16 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         )
 
         for (it in items) {
-            listContainer.addView(makeInboxCard(it.machine, it.term, it.title, it.shortCwd, it.isCurrent))
+            listContainer.addView(
+                makeSessionCard(
+                    machine = it.machine,
+                    term = it.term,
+                    title = it.title,
+                    shortCwd = it.shortCwd,
+                    isCurrent = it.isCurrent,
+                    isInboxMode = !isSearching,
+                ),
+            )
         }
     }
 
@@ -691,17 +834,34 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 val label = resolveTerminalTitle(t, unnamedCountsByCwd, seenUnnamedByCwd)
                 val shortCwd = shortPath(t.cwd, snap.homeDir)
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                listContainer.addView(makeInboxCard(snap.machine, t, label, shortCwd, isCurrent))
+                listContainer.addView(
+                    makeSessionCard(
+                        machine = snap.machine,
+                        term = t,
+                        title = label,
+                        shortCwd = shortCwd,
+                        isCurrent = isCurrent,
+                        isInboxMode = false,
+                    ),
+                )
             }
         }
     }
 
-    private fun makeInboxCard(
+    private fun statusBadgeInfo(term: RemoteTerminal): Pair<String, Int>? = when (term.status) {
+        "working" -> "working" to workingColor
+        "error" -> "error" to dangerColor
+        "done" -> if (term.inInbox) "done" to okColor else null
+        else -> null
+    }
+
+    private fun makeSessionCard(
         machine: MachineProfile,
         term: RemoteTerminal,
         title: String,
         shortCwd: String,
         isCurrent: Boolean,
+        isInboxMode: Boolean,
     ): LinearLayout {
         val card = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -744,15 +904,41 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
+        val subText = if (isInboxMode && !term.statusMessage.isNullOrBlank()) {
+            "${machine.name} · ${term.statusMessage}"
+        } else {
+            "${machine.name} · $shortCwd"
+        }
         col.addView(TextView(context).apply {
-            text = "${machine.name} · $shortCwd"
+            text = subText
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTextColor(muted)
+            setTextColor(if (isInboxMode && term.status == "error") dangerColor else muted)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
         card.addView(col, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        val badge = statusBadgeInfo(term)
+        if (badge != null) {
+            val (badgeLabel, badgeColor) = badge
+            val pill = TextView(context).apply {
+                text = badgeLabel
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTextColor(badgeColor)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                background = sharpBox(Color.TRANSPARENT, badgeColor, 3f)
+            }
+            card.addView(
+                pill,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(4)
+                },
+            )
+        }
 
         if (isCurrent) {
             val dot = View(context).apply {
@@ -762,18 +948,24 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     setColor(accent)
                 }
             }
-            card.addView(dot, LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(8) })
+            card.addView(dot, LayoutParams(dp(6), dp(6)).apply { marginStart = dp(4); marginEnd = dp(6) })
         }
 
-        val closeBtn = ImageView(context).apply {
+        val actionBtn = ImageView(context).apply {
             setImageResource(R.drawable.ic_dir_close)
             imageTintList = ColorStateList.valueOf(muted)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(7), dp(7), dp(7), dp(7))
-            contentDescription = "Close session"
-            setOnClickListener { btn -> killTerminal(machine, term.termId, card, btn) }
+            contentDescription = if (isInboxMode) "Clear from Inbox" else "Close session"
+            setOnClickListener { btn ->
+                if (isInboxMode) {
+                    dismissFromInbox(machine, term.termId, card, btn)
+                } else {
+                    killTerminal(machine, term.termId, card, btn)
+                }
+            }
         }
-        card.addView(closeBtn, LayoutParams(dp(28), dp(28)))
+        card.addView(actionBtn, LayoutParams(dp(28), dp(28)))
         return card
     }
 
@@ -786,6 +978,59 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         seenUnnamedByCwd: MutableMap<String, Int>,
     ): String = QuartzFormat.resolveTerminalTitle(term, unnamedCountsByCwd, seenUnnamedByCwd)
 
+    private fun dismissOptimistically(machineId: String, termId: String) {
+        val updated = lastSnapshots.map { snap ->
+            if (snap.machine.id != machineId) {
+                snap
+            } else {
+                snap.copy(
+                    terminals = snap.terminals.map { t ->
+                        if (t.termId == termId) t.copy(inInbox = false) else t
+                    },
+                )
+            }
+        }
+        lastSnapshots = updated
+        updateTabStyles()
+        listener?.onSnapshotsUpdated(updated)
+        if (isOpen()) renderCurrentTab()
+    }
+
+    private fun dismissFromInbox(machine: MachineProfile, termId: String, card: View, clearBtn: View) {
+        val key = sessionKey(machine.id, termId)
+        if (!dismissingKeys.add(key)) return
+        dismissedAtByKey[key] = SystemClock.elapsedRealtime()
+
+        card.isEnabled = false
+        card.isClickable = false
+        clearBtn.isEnabled = false
+        clearBtn.isClickable = false
+
+        card.animate()
+            .alpha(0f)
+            .translationX(dpF(36f))
+            .scaleY(0.92f)
+            .setDuration(180L)
+            .withEndAction {
+                dismissOptimistically(machine.id, termId)
+            }
+            .start()
+
+        Thread {
+            val ok = QuartzApiClient.dismissFromInbox(pollClient, machine, termId)
+            mainHandler.post {
+                dismissingKeys.remove(key)
+                if (!ok) {
+                    dismissedAtByKey.remove(key)
+                    Toast.makeText(context, "Failed to clear from Inbox", Toast.LENGTH_SHORT).show()
+                } else {
+                    dismissedAtByKey[key] = SystemClock.elapsedRealtime()
+                }
+                refreshSingleMachine(machine)
+            }
+        }.start()
+    }
+
     private fun removeTerminalOptimistically(machineId: String, termId: String) {
         val updated = lastSnapshots.map { snap ->
             if (snap.machine.id != machineId) {
@@ -795,6 +1040,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
         lastSnapshots = updated
+        updateTabStyles()
         listener?.onSnapshotsUpdated(updated)
         if (isOpen()) renderCurrentTab()
     }

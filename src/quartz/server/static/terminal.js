@@ -6,6 +6,7 @@ import {
   decodeB64Bytes,
   filterTerminals,
   isValidFontSize,
+  selectInboxTerminals,
   shortPath as formatShortPath,
   terminalDisplayTitle,
   updateMruOrder,
@@ -100,6 +101,9 @@ const els = {
   drawerTitle: document.getElementById('drawer-title'),
   drawerSearch: document.getElementById('drawer-search'),
   drawerClose: document.getElementById('drawer-close'),
+  inboxSection: document.getElementById('inbox-section'),
+  inboxSessionsHead: document.getElementById('inbox-sessions-head'),
+  inboxTerminals: document.getElementById('inbox-terminals'),
   activeSessionsHead: document.getElementById('active-sessions-head'),
   btnCloseIdle: document.getElementById('btn-close-idle'),
   activeTerminals: document.getElementById('active-terminals'),
@@ -197,7 +201,12 @@ function renderRail() {
     btn.appendChild(document.createTextNode(item.code || 'QZ'));
 
     const pip = document.createElement('span');
-    pip.className = 'RailSlot-pip';
+    const pipState = item.status === 'working'
+      ? 'is-working'
+      : item.status === 'error'
+        ? 'is-error'
+        : (item.status === 'done' && item.inInbox ? 'is-done' : 'is-idle');
+    pip.className = `RailSlot-pip ${pipState}`;
     btn.appendChild(pip);
 
     btn.addEventListener('click', () => {
@@ -508,6 +517,26 @@ function connectNotificationStream() {
       }
     });
   }
+
+  es.addEventListener('terminal_status', (ev) => {
+    try {
+      const data = JSON.parse(ev.data);
+      const tid = data.term_id;
+      if (!tid) return;
+      const idx = state.localTerminals.findIndex((t) => t.term_id === tid);
+      if (idx >= 0) {
+        if (data.alive === false) {
+          state.localTerminals.splice(idx, 1);
+        } else {
+          state.localTerminals[idx] = { ...state.localTerminals[idx], ...data };
+        }
+        renderRail();
+        if (els.drawer.open) renderActiveTerminals(state.localTerminals);
+      } else if (data.alive !== false) {
+        refreshLocalTerminals();
+      }
+    } catch {}
+  });
 }
 
 async function refreshLocalTerminals() {
@@ -567,10 +596,70 @@ async function refreshDrawer() {
   }
 }
 
+function makeStatusPill(t) {
+  const label = t.status === 'working'
+    ? 'working'
+    : t.status === 'error'
+      ? 'error'
+      : (t.status === 'done' && t.in_inbox ? 'done' : '');
+  if (!label) return null;
+  const pill = document.createElement('span');
+  pill.className = `StatusPill is-${label} Mono`;
+  pill.textContent = label;
+  return pill;
+}
+
+function renderInboxTerminals(alive, q) {
+  if (!els.inboxSection || !els.inboxTerminals) return;
+  els.inboxTerminals.replaceChildren();
+  const inbox = q ? filterTerminals(selectInboxTerminals(alive), q, state.homeDir) : selectInboxTerminals(alive);
+  els.inboxSection.hidden = inbox.length === 0;
+  if (!inbox.length) return;
+  if (els.inboxSessionsHead) els.inboxSessionsHead.textContent = `inbox · done (${inbox.length})`;
+
+  for (const t of inbox) {
+    const li = document.createElement('li');
+    li.className = 'ListRow' + (t.term_id === state.termId ? ' is-active' : '');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ListBtn';
+    const title = document.createElement('span');
+    title.className = 'ListBtn-title';
+    title.textContent = terminalDisplayTitle(t);
+    const sub = document.createElement('span');
+    sub.className = 'ListBtn-sub';
+    sub.textContent = t.status_message || shortPath(t.cwd);
+    btn.append(title, sub);
+    btn.addEventListener('click', () => {
+      closeDrawer();
+      connectTerminalStream(t.term_id);
+    });
+
+    const pill = makeStatusPill(t);
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'KillBtn';
+    clearBtn.setAttribute('aria-label', `Clear ${terminalDisplayTitle(t)} from Inbox`);
+    clearBtn.title = 'Clear from Inbox (keeps session open)';
+    clearBtn.textContent = '×';
+    clearBtn.addEventListener('click', async () => {
+      await api(`/api/terminals/${encodeURIComponent(t.term_id)}/dismiss`, { method: 'POST' });
+      t.in_inbox = false;
+      renderRail();
+      renderActiveTerminals(state.localTerminals);
+    });
+
+    if (pill) li.append(btn, pill, clearBtn);
+    else li.append(btn, clearBtn);
+    els.inboxTerminals.appendChild(li);
+  }
+}
+
 function renderActiveTerminals(terminals) {
   els.activeTerminals.replaceChildren();
   const q = (els.drawerSearch?.value || '').trim().toLowerCase();
   const alive = terminals.filter((t) => t.alive);
+  renderInboxTerminals(alive, q);
   if (els.drawerTitle) els.drawerTitle.textContent = `sessions // ${alive.length}`;
   if (els.activeSessionsHead) els.activeSessionsHead.textContent = `active sessions (${alive.length})`;
 
@@ -635,7 +724,9 @@ function renderActiveTerminals(terminals) {
       }
       await refreshDrawer();
     });
-    li.append(btn, pin, kill);
+    const pill = makeStatusPill(t);
+    if (pill) li.append(btn, pill, pin, kill);
+    else li.append(btn, pin, kill);
     els.activeTerminals.appendChild(li);
   }
 }

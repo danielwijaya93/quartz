@@ -2,6 +2,7 @@ package dev.quartz.mobile
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /**
@@ -24,6 +25,10 @@ object QuartzApiClient {
             if (id.isBlank() || excludedKeys.contains(QuartzFormat.sessionKey(machineId, id))) continue
             val rawTitle = if (item.isNull("title")) "" else item.optString("title", "")
             val rawSessionId = if (item.isNull("session_id")) "" else item.optString("session_id", "")
+            val rawStatus = if (item.isNull("status")) "idle" else item.optString("status", "idle")
+            val rawStatusMsg = if (item.isNull("status_message")) "" else item.optString("status_message", "")
+            val statusUpdatedAt = item.optDouble("status_updated_at", 0.0)
+            val inInbox = item.optBoolean("in_inbox", false)
             list.add(
                 RemoteTerminal(
                     termId = id,
@@ -31,6 +36,10 @@ object QuartzApiClient {
                     alive = true,
                     title = rawTitle.trim().takeIf { it.isNotEmpty() },
                     sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() },
+                    status = rawStatus.trim().ifEmpty { "idle" },
+                    statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
+                    statusUpdatedAt = if (statusUpdatedAt.isNaN()) 0.0 else statusUpdatedAt,
+                    inInbox = inInbox,
                 ),
             )
         }
@@ -87,6 +96,27 @@ object QuartzApiClient {
         val req = Request.Builder()
             .url("${machine.url}/api/terminals/$termId")
             .delete()
+            .apply {
+                if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
+            }
+            .build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                resp.isSuccessful || resp.code == 404
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun dismissFromInbox(
+        client: OkHttpClient,
+        machine: MachineProfile,
+        termId: String,
+    ): Boolean {
+        val req = Request.Builder()
+            .url("${machine.url}/api/terminals/$termId/dismiss")
+            .post("".toRequestBody(null))
             .apply {
                 if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
             }

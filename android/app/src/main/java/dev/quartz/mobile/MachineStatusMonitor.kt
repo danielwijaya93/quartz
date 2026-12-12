@@ -78,6 +78,10 @@ object MachineStatusMonitor {
         fun onAlert(machine: MachineProfile, title: String, body: String, termId: String?)
     }
 
+    fun interface TerminalStatusListener {
+        fun onTerminalStatusChanged(machineId: String, payload: JSONObject)
+    }
+
     private class WorkerEntry(
         val url: String,
         val token: String,
@@ -113,6 +117,7 @@ object MachineStatusMonitor {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val statuses = ConcurrentHashMap<String, MachineStatus>()
     private val listeners = ConcurrentHashMap.newKeySet<StatusListener>()
+    private val terminalStatusListeners = ConcurrentHashMap.newKeySet<TerminalStatusListener>()
     private val workers = ConcurrentHashMap<String, WorkerEntry>()
     private val running = AtomicBoolean(false)
     private val foregroundCount = AtomicInteger(0)
@@ -163,6 +168,14 @@ object MachineStatusMonitor {
 
     fun removeStatusListener(listener: StatusListener) {
         listeners.remove(listener)
+    }
+
+    fun addTerminalStatusListener(listener: TerminalStatusListener) {
+        terminalStatusListeners.add(listener)
+    }
+
+    fun removeTerminalStatusListener(listener: TerminalStatusListener) {
+        terminalStatusListeners.remove(listener)
     }
 
     fun isRunning(): Boolean = running.get()
@@ -308,6 +321,7 @@ object MachineStatusMonitor {
                                         when (evName) {
                                             "connected" -> setStatus(machine.id, MachineStatus.ONLINE)
                                             "turn_done", "turn_error" -> handleAlertEvent(machine, dataBuf.toString())
+                                            "terminal_status" -> handleTerminalStatusEvent(machine.id, dataBuf.toString())
                                         }
                                         evName = ""
                                         dataBuf.setLength(0)
@@ -333,6 +347,18 @@ object MachineStatusMonitor {
                 break
             }
             backoffMs = (backoffMs * 2).coerceAtMost(BACKOFF_MAX_MS)
+        }
+    }
+
+    private fun handleTerminalStatusEvent(machineId: String, rawJson: String) {
+        try {
+            val obj = JSONObject(rawJson)
+            mainHandler.post {
+                for (l in terminalStatusListeners) {
+                    runCatching { l.onTerminalStatusChanged(machineId, obj) }
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 

@@ -183,8 +183,10 @@ def detect(env: Mapping[str, str] | None = None) -> tuple[str, str] | None:
 
 
 def detect_osc(env: Mapping[str, str] | None = None) -> bool:
-    """Return ``True`` when running inside ``herdr-core`` (``hc``) or an OSC 7501 terminal."""
+    """Return ``True`` when running inside ``quartz serve``, ``herdr-core`` (``hc``), or an OSC 7501 terminal."""
     active = os.environ if env is None else env
+    if active.get("QUARTZ_OSC7501") == "1":
+        return True
     if active.get("HC_TERMINAL_ID") or active.get("HC_TERMINAL_SOCKET") or active.get(_OSC7577_TOKEN_ENV):
         return True
     return active.get("TERM", "").lower() != "dumb" and active.get("TERM_PROGRAM") == "ghostty"
@@ -248,20 +250,25 @@ class HerdrReporter:
 
     # -- reports -------------------------------------------------------
 
-    def working(self, message: str | None = None) -> None:
-        self._emit_osc_state("working", message=message)
+    def _report_state(self, state: str, message: str | None = None, *, cli_state: str | None = None, kind: str | None = None) -> None:
+        self._emit_osc_state(state, kind=kind, message=message)
         if self._has_cli:
-            self._submit(_Report(kind="state", state="working", message=message))
+            self._submit(_Report(kind="state", state=cli_state or state, message=message))
+
+    def working(self, message: str | None = None) -> None:
+        self._report_state("working", message)
 
     def idle(self, message: str | None = None) -> None:
-        self._emit_osc_state("idle", message=message)
-        if self._has_cli:
-            self._submit(_Report(kind="state", state="idle", message=message))
+        self._report_state("idle", message)
+
+    def done(self, message: str | None = None) -> None:
+        self._report_state("done", message, cli_state="idle")
+
+    def error(self, message: str | None = None) -> None:
+        self._report_state("error", message, cli_state="idle")
 
     def blocked(self, message: str | None = None, *, kind: str = "question") -> None:
-        self._emit_osc_state("blocked", kind=kind, message=message)
-        if self._has_cli:
-            self._submit(_Report(kind="state", state="blocked", message=message))
+        self._report_state("blocked", message, kind=kind)
 
     def set_session(self, session_id: str | None) -> None:
         """Record (and report) the quartz session this pane should reopen."""
@@ -461,6 +468,16 @@ def working(message: str | None = None) -> None:
 def idle(message: str | None = None) -> None:
     if (reporter := _reporter) is not None:
         reporter.idle(message)
+
+
+def done(message: str | None = None) -> None:
+    if (reporter := _reporter) is not None:
+        reporter.done(message)
+
+
+def error(message: str | None = None) -> None:
+    if (reporter := _reporter) is not None:
+        reporter.error(message)
 
 
 def blocked(message: str | None = None, *, kind: str = "question") -> None:

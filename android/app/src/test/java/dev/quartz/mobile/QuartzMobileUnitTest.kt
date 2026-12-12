@@ -54,7 +54,7 @@ class QuartzMobileUnitTest {
             """
             {
               "terminals": [
-                {"term_id": "t1", "cwd": "/home/dw/a", "alive": true, "title": "Auth tests", "session_id": "s1"},
+                {"term_id": "t1", "cwd": "/home/dw/a", "alive": true, "title": "Auth tests", "session_id": "s1", "status": "done", "status_message": "Completed in 3.2s", "status_updated_at": 1700.5, "in_inbox": true},
                 {"term_id": "t2", "cwd": "/home/dw/b", "alive": false, "title": "Dead"},
                 {"term_id": "t3", "cwd": "/home/dw/c", "alive": true, "title": null, "session_id": null}
               ]
@@ -67,6 +67,34 @@ class QuartzMobileUnitTest {
         assertEquals("t1", parsed[0].termId)
         assertEquals("Auth tests", parsed[0].title)
         assertEquals("s1", parsed[0].sessionId)
+        assertEquals("done", parsed[0].status)
+        assertEquals("Completed in 3.2s", parsed[0].statusMessage)
+        assertEquals(1700.5, parsed[0].statusUpdatedAt, 0.001)
+        assertTrue(parsed[0].inInbox)
+    }
+
+    @Test
+    fun dismissFromInboxPostsDismissEndpoint() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            server.enqueue(MockResponse().setResponseCode(500))
+            server.start()
+
+            val machine = MachineProfile(
+                id = "m1",
+                name = "devbox",
+                url = server.url("").toString().trimEnd('/'),
+                token = "tok",
+            )
+            val client = OkHttpClient()
+            assertTrue(QuartzApiClient.dismissFromInbox(client, machine, "term-1"))
+            val req = server.takeRequest()
+            assertEquals("POST", req.method)
+            assertEquals("/api/terminals/term-1/dismiss", req.path)
+            assertEquals("Bearer tok", req.getHeader("Authorization"))
+
+            assertFalse(QuartzApiClient.dismissFromInbox(client, machine, "term-err"))
+        }
     }
 
     @Test

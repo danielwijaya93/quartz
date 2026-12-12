@@ -37,6 +37,10 @@ data class RemoteTerminal(
     val alive: Boolean,
     val title: String? = null,
     val sessionId: String? = null,
+    val status: String = "idle",
+    val statusMessage: String? = null,
+    val statusUpdatedAt: Double = 0.0,
+    val inInbox: Boolean = false,
 )
 
 data class MachineSnapshot(

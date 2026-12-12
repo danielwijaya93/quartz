@@ -309,6 +309,56 @@ def test_terminal_session_meta_osc_and_stable_order(tmp_path: Path) -> None:
     assert resolve_session_title(SimpleNamespace(name=None), []) is None
 
 
+def test_terminal_status_osc7501_and_inbox_dismiss(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+
+    from quartz import herdr
+    from quartz.server.app import create_app
+    from quartz.server.auth import ServerAuth
+    from quartz.server.terminal import LiveTerminal
+
+    broker = EventBroker()
+    tm = TerminalManager(default_cwd=tmp_path, broker=broker)
+    t1 = LiveTerminal(term_id="term-1", cwd=tmp_path, pid=0, master_fd=-1)
+    tm._terminals = {"term-1": t1}
+
+    # Starts idle, not in inbox.
+    assert tm.list_terminals()[0]["status"] == "idle"
+    assert tm.list_terminals()[0]["in_inbox"] is False
+
+    # Standard colon-delimited OSC 7501 working -> done -> error, including split chunks.
+    tm._inspect_osc7501(t1, herdr.format_osc7501("working", title="quartz").encode("utf-8"))
+    assert t1.status == "working"
+    assert t1.in_inbox is False
+
+    done_seq = herdr.format_osc7501("done", title="quartz", message="Completed in 2.4s").encode("utf-8")
+    tm._inspect_osc7501(t1, done_seq[:12])
+    tm._inspect_osc7501(t1, done_seq[12:])
+    assert t1.status == "done"
+    assert t1.status_message == "Completed in 2.4s"
+    assert t1.in_inbox is True
+
+    # Dismiss endpoint clears in_inbox without killing the terminal.
+    app = create_app(tm, broker, ServerAuth(token=None, disabled=True))
+    with TestClient(app) as client:
+        res = client.post("/api/terminals/term-1/dismiss")
+        assert res.status_code == 200
+        assert res.json() == {"ok": True}
+        assert t1.in_inbox is False
+        assert t1.alive is True
+        assert client.post("/api/terminals/missing/dismiss").status_code == 404
+
+    # Error enters inbox again, and subsequent working clears it.
+    tm._inspect_osc7501(t1, herdr.format_osc7501("error", title="quartz", message="Rate limited").encode("utf-8"))
+    assert t1.status == "error"
+    assert t1.status_message == "Rate limited"
+    assert t1.in_inbox is True
+
+    tm._inspect_osc7501(t1, herdr.format_osc7501("working", title="quartz").encode("utf-8"))
+    assert t1.status == "working"
+    assert t1.in_inbox is False
+
+
 @pytest.mark.asyncio
 async def test_event_broker_close_wakes_active_sse_subscribers() -> None:
     broker = EventBroker()

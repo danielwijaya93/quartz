@@ -297,7 +297,9 @@ def test_detect_osc_recognizes_herdr_core_and_ghostty() -> None:
     assert herdr.detect_osc({"HC_TERMINAL_SOCKET": "/run/user/1000/herdr-core/default.sock"})
     assert herdr.detect_osc({"OSC7577_TOKEN": "secret"})
     assert herdr.detect_osc({"TERM_PROGRAM": "ghostty", "TERM": "xterm-256color"})
-    # Explicit herdr-core markers win even if TERM=dumb in a subshell.
+    # Explicit quartz serve / herdr-core markers win even if TERM=dumb in a subshell.
+    assert herdr.detect_osc({"QUARTZ_OSC7501": "1"})
+    assert herdr.detect_osc({"QUARTZ_OSC7501": "1", "TERM": "dumb"})
     assert herdr.detect_osc({"HC_TERMINAL_ID": "t4v", "TERM": "dumb"})
 
 
@@ -357,6 +359,8 @@ def test_osc_only_reporter_emits_7501_and_7577_without_worker_thread() -> None:
         assert reporter._thread is None
         herdr.working()
         herdr.blocked("Pick a model")
+        herdr.done("Completed in 1.2s")
+        herdr.error("Boom")
         herdr.idle()
     finally:
         herdr.stop()
@@ -365,6 +369,8 @@ def test_osc_only_reporter_emits_7501_and_7577_without_worker_thread() -> None:
     assert "\x1b]7577;pid=" in out
     assert "\x1b]7501;state=working:app=quartz:title=cXVhcnR6\x1b\\" in out
     assert "\x1b]7501;state=blocked:kind=question:app=quartz:title=cXVhcnR6:msg=" in out
+    assert "\x1b]7501;state=done:app=quartz:title=cXVhcnR6:msg=" in out
+    assert "\x1b]7501;state=error:app=quartz:title=cXVhcnR6:msg=" in out
     assert "\x1b]7501;state=idle:app=quartz:title=cXVhcnR6\x1b\\" in out
     assert "\x1b]7501;state=clear:app=quartz\x1b\\" in out
     assert "\x1b]7577;clear=1\x1b\\" in out
