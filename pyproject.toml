@@ -1,6 +1,6 @@
 [project]
 name = "quartz-agent"
-version = "0.72.0"
+version = "0.73.0"
 description = "Lightweight, token-efficient coding agent built around stateless Python cells"
 readme = "README.md"
 license = "MIT"
