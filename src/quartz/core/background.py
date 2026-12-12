@@ -47,7 +47,18 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
     notices: list[str] = []
     for ev in events:
         if ev.get("event") == "bash_tick":
-            header = f"[bash-tick pid:{ev.get('pid')} elapsed:{ev.get('elapsed')}s]"
+            if ev.get("kind"):
+                kind_tag = job_kind_tag(ev.get("kind"))
+            elif ev.get("detached") is False:
+                kind_tag = ""
+            else:
+                kind_tag = job_kind_tag("bash-detached")
+            header = f"[bash-tick pid:{ev.get('pid')}]"
+            if kind_tag:
+                header += f" {kind_tag}"
+            header += f" elapsed:{ev.get('elapsed')}s"
+            if interval := format_job_check_every(ev):
+                header += f" {interval}"
             notices.append(_notice(header, ev.get("command", ""), ev.get("tail") or ""))
             continue
         if ev.get("event") != "bash_done":

@@ -9,8 +9,10 @@ reports through the same ``on_event`` callback tracked jobs use:
   ``pid``/``command``/``exit_code``/``duration``/``timed_out``/``tail``),
   plus ``detached: True``. ``pid`` is the supervisor pid from ``meta.json``.
 - ``bash_tick``: while running, every ``check_every`` seconds (when set):
-  ``type``/``event``/``pid``/``command``/``elapsed``/``elapsed_s``/``tail``
-  (small: last 10 lines, 1000 chars)/``detached``/``check_every``.
+  ``type``/``event``/``pid``/``command``/``elapsed``/``elapsed_s``/``kind``/
+  ``tail`` (small: last 3 lines, 1000 chars)/``detached``/``check_every``.
+  A tick whose tail is identical to the last emitted tick tail is suppressed,
+  so unchanged output does not wake the agent again on every interval.
 
 Already-finished choice: watchers are only started for jobs observed
 running (no ``result.json`` and alive). A job that finishes after its
@@ -42,7 +44,7 @@ _MAX_POLL_S = 1.0
 _MIN_POLL_S = 0.05
 _DONE_TAIL_LINES = 30
 _DONE_TAIL_CHARS = 4000
-_TICK_TAIL_LINES = 10
+_TICK_TAIL_LINES = 3
 _TICK_TAIL_CHARS = 1000
 
 
@@ -71,6 +73,7 @@ def _done_event(
         "timed_out": bool(timed_out),
         "tail": _truncate(tail, _DONE_TAIL_CHARS),
         "detached": True,
+        "kind": "bash-detached",
     }
 
 
@@ -92,6 +95,7 @@ def _tick_event(
         "elapsed_s": elapsed,
         "tail": _truncate(tail, _TICK_TAIL_CHARS),
         "detached": True,
+        "kind": "bash-detached",
         "check_every": float(check_every),
     }
 
@@ -103,7 +107,7 @@ async def watch_detached_job(
     on_event: Callable[[dict[str, Any]], None],
     check_every: float | None = None,
 ) -> None:
-    """Poll one detached job until it finishes; emit done once, ticks per interval."""
+    """Poll one detached job until it finishes; emit done once, ticks per changed tail."""
     pid = int(meta["pid"])
     command = str(meta.get("command", ""))
     started_at = float(meta.get("started_at") or time.time())
@@ -112,6 +116,7 @@ async def watch_detached_job(
     )
     poll_s = max(_MIN_POLL_S, min(_MAX_POLL_S, interval)) if interval else _MAX_POLL_S
     next_tick_at = time.monotonic() + interval if interval else None
+    last_tick_tail: str | None = None
 
     def _emit(event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
@@ -150,17 +155,20 @@ async def watch_detached_job(
                 return
             now = time.monotonic()
             if interval is not None and next_tick_at is not None and now >= next_tick_at:
-                _emit(
-                    _tick_event(
-                        pid=pid,
-                        command=command,
-                        elapsed_s=max(0.0, time.time() - started_at),
-                        tail=_tail_lines(
-                            DetachedJobRegistry.output(job_dir), _TICK_TAIL_LINES
-                        ),
-                        check_every=interval,
-                    )
+                tick_tail = _tail_lines(
+                    DetachedJobRegistry.output(job_dir), _TICK_TAIL_LINES
                 )
+                if tick_tail != last_tick_tail:
+                    last_tick_tail = tick_tail
+                    _emit(
+                        _tick_event(
+                            pid=pid,
+                            command=command,
+                            elapsed_s=max(0.0, time.time() - started_at),
+                            tail=tick_tail,
+                            check_every=interval,
+                        )
+                    )
                 next_tick_at = now + interval
         except asyncio.CancelledError:
             raise

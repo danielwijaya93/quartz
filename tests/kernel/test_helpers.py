@@ -943,6 +943,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "repo index" in formatted
     assert "await bash(" in formatted
     assert "never `sleep`" in formatted
+    assert "[bash-tick]" in formatted and "[bash-done]" in formatted
+    assert "[bash-status]" not in formatted
     assert "find_skills" in PROMPT_CORE
 
     (tmp_path / ".quartz").mkdir()

@@ -220,14 +220,14 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "`BashResult(.exit_code, .output, .duration)` (never await); `.pid`, `.running`, `.tail(n=50)`, "
         "`.output()`, `.poll()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
         "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s, else `await bash()`; "
-        "never `sleep`. `detach=True` survives end, wakes on done; `check_every=<s>` ticks. "
+        "never `sleep`. `detach=True` survives end; `check_every=<s>` emits `[bash-tick]`, completion `[bash-done]`. "
         "Never await daemons: keep `h.pid`."
     )
     if headless:
         bash_line += " Sync in `-p`."
     else:
         bash_line += (
-            " Emits `[bash-status]`/`[bash-done]`; run headless workers inline with "
+            " Run headless workers inline with "
             "`bash('... quartz -p ...')` (never `Popen`/`run()`)."
         )
     lines = [
