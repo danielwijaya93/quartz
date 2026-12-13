@@ -540,7 +540,7 @@ def test_reasoning_details_accumulator_handles_index_collisions_without_clobberi
 
 
 async def test_openai_non_streaming_preserves_reasoning_fields_and_sends_verbatim() -> None:
-    from quartz.core.loop_model import _completion_to_dict
+    from quartz.core.loop import _completion_to_dict
 
     seen_bodies: list[dict[str, Any]] = []
     expected_details = [
