@@ -189,12 +189,12 @@ class QuartzDB:
             self._local.tx_depth = 1
             try:
                 yield conn
-            except BaseException:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.execute("ROLLBACK")
-                raise
-            else:
                 conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")
+                raise
             finally:
                 self._local.tx_depth = 0
             return
@@ -204,13 +204,12 @@ class QuartzDB:
         self._local.tx_depth = depth + 1
         try:
             yield conn
+            conn.execute(f"RELEASE SAVEPOINT {sp_name}")
         except BaseException:
             with contextlib.suppress(sqlite3.Error):
                 conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
                 conn.execute(f"RELEASE SAVEPOINT {sp_name}")
             raise
-        else:
-            conn.execute(f"RELEASE SAVEPOINT {sp_name}")
         finally:
             self._local.tx_depth = depth
 

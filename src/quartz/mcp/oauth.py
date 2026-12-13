@@ -197,6 +197,14 @@ class _LocalOAuthCallbackServer:
                 return
             if not raw_line:
                 return
+            # Drain HTTP request headers so closing the socket does not send a TCP RST.
+            while True:
+                try:
+                    hdr = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                except TimeoutError:
+                    break
+                if not hdr or hdr in (b"\r\n", b"\n"):
+                    break
             parts = raw_line.decode("utf-8", errors="replace").split()
             target = parts[1] if len(parts) >= 2 else "/"
             parsed = urllib.parse.urlparse(target)
@@ -337,9 +345,7 @@ async def login_mcp_server(
 
         headers: dict[str, str] = {}
         if isinstance(spec.get("headers"), dict):
-            expanded = expand_env_vars(spec["headers"])
-            if isinstance(expanded, dict):
-                headers.update({str(k): str(v) for k, v in expanded.items()})
+            headers.update({str(k): expand_env_vars(str(v)) for k, v in spec["headers"].items()})
 
         async with (
             httpx2.AsyncClient(

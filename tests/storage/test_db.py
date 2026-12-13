@@ -305,6 +305,26 @@ class TestQuartzDbConcurrency:
         with pytest.raises(sqlite3.ProgrammingError):
             other_conn_holder[0].execute("SELECT 1")  # type: ignore[attr-defined]
 
+    def test_write_transaction_rolls_back_on_commit_error(self, tmp_path: Path) -> None:
+        db = QuartzDB(tmp_path / "commit_err.db")
+        try:
+            with db.write_transaction() as conn:
+                conn.execute("PRAGMA defer_foreign_keys = ON")
+                conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+                conn.execute("CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+
+            # Violate deferred FK so INSERT succeeds and COMMIT raises IntegrityError.
+            with pytest.raises(sqlite3.IntegrityError), db.write_transaction() as conn:
+                conn.execute("INSERT INTO child (id, pid) VALUES (1, 999)")
+
+            # Connection must not be left in an open transaction.
+            assert db.read_connection().in_transaction is False
+            with db.write_transaction() as conn:
+                conn.execute("INSERT INTO parent (id) VALUES (1)")
+            assert db.read_connection().execute("SELECT COUNT(*) FROM parent").fetchone()[0] == 1
+        finally:
+            db.close()
+
 
 # --- from test_migrations.py ---
 

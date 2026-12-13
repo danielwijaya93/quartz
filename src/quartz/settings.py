@@ -268,7 +268,9 @@ def update_config_json(
         except (ImportError, OSError):
             pass
         try:
-            data = _read_raw(cfg)
+            data, valid = _read_raw_checked(cfg)
+            if not valid:
+                raise ValueError(f"Refusing to overwrite unreadable or invalid config file: {cfg}")
             result = mutator(data)
             updated = result if isinstance(result, dict) else data
             existing_mode = stat.S_IMODE(cfg.stat().st_mode) if cfg.exists() else None

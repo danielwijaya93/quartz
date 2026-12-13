@@ -61,6 +61,14 @@ def test_invalid_json_is_tolerated(tmp_path: Path) -> None:
     assert load_settings(path) == Settings()
 
 
+def test_update_config_json_refuses_to_overwrite_corrupt_file(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="Refusing to overwrite"):
+        update_config_json(lambda d: d.update({"theme": "dark"}), path=path)
+    assert path.read_text(encoding="utf-8") == "{not valid json"
+
+
 def test_non_int_and_out_of_range_fall_back_to_defaults(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(

@@ -910,7 +910,7 @@ async def agent_loop(
 
             if usage and usage.input_tokens:
                 last_prompt_tokens = int(usage.input_tokens)
-            measured_count = len(messages)
+                measured_count = len(messages)
             if usage_stats is not None and usage is not None:
                 usage_stats.update(usage, model=model)
 

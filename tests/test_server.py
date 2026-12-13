@@ -418,3 +418,68 @@ async def test_terminal_kill_falls_back_to_sigterm_when_process_ignores_exit(tmp
 
     assert not term.alive
     await tm.close_all()
+
+
+def test_server_preview_sandbox_csrf_and_external_symlink(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (workspace / "report.html").write_text("<script>alert(1)</script>", encoding="utf-8")
+    (workspace / "bad_link.txt").symlink_to(outside)
+
+    broker = EventBroker()
+    cmd = ["python3", "-c", "import sys; sys.stdin.read()"]
+    terminals = TerminalManager(default_cwd=workspace, broker=broker, command=cmd)
+    auth = ServerAuth("secret-token")
+    app = create_app(terminals=terminals, broker=broker, auth=auth, sessions_dir=tmp_path / "sessions")
+
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"token": "secret-token"}).status_code == 200
+
+        # Cross-origin cookie-authenticated POST is rejected (CSRF guard)
+        csrf_res = client.post(
+            "/api/terminals",
+            json={"cwd": str(workspace)},
+            headers={"Origin": "http://127.0.0.1:3000"},
+        )
+        assert csrf_res.status_code == 403
+
+        # Same-origin or header-authenticated POST succeeds
+        created = client.post(
+            "/api/terminals",
+            json={"cwd": str(workspace)},
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        assert created.status_code == 201
+        tid = created.json()["term_id"]
+
+        # Preview sets sandbox CSP + nosniff
+        prev = client.get(f"/api/terminals/{tid}/preview/report.html")
+        assert prev.status_code == 200
+        assert prev.headers.get("content-security-policy") == "sandbox"
+        assert prev.headers.get("x-content-type-options") == "nosniff"
+
+        # External symlink is skipped instead of failing the whole listing
+        files_res = client.get(f"/api/terminals/{tid}/files")
+        assert files_res.status_code == 200
+        names = [e["name"] for e in files_res.json()["entries"]]
+        assert "report.html" in names
+        assert "bad_link.txt" not in names
+
+        client.delete(f"/api/terminals/{tid}")
+
+
+@pytest.mark.asyncio
+async def test_subscribe_to_dead_terminal_emits_exit_and_closes(tmp_path: Path) -> None:
+    from quartz.server.terminal import LiveTerminal
+
+    tm = TerminalManager(default_cwd=tmp_path, broker=EventBroker())
+    dead = LiveTerminal(term_id="term-dead", cwd=tmp_path, pid=0, master_fd=-1, alive=False, exit_code=0)
+    tm._terminals[dead.term_id] = dead
+
+    frames = [chunk async for chunk in tm.subscribe(dead.term_id, ping_interval_s=5.0)]
+    assert len(frames) == 2
+    assert "event: connected" in frames[0]
+    assert "event: exit" in frames[1]
+    assert '"exit_code": 0' in frames[1]

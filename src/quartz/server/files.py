@@ -8,6 +8,7 @@ import re
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from quartz.core.session import Session
 from quartz.media import IMAGE_MIME_TYPES
@@ -40,8 +41,12 @@ class UploadedFile:
             "mime_type": self.mime_type,
             "is_image": self.is_image,
             "is_html": self.is_html,
-            "download_url": f"/api/terminals/{term_id}/files/download?path={self.rel_path}",
-            "preview_url": f"/api/terminals/{term_id}/preview/{self.rel_path}" if (self.is_html or self.is_image) else None,
+            "download_url": f"/api/terminals/{term_id}/files/download?path={quote(self.rel_path, safe='')}",
+            "preview_url": (
+                f"/api/terminals/{term_id}/preview/{quote(self.rel_path, safe='/')}"
+                if (self.is_html or self.is_image)
+                else None
+            ),
         }
 
 
@@ -120,8 +125,10 @@ def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> dict[str, An
         "mime_type": mime_type,
         "is_image": is_image,
         "is_html": is_html,
-        "download_url": None if is_dir else f"/api/terminals/{term_id}/files/download?path={rel_path}",
-        "preview_url": f"/api/terminals/{term_id}/preview/{rel_path}" if (is_html or is_image) else None,
+        "download_url": None if is_dir else f"/api/terminals/{term_id}/files/download?path={quote(rel_path, safe='')}",
+        "preview_url": (
+            f"/api/terminals/{term_id}/preview/{quote(rel_path, safe='/')}" if (is_html or is_image) else None
+        ),
     }
 
 
@@ -144,7 +151,7 @@ def list_workspace_files(
             continue
         try:
             entries.append(describe_workspace_file(root, child, term_id))
-        except OSError:
+        except (OSError, ValueError):
             continue
 
     entries.sort(key=lambda item: (not item["is_dir"], -item["mtime"], item["name"].lower()))

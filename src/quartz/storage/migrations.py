@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import sqlite3
 import time
@@ -260,9 +261,11 @@ def apply_migrations(
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
                     (mig.version, mig.name, time.time()),
                 )
-        except Exception as exc:
-            conn.execute("ROLLBACK")
-            if isinstance(exc, MigrationError):
+        except BaseException as exc:
+            if conn.in_transaction:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+            if isinstance(exc, MigrationError) or not isinstance(exc, Exception):
                 raise
             raise MigrationError(
                 f"Migration v{mig.version} ({mig.name}) failed: {exc}"
