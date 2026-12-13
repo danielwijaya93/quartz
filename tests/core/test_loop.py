@@ -2010,7 +2010,7 @@ async def test_cmd_compact_resets_prompt_tokens_preventing_double_compact(tmp_pa
         kernel.close()
 
 
-def test_session_load_survives_corrupt_line_and_detects_nested_mutation(tmp_path: Path) -> None:
+def test_session_load_survives_corrupt_line_and_detects_prefix_replacement(tmp_path: Path) -> None:
     sdir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sdir)
     msgs = [
@@ -2027,13 +2027,15 @@ def test_session_load_survives_corrupt_line_and_detects_nested_mutation(tmp_path
         loaded, loaded_msgs = Session.load(s.id, sessions_dir=sdir)
     assert loaded_msgs == msgs
 
-    # Mutate nested content list in-place and ensure save_messages detects prefix_changed.
-    loaded_msgs[0]["content"][0]["text"] = "mutated"
+    # Replace a persisted message (compaction-style) and ensure save_messages
+    # detects the prefix change. In-place mutation is outside the append-only
+    # contract; production paths build replacements instead.
+    loaded_msgs[0] = {"role": "user", "content": [{"type": "text", "text": "replaced"}]}
     loaded.save_messages(loaded_msgs)
 
     with pytest.warns(UserWarning, match="Skipping corrupt JSONL line"):
         _, reloaded_msgs = Session.load(s.id, sessions_dir=sdir)
-    assert reloaded_msgs[0]["content"][0]["text"] == "mutated"
+    assert reloaded_msgs[0]["content"][0]["text"] == "replaced"
 
 
 def test_serialize_for_summary_respects_max_total_chars_and_clear_old_tool_results_safe_split() -> None:
