@@ -12,14 +12,18 @@ from typing import Any
 
 from quartz._cache import TTLCache
 from quartz.core.session_index_parser import (
-    _MAX_FTS_CONTENT_CHARS,
     _CachedFileMeta,
-    _normalize_meta,
     _parse_jsonl_for_index,
     _parse_jsonl_tail,
     _ParsedSession,
     _TailDelta,
     build_fts_query,
+)
+from quartz.core.session_index_writes import (
+    apply_tail_delta as _index_apply_tail_delta,
+)
+from quartz.core.session_index_writes import (
+    upsert_full as _index_upsert_full,
 )
 from quartz.storage import QuartzDB, default_db_path, get_shared_db
 
@@ -32,6 +36,7 @@ __all__ = [
 ]
 
 
+_HOME_SESSIONS_DIR = (Path.home() / ".quartz" / "sessions").resolve()
 _DIR_CACHE_TTL_S = 5.0
 _DIR_CACHE_MAX = 512
 _DIR_CACHE_LOCK = threading.Lock()
@@ -58,147 +63,19 @@ class SessionIndex:
     def __init__(self, db: QuartzDB) -> None:
         self._db = db
         self._sync_lock = threading.Lock()
+        # Set once a full directory sync has completed in this process. Reads
+        # sync at most once; after that, Session writes fold appends in via
+        # sync_file, so per-read rescans are unnecessary.
+        self._initial_sync_done = False
 
     def invalidate_cache(self) -> None:
         """No-op kept for API compatibility; metadata is always read fresh from SQLite."""
 
     def _upsert_full_locked(self, conn: sqlite3.Connection, item: _ParsedSession) -> int:
-        has_msgs_flag = 1 if item.has_messages and item.cwd else 0
-        row = conn.execute(
-            """
-            INSERT INTO sessions_index
-                (session_id, cwd, origin, name, title, has_messages, message_count,
-                 last_user_preview, content_chars, mtime_ns, file_size, inode, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_id) DO UPDATE SET
-                cwd = excluded.cwd,
-                origin = excluded.origin,
-                name = excluded.name,
-                title = excluded.title,
-                has_messages = excluded.has_messages,
-                message_count = excluded.message_count,
-                last_user_preview = excluded.last_user_preview,
-                content_chars = excluded.content_chars,
-                mtime_ns = excluded.mtime_ns,
-                file_size = excluded.file_size,
-                inode = excluded.inode,
-                updated_at = excluded.updated_at
-            RETURNING rowid
-            """,
-            (
-                item.session_id,
-                item.cwd or "",
-                item.origin,
-                item.name,
-                item.title,
-                has_msgs_flag,
-                item.message_count,
-                item.last_user_preview,
-                len(item.content),
-                item.mtime_ns,
-                item.file_size,
-                item.inode,
-                item.updated_at,
-            ),
-        ).fetchone()
-        idx_rowid = int(row[0])
-        conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
-        if has_msgs_flag:
-            conn.execute(
-                "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
-                (idx_rowid, item.session_id, item.title, item.content),
-            )
-        return idx_rowid
+        return _index_upsert_full(conn, item)
 
     def _apply_tail_delta_locked(self, conn: sqlite3.Connection, delta: _TailDelta) -> int | None:
-        row = conn.execute(
-            """
-            SELECT rowid, cwd, origin, name, title, has_messages, message_count,
-                   last_user_preview, content_chars, file_size, inode
-            FROM sessions_index
-            WHERE session_id = ?
-            """,
-            (delta.session_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        if int(row["file_size"]) != delta.prev_file_size or int(row["inode"]) != delta.inode:
-            return None
-
-        idx_rowid = int(row["rowid"])
-        cwd: str | None = str(row["cwd"]) or None
-        origin = str(row["origin"])
-        name = str(row["name"] or "")
-        if delta.meta_patches:
-            cwd, origin, name = _normalize_meta(
-                delta.meta_patches, cwd=cwd, origin=origin, name=name
-            )
-
-        prev_title = str(row["title"] or "")
-        new_title = prev_title or delta.first_title
-        prev_has_msgs = int(row["has_messages"])
-        new_msg_count = int(row["message_count"]) + delta.added_messages
-        new_has_msgs = 1 if (new_msg_count > 0 and cwd) else 0
-        new_last_preview = delta.last_user_preview or str(row["last_user_preview"] or "")
-        prev_chars = int(row["content_chars"])
-
-        added_text = "\n".join(delta.added_chunks)
-        need_fts_update = (
-            (new_has_msgs != prev_has_msgs)
-            or (new_has_msgs == 1 and new_title != prev_title)
-            or (new_has_msgs == 1 and bool(added_text) and prev_chars < _MAX_FTS_CONTENT_CHARS)
-        )
-
-        new_content_chars = prev_chars
-        if need_fts_update:
-            if new_has_msgs:
-                existing_fts = conn.execute(
-                    "SELECT content FROM sessions_fts WHERE rowid = ?", (idx_rowid,)
-                ).fetchone()
-                prev_content = str(existing_fts["content"]) if existing_fts is not None else ""
-                if added_text and len(prev_content) < _MAX_FTS_CONTENT_CHARS:
-                    sep = "\n" if prev_content else ""
-                    budget = _MAX_FTS_CONTENT_CHARS - len(prev_content) - len(sep)
-                    merged_content = (
-                        f"{prev_content}{sep}{added_text[:budget]}" if budget > 0 else prev_content
-                    )
-                else:
-                    merged_content = prev_content
-                new_content_chars = len(merged_content)
-                conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
-                conn.execute(
-                    "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
-                    (idx_rowid, delta.session_id, new_title, merged_content),
-                )
-            else:
-                new_content_chars = 0
-                conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
-
-        conn.execute(
-            """
-            UPDATE sessions_index
-            SET cwd = ?, origin = ?, name = ?, title = ?, has_messages = ?,
-                message_count = ?, last_user_preview = ?, content_chars = ?,
-                mtime_ns = ?, file_size = ?, inode = ?, updated_at = ?
-            WHERE rowid = ?
-            """,
-            (
-                cwd or "",
-                origin,
-                name,
-                new_title,
-                new_has_msgs,
-                new_msg_count,
-                new_last_preview,
-                new_content_chars,
-                delta.mtime_ns,
-                delta.file_size,
-                delta.inode,
-                delta.updated_at,
-                idx_rowid,
-            ),
-        )
-        return idx_rowid
+        return _index_apply_tail_delta(conn, delta)
 
     def _scan_disk_files(self, root: Path) -> dict[str, tuple[Path, os.stat_result]] | None:
         disk_files: dict[str, tuple[Path, os.stat_result]] = {}
@@ -272,6 +149,44 @@ class SessionIndex:
                     mtime_ns=item.mtime_ns, file_size=item.file_size, inode=item.inode, rowid=idx_rowid
                 )
 
+    def _sync_once(self, root: Path) -> None:
+        """Full directory sync, at most once per process (first read)."""
+        if self._initial_sync_done:
+            return
+        self.sync_dir(root)
+
+    def sync_file(self, jsonl_path: Path) -> None:
+        """Fold one file's latest append into the index (the write-through path).
+
+        Costs one row lookup plus a tail parse of the appended bytes; falls back
+        to a full parse when the file was rewritten or has no index row yet.
+        """
+        try:
+            st = jsonl_path.stat()
+        except OSError:
+            return
+        session_id = jsonl_path.stem
+        with self._sync_lock, self._db.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT mtime_ns, file_size, inode FROM sessions_index WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None and (
+                int(row["mtime_ns"]) == st.st_mtime_ns
+                and int(row["file_size"]) == st.st_size
+                and int(row["inode"]) == st.st_ino
+            ):
+                return
+            if (
+                row is not None
+                and int(row["inode"]) == st.st_ino
+                and st.st_size > int(row["file_size"]) > 0
+            ):
+                delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
+                if delta is not None and self._apply_tail_delta_locked(conn, delta) is not None:
+                    return
+            self._upsert_full_locked(conn, _parse_jsonl_for_index(jsonl_path, st))
+
     def sync_dir(self, sessions_dir: Path) -> None:
         """Incrementally sync ``sessions_index`` and ``sessions_fts`` with ``sessions_dir``."""
         root = sessions_dir.resolve()
@@ -301,9 +216,11 @@ class SessionIndex:
                 full_updates.append(_parse_jsonl_for_index(path, st))
 
             if not deleted_ids and not tail_updates and not full_updates:
+                self._initial_sync_done = True
                 return
 
             self._apply_sync_writes(existing, deleted_ids, tail_updates, full_updates)
+            self._initial_sync_done = True
 
     def list_all(
         self,
@@ -317,7 +234,7 @@ class SessionIndex:
         root = sessions_dir.resolve()
         if not root.is_dir():
             return [], None
-        self.sync_dir(root)
+        self._sync_once(root)
 
         conn = self._db.read_connection()
         target_cwd = str(cwd.resolve()) if cwd is not None else None
@@ -380,7 +297,7 @@ class SessionIndex:
         root = sessions_dir.resolve()
         if not root.is_dir():
             return []
-        self.sync_dir(root)
+        self._sync_once(root)
         target_cwd = str(cwd.resolve())
         rows = self._db.read_connection().execute(
             """
@@ -426,7 +343,7 @@ class SessionIndex:
         root = sessions_dir.resolve()
         if not root.is_dir():
             return None
-        self.sync_dir(root)
+        self._sync_once(root)
         target_cwd = str(cwd.resolve())
         row = self._db.read_connection().execute(
             """
@@ -455,7 +372,7 @@ class SessionIndex:
         root = sessions_dir.resolve()
         if not root.is_dir():
             return []
-        self.sync_dir(root)
+        self._sync_once(root)
 
         capped_limit = max(1, min(int(limit), 200))
         target_cwd = str(cwd.resolve()) if cwd is not None else None
@@ -519,9 +436,15 @@ def get_session_index(sessions_dir: Path | None = None) -> SessionIndex:
             if sessions_dir is not None
             else Path(env_dir).expanduser().resolve()
         )
-        # Place the isolated index DB beside `sessions_dir` so tests inspecting
-        # `sessions_dir.iterdir()` only ever see session `.jsonl` / `.snapshot` entries.
-        db_path = (resolved.parent / f".{resolved.name}-index.db").resolve()
+        if resolved == _HOME_SESSIONS_DIR and not env_dir:
+            # The default sessions dir shares the app DB, whichever spelling
+            # (None or explicit) the caller used, so Session write-through and
+            # Session.list_* reads always land on the same index.
+            db_path = default_db_path()
+        else:
+            # Place the isolated index DB beside `sessions_dir` so tests inspecting
+            # `sessions_dir.iterdir()` only ever see session `.jsonl` / `.snapshot` entries.
+            db_path = (resolved.parent / f".{resolved.name}-index.db").resolve()
 
     with _SESSION_INDEXES_LOCK:
         cached = _SESSION_INDEXES.get(db_path)

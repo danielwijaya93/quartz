@@ -508,9 +508,13 @@ def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path
     assert loaded.progress_every == total_appends - 1
 
 
-def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_mutation(
+def test_incremental_save_messages_detects_prefix_replacement(
     tmp_path: Path,
 ) -> None:
+    """Append-only saves keep the prefix; replacing a persisted message object
+    (compaction-style) is detected by identity and writes a compaction record.
+    In-place mutation of a persisted dict is outside the append-only contract:
+    production paths never do it (compaction/repair build replacements)."""
     sessions_dir = tmp_path / "sessions"
     session = Session.create(tmp_path, sessions_dir=sessions_dir)
 
@@ -519,28 +523,21 @@ def test_incremental_save_messages_uses_compact_hashes_and_detects_in_place_muta
         {"role": "assistant", "content": "second"},
     ]
     session.save_messages(messages)
-    hash0 = session._persisted_hashes[0]
-    hash1 = session._persisted_hashes[1]
-    assert isinstance(hash0, bytes) and len(hash0) == 16
+    id0, id1 = session._persisted_ids[0], session._persisted_ids[1]
 
-    # Append-only save keeps earlier compact hashes untouched.
+    # Append-only save keeps earlier persisted identities untouched.
     messages.append({"role": "user", "content": [{"type": "text", "text": "third"}]})
     session.save_messages(messages)
 
-    assert session._persisted_hashes[0] == hash0
-    assert session._persisted_hashes[1] == hash1
-    assert len(session._persisted_hashes) == 3
-    hash2 = session._persisted_hashes[2]
+    assert session._persisted_ids[0] == id0
+    assert session._persisted_ids[1] == id1
+    assert len(session._persisted_ids) == 3
 
-    # Mutating the newly appended message in-place must still be detected as prefix_changed.
-    third_content = messages[2]["content"]
-    assert isinstance(third_content, list)
-    third_content[0]["text"] = "mutated-third"
+    # Replacing a persisted message object is detected as a prefix change.
+    messages[2] = {"role": "user", "content": [{"type": "text", "text": "replaced-third"}]}
     messages.append({"role": "assistant", "content": "fourth"})
     session.save_messages(messages)
 
-    # Compaction branch updates the fingerprint and writes a compaction record.
-    assert session._persisted_hashes[2] != hash2
     _, loaded_msgs = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded_msgs == messages
 
@@ -638,8 +635,10 @@ class TestSessionIndex:
             hits_cwd = idx.search(sessions_dir, "WAL", cwd=ws_b)
             assert hits_cwd == []
 
-            # Deleting a .jsonl removes it from index and FTS5 on next sync
+            # Deleting a .jsonl outside Session writes removes it from index and
+            # FTS5 on the next explicit sync (reads no longer rescan the directory).
             p1.unlink()
+            idx.sync_dir(sessions_dir)
             assert idx.search(sessions_dir, "SQLite WAL") == []
             rows_after, _ = idx.list_all(sessions_dir, limit=None)
             assert [r["sessionId"] for r in rows_after] == ["20260401-110000-bbbbbb"]
@@ -682,7 +681,8 @@ class TestSessionIndex:
         ws.mkdir()
 
         s1 = Session.create(ws, sessions_dir=sessions_dir)
-        s1.save_messages([{"role": "user", "content": "alpha topic"}])
+        s1_messages: list[dict[str, str]] = [{"role": "user", "content": "alpha topic"}]
+        s1.save_messages(s1_messages)
         s2 = Session.create(ws, sessions_dir=sessions_dir)
         s2.save_messages([{"role": "user", "content": "beta topic"}])
         s3 = Session.create(ws, sessions_dir=sessions_dir)
@@ -725,12 +725,8 @@ class TestSessionIndex:
             return orig_full(path, st)
 
         monkeypatch.setattr(si, "_parse_jsonl_for_index", _counting_full)
-        s1.save_messages(
-            [
-                {"role": "user", "content": "alpha topic"},
-                {"role": "assistant", "content": "delta unique keyword"},
-            ]
-        )
+        s1_messages.append({"role": "assistant", "content": "delta unique keyword"})
+        s1.save_messages(s1_messages)
         s1.set_name("renamed-via-patch")
         hits = idx_a.search(sessions_dir, "delta unique")
         assert [h["sessionId"] for h in hits] == [s1.id]
