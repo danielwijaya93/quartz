@@ -27,7 +27,7 @@ from quartz.providers.base import (
     UsageEvent,
 )
 from quartz.providers.config import resolve_http_timeout
-from quartz.providers.http_pool import get_shared_async_http_client
+from quartz.providers.http_pool import build_async_http_client, get_shared_async_http_client
 
 
 @dataclasses.dataclass
@@ -303,7 +303,7 @@ class OpenAIProvider:
             self._async_client = client
             return client
         if self._async_client is None or getattr(self._async_client, "is_closed", False):
-            self._async_client = httpx2.AsyncClient(timeout=self._timeout)
+            self._async_client = build_async_http_client(self._timeout)
             self._owns_async_http = True
         return self._async_client
 

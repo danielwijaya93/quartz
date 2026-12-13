@@ -54,6 +54,25 @@ class DetachedJobRegistry:
         base.mkdir(parents=True, exist_ok=True)
         return base
 
+    def _prune_old_finished(self, max_age_s: float = 7 * 86_400) -> None:
+        """Best-effort cleanup of finished detached job directories older than `max_age_s`."""
+        import shutil
+
+        cutoff = time.time() - max_age_s
+        root = self._root()
+        with contextlib.suppress(OSError):
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                res_file = child / "result.json"
+                if not res_file.is_file():
+                    continue
+                try:
+                    if res_file.stat().st_mtime < cutoff:
+                        shutil.rmtree(child, ignore_errors=True)
+                except OSError:
+                    continue
+
     def _metas(self) -> list[_Detached]:
         out: list[_Detached] = []
         for child in sorted(self._root().iterdir()):
@@ -84,6 +103,31 @@ class DetachedJobRegistry:
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def tail(job_dir: Path, n: int = 50) -> str:
+        """Read the last `n` lines of `output.log` by seeking near EOF."""
+        if n <= 0:
+            return ""
+        path = job_dir / "output.log"
+        if not path.is_file():
+            return ""
+        try:
+            size = path.stat().st_size
+            if size == 0:
+                return ""
+            chunk_size = min(size, max(65_536, n * 512))
+            with path.open("rb") as fh:
+                while True:
+                    pos = max(0, size - chunk_size)
+                    fh.seek(pos)
+                    raw = fh.read()
+                    lines = raw.decode("utf-8", errors="replace").splitlines(keepends=True)
+                    if pos == 0 or len(lines) > n:
+                        return "".join(lines[-n:])
+                    chunk_size = min(size, chunk_size * 4)
+        except OSError:
+            return ""
 
     @staticmethod
     def output(job_dir: Path) -> str:
@@ -231,6 +275,7 @@ class DetachedJobRegistry:
         extra_env: dict[str, str] | None = None,
         check_every: float | None = None,
     ) -> dict[str, Any]:
+        self._prune_old_finished()
         _, env = self._spawn_spec(command)
         if extra_env:
             env = {**env, **extra_env}

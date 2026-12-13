@@ -105,9 +105,13 @@ def _discovered_context_length(client: Any, model: str, provider: str = "") -> i
     if not model:
         return None
     if provider:
-        base_url = getattr(client, "base_url", None) or ""
+        base_url = (getattr(client, "base_url", None) or "").rstrip("/")
+        spec = PROVIDERS.get(provider)
+        fallback_url = (spec.base_url or "").rstrip("/") if spec is not None else ""
         with _EFFORT_CACHE_LOCK:
             cached = _MODEL_DETAILS_CACHE.get((provider, base_url))
+            if cached is None and not base_url and fallback_url:
+                cached = _MODEL_DETAILS_CACHE.get((provider, fallback_url))
         if cached:
             for item in cached:
                 item_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
@@ -343,7 +347,7 @@ def discover_model_efforts(
     if spec is not None and spec.backend == "openai":
         api_key, base_url, _ = resolve_provider_credentials(provider)
         if api_key:
-            cache_key = (provider, base_url or "")
+            cache_key = (provider, (base_url or "").rstrip("/"))
             details_list: list[Any] | None = None
             if use_cache:
                 with _EFFORT_CACHE_LOCK:

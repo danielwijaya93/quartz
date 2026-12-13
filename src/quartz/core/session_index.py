@@ -432,7 +432,7 @@ class SessionIndex:
             SELECT session_id, name, title, last_user_preview, message_count, updated_at
             FROM sessions_index
             WHERE has_messages = 1 AND cwd = ?
-            ORDER BY mtime_ns DESC, session_id DESC
+            ORDER BY updated_at DESC, session_id DESC
             """,
             (target_cwd,),
         ).fetchall()

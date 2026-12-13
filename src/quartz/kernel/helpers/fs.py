@@ -81,6 +81,8 @@ def _read_single(
             if idx < s:
                 continue
             if end is not None and idx > end:
+                if not raw:
+                    break
                 continue
             clean = raw_line.rstrip("\n").rstrip("\r")
             formatted = clean if raw else f"{idx}: {clean}"

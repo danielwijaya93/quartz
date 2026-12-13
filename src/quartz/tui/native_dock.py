@@ -473,7 +473,7 @@ class NativeDock(DockInputFlowMixin):
             if self._modal_stack:
                 if self._modal_stack[-1].on_tick():
                     self._schedule_paint()
-            else:
+            elif self._turn_running or self._aborting or self._bg_count > 0:
                 refresh_tick(cast("DockHost", self))
 
     async def _bg_watcher_loop(self) -> None:

@@ -23,7 +23,6 @@ from quartz.core.session_codec import (
     _Facts,
     _resolve_session_jsonl,
     _SessionFacts,
-    _sorted_jsonl_files,
 )
 from quartz.core.session_codec import (
     ORIGIN_CLI as ORIGIN_CLI,
@@ -238,15 +237,14 @@ class Session:
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return None
-        target_cwd = str(cwd.resolve()) if cwd is not None else None
-        for f, _mtime in _sorted_jsonl_files(root):
-            facts = cls._inspect_session(f)
-            if not facts.has_messages:
-                continue
-            if target_cwd is not None and facts.cwd != target_cwd:
-                continue
-            return f.stem
-        return None
+        from quartz.core.session_index import get_session_index
+
+        idx = get_session_index(sessions_dir)
+        if cwd is not None:
+            rows = idx.list_for_cwd(root, cwd)
+            return str(rows[0]["id"]) if rows else None
+        rows, _ = idx.list_all(root, limit=1)
+        return str(rows[0]["sessionId"]) if rows else None
 
     @classmethod
     def list_for_cwd(
@@ -371,16 +369,17 @@ class Session:
             forked.save_usage(src.last_usage)
         return forked, messages
 
-    def _ensure_meta_written(self) -> None:
+    def _ensure_meta_written(self, *, sync: bool = True) -> None:
         with self._io_lock:
             if self._pending_meta is not None:
-                self._append_record(self._pending_meta)
+                self._append_record(self._pending_meta, sync=sync)
                 self._pending_meta = None
 
-    def _append_record(self, record: dict[str, Any]) -> None:
+    def _append_record(self, record: dict[str, Any], *, sync: bool = True) -> None:
         with self._io_lock, self.jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self._sync_index()
+        if sync:
+            self._sync_index()
 
     def _sync_index(self) -> None:
         """Write-through: fold this append into the SQLite index now, not on read.
@@ -399,7 +398,7 @@ class Session:
         with self._io_lock:
             if not messages and self._persisted_count == 0:
                 return
-            self._ensure_meta_written()
+            self._ensure_meta_written(sync=False)
             # Append-only invariant: persisted dicts are never mutated in place
             # (compaction/repair build replacements), so identity of the prefix
             # detects rewrites without re-hashing the whole transcript per save.
@@ -449,23 +448,24 @@ class Session:
         if message_index >= 0:
             self.steering_indices.add(message_index)
 
-    def save_ui_meta(self) -> None:
+    def save_ui_meta(self, *, sync: bool = True) -> None:
         with self._io_lock:
             snap = (copy.deepcopy(self.cell_meta), tuple(sorted(self.steering_indices)))
             if snap == self._persisted_ui_meta:
                 return
-            self._ensure_meta_written()
+            self._ensure_meta_written(sync=False)
             self._append_record(
                 {
                     "type": "ui_meta",
                     "cell_meta": self.cell_meta,
                     "steering_indices": sorted(self.steering_indices),
-                }
+                },
+                sync=sync,
             )
             self._persisted_ui_meta = snap
 
-    def save_usage(self, usage: dict[str, int]) -> None:
+    def save_usage(self, usage: dict[str, int], *, sync: bool = True) -> None:
         with self._io_lock:
-            self._ensure_meta_written()
+            self._ensure_meta_written(sync=False)
             self.last_usage = dict(usage)
-            self._append_record({"type": "usage", "usage": self.last_usage})
+            self._append_record({"type": "usage", "usage": self.last_usage}, sync=sync)
