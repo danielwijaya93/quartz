@@ -165,8 +165,18 @@ class _ServerHandle:
     async def aclose(self) -> None:
         self._close_event.set()
         if not self._owner_task.done():
-            with contextlib.suppress(asyncio.CancelledError, Exception):
+            if not self._ready.done():
+                self._owner_task.cancel()
+            try:
                 await self._owner_task
+            except asyncio.CancelledError:
+                if not self._owner_task.done():
+                    self._owner_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await self._owner_task
+                raise
+            except Exception:
+                logger.debug("MCP server %r closed with error", self.server, exc_info=True)
 
     async def _open_session(self, stack: AsyncExitStack) -> Any:
         from mcp import ClientSession

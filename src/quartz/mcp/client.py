@@ -174,9 +174,20 @@ class MCPManager:
                 for tool in resp.tools
             ]
 
-        batches = await asyncio.gather(*(_fetch_one(srv) for srv in target_servers))
+        if len(target_servers) == 1:
+            batches: list[list[dict[str, Any]] | BaseException] = [await _fetch_one(target_servers[0])]
+        else:
+            batches = list(
+                await asyncio.gather(*(_fetch_one(srv) for srv in target_servers), return_exceptions=True)
+            )
         cache_updates: dict[str, list[dict[str, Any]]] = {}
+        collected: list[dict[str, Any]] = []
         for srv, batch in zip(target_servers, batches, strict=False):
+            if isinstance(batch, BaseException):
+                if isinstance(batch, asyncio.CancelledError):
+                    raise batch
+                logger.warning("Failed to list MCP tools for server %r: %s", srv, batch)
+                continue
             cache_updates[srv] = [
                 {
                     "name": t["name"],
@@ -185,9 +196,10 @@ class MCPManager:
                 }
                 for t in batch
             ]
+            collected.extend(batch)
         if cache_updates:
             save_mcp_tool_cache(cache_updates)
-        return [item for batch in batches for item in batch]
+        return collected
 
     async def list_tools(
         self, server: str | None = None, *, refresh: bool = False

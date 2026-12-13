@@ -11,6 +11,7 @@ import logging
 import os
 import pty
 import re
+import select
 import signal
 import struct
 import subprocess
@@ -200,47 +201,63 @@ class TerminalManager:
             raise FileNotFoundError(f"Working directory does not exist: {target_cwd}")
 
         master_fd, slave_fd = pty.openpty()
-        _set_pty_winsize(slave_fd, rows, cols)
+        slave_open = True
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            _set_pty_winsize(slave_fd, rows, cols)
 
-        env = os.environ.copy()
-        env.setdefault("TERM", "xterm-256color")
-        env.setdefault("COLORTERM", "truecolor")
-        env["QUARTZ_OSC7501"] = "1"
-        env["QUARTZ_MOUSE"] = "0"
+            env = os.environ.copy()
+            env.setdefault("TERM", "xterm-256color")
+            env.setdefault("COLORTERM", "truecolor")
+            env["QUARTZ_OSC7501"] = "1"
+            env["QUARTZ_MOUSE"] = "0"
 
-        argv = [*self._command, *(extra_args or [])]
-        # subprocess owns the fork/exec (its C path only runs async-signal-safe
-        # work in the child); the _pty_spawn shim does setsid/ioctl/exec.
-        # No os.fork() of this multi-threaded server process.
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "quartz.server._pty_spawn", "--cwd", str(target_cwd), "--", *argv],
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env=env,
-            close_fds=True,
-        )
-        pid = proc.pid
+            argv = [*self._command, *(extra_args or [])]
+            # subprocess owns the fork/exec (its C path only runs async-signal-safe
+            # work in the child); the _pty_spawn shim does setsid/ioctl/exec.
+            # No os.fork() of this multi-threaded server process.
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "quartz.server._pty_spawn", "--cwd", str(target_cwd), "--", *argv],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=env,
+                close_fds=True,
+            )
+            pid = proc.pid
 
-        os.close(slave_fd)
-        flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
-        fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+            os.close(slave_fd)
+            slave_open = False
+            flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
+            fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-        term_id = f"term-{uuid.uuid4().hex[:8]}"
-        term = LiveTerminal(
-            term_id=term_id,
-            cwd=target_cwd,
-            pid=pid,
-            master_fd=master_fd,
-            cols=cols,
-            rows=rows,
-            proc=proc,
-        )
-        self._terminals[term_id] = term
-        loop = asyncio.get_running_loop()
-        self._loop = loop
-        loop.add_reader(master_fd, self._on_pty_readable, term)
-        return term
+            term_id = f"term-{uuid.uuid4().hex[:8]}"
+            term = LiveTerminal(
+                term_id=term_id,
+                cwd=target_cwd,
+                pid=pid,
+                master_fd=master_fd,
+                cols=cols,
+                rows=rows,
+                proc=proc,
+            )
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            loop.add_reader(master_fd, self._on_pty_readable, term)
+            self._terminals[term_id] = term
+            return term
+        except BaseException:
+            if slave_open:
+                with contextlib.suppress(OSError):
+                    os.close(slave_fd)
+            with contextlib.suppress(OSError):
+                os.close(master_fd)
+            if proc is not None and proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError):
+                    proc.wait(timeout=1.0)
+            raise
 
     def _on_pty_readable(self, term: LiveTerminal) -> None:
         try:
@@ -335,33 +352,108 @@ class TerminalManager:
         if osc_start >= 0 and len(rem) - osc_start <= 4096:
             term._osc_carry = rem[osc_start:]
 
-    def _handle_pty_eof(self, term: LiveTerminal) -> None:
-        if self._loop is not None and term.master_fd >= 0:
+    def _close_master_fd(self, term: LiveTerminal) -> None:
+        fd = term.master_fd
+        if fd < 0:
+            return
+        term.master_fd = -1
+        if self._loop is not None:
             with contextlib.suppress(Exception):
-                self._loop.remove_reader(term.master_fd)
-        if term.master_fd >= 0:
-            with contextlib.suppress(OSError):
-                os.close(term.master_fd)
-        exit_code: int | None = None
-        if term.pid > 1:
-            with contextlib.suppress(ChildProcessError, OSError):
-                _, status = os.waitpid(term.pid, os.WNOHANG)
-                if status:
-                    exit_code = os.waitstatus_to_exitcode(status)
+                self._loop.remove_reader(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+    @staticmethod
+    def _signal_term(term: LiveTerminal, sig: int) -> None:
+        if term.pid <= 1:
+            return
+        try:
+            os.killpg(term.pid, sig)
+        except ProcessLookupError:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                os.kill(term.pid, sig)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _poll_term_exit(term: LiveTerminal) -> tuple[bool, int | None]:
+        if term.proc is not None:
+            rc = term.proc.poll()
+            if rc is None:
+                return False, None
+            return True, rc
+        if term.pid <= 1:
+            return True, term.exit_code
+        try:
+            waited_pid, status = os.waitpid(term.pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            return True, term.exit_code
+        if waited_pid == 0:
+            return False, None
+        return True, os.waitstatus_to_exitcode(status)
+
+    def _schedule_reap(self, term: LiveTerminal, *, escalate_sigkill: bool = False) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            if escalate_sigkill:
+                self._signal_term(term, signal.SIGKILL)
+            self._poll_term_exit(term)
+            return
+
+        async def _reap() -> None:
+            deadline = time.monotonic() + (2.0 if escalate_sigkill else 5.0)
+            while time.monotonic() < deadline:
+                exited, code = self._poll_term_exit(term)
+                if exited:
+                    if code is not None and term.exit_code is None:
+                        term.exit_code = code
+                    return
+                await asyncio.sleep(0.05)
+            if escalate_sigkill:
+                self._signal_term(term, signal.SIGKILL)
+                for _ in range(20):
+                    exited, code = self._poll_term_exit(term)
+                    if exited:
+                        if code is not None and term.exit_code is None:
+                            term.exit_code = code
+                        return
+                    await asyncio.sleep(0.05)
+
+        task = loop.create_task(_reap())
+        self._closing_tasks.add(task)
+        task.add_done_callback(self._closing_tasks.discard)
+
+    def _handle_pty_eof(self, term: LiveTerminal) -> None:
+        self._close_master_fd(term)
+        exited, code = self._poll_term_exit(term)
+        if exited and code is not None:
+            term.exit_code = code
+        elif not exited:
+            self._schedule_reap(term, escalate_sigkill=False)
         term.alive = False
         term.in_inbox = False
-        term.exit_code = exit_code
         self._publish_terminal_status(term)
-        term.broadcast("exit", {"exit_code": exit_code})
+        term.broadcast("exit", {"exit_code": term.exit_code})
 
     def write_input(self, term_id: str, data: str) -> None:
         term = self._terminals.get(term_id)
         if term is None:
             raise FileNotFoundError(f"Terminal not found: {term_id}")
-        if not term.alive:
+        if not term.alive or term.master_fd < 0:
             raise ValueError("Terminal process has exited")
-        raw = data.encode("utf-8")
-        os.write(term.master_fd, raw)
+        view = memoryview(data.encode("utf-8"))
+        written = 0
+        while written < len(view):
+            try:
+                n = os.write(term.master_fd, view[written:])
+            except BlockingIOError:
+                _, ready, _ = select.select([], [term.master_fd], [], 0.5)
+                if not ready:
+                    raise TimeoutError("Timed out writing to terminal PTY") from None
+                continue
+            if n <= 0:
+                raise OSError("Short write to terminal PTY")
+            written += n
         term.last_activity = time.time()
 
     def resize(self, term_id: str, cols: int, rows: int) -> None:
@@ -370,37 +462,26 @@ class TerminalManager:
             raise FileNotFoundError(f"Terminal not found: {term_id}")
         term.cols = cols
         term.rows = rows
-        if term.alive:
+        if term.alive and term.master_fd >= 0:
             _set_pty_winsize(term.master_fd, rows, cols)
 
     def _terminate_now(self, term: LiveTerminal) -> None:
-        if self._loop is not None and term.master_fd >= 0:
-            with contextlib.suppress(Exception):
-                self._loop.remove_reader(term.master_fd)
+        self._close_master_fd(term)
         if term.alive:
-            if term.pid > 1:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    os.killpg(term.pid, signal.SIGTERM)
-            if term.master_fd >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(term.master_fd)
             term.alive = False
-
-    @staticmethod
-    def _poll_process_exit(pid: int) -> tuple[bool, int | None]:
-        try:
-            waited_pid, status = os.waitpid(pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
-            return True, None
-        if waited_pid == 0:
-            return False, None
-        return True, (os.waitstatus_to_exitcode(status) if status else 0)
+            self._signal_term(term, signal.SIGTERM)
+            exited, code = self._poll_term_exit(term)
+            if exited:
+                if code is not None:
+                    term.exit_code = code
+            else:
+                self._schedule_reap(term, escalate_sigkill=True)
 
     async def _graceful_shutdown(self, term: LiveTerminal, grace_s: float) -> None:
         deadline = time.monotonic() + max(0.2, grace_s)
         try:
             while term.alive and time.monotonic() < deadline:
-                exited, code = self._poll_process_exit(term.pid)
+                exited, code = self._poll_term_exit(term)
                 if exited:
                     if code is not None:
                         term.exit_code = code
@@ -466,6 +547,9 @@ class TerminalManager:
                 },
                 event_id=str(term.seq),
             )
+            if not term.alive:
+                yield format_sse("exit", {"exit_code": term.exit_code})
+                return
             while True:
                 try:
                     event, data, event_id = await asyncio.wait_for(q.get(), timeout=ping_interval_s)

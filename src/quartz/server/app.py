@@ -9,9 +9,12 @@ import socket
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
@@ -37,8 +40,44 @@ _SSE_HEADERS = {
 }
 
 
+_PUBLIC_PATHS = frozenset({"/", "/api/health", "/api/auth/login", "/api/auth/logout"})
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
 def _unauthorized() -> JSONResponse:
     return JSONResponse({"error": "Unauthorized"}, status_code=401)
+
+
+def _escape_disposition_filename(name: str) -> str:
+    return name.replace("\r", "").replace("\n", "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _is_same_origin(origin_or_referer: str, request: Request) -> bool:
+    parsed = urlsplit(origin_or_referer)
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    host = request.headers.get("host", "")
+    if not host:
+        return False
+    return parsed.scheme.lower() == request.url.scheme.lower() and parsed.netloc.lower() == host.lower()
+
+
+def _csrf_allowed(request: Request) -> bool:
+    """Reject cross-origin state-changing requests authenticated via cookie."""
+    if request.method not in _STATE_CHANGING_METHODS:
+        return True
+    if request.headers.get("authorization"):
+        return True
+    if not request.cookies.get(COOKIE_NAME):
+        return True
+    origin = request.headers.get("origin")
+    if origin:
+        return _is_same_origin(origin, request)
+    referer = request.headers.get("referer")
+    if referer:
+        return _is_same_origin(referer, request)
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    return sec_fetch_site != "cross-site"
 
 
 async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Response:
@@ -50,7 +89,12 @@ async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Respon
         return JSONResponse({"error": "File not found"}, status_code=404)
     media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     if inline:
-        headers = {"Content-Disposition": f'inline; filename="{target.name}"'}
+        safe_name = _escape_disposition_filename(target.name)
+        headers = {
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        }
         return FileResponse(target, media_type=media_type, headers=headers)
     return FileResponse(target, media_type=media_type, filename=target.name)
 
@@ -114,9 +158,7 @@ class _ServerRoutes:
         resp.delete_cookie(COOKIE_NAME, path="/")
         return resp
 
-    async def info(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
+    async def info(self, _request: Request) -> JSONResponse:
         return JSONResponse(
             {
                 "version": __version__,
@@ -127,18 +169,14 @@ class _ServerRoutes:
             }
         )
 
-    async def stream_notifications(self, request: Request) -> Response:
-        if not self._authorized(request):
-            return _unauthorized()
+    async def stream_notifications(self, _request: Request) -> Response:
         return StreamingResponse(
             self.broker.subscribe_notifications(),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
 
-    async def recent_workspaces(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
+    async def recent_workspaces(self, _request: Request) -> JSONResponse:
         items = await asyncio.to_thread(
             list_recent_workspaces,
             default_cwd=self.terminals.default_cwd,
@@ -147,8 +185,6 @@ class _ServerRoutes:
         return JSONResponse({"workspaces": items})
 
     async def browse_workspaces(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         raw_path = request.query_params.get("path")
         try:
             listing = await asyncio.to_thread(browse_directories, raw_path)
@@ -158,14 +194,10 @@ class _ServerRoutes:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(listing)
 
-    async def list_terminals(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
+    async def list_terminals(self, _request: Request) -> JSONResponse:
         return JSONResponse({"terminals": self.terminals.list_terminals()})
 
     async def create_terminal(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         try:
             body = await request.json()
         except Exception:
@@ -186,20 +218,14 @@ class _ServerRoutes:
         )
 
     async def delete_terminal(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         return JSONResponse({"killed": self.terminals.kill(request.path_params["term_id"])})
 
     async def dismiss_terminal(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         if not self.terminals.dismiss(request.path_params["term_id"]):
             return JSONResponse({"error": "Terminal not found"}, status_code=404)
         return JSONResponse({"ok": True})
 
     async def stream_terminal(self, request: Request) -> Response:
-        if not self._authorized(request):
-            return _unauthorized()
         raw_seq = request.headers.get("last-event-id") or request.query_params.get("after_seq")
         after_seq: int | None = None
         if raw_seq:
@@ -212,8 +238,6 @@ class _ServerRoutes:
         )
 
     async def terminal_input(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         try:
             body = await request.json()
         except Exception:
@@ -223,13 +247,11 @@ class _ServerRoutes:
             self.terminals.write_input(request.path_params["term_id"], data)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"ok": True})
 
     async def terminal_resize(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         try:
             body = await request.json()
             cols = int(body.get("cols", 80))
@@ -243,8 +265,6 @@ class _ServerRoutes:
         return JSONResponse({"ok": True})
 
     async def terminal_upload(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         term_id = request.path_params["term_id"]
         term = self.terminals.get(term_id)
         if term is None:
@@ -269,8 +289,6 @@ class _ServerRoutes:
         return JSONResponse({"files": uploaded}, status_code=201)
 
     async def terminal_files(self, request: Request) -> JSONResponse:
-        if not self._authorized(request):
-            return _unauthorized()
         term_id = request.path_params["term_id"]
         term = self.terminals.get(term_id)
         if term is None:
@@ -285,8 +303,6 @@ class _ServerRoutes:
         return JSONResponse(listing)
 
     async def terminal_download(self, request: Request) -> Response:
-        if not self._authorized(request):
-            return _unauthorized()
         term = self.terminals.get(request.path_params["term_id"])
         if term is None:
             return JSONResponse({"error": "Terminal not found"}, status_code=404)
@@ -296,12 +312,26 @@ class _ServerRoutes:
         return await _serve_file_under(term.cwd, rel_path, inline=False)
 
     async def terminal_preview(self, request: Request) -> Response:
-        if not self._authorized(request):
-            return _unauthorized()
         term = self.terminals.get(request.path_params["term_id"])
         if term is None:
             return JSONResponse({"error": "Terminal not found"}, status_code=404)
         return await _serve_file_under(term.cwd, request.path_params["file_path"], inline=True)
+
+
+class _AuthMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app: Any, handlers: _ServerRoutes) -> None:
+        super().__init__(app)
+        self._handlers = handlers
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        path = request.url.path
+        if path in _PUBLIC_PATHS or path.startswith("/static/"):
+            return await call_next(request)
+        if not self._handlers._authorized(request):
+            return _unauthorized()
+        if not self._handlers.auth.disabled and not _csrf_allowed(request):
+            return JSONResponse({"error": "Cross-origin request blocked"}, status_code=403)
+        return await call_next(request)
 
 
 class _NoCacheStaticFiles(StaticFiles):
@@ -351,4 +381,8 @@ def create_app(
         Route("/api/terminals/{term_id}/preview/{file_path:path}", handlers.terminal_preview, methods=["GET"]),
         Mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
-    return Starlette(routes=routes, lifespan=lifespan)
+    return Starlette(
+        routes=routes,
+        middleware=[Middleware(_AuthMiddleware, handlers=handlers)],
+        lifespan=lifespan,
+    )
