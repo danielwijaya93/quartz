@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import json
 import operator
 import threading
 from pathlib import Path
@@ -71,12 +69,6 @@ def _sorted_jsonl_files(root: Path) -> list[tuple[Path, float]]:
             items.append((path, mtime))
     items.sort(key=operator.itemgetter(1), reverse=True)
     return items
-
-
-def _message_fingerprint(msg: dict[str, Any]) -> bytes:
-    """Compact 16-byte content hash for detecting in-place prefix mutations without deep copies."""
-    encoded = json.dumps(msg, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return hashlib.blake2b(encoded, digest_size=16).digest()
 
 
 def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
