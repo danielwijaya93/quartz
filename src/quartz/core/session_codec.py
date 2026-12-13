@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import operator
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,14 +28,6 @@ ORIGIN_CLI = "cli"
 _ORIGINS = frozenset({ORIGIN_CLI})
 
 
-def _is_dir(path: str) -> bool:
-    """Whether a recorded cwd still exists. A vanished worktree is not an error."""
-    try:
-        return Path(path).is_dir()
-    except OSError:
-        return False
-
-
 @dataclasses.dataclass(frozen=True)
 class _SessionFacts:
     """What a session list needs, without loading the full transcript."""
@@ -50,25 +41,6 @@ class _SessionFacts:
 _SESSION_FACTS_LOCK = threading.Lock()
 _SESSION_FACTS_CACHE: dict[str, tuple[int, int, _SessionFacts]] = {}
 _SESSION_FACTS_MAX = 4096
-
-
-def _safe_mtime(path: Path) -> float | None:
-    """Return mtime for `path`, or None if the file vanished or is unreadable."""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return None
-
-
-def _sorted_jsonl_files(root: Path) -> list[tuple[Path, float]]:
-    """Return `(path, mtime)` pairs sorted newest-first, skipping vanished files."""
-    items: list[tuple[Path, float]] = []
-    for path in root.glob("*.jsonl"):
-        mtime = _safe_mtime(path)
-        if mtime is not None:
-            items.append((path, mtime))
-    items.sort(key=operator.itemgetter(1), reverse=True)
-    return items
 
 
 def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:

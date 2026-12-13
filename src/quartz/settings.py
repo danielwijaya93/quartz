@@ -7,7 +7,6 @@ import dataclasses
 import json
 import logging
 import os
-import re
 import stat
 import tempfile
 import threading
@@ -30,7 +29,6 @@ _MAX_TOKENS = 10_000_000
 _MAX_PROGRESS_EVERY = 1_000
 _MAX_INLINE_WAIT_S = 3_600
 DEFAULT_HEADLESS_INLINE_WAIT_S = 120
-_ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _PERSISTED_FIELDS = (
     "compact_reserve_tokens",
@@ -273,23 +271,10 @@ def update_config_json(
                 raise ValueError(f"Refusing to overwrite unreadable or invalid config file: {cfg}")
             result = mutator(data)
             updated = result if isinstance(result, dict) else data
+            from quartz._io import atomic_write_json
+
             existing_mode = stat.S_IMODE(cfg.stat().st_mode) if cfg.exists() else None
-            tmp_path: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=cfg.parent, prefix=f".{cfg.name}.", suffix=".tmp", delete=False
-                ) as tmp:
-                    tmp_path = Path(tmp.name)
-                    if existing_mode is not None:
-                        os.chmod(tmp_path, existing_mode)
-                    tmp.write(json.dumps(updated, indent=2) + "\n")
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                os.replace(tmp_path, cfg)
-            except BaseException:
-                if tmp_path is not None:
-                    tmp_path.unlink(missing_ok=True)
-                raise
+            atomic_write_json(cfg, updated, mode=existing_mode)
         finally:
             try:
                 import fcntl

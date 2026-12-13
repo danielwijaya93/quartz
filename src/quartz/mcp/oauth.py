@@ -8,7 +8,6 @@ import html
 import json
 import logging
 import os
-import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -53,32 +52,11 @@ def read_mcp_auth_json(path: Path | None = None) -> dict[str, Any]:
 
 def write_mcp_auth_json(data: dict[str, Any], path: Path | None = None) -> Path:
     """Atomically write mcp-auth.json with 0o600 permissions under the module lock."""
+    from quartz._io import atomic_write_json
+
     with _MCP_AUTH_LOCK:
         cfg = path or default_mcp_auth_path()
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=cfg.parent,
-                prefix=".mcp-auth.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                json.dump(data, tmp, indent=2)
-                tmp.write("\n")
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, cfg)
-            with contextlib.suppress(OSError):
-                os.chmod(cfg, 0o600)
-            return cfg
-        except BaseException:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink()
-            raise
+        return atomic_write_json(cfg, data, mode=0o600)
 
 
 def server_uses_static_auth(spec: dict[str, Any]) -> bool:

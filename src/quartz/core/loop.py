@@ -474,8 +474,7 @@ async def _call_model_once(
     except Exception:
         if abort_event is not None and abort_event.is_set():
             raise TurnAborted() from None
-        if not preempted:
-            raise
+        raise
     finally:
         if preempt_task is not None and not preempt_task.done():
             preempt_task.cancel()

@@ -448,7 +448,7 @@ class Session:
         if message_index >= 0:
             self.steering_indices.add(message_index)
 
-    def save_ui_meta(self, *, sync: bool = True) -> None:
+    def save_ui_meta(self, *, sync: bool = False) -> None:
         with self._io_lock:
             snap = (copy.deepcopy(self.cell_meta), tuple(sorted(self.steering_indices)))
             if snap == self._persisted_ui_meta:
@@ -464,7 +464,7 @@ class Session:
             )
             self._persisted_ui_meta = snap
 
-    def save_usage(self, usage: dict[str, int], *, sync: bool = True) -> None:
+    def save_usage(self, usage: dict[str, int], *, sync: bool = False) -> None:
         with self._io_lock:
             self._ensure_meta_written(sync=False)
             self.last_usage = dict(usage)

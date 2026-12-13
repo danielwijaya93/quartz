@@ -133,7 +133,7 @@ async def watch_detached_job(
                         exit_code=int(result.get("exit_code", -1)),
                         duration=float(result.get("duration", 0.0)),
                         timed_out=bool(result.get("timed_out", False)),
-                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES).strip(),
+                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES),
                     )
                 )
                 return
@@ -150,13 +150,13 @@ async def watch_detached_job(
                             else max(0.0, time.time() - started_at)
                         ),
                         timed_out=bool(result.get("timed_out", False)) if result is not None else False,
-                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES).strip(),
+                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES),
                     )
                 )
                 return
             now = time.monotonic()
             if interval is not None and next_tick_at is not None and now >= next_tick_at:
-                tick_tail = DetachedJobRegistry.tail(job_dir, _TICK_TAIL_LINES).strip()
+                tick_tail = DetachedJobRegistry.tail(job_dir, _TICK_TAIL_LINES)
                 if tick_tail != last_tick_tail:
                     last_tick_tail = tick_tail
                     _emit(
