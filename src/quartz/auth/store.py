@@ -6,18 +6,12 @@ import contextlib
 import dataclasses
 import json
 import os
-import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 _AUTH_LOCK = threading.RLock()
-
-
-def auth_lock() -> threading.RLock:
-    """Return the reentrant lock guarding auth.json reads, writes, and token refreshes."""
-    return _AUTH_LOCK
 
 
 def auth_file_path() -> Path:
@@ -70,32 +64,11 @@ def read_auth_json(path: Path | None = None) -> dict[str, Any]:
 
 def write_auth_json(data: dict[str, Any], path: Path | None = None) -> Path:
     """Atomically write auth.json with 0o600 permissions under the store lock."""
+    from quartz._io import atomic_write_json
+
     with _AUTH_LOCK:
         cfg = path or auth_file_path()
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=cfg.parent,
-                prefix=".auth.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                with contextlib.suppress(OSError):
-                    os.chmod(tmp_path, 0o600)
-                tmp.write(json.dumps(data, indent=2) + "\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, cfg)
-        except BaseException:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink(missing_ok=True)
-            raise
-        return cfg
+        return atomic_write_json(cfg, data, mode=0o600)
 
 
 def update_auth_json[T](

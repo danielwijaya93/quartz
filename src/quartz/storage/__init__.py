@@ -8,7 +8,6 @@ from quartz.storage.db import (
     close_shared_dbs,
     default_db_path,
     get_shared_db,
-    resolve_store_db_path,
 )
 from quartz.storage.errors import MigrationError, StorageError
 from quartz.storage.migrations import (
@@ -31,6 +30,5 @@ __all__ = [
     "current_schema_version",
     "default_db_path",
     "get_shared_db",
-    "resolve_store_db_path",
     "validate_migrations",
 ]

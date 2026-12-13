@@ -344,7 +344,7 @@ class OpenAIProvider:
         if "stream_options" in lowered and "stream_options" in body:
             self.capabilities = dataclasses.replace(self.capabilities, stream_options=False)
             changed = True
-        if ("reasoning_effort" in lowered and "reasoning_effort" in body) or ("reasoning" in lowered and "reasoning" in body):
+        if "reasoning_effort" in lowered and "reasoning_effort" in body:
             self.capabilities = dataclasses.replace(self.capabilities, reasoning_effort=False)
             changed = True
         return changed

@@ -59,7 +59,6 @@ _ESC_TIMEOUT_S = 0.03
 class NativeDock(DockInputFlowMixin):
     """Scrollback-native inline dock running directly on asyncio + Rich + VT100."""
 
-    is_native: bool = True
 
     def __init__(
         self,

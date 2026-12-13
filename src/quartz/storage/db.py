@@ -24,7 +24,6 @@ __all__ = [
     "close_shared_dbs",
     "default_db_path",
     "get_shared_db",
-    "resolve_store_db_path",
 ]
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
@@ -275,27 +274,6 @@ class QuartzDB:
 
 _SHARED_DBS_LOCK = threading.Lock()
 _SHARED_DBS: dict[Path, QuartzDB] = {}
-
-
-def resolve_store_db_path(
-    legacy_path: Path,
-    *,
-    env_var: str,
-    explicit: bool,
-) -> Path:
-    """Resolve which SQLite DB file a store should use.
-
-    Default production stores share ``default_db_path()`` (``~/.quartz/quartz.db``).
-    When a caller passes an explicit path or sets a store-specific env override
-    (e.g. in tests), the store gets a sibling SQLite file next to ``legacy_path``
-    so isolated test fixtures never collide.
-    """
-    if not explicit and not os.environ.get(env_var, "").strip():
-        return default_db_path()
-    resolved = legacy_path.expanduser().resolve()
-    if resolved.suffix:
-        return resolved.with_suffix(".db")
-    return resolved / "quartz.db"
 
 
 def get_shared_db(path: Path | None = None) -> QuartzDB:

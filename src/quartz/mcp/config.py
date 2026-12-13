@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -97,27 +96,9 @@ def load_raw_mcp_config(config_path: Path | None = None) -> dict[str, dict[str, 
 
 def _write_mcp_json(path: Path, data: dict[str, Any]) -> None:
     """Atomically write MCP config JSON with 0o600 permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            os.chmod(tmp_path, 0o600)
-            tmp.write(json.dumps(data, indent=2) + "\n")
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+    from quartz._io import atomic_write_json
+
+    atomic_write_json(path, data, mode=0o600)
 
 
 def add_mcp_server(
