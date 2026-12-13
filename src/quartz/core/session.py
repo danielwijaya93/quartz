@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import threading
 import uuid
@@ -20,7 +21,6 @@ from quartz.core.session_codec import (
     _absorb_load_record,
     _absorb_record,
     _Facts,
-    _message_fingerprint,
     _resolve_session_jsonl,
     _SessionFacts,
     _sorted_jsonl_files,
@@ -32,6 +32,8 @@ from quartz.core.session_codec import (
     repair_dangling_tool_calls as repair_dangling_tool_calls,
 )
 from quartz.kernel.records import decode_line
+
+logger = logging.getLogger(__name__)
 
 
 def default_sessions_dir() -> Path:
@@ -63,7 +65,7 @@ class Session:
         self.todos: list[dict[str, str]] = []
         self._seen_todo_meta: bool = False
         self._persisted_count = 0
-        self._persisted_hashes: list[bytes] = []
+        self._persisted_ids: list[int] = []
         self._pending_meta: dict[str, Any] | None = None
         self._io_lock = threading.RLock()
         self.last_usage: dict[str, int] | None = None
@@ -330,7 +332,7 @@ class Session:
 
             session.todos = todo_items_from_messages(messages)
         session._persisted_count = len(messages)
-        session._persisted_hashes = [_message_fingerprint(m) for m in messages]
+        session._persisted_ids = [id(m) for m in messages]
         session._persisted_ui_meta = (
             copy.deepcopy(session.cell_meta),
             tuple(sorted(session.steering_indices)),
@@ -364,7 +366,7 @@ class Session:
                 )
             forked._append_record(rec)
             forked._persisted_count = len(messages)
-            forked._persisted_hashes = [_message_fingerprint(m) for m in messages]
+            forked._persisted_ids = [id(m) for m in messages]
         if src.last_usage:
             forked.save_usage(src.last_usage)
         return forked, messages
@@ -378,14 +380,31 @@ class Session:
     def _append_record(self, record: dict[str, Any]) -> None:
         with self._io_lock, self.jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self._sync_index()
+
+    def _sync_index(self) -> None:
+        """Write-through: fold this append into the SQLite index now, not on read.
+
+        The index is derived state; failures here degrade to the one full sync
+        on first read in a new process, so they must never break the append.
+        """
+        try:
+            from quartz.core.session_index import get_session_index
+
+            get_session_index(self.sessions_dir).sync_file(self.jsonl_path)
+        except Exception:
+            logger.debug("Session index write-through failed for %s", self.id, exc_info=True)
 
     def save_messages(self, messages: list[dict[str, Any]], compacted: bool = False) -> None:
         with self._io_lock:
             if not messages and self._persisted_count == 0:
                 return
             self._ensure_meta_written()
+            # Append-only invariant: persisted dicts are never mutated in place
+            # (compaction/repair build replacements), so identity of the prefix
+            # detects rewrites without re-hashing the whole transcript per save.
             prefix_changed = len(messages) < self._persisted_count or any(
-                _message_fingerprint(messages[i]) != self._persisted_hashes[i]
+                id(messages[i]) != self._persisted_ids[i]
                 for i in range(self._persisted_count)
             )
             if compacted or prefix_changed:
@@ -402,7 +421,7 @@ class Session:
                     )
                 self._append_record(rec)
                 self._persisted_count = len(messages)
-                self._persisted_hashes = [_message_fingerprint(m) for m in messages]
+                self._persisted_ids = [id(m) for m in messages]
                 return
 
             new_msgs = messages[self._persisted_count :]
@@ -415,7 +434,8 @@ class Session:
                     lines_list.append(json.dumps(rec, ensure_ascii=False) + "\n")
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
                     f.write("".join(lines_list))
-                self._persisted_hashes.extend(_message_fingerprint(m) for m in new_msgs)
+                self._sync_index()
+                self._persisted_ids.extend(id(m) for m in new_msgs)
             self._persisted_count = len(messages)
 
     def record_cell_meta(self, tool_call_id: str, *, ok: bool, duration_s: float) -> None:
