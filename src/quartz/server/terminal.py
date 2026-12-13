@@ -13,6 +13,7 @@ import pty
 import re
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -87,6 +88,7 @@ class LiveTerminal:
     ring_bytes: int = 0
     _osc_carry: bytes = b""
     subscribers: set[asyncio.Queue[tuple[str, dict[str, Any], str | None]]] = dataclasses.field(default_factory=set)
+    proc: subprocess.Popen[bytes] | None = dataclasses.field(default=None, repr=False)
 
     def status_dict(self) -> dict[str, Any]:
         return {
@@ -207,22 +209,18 @@ class TerminalManager:
         env["QUARTZ_MOUSE"] = "0"
 
         argv = [*self._command, *(extra_args or [])]
-        pid = os.fork()
-        if pid == 0:
-            try:
-                os.close(master_fd)
-                os.setsid()
-                with contextlib.suppress(OSError):
-                    fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-                os.dup2(slave_fd, 0)
-                os.dup2(slave_fd, 1)
-                os.dup2(slave_fd, 2)
-                if slave_fd > 2:
-                    os.close(slave_fd)
-                os.chdir(str(target_cwd))
-                os.execvpe(argv[0], argv, env)
-            except BaseException:
-                os._exit(127)
+        # subprocess owns the fork/exec (its C path only runs async-signal-safe
+        # work in the child); the _pty_spawn shim does setsid/ioctl/exec.
+        # No os.fork() of this multi-threaded server process.
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "quartz.server._pty_spawn", "--cwd", str(target_cwd), "--", *argv],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            close_fds=True,
+        )
+        pid = proc.pid
 
         os.close(slave_fd)
         flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
@@ -236,6 +234,7 @@ class TerminalManager:
             master_fd=master_fd,
             cols=cols,
             rows=rows,
+            proc=proc,
         )
         self._terminals[term_id] = term
         loop = asyncio.get_running_loop()
