@@ -24,6 +24,9 @@ object Prefs {
     private const val KEY_ACCENT = "accent_choice"
     private const val KEY_PINNED = "pinned_sessions_json"
     private const val KEY_FONT_SIZE = "term_font_size"
+    private const val KEY_LAST_KNOWN = "last_known_terminals_json"
+    private const val KEY_PENDING_CLOSE = "pending_close_json"
+    private const val KEY_PENDING_DISMISS = "pending_dismiss_json"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -225,5 +228,64 @@ object Prefs {
         for (k in current) arr.put(k)
         prefs(ctx).edit().putString(KEY_PINNED, arr.toString()).apply()
         return added
+    }
+
+    // Last-known terminals per machine (keyed by machine id), shown greyed while
+    // the machine is disconnected. Written only when the snapshot actually changes.
+    fun getLastKnownTerminals(ctx: Context): Map<String, CachedMachineTerminals> =
+        QuartzFormat.decodeLastKnown(prefs(ctx).getString(KEY_LAST_KNOWN, "").orEmpty())
+
+    fun saveLastKnownTerminals(ctx: Context, cache: Map<String, CachedMachineTerminals>) {
+        prefs(ctx).edit().putString(KEY_LAST_KNOWN, QuartzFormat.encodeLastKnown(cache)).apply()
+    }
+
+    // Sessions the user closed while their machine was unreachable. Replayed
+    // (DELETE) on the next successful fetch; keys are session keys ("machine:term").
+    fun getPendingClose(ctx: Context): Set<String> {
+        val raw = prefs(ctx).getString(KEY_PENDING_CLOSE, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            buildSet(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun savePendingClose(ctx: Context, keys: Set<String>) {
+        val arr = JSONArray()
+        for (k in keys) arr.put(k)
+        prefs(ctx).edit().putString(KEY_PENDING_CLOSE, arr.toString()).apply()
+    }
+
+    // Sessions the user dismissed from Inbox while unreachable, mapped to the
+    // status_updated_at of the done/error event that was dismissed.
+    fun getPendingDismiss(ctx: Context): Map<String, Double> {
+        val raw = prefs(ctx).getString(KEY_PENDING_DISMISS, "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap(obj.length()) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optDouble(k, Double.NaN)
+                    if (k.isNotBlank() && !v.isNaN()) put(k, v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun savePendingDismiss(ctx: Context, entries: Map<String, Double>) {
+        val obj = JSONObject()
+        for ((k, v) in entries) obj.put(k, v)
+        prefs(ctx).edit().putString(KEY_PENDING_DISMISS, obj.toString()).apply()
     }
 }
