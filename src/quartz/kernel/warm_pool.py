@@ -40,6 +40,7 @@ class WarmWorkerPool:
         self._warm_proc: tuple[asyncio.subprocess.Process, tuple[Any, ...]] | None = None
         self._warm_task: asyncio.Task[None] | None = None
         self._warm_reaper: asyncio.TimerHandle | None = None
+        self._reap_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def has_warm_worker(self) -> bool:
@@ -48,6 +49,25 @@ class WarmWorkerPool:
     @property
     def warm_pid(self) -> int | None:
         return self._warm_proc[0].pid if self._warm_proc is not None else None
+
+    def _kill_and_reap(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.stdin is not None:
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
+        if proc.returncode is None:
+            self._kill_proc_group(proc, signal.SIGKILL)
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            if not loop.is_closed():
+                async def _reap() -> None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+
+                task = loop.create_task(_reap())
+                self._reap_tasks.add(task)
+                task.add_done_callback(self._reap_tasks.discard)
 
     def discard(self) -> None:
         if self._warm_reaper is not None:
@@ -60,11 +80,7 @@ class WarmWorkerPool:
         self._warm_proc = None
         if warm is not None:
             proc, _ = warm
-            if proc.stdin is not None:
-                with contextlib.suppress(Exception):
-                    proc.stdin.close()
-            if proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL)
+            self._kill_and_reap(proc)
 
     def schedule(self) -> None:
         if not self.enabled or self._is_closed():
@@ -95,8 +111,7 @@ class WarmWorkerPool:
                 or proc.returncode is not None
                 or fp != self._fingerprint()
             ):
-                if proc.returncode is None:
-                    self._kill_proc_group(proc, signal.SIGKILL)
+                self._kill_and_reap(proc)
                 return
             self._warm_proc = (proc, fp)
             if self._warm_reaper is not None:
@@ -106,12 +121,12 @@ class WarmWorkerPool:
                 self._warm_reaper = loop.call_later(self.idle_ttl, self.discard)
             proc = None  # Ownership transferred to self._warm_proc.
         except asyncio.CancelledError:
-            if proc is not None and proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL)
+            if proc is not None:
+                self._kill_and_reap(proc)
             raise
         except Exception:
-            if proc is not None and proc.returncode is None:
-                self._kill_proc_group(proc, signal.SIGKILL)
+            if proc is not None:
+                self._kill_and_reap(proc)
 
     async def acquire(self) -> asyncio.subprocess.Process:
         if self.enabled:
@@ -128,8 +143,7 @@ class WarmWorkerPool:
                 if proc.returncode is None and fp == self._fingerprint():
                     self.schedule()
                     return proc
-                if proc.returncode is None:
-                    self._kill_proc_group(proc, signal.SIGKILL)
+                self._kill_and_reap(proc)
         proc = await self._spawn()
         self.schedule()
         return proc

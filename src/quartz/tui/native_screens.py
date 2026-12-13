@@ -353,8 +353,24 @@ class NativeMcpScreen(NativeModal):
                 self._host._schedule_paint()
 
         loop = getattr(self._host, "_loop", None)
+        if not (isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running()):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
         if isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
-            loop.create_task(_apply())
+            task = loop.create_task(_apply())
+            tasks = getattr(self._host, "_tasks", None)
+            if isinstance(tasks, set):
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
+            else:
+                bg = getattr(self, "_bg_tasks", None)
+                if bg is None:
+                    bg = set()
+                    self._bg_tasks = bg
+                bg.add(task)
+                task.add_done_callback(bg.discard)
         else:
             asyncio.run(_apply())
 

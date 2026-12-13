@@ -484,8 +484,8 @@ async def run_standalone_async(modal: NativeModal) -> Any:
         _paint()
 
     session.enter(loop, on_bytes=_on_bytes, on_resize=_paint)
-    _paint()
     try:
+        _paint()
         return await fut
     finally:
         if esc_timer[0] is not None:

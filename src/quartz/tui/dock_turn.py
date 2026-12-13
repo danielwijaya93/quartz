@@ -250,13 +250,12 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
             except Exception:
                 has_events = False
 
-            if has_events and not stop_event.is_set():
-                if not dock._worker_lock.locked():
-                    async with dock._worker_lock:
-                        notice = drain_runtime_bash_events(dock.rt)
-                        if notice:
-                            dock._notify("Quartz: Background job finished", _bash_notice_summary(notice))
-                            await dock._execute_dock_turn()
+            if has_events and not stop_event.is_set() and not dock._worker_lock.locked():
+                async with dock._worker_lock:
+                    notice = drain_runtime_bash_events(dock.rt)
+                    if notice:
+                        dock._notify("Quartz: Background job finished", _bash_notice_summary(notice))
+                        await dock._execute_dock_turn()
                 continue
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop_event.wait(), timeout=0.25)

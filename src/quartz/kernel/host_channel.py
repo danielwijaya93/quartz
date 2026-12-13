@@ -13,6 +13,7 @@ driven from arbitrary cell threads.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import io
 import json
@@ -109,7 +110,7 @@ class HostChannel:
         try:
             self.send({"type": "host_request", "id": req_id, "method": method, "params": params})
             raw = await asyncio.wait_for(fut, timeout=timeout) if timeout is not None else await fut
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TimeoutError):
             self.send({"type": "host_cancel", "id": req_id})
             raise
         finally:
@@ -146,6 +147,23 @@ class HostChannel:
             raise RuntimeError(msg)
         result = raw.get("result")
         return result if isinstance(result, dict) else {}
+
+    def fail_pending(self, loop: asyncio.AbstractEventLoop, reason: str = "Host channel closed") -> None:
+        """Fail all in-flight sync and async host RPCs (called on stdin EOF)."""
+        with self._sync_host_lock:
+            sync_entries = list(self._sync_host_pending.values())
+        for ev, box in sync_entries:
+            if not box:
+                box.append({"ok": False, "error": reason})
+            ev.set()
+
+        def _fail_async() -> None:
+            for fut in list(self._host_pending.values()):
+                if not fut.done():
+                    fut.set_exception(EOFError(reason))
+
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(_fail_async)
 
     def resolve_response(self, loop: asyncio.AbstractEventLoop, msg: dict[str, Any]) -> None:
         resp_id = str(msg.get("id") or "")

@@ -506,8 +506,13 @@ class KernelClient(BaseKernel):
         self._host_rpc.cancel_all()
         for proc in list(self._active_procs.values()):
             if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                try:
                     os.killpg(proc.pid, signal.SIGINT)
+                except ProcessLookupError:
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.kill(proc.pid, signal.SIGINT)
+                except (PermissionError, OSError):
+                    pass
 
     async def aclose(self) -> None:
         self._closed = True

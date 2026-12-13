@@ -167,19 +167,20 @@ class NativeDock(DockInputFlowMixin):
         self._exiting = False
 
         self._terminal.enter(self._loop, on_bytes=self._on_stdin_bytes, on_resize=self._on_resize)
-        set_active_dock(self)
-        self._refresh_bg_count()
-        self._paint_now()
-
-        if self.resumed:
-            self._replaying = True
-            self._spawn(self._replay_and_drain())
-
-        self._engine.prewarm()
-        bg_task = self._spawn(self._bg_watcher_loop())
-        tick_task = self._spawn(self._tick_loop())
-
+        bg_task: asyncio.Task[Any] | None = None
+        tick_task: asyncio.Task[Any] | None = None
         try:
+            set_active_dock(self)
+            self._refresh_bg_count()
+            self._paint_now()
+
+            if self.resumed:
+                self._replaying = True
+                self._spawn(self._replay_and_drain())
+
+            self._engine.prewarm()
+            bg_task = self._spawn(self._bg_watcher_loop())
+            tick_task = self._spawn(self._tick_loop())
             await self._stop_event.wait()
         finally:
             self._exiting = True
@@ -187,13 +188,16 @@ class NativeDock(DockInputFlowMixin):
             if self._esc_timer is not None:
                 self._esc_timer.cancel()
                 self._esc_timer = None
-            for task in (bg_task, tick_task, *list(self._tasks)):
+            tasks_to_cancel = [t for t in (bg_task, tick_task, *list(self._tasks)) if t is not None]
+            for task in tasks_to_cancel:
                 if not task.done():
                     task.cancel()
-            if self._tasks:
-                await asyncio.gather(*self._tasks, return_exceptions=True)
+            # Restore terminal state before awaiting background tasks so a hung task
+            # or second interrupt can never leave the terminal stuck in raw mode.
             self._renderer.clear_region()
             self._terminal.leave(self._loop)
+            if self._tasks:
+                await asyncio.gather(*self._tasks, return_exceptions=True)
             self._loop = None
 
     def exit(self, result: Any = None, return_code: int = 0, message: Any = None) -> None:
@@ -210,6 +214,7 @@ class NativeDock(DockInputFlowMixin):
 
     def _on_stdin_bytes(self, chunk: bytes) -> None:
         if not chunk:
+            self.exit()
             return
         if self._esc_timer is not None:
             self._esc_timer.cancel()

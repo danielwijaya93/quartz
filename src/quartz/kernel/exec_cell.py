@@ -147,27 +147,27 @@ async def eval_cell(
         with warnings.catch_warnings(record=True) as syntax_warnings:
             warnings.simplefilter("always", category=SyntaxWarning)
             tree, compiled, has_trailing_expr, last_expr_key = _compile_cell(code, cell_id)
-            _auto_import_for_ast(tree, code, namespace)
-            tok = bind_cell_output(stdout_buf, stderr_buf)
-            tok_cid = bind_cell_scope(cell_id)
-            tok_img = _IMAGES_VAR.set(cell_images)
-            tok_files = _FILES_VAR.set(cell_files)
-            try:
-                coro = eval(compiled, namespace, namespace)
-                if isinstance(coro, Awaitable):
-                    await coro
-                if has_trailing_expr and last_expr_key in namespace:
-                    val = namespace.pop(last_expr_key)
-                    if val is not None:
-                        result_repr = _spill_or_truncate(repr(val), MAX_REPR_CHARS, "result", cell_id)
-            finally:
-                unbind_cell_scope(tok_cid)
-                unbind_cell_output(tok)
-                _IMAGES_VAR.reset(tok_img)
-                _FILES_VAR.reset(tok_files)
-            for w in syntax_warnings:
-                if issubclass(w.category, SyntaxWarning):
-                    stderr_buf.write(f"<ipython>:{w.lineno}: {w.category.__name__}: {w.message}\n")
+        for w in syntax_warnings:
+            if issubclass(w.category, SyntaxWarning):
+                stderr_buf.write(f"<ipython>:{w.lineno}: {w.category.__name__}: {w.message}\n")
+        _auto_import_for_ast(tree, code, namespace)
+        tok = bind_cell_output(stdout_buf, stderr_buf)
+        tok_cid = bind_cell_scope(cell_id)
+        tok_img = _IMAGES_VAR.set(cell_images)
+        tok_files = _FILES_VAR.set(cell_files)
+        try:
+            coro = eval(compiled, namespace, namespace)
+            if isinstance(coro, Awaitable):
+                await coro
+            if has_trailing_expr and last_expr_key in namespace:
+                val = namespace.pop(last_expr_key)
+                if val is not None:
+                    result_repr = _spill_or_truncate(repr(val), MAX_REPR_CHARS, "result", cell_id)
+        finally:
+            unbind_cell_scope(tok_cid)
+            unbind_cell_output(tok)
+            _IMAGES_VAR.reset(tok_img)
+            _FILES_VAR.reset(tok_files)
     except KeyboardInterrupt:
         ok = False
         stderr_buf.write("KeyboardInterrupt: cell execution interrupted\n")
