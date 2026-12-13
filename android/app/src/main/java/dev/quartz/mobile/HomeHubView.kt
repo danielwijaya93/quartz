@@ -32,6 +32,7 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -67,6 +68,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private val closedAtByKey = ConcurrentHashMap<String, Long>()
     private val dismissingKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val dismissedAtByKey = ConcurrentHashMap<String, Long>()
+    // User dismiss/close intent recorded while a machine was unreachable,
+    // persisted so it survives restart and is replayed on the next successful fetch.
+    private val pendingCloseKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val pendingDismissUpdatedAt = ConcurrentHashMap<String, Double>()
+    private var pendingLoaded = false
+    private val replayInFlightKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private var knownCacheLoaded: Map<String, CachedMachineTerminals>? = null
     private val machineFetchSeq = ConcurrentHashMap<String, AtomicLong>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -110,6 +118,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private val legendWorkingDot: View
     private val legendDoneDot: View
     private val legendErrorDot: View
+    private val legendOffDot: View
     private val legendLabels = mutableListOf<TextView>()
     private val bottomDivider: View
     private val bottomBar: LinearLayout
@@ -216,6 +225,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         legendWorkingDot = View(context)
         legendDoneDot = View(context)
         legendErrorDot = View(context)
+        legendOffDot = View(context)
         legendBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
@@ -242,7 +252,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
             addLegendItem(legendWorkingDot, "working", addGap = true)
             addLegendItem(legendDoneDot, "done", addGap = true)
-            addLegendItem(legendErrorDot, "error", addGap = false)
+            addLegendItem(legendErrorDot, "error", addGap = true)
+            addLegendItem(legendOffDot, "off", addGap = false)
         }
         addView(legendBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -365,11 +376,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     }
 
     fun inboxCount(): Int = lastSnapshots.sumOf { snap ->
-        if (!snap.online) 0 else snap.terminals.count { it.inInbox }
+        snap.terminals.count { it.inInbox }
     }
 
     private fun onTerminalStatusEvent(machineId: String, payload: JSONObject) {
         val termId = payload.optString("term_id", "").ifBlank { return }
+        ensurePendingLoaded()
         val alive = payload.optBoolean("alive", true)
         val rawTitle = if (payload.isNull("title")) "" else payload.optString("title", "")
         val rawSessionId = if (payload.isNull("session_id")) "" else payload.optString("session_id", "")
@@ -385,20 +397,28 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 snap
             } else if (!alive) {
                 found = true
+                clearPendingForKey(sessionKey(machineId, termId))
                 snap.copy(terminals = snap.terminals.filterNot { it.termId == termId })
             } else {
                 val idx = snap.terminals.indexOfFirst { it.termId == termId }
                 if (idx >= 0) {
                     found = true
                     val prev = snap.terminals[idx]
+                    val effectiveStatusUpdatedAt = if (statusUpdatedAt.isNaN() || statusUpdatedAt <= 0.0) prev.statusUpdatedAt else statusUpdatedAt
+                    val pendingDismissTs = pendingDismissUpdatedAt[sessionKey(machineId, termId)]
+                    val pendingDismissMatches = pendingDismissTs != null && abs(effectiveStatusUpdatedAt - pendingDismissTs) <= 0.001
+                    if (pendingDismissTs != null && !pendingDismissMatches) {
+                        // A newer terminal event supersedes the offline dismissal.
+                        clearPendingForKey(sessionKey(machineId, termId))
+                    }
                     val nextTerm = prev.copy(
                         cwd = cwd.ifBlank { prev.cwd },
                         title = rawTitle.trim().takeIf { it.isNotEmpty() },
                         sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() } ?: prev.sessionId,
                         status = rawStatus.trim().ifEmpty { prev.status },
                         statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
-                        statusUpdatedAt = if (statusUpdatedAt.isNaN() || statusUpdatedAt <= 0.0) prev.statusUpdatedAt else statusUpdatedAt,
-                        inInbox = inInbox && !isSuppressedDismiss(machineId, termId, SystemClock.elapsedRealtime()),
+                        statusUpdatedAt = effectiveStatusUpdatedAt,
+                        inInbox = inInbox && !pendingDismissMatches && !isSuppressedDismiss(machineId, termId, SystemClock.elapsedRealtime()),
                     )
                     val nextList = snap.terminals.toMutableList()
                     nextList[idx] = nextTerm
@@ -410,6 +430,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }
         if (found) {
             lastSnapshots = updated
+            persistLastKnownIfChanged()
             updateTabStyles()
             listener?.onSnapshotsUpdated(updated)
             if (isOpen()) renderCurrentTab()
@@ -426,10 +447,10 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 snap
             } else {
                 changed = true
+                // Retention: disconnect changes connectivity only, never the session list.
                 snap.copy(
                     online = status == MachineStatus.ONLINE,
                     status = status,
-                    terminals = if (status == MachineStatus.OFFLINE) emptyList() else snap.terminals,
                 )
             }
         }
@@ -502,6 +523,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         legendWorkingDot.background = sharpBox(workingColor, null, 1.5f)
         legendDoneDot.background = sharpBox(okColor, null, 1.5f)
         legendErrorDot.background = sharpBox(dangerColor, null, 1.5f)
+        legendOffDot.background = sharpBox(Color.TRANSPARENT, muted, 1.5f)
         for (tv in legendLabels) tv.setTextColor(muted)
         bottomDivider.setBackgroundColor(border)
         bottomBar.setBackgroundColor(bg)
@@ -542,6 +564,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
         lastSnapshots = updated
+        persistLastKnownIfChanged()
         listener?.onSnapshotsUpdated(updated)
         if (isOpen()) renderCurrentTab()
     }
@@ -565,12 +588,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     online = monitorStatus == MachineStatus.ONLINE,
                 )
             } else {
+                val cached = knownCache()[m.id]
                 MachineSnapshot(
                     machine = m,
                     online = monitorStatus == MachineStatus.ONLINE,
                     status = monitorStatus,
-                    homeDir = "",
-                    terminals = emptyList(),
+                    homeDir = cached?.homeDir.orEmpty(),
+                    terminals = cached?.terminals.orEmpty(),
                 )
             }
         }
@@ -617,6 +641,99 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         return fetchStartedAt <= dismissedAt || ageMs < 3_500L
     }
 
+    private fun ensurePendingLoaded() {
+        if (pendingLoaded) return
+        pendingLoaded = true
+        pendingCloseKeys.addAll(Prefs.getPendingClose(context))
+        pendingDismissUpdatedAt.putAll(Prefs.getPendingDismiss(context))
+    }
+
+    private fun savePendingClose() {
+        Prefs.savePendingClose(context, pendingCloseKeys.toSet())
+    }
+
+    private fun savePendingDismiss() {
+        Prefs.savePendingDismiss(context, pendingDismissUpdatedAt.toMap())
+    }
+
+    private fun clearPendingForKey(key: String) {
+        var changed = false
+        if (pendingCloseKeys.remove(key)) changed = true
+        if (pendingDismissUpdatedAt.remove(key) != null) changed = true
+        if (!changed) return
+        savePendingClose()
+        savePendingDismiss()
+    }
+
+    private fun applyPendingMerge(merged: MergedTerminals) {
+        if (pendingCloseKeys != merged.pendingCloseKeys) {
+            pendingCloseKeys.clear()
+            pendingCloseKeys.addAll(merged.pendingCloseKeys)
+            savePendingClose()
+        }
+        if (pendingDismissUpdatedAt != merged.pendingDismissUpdatedAt) {
+            pendingDismissUpdatedAt.clear()
+            pendingDismissUpdatedAt.putAll(merged.pendingDismissUpdatedAt)
+            savePendingDismiss()
+        }
+    }
+
+    private fun knownCache(): Map<String, CachedMachineTerminals> {
+        knownCacheLoaded?.let { return it }
+        val loaded = Prefs.getLastKnownTerminals(context)
+        knownCacheLoaded = loaded
+        return loaded
+    }
+
+    /** Persist the retained snapshot, but only when it actually changed (polls stay write-free). */
+    private fun persistLastKnownIfChanged() {
+        val current = lastSnapshots.associate {
+            it.machine.id to CachedMachineTerminals(homeDir = it.homeDir, terminals = it.terminals)
+        }
+        if (current == knownCache()) return
+        knownCacheLoaded = current
+        Prefs.saveLastKnownTerminals(context, current)
+    }
+
+    private fun isMachineOnline(machineId: String): Boolean {
+        val snap = lastSnapshots.firstOrNull { it.machine.id == machineId }
+        return snap?.online ?: (MachineStatusMonitor.statusOf(machineId) == MachineStatus.ONLINE)
+    }
+
+    /** Replay offline-recorded dismiss/close intent after a successful fetch. One attempt per key at a time. */
+    private fun replayPendingForMachine(machine: MachineProfile) {
+        ensurePendingLoaded()
+        val prefix = "${machine.id}:"
+        pendingCloseKeys.filter { it.startsWith(prefix) }.forEach { key ->
+            val termId = key.substringAfter(':')
+            if (!replayInFlightKeys.add(key)) return@forEach
+            Thread {
+                val ok = QuartzApiClient.deleteTerminal(pollClient, machine, termId)
+                mainHandler.post {
+                    replayInFlightKeys.remove(key)
+                    if (ok) {
+                        if (pendingCloseKeys.remove(key)) savePendingClose()
+                        closedAtByKey[key] = SystemClock.elapsedRealtime()
+                    }
+                }
+            }.start()
+        }
+        pendingDismissUpdatedAt.keys.filter { it.startsWith(prefix) }.forEach { key ->
+            val termId = key.substringAfter(':')
+            if (!replayInFlightKeys.add(key)) return@forEach
+            Thread {
+                val ok = QuartzApiClient.dismissFromInbox(pollClient, machine, termId)
+                mainHandler.post {
+                    replayInFlightKeys.remove(key)
+                    if (ok) {
+                        if (pendingDismissUpdatedAt.remove(key) != null) savePendingDismiss()
+                        dismissedAtByKey[key] = SystemClock.elapsedRealtime()
+                    }
+                }
+            }.start()
+        }
+    }
+
     private fun fetchAndApplyMachine(machine: MachineProfile) {
         val seq = machineFetchSeq.computeIfAbsent(machine.id) { AtomicLong(0L) }.incrementAndGet()
         val fetchStartedAt = SystemClock.elapsedRealtime()
@@ -636,23 +753,51 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             mainHandler.post {
                 val latestSeq = machineFetchSeq[machine.id]?.get() ?: seq
                 if (seq < latestSeq) return@post
-                val filteredSnap = snap.copy(
-                    terminals = snap.terminals
-                        .filterNot { isSuppressedTerminal(machine.id, it.termId, fetchStartedAt) }
-                        .map { t ->
-                            if (t.inInbox && isSuppressedDismiss(machine.id, t.termId, fetchStartedAt)) {
-                                t.copy(inInbox = false)
-                            } else {
-                                t
-                            }
-                        },
-                )
                 val base = reconciledSnapshots(Prefs.getMachines(context))
+                if (!snap.online) {
+                    // Retention: a failed fetch never replaces the last known session list.
+                    val updated = base.map { s ->
+                        if (s.machine.id == machine.id) {
+                            s.copy(online = false, status = MachineStatus.OFFLINE, errorDetail = snap.errorDetail)
+                        } else {
+                            s
+                        }
+                    }
+                    lastSnapshots = updated
+                    updateTabStyles()
+                    listener?.onSnapshotsUpdated(updated)
+                    if (isOpen()) renderCurrentTab()
+                    return@post
+                }
+                ensurePendingLoaded()
+                val prevHome = base.firstOrNull { it.machine.id == machine.id }?.homeDir.orEmpty()
+                val suppressed = snap.terminals
+                    .filterNot { isSuppressedTerminal(machine.id, it.termId, fetchStartedAt) }
+                    .map { t ->
+                        if (t.inInbox && isSuppressedDismiss(machine.id, t.termId, fetchStartedAt)) {
+                            t.copy(inInbox = false)
+                        } else {
+                            t
+                        }
+                    }
+                val merged = QuartzFormat.mergeFetchedTerminals(
+                    fetched = suppressed,
+                    machineId = machine.id,
+                    pendingCloseKeys = pendingCloseKeys.toSet(),
+                    pendingDismissUpdatedAt = pendingDismissUpdatedAt.toMap(),
+                )
+                applyPendingMerge(merged)
+                val filteredSnap = snap.copy(
+                    homeDir = snap.homeDir.ifBlank { prevHome },
+                    terminals = merged.terminals,
+                )
                 val updated = base.map { if (it.machine.id == machine.id) filteredSnap else it }
                 lastSnapshots = updated
+                persistLastKnownIfChanged()
                 updateTabStyles()
                 listener?.onSnapshotsUpdated(updated)
                 if (isOpen()) renderCurrentTab()
+                replayPendingForMachine(machine)
             }
         }.start()
     }
@@ -675,12 +820,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             val title: String,
             val shortCwd: String,
             val isCurrent: Boolean,
+            val online: Boolean,
         )
 
         val items = mutableListOf<Item>()
         var totalLive = 0
         for (snap in lastSnapshots) {
-            if (!snap.online) continue
             totalLive += snap.terminals.size
             val unnamedCountsByCwd = snap.terminals
                 .filter { it.title.isNullOrBlank() }
@@ -701,7 +846,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     continue
                 }
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                items.add(Item(snap.machine, t, label, shortCwd, isCurrent))
+                items.add(Item(snap.machine, t, label, shortCwd, isCurrent, snap.online))
             }
         }
 
@@ -797,6 +942,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     shortCwd = it.shortCwd,
                     isCurrent = it.isCurrent,
                     isInboxMode = !isSearching,
+                    disconnected = !it.online,
                 ),
             )
         }
@@ -855,12 +1001,14 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
             val addBtn = ImageView(context).apply {
                 setImageResource(R.drawable.ic_dir_plus)
-                imageTintList = ColorStateList.valueOf(accent)
+                imageTintList = ColorStateList.valueOf(if (snap.online) accent else muted)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(6), dp(6), dp(6), dp(6))
-                background = sharpBox(surface, accent, 4f)
+                background = sharpBox(surface, if (snap.online) accent else border, 4f)
                 contentDescription = "New session on ${snap.machine.name}"
-                setOnClickListener { listener?.onOpenNewSession(snap.machine) }
+                if (snap.online) {
+                    setOnClickListener { listener?.onOpenNewSession(snap.machine) }
+                }
             }
             groupHead.addView(addBtn, LayoutParams(dp(28), dp(28)))
             listContainer.addView(groupHead)
@@ -877,10 +1025,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         setPadding(dp(10), dp(4), dp(8), dp(10))
                     },
                 )
-                continue
-            }
-
-            if (snap.terminals.isEmpty()) {
+                if (snap.terminals.isEmpty()) continue
+            } else if (snap.terminals.isEmpty()) {
                 listContainer.addView(
                     TextView(context).apply {
                         text = "no active sessions"
@@ -910,18 +1056,22 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         shortCwd = shortCwd,
                         isCurrent = isCurrent,
                         isInboxMode = false,
+                        disconnected = !snap.online,
                     ),
                 )
             }
         }
     }
 
-    private fun statusDotInfo(term: RemoteTerminal): Pair<Int, Boolean>? = when (term.status) {
-        "working" -> workingColor to true
-        "error" -> dangerColor to false
-        "done" -> if (term.inInbox) okColor to false else null
-        else -> null
-    }
+    /** Triple of (color, shouldPulse, hollow). Disconnected sessions always report "off". */
+    private fun statusDotInfo(term: RemoteTerminal, online: Boolean): Triple<Int, Boolean, Boolean>? =
+        when (QuartzFormat.effectiveStatus(term.status, online)) {
+            "working" -> Triple(workingColor, true, false)
+            "error" -> Triple(dangerColor, false, false)
+            "done" -> if (term.inInbox) Triple(okColor, false, false) else null
+            "off" -> Triple(muted, false, true)
+            else -> null
+        }
 
     private fun startPulseAnimation(target: View) {
         val alpha = ObjectAnimator.ofFloat(target, View.ALPHA, 1f, 0.28f).apply {
@@ -953,18 +1103,21 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         shortCwd: String,
         isCurrent: Boolean,
         isInboxMode: Boolean,
+        disconnected: Boolean = false,
     ): LinearLayout {
         val card = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(10), dp(6), dp(10))
-            background = if (isCurrent) sharpBox(accentSoft, null, 7f) else null
+            background = if (isCurrent && !disconnected) sharpBox(accentSoft, null, 7f) else null
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(2)
             }
-            setOnClickListener {
-                close()
-                listener?.onSelectSession(machine, term.termId)
+            if (!disconnected) {
+                setOnClickListener {
+                    close()
+                    listener?.onSelectSession(machine, term.termId)
+                }
             }
         }
 
@@ -976,8 +1129,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(if (isCurrent) accentFg else accent)
-            background = sharpBox(if (isCurrent) accent else accentSoft, null, 5f)
+            setTextColor(when { disconnected -> muted; isCurrent -> accentFg; else -> accent })
+            background = sharpBox(if (disconnected) surface2 else if (isCurrent) accent else accentSoft, if (disconnected) border else null, 5f)
         }
         card.addView(avatar, LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(11) })
 
@@ -987,35 +1140,41 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTextColor(fg)
+            setTextColor(if (disconnected) muted else fg)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        val subText = if (isInboxMode && !term.statusMessage.isNullOrBlank()) {
-            "${machine.name} · ${term.statusMessage}"
-        } else {
-            "${machine.name} · $shortCwd"
+        val subText = when {
+            disconnected && isInboxMode -> "${machine.name} · disconnected"
+            disconnected -> "${machine.name} · $shortCwd"
+            isInboxMode && !term.statusMessage.isNullOrBlank() -> "${machine.name} · ${term.statusMessage}"
+            else -> "${machine.name} · $shortCwd"
         }
         col.addView(TextView(context).apply {
             text = subText
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTextColor(if (isInboxMode && term.status == "error") dangerColor else muted)
+            setTextColor(if (!disconnected && isInboxMode && term.status == "error") dangerColor else muted)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
         card.addView(col, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        val statusDot = statusDotInfo(term)
+        val statusDot = statusDotInfo(term, online = !disconnected)
         if (statusDot != null) {
-            val (dotColor, shouldPulse) = statusDot
+            val (dotColor, shouldPulse, hollow) = statusDot
             val dot = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dpF(2f)
-                    setColor(dotColor)
+                    if (hollow) {
+                        setColor(Color.TRANSPARENT)
+                        setStroke(dp(1), dotColor)
+                    } else {
+                        setColor(dotColor)
+                    }
                 }
-                contentDescription = term.status
+                contentDescription = QuartzFormat.effectiveStatus(term.status, !disconnected)
             }
             card.addView(dot, LayoutParams(dp(8), dp(8)).apply { marginStart = dp(8); marginEnd = dp(6) })
             if (shouldPulse) startPulseAnimation(dot)
@@ -1061,6 +1220,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
         lastSnapshots = updated
+        persistLastKnownIfChanged()
         updateTabStyles()
         listener?.onSnapshotsUpdated(updated)
         if (isOpen()) renderCurrentTab()
@@ -1068,6 +1228,26 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private fun dismissFromInbox(machine: MachineProfile, termId: String, card: View, clearBtn: View) {
         val key = sessionKey(machine.id, termId)
+        if (!isMachineOnline(machine.id)) {
+            // Local-only dismiss while disconnected; replayed on the next successful fetch.
+            ensurePendingLoaded()
+            val term = lastSnapshots.firstOrNull { it.machine.id == machine.id }
+                ?.terminals?.firstOrNull { it.termId == termId }
+            pendingDismissUpdatedAt[key] = term?.statusUpdatedAt ?: 0.0
+            savePendingDismiss()
+            card.isEnabled = false
+            card.isClickable = false
+            clearBtn.isEnabled = false
+            clearBtn.isClickable = false
+            card.animate()
+                .alpha(0f)
+                .translationX(dpF(36f))
+                .scaleY(0.92f)
+                .setDuration(180L)
+                .withEndAction { dismissOptimistically(machine.id, termId) }
+                .start()
+            return
+        }
         if (!dismissingKeys.add(key)) return
         dismissedAtByKey[key] = SystemClock.elapsedRealtime()
 
@@ -1110,6 +1290,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             }
         }
         lastSnapshots = updated
+        persistLastKnownIfChanged()
         updateTabStyles()
         listener?.onSnapshotsUpdated(updated)
         if (isOpen()) renderCurrentTab()
@@ -1121,6 +1302,29 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     private fun killTerminal(machine: MachineProfile, termId: String, card: View, closeBtn: View) {
         val key = sessionKey(machine.id, termId)
+        if (!isMachineOnline(machine.id)) {
+            // Local-only close while disconnected; DELETE replayed on the next successful fetch.
+            ensurePendingLoaded()
+            pendingCloseKeys.add(key)
+            pendingDismissUpdatedAt.remove(key)
+            savePendingClose()
+            savePendingDismiss()
+            card.isEnabled = false
+            card.isClickable = false
+            closeBtn.isEnabled = false
+            closeBtn.isClickable = false
+            card.animate()
+                .alpha(0f)
+                .translationX(dpF(36f))
+                .scaleY(0.92f)
+                .setDuration(180L)
+                .withEndAction {
+                    removeTerminalOptimistically(machine.id, termId)
+                    listener?.onSessionClosed(machine, termId)
+                }
+                .start()
+            return
+        }
         if (!closingKeys.add(key)) return
         closedAtByKey[key] = SystemClock.elapsedRealtime()
 

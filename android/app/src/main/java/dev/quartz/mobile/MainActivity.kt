@@ -387,9 +387,9 @@ class MainActivity : AppCompatActivity() {
                             snap.terminals.any { it.termId == activeTermId }
                     }
                     if (!activeStillAlive && activeTermId == null && !homeHub.isOpen()) {
-                        val sameMachine = snapshots.firstOrNull { it.machine.id == activeMachine?.id }
+                        val sameMachine = snapshots.firstOrNull { it.machine.id == activeMachine?.id && it.online }
                         val nextPair = sameMachine?.terminals?.firstOrNull()?.let { sameMachine.machine to it.termId }
-                            ?: snapshots.firstOrNull { it.terminals.isNotEmpty() }
+                            ?: snapshots.firstOrNull { it.online && it.terminals.isNotEmpty() }
                                 ?.let { it.machine to it.terminals.first().termId }
                         if (nextPair != null) {
                             hideStatusOverlay()
@@ -513,7 +513,7 @@ class MainActivity : AppCompatActivity() {
         val hostStr = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
         termTitle.text = titleText
         termSub.text = if (m != null) "${m.name} · $hostStr" else ""
-        val pending = lastSnapshots.sumOf { s -> if (!s.online) 0 else s.terminals.count { it.inInbox } }
+        val pending = lastSnapshots.sumOf { s -> s.terminals.count { it.inInbox } }
         if (pending > 0) {
             inboxBadge.text = if (pending > 99) "99+" else pending.toString()
             inboxBadge.visibility = View.VISIBLE

@@ -229,6 +229,82 @@ class QuartzMobileUnitTest {
     }
 
     @Test
+    fun effectiveStatusIsOffWheneverMachineOffline() {
+        assertEquals("off", QuartzFormat.effectiveStatus("working", online = false))
+        assertEquals("off", QuartzFormat.effectiveStatus("done", online = false))
+        assertEquals("off", QuartzFormat.effectiveStatus("error", online = false))
+        assertEquals("off", QuartzFormat.effectiveStatus("idle", online = false))
+        assertEquals("working", QuartzFormat.effectiveStatus("working", online = true))
+        assertEquals("done", QuartzFormat.effectiveStatus("done", online = true))
+    }
+
+    @Test
+    fun mergeFetchedFiltersPendingCloseAndMasksPendingDismiss() {
+        val fetched = listOf(
+            RemoteTerminal("t1", "/home/dw/a", alive = true, title = "Keep", status = "done", statusUpdatedAt = 100.0, inInbox = true),
+            RemoteTerminal("t2", "/home/dw/b", alive = true, title = "ClosedOffline", status = "working", statusUpdatedAt = 100.0),
+            RemoteTerminal("t3", "/home/dw/c", alive = true, title = "Working", status = "working", statusUpdatedAt = 100.0),
+        )
+        val merged = QuartzFormat.mergeFetchedTerminals(
+            fetched = fetched,
+            machineId = "m1",
+            pendingCloseKeys = setOf("m1:t2", "m2:other"),
+            pendingDismissUpdatedAt = mapOf("m1:t1" to 100.0, "m2:other" to 5.0),
+        )
+        assertEquals(listOf("t1", "t3"), merged.terminals.map { it.termId })
+        assertFalse(merged.terminals[0].inInbox)
+        // Still awaiting replay, so both m1 entries survive; m2 entries untouched.
+        assertEquals(setOf("m1:t2", "m2:other"), merged.pendingCloseKeys)
+        assertEquals(mapOf("m1:t1" to 100.0, "m2:other" to 5.0), merged.pendingDismissUpdatedAt)
+    }
+
+    @Test
+    fun mergeFetchedPrunesAbsentAndSupersededPendingEntries() {
+        val fetched = listOf(
+            // Newer done event than the one dismissed offline: must show in Inbox again.
+            RemoteTerminal("t1", "/home/dw/a", alive = true, status = "done", statusUpdatedAt = 200.0, inInbox = true),
+        )
+        val merged = QuartzFormat.mergeFetchedTerminals(
+            fetched = fetched,
+            machineId = "m1",
+            pendingCloseKeys = setOf("m1:gone"),
+            pendingDismissUpdatedAt = mapOf("m1:t1" to 100.0, "m1:gone" to 100.0),
+        )
+        assertEquals(listOf("t1"), merged.terminals.map { it.termId })
+        assertTrue(merged.terminals[0].inInbox)
+        assertTrue(merged.pendingCloseKeys.isEmpty())
+        assertTrue(merged.pendingDismissUpdatedAt.isEmpty())
+    }
+
+    @Test
+    fun lastKnownCacheJsonRoundTrips() {
+        val cache = mapOf(
+            "m1" to CachedMachineTerminals(
+                homeDir = "/home/dw",
+                terminals = listOf(
+                    RemoteTerminal(
+                        termId = "t1",
+                        cwd = "/home/dw/repo",
+                        alive = true,
+                        title = "Fix SSE",
+                        sessionId = "s1",
+                        status = "done",
+                        statusMessage = "Completed in 3.2s",
+                        statusUpdatedAt = 1700.5,
+                        inInbox = true,
+                    ),
+                    RemoteTerminal("t2", "/home/dw/other", alive = true, title = null, status = "working", statusUpdatedAt = 0.0),
+                ),
+            ),
+            "m2" to CachedMachineTerminals(homeDir = "", terminals = emptyList()),
+        )
+        val decoded = QuartzFormat.decodeLastKnown(QuartzFormat.encodeLastKnown(cache))
+        assertEquals(cache, decoded)
+        assertTrue(QuartzFormat.decodeLastKnown("").isEmpty())
+        assertTrue(QuartzFormat.decodeLastKnown("not json").isEmpty())
+    }
+
+    @Test
     fun terminalTextareaDetectionDistinguishesTerminalFromOtherInputs() {
         val xtermTextarea = InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
