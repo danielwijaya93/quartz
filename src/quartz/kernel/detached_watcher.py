@@ -140,13 +140,18 @@ async def watch_detached_job(
                 )
                 return
             if not DetachedJobRegistry.is_alive(job_dir, meta):
+                result = DetachedJobRegistry.read_result(job_dir)
                 _emit(
                     _done_event(
                         pid=pid,
                         command=command,
-                        exit_code=-1,
-                        duration=max(0.0, time.time() - started_at),
-                        timed_out=False,
+                        exit_code=int(result.get("exit_code", -1)) if result is not None else -1,
+                        duration=(
+                            float(result.get("duration", 0.0))
+                            if result is not None
+                            else max(0.0, time.time() - started_at)
+                        ),
+                        timed_out=bool(result.get("timed_out", False)) if result is not None else False,
                         tail=_tail_lines(
                             DetachedJobRegistry.output(job_dir), _DONE_TAIL_LINES
                         ),

@@ -131,6 +131,8 @@ class DetachedJobRegistry:
         return self.is_alive(job_dir, meta)
 
     def signal(self, job_dir: Path, meta: dict[str, Any], sig: int) -> bool:
+        if self.read_result(job_dir) is not None:
+            return False
         signaled = False
         targets = [int(meta["pid"])]
         child_file = job_dir / "child.pid"
@@ -159,6 +161,15 @@ class DetachedJobRegistry:
                     "dropped_lines": 0,
                 }
             if not self._alive(job_dir, meta):
+                res = self.read_result(job_dir)
+                if res is not None:
+                    return {
+                        "exit_code": int(res.get("exit_code", -1)),
+                        "output": self.output(job_dir),
+                        "duration": float(res.get("duration", 0.0)),
+                        "timed_out": bool(res.get("timed_out", False)),
+                        "dropped_lines": 0,
+                    }
                 return {
                     "exit_code": -1,
                     "output": self.output(job_dir),

@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TextIO
 
+from rich.cells import cell_len
 from rich.console import Console
 from rich.style import Style
 from rich.text import Text
@@ -57,6 +58,20 @@ def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **k
     return raw
 
 
+def _clip_cells(text: str, max_cells: int) -> str:
+    if max_cells <= 0:
+        return ""
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        w = cell_len(ch)
+        if used + w > max_cells:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out)
+
+
 def render_rich_lines(renderable: Any, width: int) -> list[str]:
     """Render a Rich renderable into ANSI lines without trailing newlines."""
     if renderable is None:
@@ -96,15 +111,17 @@ def format_completion_rows(completions: list[Any], selected: int | None, width: 
         meta = comp.meta
         available = max(1, width)
         line = f"  {label}"
+        line_w = cell_len(line)
         if meta:
-            room = available - len(line) - 2
+            room = available - line_w - 2
             if room > 3:
-                trimmed = meta if len(meta) <= room else meta[: room - 1] + "…"
+                trimmed = meta if cell_len(meta) <= room else _clip_cells(meta, room - 1) + "…"
                 line = f"{line}  {trimmed}"
-        if len(line) > available:
-            line = line[: available - 1] + "…"
-        elif is_sel:
-            line = line.ljust(available)
+                line_w = cell_len(line)
+        if line_w > available:
+            line = _clip_cells(line, max(0, available - 1)) + "…"
+        elif is_sel and line_w < available:
+            line = line + " " * (available - line_w)
         if pos:
             rows.append("\n")
         rows.append(line, style=Style(reverse=True) + active_palette().accent if is_sel else "")

@@ -189,7 +189,9 @@ class ZygoteClient:
             for attempt in range(2):
                 sock = self._ensure_started_locked()
                 try:
-                    sock.sendmsg([payload], cmsg)
+                    sent = sock.sendmsg([payload], cmsg)
+                    if sent < len(payload):
+                        sock.sendall(payload[sent:])
                     raw = _recv_line(sock)
                     resp = json.loads(raw.decode("utf-8"))
                     if "pid" not in resp:
@@ -258,8 +260,13 @@ class ZygoteClient:
             return proc
         except Exception:
             _close_fds(stdin_w, stdout_r, stderr_r, status_r)
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            try:
                 os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.kill(pid, signal.SIGKILL)
+            except (PermissionError, OSError):
+                pass
             raise
 
     def _shutdown_locked(self) -> None:
@@ -337,12 +344,19 @@ def _recv_fork_request(sock: socket.socket) -> tuple[dict[str, Any], list[int]] 
     for cmsg_level, cmsg_type, cmsg_data in ancdata:
         if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
             fds.frombytes(cmsg_data[: len(cmsg_data) - (len(cmsg_data) % fds.itemsize)])
-    while not data.endswith(b"\n"):
-        more = sock.recv(65536)
-        if not more:
-            break
-        data += more
-    return json.loads(data.decode("utf-8")), list(fds)
+    fd_list = list(fds)
+    try:
+        while not data.endswith(b"\n"):
+            if len(data) > _MAX_CTRL_BYTES:
+                raise ValueError("Zygote fork request exceeded limit")
+            more = sock.recv(65536)
+            if not more:
+                break
+            data += more
+        return json.loads(data.decode("utf-8")), fd_list
+    except Exception:
+        _close_fds(*fd_list)
+        raise
 
 
 def _reap_children(children: dict[int, int]) -> None:
@@ -452,6 +466,10 @@ def _serve_zygote(ctrl_fd: int) -> None:
                 pid = os.fork()
                 if pid == 0:
                     to_close = [ctrl_sock.fileno(), wake_r, wake_w, status_w, *children.values()]
+                    sel_fd = getattr(sel, "fileno", None)
+                    if callable(sel_fd):
+                        with contextlib.suppress(Exception):
+                            to_close.append(int(sel_fd()))
                     _run_forked_child(
                         req=req,
                         stdin_r=stdin_r,

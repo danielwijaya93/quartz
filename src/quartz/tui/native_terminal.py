@@ -157,9 +157,20 @@ class TerminalSession:
                     chunk = os.read(fd, 4096)
                 except OSError:
                     chunk = b""
+                if not chunk:
+                    with contextlib.suppress(Exception):
+                        loop.remove_reader(fd)
                 on_bytes(chunk)
 
-            loop.add_reader(fd, _read_posix)
+            try:
+                loop.add_reader(fd, _read_posix)
+            except BaseException:
+                self._write_raw(_BRACKETED_PASTE_OFF)
+                with contextlib.suppress(Exception):
+                    termios.tcsetattr(fd, termios.TCSADRAIN, self._old_termios)
+                self._old_termios = None
+                self._stdin_fd = None
+                raise
         self._install_sigwinch(loop, on_resize)
 
     def _enter_windows(

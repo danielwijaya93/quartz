@@ -266,6 +266,7 @@ def _start_stdin_reader(
                     with contextlib.suppress(RuntimeError):
                         loop.call_soon_threadsafe(exec_queue.put_nowait, msg)
         finally:
+            worker._channel.fail_pending(loop)
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(exec_queue.put_nowait, None)
 

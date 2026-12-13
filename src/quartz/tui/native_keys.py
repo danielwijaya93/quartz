@@ -107,11 +107,13 @@ def _decode_csi_u(params: list[int]) -> KeyEvent | None:
 
 def _decode_csi(param_str: str, final: str) -> KeyEvent | None:
     """Decode a complete CSI sequence ``ESC [ <params> <final>``."""
-    raw_parts = [p for p in param_str.split(";") if p]
+    raw_parts = param_str.split(";") if param_str else []
     params: list[int] = []
     for part in raw_parts:
         sub = part.split(":")[0]
-        if sub.isdigit():
+        if not sub:
+            params.append(0)
+        elif sub.isdigit():
             params.append(int(sub))
         else:
             return None
@@ -234,14 +236,22 @@ class KeyDecoder:
             if name is not None:
                 events.append(KeyEvent(name))
             return True
-        # Alt + key (ESC followed by a single byte)
+        if b1 == 0x1B:
+            del self._buf[0]
+            events.append(KeyEvent("escape"))
+            return True
+        if b1 >= 0x80:
+            need = _utf8_seq_len(b1)
+            if len(self._buf) < 1 + need:
+                return False
+            del self._buf[: 1 + need]
+            return True
+        # Alt + key (ESC followed by a single ASCII byte)
         del self._buf[:2]
         if b1 in (13, 10):
             events.append(KeyEvent("alt+enter"))
         elif b1 in (127, 8):
             events.append(KeyEvent("alt+backspace"))
-        elif b1 == 0x1B:
-            events.append(KeyEvent("escape"))
         elif 32 <= b1 < 127:
             events.append(KeyEvent(f"alt+{chr(b1).lower()}"))
         return True

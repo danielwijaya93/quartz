@@ -27,10 +27,14 @@ def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id or "cell")
     import tempfile
 
-    spill_dir = Path(tempfile.gettempdir()) / "quartz_outputs"
-    spill_dir.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(spill_dir, 0o700)
+    uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+    spill_dir = Path(tempfile.gettempdir()) / f"quartz_outputs{uid_suffix}"
+    if spill_dir.is_symlink():
+        spill_dir = Path(tempfile.mkdtemp(prefix="quartz_outputs_"))
+    else:
+        spill_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(spill_dir, 0o700)
     # Prune stale spill files (> 24h old) so /tmp/quartz_outputs stays bounded.
     cutoff = time.time() - 86_400
     with contextlib.suppress(OSError):
@@ -108,16 +112,23 @@ class BashHandle:
         use_shell = argv is None
         import subprocess
 
-        self._proc = subprocess.Popen(
-            spawn_cmd,
-            shell=use_shell,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            cwd=str(cwd) if cwd is not None else os.getcwd(),
-            env=env if env is not None else os.environ.copy(),
-        )
+        try:
+            self._proc = subprocess.Popen(
+                spawn_cmd,
+                shell=use_shell,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                cwd=str(cwd) if cwd is not None else os.getcwd(),
+                env=env if env is not None else os.environ.copy(),
+            )
+        except BaseException:
+            if self._output_sink is not None:
+                with contextlib.suppress(OSError):
+                    self._output_sink.close()
+                self._output_sink = None
+            raise
         self.pid = self._proc.pid
         self._task = asyncio.create_task(self._monitor())
         self._escalate_task: asyncio.Task[None] | None = None
@@ -158,7 +169,21 @@ class BashHandle:
             return
         self._signal_targets(sig)
         if sig != signal.SIGKILL and grace > 0:
-            self._escalate_task = asyncio.create_task(self._escalate_kill(grace))
+            loop = self._task.get_loop()
+            if not loop.is_closed():
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is loop:
+                    self._escalate_task = loop.create_task(self._escalate_kill(grace))
+                else:
+                    def _schedule() -> None:
+                        if self.running:
+                            self._escalate_task = loop.create_task(self._escalate_kill(grace))
+
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(_schedule)
 
     async def _escalate_kill(self, grace: float) -> None:
         await asyncio.sleep(grace)

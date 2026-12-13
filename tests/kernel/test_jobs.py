@@ -706,3 +706,21 @@ def test_invalid_escape_sequence_emits_no_syntax_warning() -> None:
     assert [w for w in caught if issubclass(w.category, SyntaxWarning)] == []
     assert actions == ["find"]
     assert "Search" in intent
+
+
+def test_detached_registry_signal_skips_finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import signal
+
+    from quartz.kernel.detached_jobs import DetachedJobRegistry
+
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path))
+    reg = DetachedJobRegistry(spawn_spec=lambda _c: (None, {}))
+    job_dir = tmp_path / "job-1"
+    job_dir.mkdir()
+    (job_dir / "result.json").write_text(json.dumps({"exit_code": 0, "duration": 0.1}), encoding="utf-8")
+
+    killed: list[int] = []
+    monkeypatch.setattr("os.killpg", lambda pid, sig: killed.append(pid))
+    assert reg.signal(job_dir, {"pid": 99999}, signal.SIGTERM) is False
+    assert killed == []

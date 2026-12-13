@@ -386,3 +386,18 @@ def test_native_dock_imports_zero_textual_modules() -> None:
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_key_decoder_double_esc_alt_utf8_and_empty_csi_params() -> None:
+    from quartz.tui.native_keys import KeyDecoder, KeyEvent
+
+    dec = KeyDecoder()
+    # ESC immediately followed by arrow-up (\x1b[A) must yield escape + up, not literal "[A".
+    assert dec.feed(b"\x1b\x1b[A") == [KeyEvent("escape"), KeyEvent("up")]
+
+    # Alt + multi-byte UTF-8 must consume the whole character without leaking \ufffd.
+    assert dec.feed(b"\x1b" + "é".encode()) == []
+    assert dec.feed(b"a") == [KeyEvent("a", text="a")]
+
+    # Empty leading CSI param preserves modifier position (ESC [ ; 5 A -> ctrl+up).
+    assert dec.feed(b"\x1b[;5A") == [KeyEvent("ctrl+up")]
