@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from rich.text import Text
 
-from quartz.core.loop_model import SteeringQueue
+from quartz.core.loop import SteeringQueue
 from quartz.tui.banner import BannerState, branch_for, format_banner_text
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.dock_completions import CompletionPopup
