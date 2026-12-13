@@ -17,7 +17,6 @@ from conftest import FakeStream, RecordingObserver
 
 import quartz.core.turn as turn
 from quartz.core import loop as loop_mod
-from quartz.core import loop_model
 from quartz.core.compact import CompactionReason, CompactionResult
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.core.loop import TurnAborted, TurnUsage, agent_loop
@@ -511,7 +510,7 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # new knob per transport.
     for module, name, limit in (
         (loop_mod, "agent_loop", 18),
-        (loop_model, "_call_model", 9),
+        (loop_mod, "_call_model", 9),
     ):
         params = _params(_function(_loop_ast(module), name))
         assert len(params) <= limit, [p.arg for p in params]

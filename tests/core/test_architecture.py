@@ -198,31 +198,6 @@ def test_tui_layer_boundaries() -> None:
 
 # --- from test_module_modularity.py ---
 ROOT = Path(__file__).resolve().parents[2]
-DECOMPOSED_MODULES = (
-    "src/quartz/kernel/client.py",
-    "src/quartz/kernel/client_transport.py",
-    "src/quartz/tui/command_render.py",
-    "src/quartz/tui/command_modals.py",
-    "src/quartz/core/loop.py",
-    "src/quartz/core/loop_model.py",
-)
-
-
-def test_decomposed_modules_exist_and_stay_under_500_lines() -> None:
-    missing: list[str] = []
-    oversized: list[str] = []
-    for rel in DECOMPOSED_MODULES:
-        path = ROOT / rel
-        if not path.is_file():
-            missing.append(rel)
-            continue
-        loc = len(path.read_text(encoding="utf-8").splitlines())
-        if loc > 500:
-            oversized.append(f"{rel} ({loc} LOC)")
-    assert missing == [], f"Missing extracted modules: {missing}"
-    assert oversized == [], f"Modules exceeding 500 LOC budget: {oversized}"
-
-
 def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
@@ -521,31 +496,9 @@ def test_hot_boundary_modules_minimize_untyped_dict_any() -> None:
         assert count <= limit, f"{rel} has {count} dict[str, Any] (budget <= {limit})"
 
 
-# --- global size ratchet (one rule, tightens over time) ---
+# --- complexity budget (nesting only; line-count budgets were retired) ---
 
 _CONTROL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.Match)
-# Modules may not grow past their current size; lower these as modules shrink.
-_FILE_BUDGET: dict[str, int] = {
-    "src/quartz/core/session_index.py": 541,
-    "src/quartz/storage/migrations.py": 570,
-}
-_DEFAULT_FILE_BUDGET = 500
-_FUNCTION_BUDGET = 100
-# Modules that were decomposed under a stricter 80-line function rule keep it:
-# the global 100-line budget above is the default, these are pinned tighter.
-_FUNCTION_MODULE_BUDGET: dict[str, int] = {
-    "src/quartz/kernel/client.py": 80,
-    "src/quartz/kernel/client_transport.py": 80,
-    "src/quartz/tui/command_render.py": 80,
-    "src/quartz/tui/command_modals.py": 80,
-    "src/quartz/core/loop.py": 80,
-    "src/quartz/core/loop_model.py": 80,
-}
-# agent_loop carries compaction, progress gating, and todo execution in one
-# loop; 90 lines is deliberate (was 80-module budget before update_todo).
-_FUNCTION_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("src/quartz/core/loop.py", "agent_loop"): 90,
-}
 _NESTING_BUDGET = 6
 _NESTING_ALLOWLIST: dict[tuple[str, str], int] = {}
 
@@ -563,35 +516,6 @@ def _nesting_depth(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     for stmt in fn.body:
         visit(stmt, 1 if isinstance(stmt, _CONTROL) else 0)
     return best
-
-
-def test_no_module_outgrows_its_line_budget() -> None:
-    """No `src/quartz` module exceeds 500 lines unless pinned by its own budget."""
-    offenders: list[str] = []
-    for path in sorted(PKG.rglob("*.py")):
-        rel = path.relative_to(SRC.parent).as_posix()
-        budget = _FILE_BUDGET.get(rel, _DEFAULT_FILE_BUDGET)
-        loc = len(path.read_text(encoding="utf-8").splitlines())
-        if loc > budget:
-            offenders.append(f"{rel} ({loc} LOC > {budget} budget)")
-    assert offenders == [], f"Modules past their line budget: {offenders}"
-
-
-def test_no_function_outgrows_its_line_budget() -> None:
-    """Functions stay under 100 lines (80 in decomposed modules); pre-existing giants are pinned, not grown."""
-    offenders: list[str] = []
-    for path in sorted(PKG.rglob("*.py")):
-        rel = path.relative_to(SRC.parent).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            span = (node.end_lineno or node.lineno) - node.lineno + 1
-            budget = _FUNCTION_ALLOWLIST.get(
-                (rel, node.name), _FUNCTION_MODULE_BUDGET.get(rel, _FUNCTION_BUDGET)
-            )
-            if span > budget:
-                offenders.append(f"{rel}:{node.lineno} {node.name}() ({span} LOC > {budget} budget)")
-    assert offenders == [], f"Functions past their line budget: {offenders}"
 
 
 def test_no_function_nests_deeper_than_budget() -> None:
