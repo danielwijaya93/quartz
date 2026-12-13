@@ -102,8 +102,9 @@ class NativeSettingsScreen(NativeModal):
         attr = {"reserve": "compact_reserve_tokens", "keep": "keep_recent_tokens", "progress": "progress_every"}[key]
         return int(getattr(self._rt, attr, 0))
 
-    def _current_value(self, item: _SettingItem) -> str:
-        settings = load_settings()
+    def _current_value(self, item: _SettingItem, settings: Any = None) -> str:
+        if settings is None:
+            settings = load_settings()
         if item.key == "theme":
             name = getattr(self._host, "_theme_name", None) or settings.theme or DEFAULT_THEME
             return f"{name} (terminal)" if uses_terminal_palette(name) else name
@@ -139,7 +140,9 @@ class NativeSettingsScreen(NativeModal):
             idx = (profiles.index(cur) + delta) % len(profiles) if cur in profiles else 0
             self._apply_cmd(f"agents {profiles[idx]}")
         elif item.kind == "bool":
-            self._apply_cmd(f"{item.key} {'off' if (settings.efficient_mode if item.key == 'efficient' else settings.notifications) else 'on'}")
+            attr = "efficient_mode" if item.key == "efficient" else "notifications"
+            current = bool(getattr(self._rt, attr, getattr(settings, attr)))
+            self._apply_cmd(f"{item.key} {'off' if current else 'on'}")
         elif item.kind == "int":
             cur_val = int(self._current_value(item))
             nxt_val = _step_preset(cur_val, item.presets, delta)
@@ -205,7 +208,8 @@ class NativeSettingsScreen(NativeModal):
         search_line.append(prefix, style="dim")
         search_line.append_text(s_ed.lines[0])
         body: list[Text] = [search_line, Text("")]
-        rows = [(item.label, self._current_value(item)) for item in self._visible]
+        settings = load_settings()
+        rows = [(item.label, self._current_value(item, settings=settings)) for item in self._visible]
         body.extend(_chevron_rows(rows, self._cursor, empty_text="No matching settings."))
         cursor_pos = (0, len(prefix) + s_ed.cursor[1])
         if self._visible:

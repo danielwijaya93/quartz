@@ -24,6 +24,7 @@ from quartz import __version__
 from quartz.server.auth import COOKIE_NAME, ServerAuth
 from quartz.server.events import EventBroker
 from quartz.server.files import (
+    MAX_UPLOAD_BYTES,
     browse_directories,
     list_recent_workspaces,
     list_workspace_files,
@@ -271,15 +272,31 @@ class _ServerRoutes:
             return JSONResponse({"error": "Terminal not found"}, status_code=404)
         form = await request.form()
         uploaded: list[dict[str, Any]] = []
-        for _key, value in form.multi_items():
-            if not isinstance(value, UploadFile):
-                continue
-            data = await value.read()
-            try:
-                saved = await asyncio.to_thread(save_uploaded_file, term.cwd, value.filename or "upload.bin", data)
-            except ValueError as exc:
-                return JSONResponse({"error": str(exc)}, status_code=400)
-            uploaded.append(saved.to_dict(term_id))
+        try:
+            for _key, value in form.multi_items():
+                if not isinstance(value, UploadFile):
+                    continue
+                chunks = bytearray()
+                limit = MAX_UPLOAD_BYTES
+                while True:
+                    chunk = await value.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                    if len(chunks) > limit:
+                        return JSONResponse(
+                            {"error": f"File exceeds {limit // (1024 * 1024)} MiB limit"},
+                            status_code=400,
+                        )
+                try:
+                    saved = await asyncio.to_thread(
+                        save_uploaded_file, term.cwd, value.filename or "upload.bin", bytes(chunks)
+                    )
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=400)
+                uploaded.append(saved.to_dict(term_id))
+        finally:
+            await form.close()
         if not uploaded:
             return JSONResponse({"error": "No files provided"}, status_code=400)
         if request.query_params.get("inject", "1") != "0" and term.alive:

@@ -283,8 +283,7 @@ class HostBashManager:
             det = self._detached.find(pid)
             if det is None:
                 return False, ""
-            text = self._detached.output(det[0])
-            return True, "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
+            return True, self._detached.tail(det[0], lines)
         return True, handle.tail(lines)
 
     def output_job(self, pid: int) -> tuple[bool, str]:

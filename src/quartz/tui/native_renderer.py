@@ -72,22 +72,37 @@ def _clip_cells(text: str, max_cells: int) -> str:
     return "".join(out)
 
 
+_RICH_LINE_CACHE_LOCK = threading.Lock()
+_RICH_LINE_CACHE: tuple[int, Any, io.StringIO, Console] | None = None
+
+
 def render_rich_lines(renderable: Any, width: int) -> list[str]:
     """Render a Rich renderable into ANSI lines without trailing newlines."""
+    global _RICH_LINE_CACHE
     if renderable is None:
         return []
-    buf = io.StringIO()
-    offscreen = Console(
-        file=buf,
-        width=max(1, width),
-        height=25,
-        force_terminal=True,
-        color_system="truecolor",
-        legacy_windows=False,
-        theme=rich_theme(active_palette()),
-    )
-    offscreen.print(renderable, end="")
-    raw = buf.getvalue()
+    w = max(1, width)
+    palette = active_palette()
+    with _RICH_LINE_CACHE_LOCK:
+        cached = _RICH_LINE_CACHE
+        if cached is not None and cached[0] == w and cached[1] == palette:
+            buf, offscreen = cached[2], cached[3]
+            buf.seek(0)
+            buf.truncate(0)
+        else:
+            buf = io.StringIO()
+            offscreen = Console(
+                file=buf,
+                width=w,
+                height=25,
+                force_terminal=True,
+                color_system="truecolor",
+                legacy_windows=False,
+                theme=rich_theme(palette),
+            )
+            _RICH_LINE_CACHE = (w, palette, buf, offscreen)
+        offscreen.print(renderable, end="")
+        raw = buf.getvalue()
     return raw.split("\n") if raw else []
 
 

@@ -19,6 +19,7 @@ import httpx2
 from quartz.providers.config import resolve_http_timeout
 
 __all__ = [
+    "build_async_http_client",
     "close_shared_async_http_clients",
     "get_shared_async_http_client",
 ]
@@ -48,6 +49,18 @@ def _timeout_key(timeout: httpx2.Timeout | float) -> tuple[Any, ...]:
         getattr(timeout, "read", None),
         getattr(timeout, "write", None),
         getattr(timeout, "pool", None),
+    )
+
+
+def build_async_http_client(
+    timeout: httpx2.Timeout | float | None = None,
+) -> httpx2.AsyncClient:
+    """Create a tuned ``httpx2.AsyncClient`` with 60s keepalive and HTTP/2 when available."""
+    resolved = resolve_http_timeout() if timeout is None else timeout
+    return httpx2.AsyncClient(
+        timeout=resolved,
+        limits=_POOL_LIMITS,
+        http2=_HTTP2_AVAILABLE,
     )
 
 

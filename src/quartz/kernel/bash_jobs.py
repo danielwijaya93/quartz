@@ -77,6 +77,7 @@ class BashHandle:
 
     MAX_LINES = 20_000
     _READ_CHUNK = 65_536
+    _MAX_PARTIAL_CHARS = 65_536
 
     def __init__(
         self,
@@ -210,7 +211,12 @@ class BashHandle:
             self._append_line(line + "\n")
         tail = parts[-1]
         if tail:
-            self._partial = tail.rsplit("\r", 1)[-1] if "\r" in tail else tail
+            if "\r" in tail:
+                tail = tail.rsplit("\r", 1)[-1]
+            if len(tail) > self._MAX_PARTIAL_CHARS:
+                self._append_line(tail[: self._MAX_PARTIAL_CHARS] + "\n")
+                tail = tail[self._MAX_PARTIAL_CHARS :]
+            self._partial = tail
 
     def _flush_partial(self) -> None:
         if self._partial:

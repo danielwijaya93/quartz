@@ -237,12 +237,14 @@ class AgentRuntime:
         """Persist conversation messages, UI metadata, and usage statistics."""
         self.active_session.save_messages(self.messages, compacted=compacted)
         if hasattr(self.active_session, "save_ui_meta"):
-            self.active_session.save_ui_meta()
+            self.active_session.save_ui_meta(sync=False)
         if self.usage_stats.prompt_tokens > 0 or self.usage_stats.total_prompt_tokens > 0:
-            self.active_session.save_usage(self.usage_stats.to_dict())
+            self.active_session.save_usage(self.usage_stats.to_dict(), sync=False)
 
     async def compact(self, focus: str | None = None) -> CompactionResult:
         """Compact older messages while keeping the kernel alive."""
+        import asyncio
+
         result = await compact_messages(
             self.client,
             self.model,
@@ -256,5 +258,5 @@ class AgentRuntime:
             self.usage_stats.prompt_tokens = (
                 estimate_context_tokens(self.messages) + estimate_text_tokens(self.system_prompt)
             )
-            self.persist(compacted=True)
+            await asyncio.to_thread(self.persist, compacted=True)
         return result

@@ -76,10 +76,8 @@ class TuiTurnView(TurnView):
         self.turn_reasoning.append(text)
 
     def on_text_delta(self, text: str) -> None:
-        # Narration is permanent scrollback; progress is not. Refresh the
-        # live snapshot only — committing here (the old flush) printed one
-        # thought/tool block per narrated segment.
-        self._tracker.refresh()
+        # Narration is permanent scrollback; the 10 Hz dock tick drives live
+        # progress/spinner refreshes without rebuilding the frame per token.
         self.streamed_any[0] = True
         if self._rt.plain_output:
             sys.stdout.write(text)

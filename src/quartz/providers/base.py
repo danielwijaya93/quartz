@@ -443,14 +443,14 @@ class _CompletionAccumulator:
         elif isinstance(event, ToolCallDelta):
             entry = self.tc_acc.setdefault(
                 event.index,
-                {"id": "", "name": "", "arguments": "", "meta": {}},
+                {"id": "", "name": "", "arguments": [], "meta": {}},
             )
             if event.id:
                 entry["id"] = event.id
             if event.name:
                 entry["name"] += event.name
             if event.arguments_delta:
-                entry["arguments"] += event.arguments_delta
+                entry["arguments"].append(event.arguments_delta)
             if event.meta:
                 entry["meta"].update(event.meta)
         elif isinstance(event, UsageEvent):
@@ -461,7 +461,7 @@ class _CompletionAccumulator:
             ToolCall(
                 id=entry["id"],
                 name=entry["name"],
-                arguments=entry["arguments"],
+                arguments="".join(entry["arguments"]),
                 meta=entry["meta"],
             )
             for _, entry in sorted(self.tc_acc.items())

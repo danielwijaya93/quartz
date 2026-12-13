@@ -352,9 +352,11 @@ class TextBuffer:
         cursor_x = cell_len(display[: self._col])
         if cell_len(display) < width:
             return RenderedEditor([Text(display)], (0, cursor_x))
-        # Horizontal window keeping cursor visible
+        # Horizontal window keeping cursor visible (O(N) incremental width)
         start = 0
-        while cell_len(display[start : self._col]) >= width:
+        vis_cursor_x = cursor_x
+        while start < self._col and vis_cursor_x >= width:
+            vis_cursor_x -= max(0, cell_len(display[start]))
             start += 1
         end = start
         used = 0
@@ -365,4 +367,4 @@ class TextBuffer:
             used += w
             end += 1
         vis = display[start:end]
-        return RenderedEditor([Text(vis)], (0, min(width - 1, cell_len(display[start : self._col]))))
+        return RenderedEditor([Text(vis)], (0, min(width - 1, vis_cursor_x)))
