@@ -64,7 +64,7 @@ data class MachineSnapshot(
 object QuartzHttp {
     private val ioThreadCounter = AtomicInteger(1)
 
-    val ioExecutor: ExecutorService = Executors.newFixedThreadPool(4) { r ->
+    val ioExecutor: ExecutorService = Executors.newFixedThreadPool(8) { r ->
         Thread(r, "quartz-io-${ioThreadCounter.getAndIncrement()}").apply { isDaemon = true }
     }
 
@@ -81,19 +81,16 @@ object QuartzHttp {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    /** Fast polling & optimistic close/dismiss calls. */
+    /**
+     * Hub polling & optimistic close/dismiss calls.
+     * Keeps retryOnConnectionFailure(true) so OkHttp transparently recovers
+     * when a pooled HTTP/1.1 keep-alive socket was closed by the server.
+     */
     val pollClient: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(1500, TimeUnit.MILLISECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
-
-    /** Short reachability probe against `/api/info`. */
-    val probeClient: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(1500, TimeUnit.MILLISECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     /** Long-lived SSE stream client (`: ping` arrives every 20s). */

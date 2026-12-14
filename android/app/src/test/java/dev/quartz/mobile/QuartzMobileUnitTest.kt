@@ -207,25 +207,53 @@ class QuartzMobileUnitTest {
     }
 
     @Test
-    fun probeMachineInfoChecksAuthenticatedInfoEndpoint() {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"ok\":true}"))
-            server.enqueue(MockResponse().setResponseCode(401))
-            server.start()
+    fun sseFailureHysteresisAvoidsFlickerOnSingleDropAndMarksOfflineImmediatelyOnAuthError() {
+        // Single transient drop while ONLINE -> immediate retry without flipping OFFLINE
+        val firstDrop = decideSseFailure(MachineStatus.ONLINE, consecutiveFailures = 1)
+        assertFalse(firstDrop.markOffline)
+        assertTrue(firstDrop.immediateRetry)
 
-            val machine = MachineProfile(
-                id = "m6",
-                name = "dev",
-                url = server.url("").toString().trimEnd('/'),
-                token = "secret-tok",
-            )
-            assertTrue(probeMachineInfo(OkHttpClient(), machine))
-            val req = server.takeRequest()
-            assertEquals("/api/info", req.path)
-            assertEquals("Bearer secret-tok", req.getHeader("Authorization"))
+        // Second consecutive failure while ONLINE -> mark OFFLINE and back off
+        val secondDrop = decideSseFailure(MachineStatus.ONLINE, consecutiveFailures = 2)
+        assertTrue(secondDrop.markOffline)
+        assertFalse(secondDrop.immediateRetry)
 
-            assertFalse(probeMachineInfo(OkHttpClient(), machine))
-        }
+        // Initial connect failure from UNKNOWN -> mark OFFLINE immediately
+        val initialFail = decideSseFailure(MachineStatus.UNKNOWN, consecutiveFailures = 1)
+        assertTrue(initialFail.markOffline)
+        assertFalse(initialFail.immediateRetry)
+
+        // Auth failure (401/403) while ONLINE -> mark OFFLINE immediately without fast retry
+        val authFail401 = decideSseFailure(MachineStatus.ONLINE, consecutiveFailures = 1, httpStatusCode = 401)
+        assertTrue(authFail401.markOffline)
+        assertFalse(authFail401.immediateRetry)
+        val authFail403 = decideSseFailure(MachineStatus.ONLINE, consecutiveFailures = 1, httpStatusCode = 403)
+        assertTrue(authFail403.markOffline)
+        assertFalse(authFail403.immediateRetry)
+    }
+
+    @Test
+    fun resolveNewSessionMachinesDeduplicatesAndIncludesInitialMachine() {
+        val m1 = MachineProfile("m1", "mac-mini", "http://100.64.0.1:8765", "t1")
+        val m2 = MachineProfile("m2", "laptop", "http://100.64.0.2:8765", "t2")
+        val m3 = MachineProfile("m3", "termux", "http://127.0.0.1:8765", "")
+
+        // Preserves order and selects initialMachine when present
+        val (list1, init1) = resolveNewSessionMachines(listOf(m1, m2, m1), initialMachine = m2)
+        assertEquals(listOf(m1, m2), list1)
+        assertEquals(m2, init1)
+
+        // Appends initialMachine when not already in list
+        val (list2, init2) = resolveNewSessionMachines(listOf(m1, m2), initialMachine = m3)
+        assertEquals(listOf(m1, m2, m3), list2)
+        assertEquals(m3, init2)
+    }
+
+    @Test
+    fun pollClientRetriesOnStaleKeepAliveConnectionFailure() {
+        assertTrue(QuartzHttp.pollClient.retryOnConnectionFailure)
+        assertTrue(QuartzHttp.pollClient.connectTimeoutMillis >= 5_000)
+        assertTrue(QuartzHttp.pollClient.readTimeoutMillis >= 5_000)
     }
 
     @Test

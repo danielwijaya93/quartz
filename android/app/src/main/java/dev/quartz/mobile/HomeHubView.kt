@@ -51,7 +51,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     var listener: Listener? = null
 
     companion object {
-        private const val HUB_POLL_INTERVAL_MS = 5_000L
+        // Fallback reconcile poll while HomeHub is visible; SSE already pushes
+        // real-time terminal_status updates and online transitions trigger immediate fetches.
+        private const val HUB_POLL_INTERVAL_MS = 15_000L
     }
 
     private var activeMachineId: String? = null
@@ -592,6 +594,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         if (changed && isOpen()) renderCurrentTab()
 
         for (m in machines) {
+            if (MachineStatusMonitor.statusOf(m.id) == MachineStatus.OFFLINE) continue
             fetchAndApplyMachine(m)
         }
     }
@@ -741,21 +744,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 if (seq < latestSeq) return@post
                 val base = reconciledSnapshots(Prefs.getMachines(context))
                 if (!snap.online) {
-                    // Retention: a failed fetch never replaces the last known session list.
-                    val updated = base.map { s ->
-                        if (s.machine.id == machine.id) {
-                            s.copy(online = false, status = MachineStatus.OFFLINE, errorDetail = snap.errorDetail)
-                        } else {
-                            s
-                        }
-                    }
-                    val changed = updated != lastSnapshots
-                    lastSnapshots = updated
-                    if (changed) {
-                        updateTabStyles()
-                        listener?.onSnapshotsUpdated(updated)
-                        if (isOpen()) renderCurrentTab()
-                    }
+                    // Single source of truth: MachineStatusMonitor owns connectivity status.
+                    // A failed poll retains the last known terminals without overriding online state.
                     return@post
                 }
                 ensurePendingLoaded()
@@ -844,7 +834,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }
 
         if (items.isEmpty()) {
-            val onlineMachine = lastSnapshots.firstOrNull { it.online }?.machine
+            val onlineMachines = lastSnapshots.filter { it.online }.map { it.machine }
+            val onlineMachine = onlineMachines.firstOrNull { it.id == activeMachineId }
+                ?: onlineMachines.firstOrNull()
             listContainer.addView(
                 TextView(context).apply {
                     text = if (isSearching) "No matching terminals" else "All caught up"

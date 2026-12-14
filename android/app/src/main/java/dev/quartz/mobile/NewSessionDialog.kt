@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,28 +24,68 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
+ * Deduplicates [machines] by id (preserving order) and guarantees [initialMachine]
+ * is included and returned as the initial selection.
+ */
+internal fun resolveNewSessionMachines(
+    machines: List<MachineProfile>,
+    initialMachine: MachineProfile,
+): Pair<List<MachineProfile>, MachineProfile> {
+    val byId = LinkedHashMap<String, MachineProfile>()
+    for (m in machines) byId[m.id] = m
+    byId.putIfAbsent(initialMachine.id, initialMachine)
+    val resolvedList = byId.values.toList()
+    val resolvedInitial = byId[initialMachine.id] ?: resolvedList.first()
+    return resolvedList to resolvedInitial
+}
+
+/**
  * Dedicated modal sheet for spawning a new concurrent Quartz session on any
- * saved [MachineProfile].
+ * online [MachineProfile]. When multiple machines are available, a compact
+ * machine selector bar lets the user switch targets in one tap.
  */
 class NewSessionDialog(
     private val ctx: Context,
-    private val machine: MachineProfile,
+    initialMachine: MachineProfile,
+    machines: List<MachineProfile> = listOf(initialMachine),
+    private val knownHomeDirs: Map<String, String> = emptyMap(),
     private val httpClient: OkHttpClient,
     private val dark: Boolean,
     private val onSessionCreated: (MachineProfile, String, String) -> Unit,
 ) {
+    private data class CachedMachineData(
+        val homeDir: String,
+        val defaultCwd: String,
+        val recents: List<Pair<String, String>>,
+    )
+
+    private val selectableMachines: List<MachineProfile>
+    private var selectedMachine: MachineProfile
+
+    init {
+        val (list, initial) = resolveNewSessionMachines(machines, initialMachine)
+        selectableMachines = list
+        selectedMachine = initial
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var dialog: Dialog? = null
     @Volatile private var homeDir: String = ""
     private var browsePath: String = ""
     private var browseParent: String = ""
     private var spawning: Boolean = false
+    private val machineLoadSeq = AtomicLong(0L)
     private val browseSeq = AtomicLong(0L)
+    private val machineCache = ConcurrentHashMap<String, CachedMachineData>()
 
+    private lateinit var titleView: TextView
+    private val machineChips = LinkedHashMap<String, Pair<LinearLayout, TextView>>()
     private lateinit var recentContainer: LinearLayout
     private lateinit var pathInput: EditText
     private lateinit var upBtn: TextView
@@ -74,8 +115,8 @@ class NewSessionDialog(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(12), ctx.dp(12))
         }
-        val title = TextView(ctx).apply {
-            text = "new session · ${machine.name}"
+        titleView = TextView(ctx).apply {
+            text = if (selectableMachines.size == 1) "new session · ${selectedMachine.name}" else "new session"
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
@@ -90,10 +131,56 @@ class NewSessionDialog(
             setPadding(ctx.dp(10), ctx.dp(4), ctx.dp(6), ctx.dp(4))
             setOnClickListener { d.dismiss() }
         }
-        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(closeBtn)
         root.addView(header)
         root.addView(ctx.hairline(p.border))
+
+        // Machine selector bar (only shown when 2+ machines are selectable)
+        if (selectableMachines.size > 1) {
+            val chipScroll = HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(ctx.dp(16), ctx.dp(10), ctx.dp(16), ctx.dp(10))
+                clipToPadding = false
+            }
+            val chipRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            selectableMachines.forEachIndexed { idx, m ->
+                val chip = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(ctx.dp(10), ctx.dp(6), ctx.dp(12), ctx.dp(6))
+                    setOnClickListener { selectMachine(m) }
+                }
+                val dot = View(ctx).apply {
+                    background = ctx.sharpBox(p.ok, null, 1.5f)
+                }
+                val label = TextView(ctx).apply {
+                    text = m.name
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 1
+                }
+                chip.addView(dot, LinearLayout.LayoutParams(ctx.dp(6), ctx.dp(6)).apply { marginEnd = ctx.dp(7) })
+                chip.addView(label)
+                chipRow.addView(
+                    chip,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        if (idx < selectableMachines.lastIndex) marginEnd = ctx.dp(8)
+                    },
+                )
+                machineChips[m.id] = chip to label
+            }
+            chipScroll.addView(chipRow)
+            root.addView(chipScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            root.addView(ctx.hairline(p.border))
+            updateMachineChipStyles()
+        }
 
         // Scrollable body
         val scroll = ScrollView(ctx)
@@ -150,7 +237,7 @@ class NewSessionDialog(
             setPadding(0, 0, 0, ctx.dp(8))
         }
         upBtn = makeChip("← up", p.surface, p.fg, p.border) {
-            if (browseParent.isNotEmpty()) loadBrowse(browseParent)
+            if (browseParent.isNotEmpty()) loadBrowse(selectedMachine, browseParent, machineLoadSeq.get())
         }.apply { visibility = View.GONE }
         browsePathLabel = TextView(ctx).apply {
             text = "~"
@@ -185,60 +272,125 @@ class NewSessionDialog(
         }
         d.show()
 
-        loadInitialData()
+        loadMachineData(selectedMachine)
     }
 
-    private fun loadInitialData() {
+    private fun updateMachineChipStyles() {
+        for ((id, pair) in machineChips) {
+            val (chip, label) = pair
+            val active = id == selectedMachine.id
+            chip.background = ctx.sharpBox(
+                if (active) p.accentSoft else p.surface,
+                if (active) p.accent else p.border,
+                6f,
+            )
+            label.setTextColor(if (active) p.accent else p.fg)
+            label.setTypeface(Typeface.MONOSPACE, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun selectMachine(machine: MachineProfile) {
+        if (spawning || machine.id == selectedMachine.id) return
+        selectedMachine = machine
+        updateMachineChipStyles()
+        loadMachineData(machine)
+    }
+
+    private fun renderRecentWorkspaces(recents: List<Pair<String, String>>, resolvedHome: String) {
+        recentContainer.removeAllViews()
+        if (recents.isEmpty()) {
+            recentContainer.addView(mutedPlaceholder("no recent workspaces"))
+            return
+        }
+        for ((name, path) in recents) {
+            recentContainer.addView(
+                makeWorkspaceRow(name, QuartzFormat.shortPath(path, resolvedHome)) {
+                    spawnSession(path)
+                },
+            )
+        }
+    }
+
+    private fun loadMachineData(machine: MachineProfile) {
+        val seq = machineLoadSeq.incrementAndGet()
+        browseSeq.incrementAndGet()
+        homeDir = knownHomeDirs[machine.id].orEmpty()
+        browsePath = ""
+        browseParent = ""
+        pathInput.setText("")
+        browsePathLabel.text = "~"
+        upBtn.visibility = View.GONE
+        dirsContainer.removeAllViews()
+
+        val cached = machineCache[machine.id]
+        if (cached != null) {
+            homeDir = cached.homeDir
+            renderRecentWorkspaces(cached.recents, cached.homeDir)
+            loadBrowse(machine, cached.defaultCwd.ifBlank { cached.homeDir }, seq)
+            return
+        }
+
+        recentContainer.removeAllViews()
+        recentContainer.addView(mutedPlaceholder("loading…"))
+
+        val infoFuture = CompletableFuture.supplyAsync({ getJson(machine, "/api/info") }, QuartzHttp.ioExecutor)
+        val recentFuture = CompletableFuture.supplyAsync({ getJson(machine, "/api/workspaces/recent") }, QuartzHttp.ioExecutor)
+
         QuartzHttp.ioExecutor.execute {
             try {
-                val infoJson = getJson("/api/info")
-                val resolvedHome = infoJson?.optString("home").orEmpty()
-                homeDir = resolvedHome
+                val infoJson = infoFuture.join()
+                val resolvedHome = infoJson?.optString("home").orEmpty().ifBlank { knownHomeDirs[machine.id].orEmpty() }
                 val defaultCwd = infoJson?.optString("default_cwd").orEmpty()
+                if (seq == machineLoadSeq.get()) {
+                    homeDir = resolvedHome
+                }
+                // Start browsing as soon as /api/info resolves (don't wait for recents).
+                loadBrowse(machine, defaultCwd.ifBlank { resolvedHome }, seq)
 
-                val recentJson = getJson("/api/workspaces/recent")
-                val recents = recentJson?.optJSONArray("workspaces")
-                mainHandler.post {
-                    if (!isShowing()) return@post
-                    recentContainer.removeAllViews()
-                    if (recents == null || recents.length() == 0) {
-                        recentContainer.addView(mutedPlaceholder("no recent workspaces"))
-                    } else {
-                        for (i in 0 until recents.length()) {
-                            val item = recents.optJSONObject(i) ?: continue
-                            val name = item.optString("name")
-                            val path = item.optString("path")
-                            recentContainer.addView(
-                                makeWorkspaceRow(name, QuartzFormat.shortPath(path, resolvedHome)) {
-                                    spawnSession(path)
-                                },
-                            )
+                val recentJson = recentFuture.join()
+                val recentsArr = recentJson?.optJSONArray("workspaces")
+                val recents = buildList {
+                    if (recentsArr != null) {
+                        for (i in 0 until recentsArr.length()) {
+                            val item = recentsArr.optJSONObject(i) ?: continue
+                            add(item.optString("name") to item.optString("path"))
                         }
                     }
                 }
-                loadBrowse(defaultCwd.ifBlank { resolvedHome })
-            } catch (exc: Exception) {
+                if (infoJson != null || recentJson != null) {
+                    machineCache[machine.id] = CachedMachineData(
+                        homeDir = resolvedHome,
+                        defaultCwd = defaultCwd,
+                        recents = recents,
+                    )
+                }
                 mainHandler.post {
-                    if (!isShowing()) return@post
+                    if (!isShowing() || seq != machineLoadSeq.get()) return@post
+                    renderRecentWorkspaces(recents, resolvedHome)
+                }
+            } catch (exc: Exception) {
+                val cause = exc.cause ?: exc
+                mainHandler.post {
+                    if (!isShowing() || seq != machineLoadSeq.get()) return@post
                     recentContainer.removeAllViews()
-                    recentContainer.addView(mutedPlaceholder("Cannot reach ${machine.name}: ${exc.message}"))
+                    recentContainer.addView(mutedPlaceholder("Cannot reach ${machine.name}: ${cause.message}"))
                 }
             }
         }
     }
 
-    private fun loadBrowse(dirPath: String) {
+    private fun loadBrowse(machine: MachineProfile, dirPath: String, loadSeq: Long) {
         val seq = browseSeq.incrementAndGet()
         QuartzHttp.ioExecutor.execute {
             try {
                 val qs = if (dirPath.isNotBlank()) "?path=${android.net.Uri.encode(dirPath)}" else ""
-                val data = getJson("/api/workspaces/browse$qs") ?: return@execute
+                val data = getJson(machine, "/api/workspaces/browse$qs") ?: return@execute
                 val path = data.optString("path")
                 val parent = data.optString("parent")
                 val dirs = data.optJSONArray("dirs")
                 val currentHome = homeDir
                 mainHandler.post {
-                    if (!isShowing() || seq != browseSeq.get()) return@post
+                    if (!isShowing() || loadSeq != machineLoadSeq.get() || seq != browseSeq.get()) return@post
                     browsePath = path
                     browseParent = parent
                     browsePathLabel.text = QuartzFormat.shortPath(path, currentHome)
@@ -250,7 +402,7 @@ class NewSessionDialog(
                             val dObj = dirs.optJSONObject(i) ?: continue
                             val dName = dObj.optString("name")
                             val dPath = dObj.optString("path")
-                            dirsContainer.addView(makeDirRow("▸ $dName/") { loadBrowse(dPath) })
+                            dirsContainer.addView(makeDirRow("▸ $dName/") { loadBrowse(machine, dPath, loadSeq) })
                         }
                     }
                 }
@@ -261,8 +413,9 @@ class NewSessionDialog(
 
     private fun spawnSession(cwd: String) {
         if (spawning) return
+        val targetMachine = selectedMachine
         spawning = true
-        Toast.makeText(ctx, "Starting session on ${machine.name}…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, "Starting session on ${targetMachine.name}…", Toast.LENGTH_SHORT).show()
         QuartzHttp.ioExecutor.execute {
             try {
                 val payload = JSONObject().apply {
@@ -271,10 +424,10 @@ class NewSessionDialog(
                     put("rows", 24)
                 }.toString()
                 val reqBuilder = Request.Builder()
-                    .url("${machine.url}/api/terminals")
+                    .url("${targetMachine.url}/api/terminals")
                     .post(payload.toRequestBody("application/json".toMediaType()))
-                if (machine.token.isNotBlank()) {
-                    reqBuilder.header("Authorization", "Bearer ${machine.token}")
+                if (targetMachine.token.isNotBlank()) {
+                    reqBuilder.header("Authorization", "Bearer ${targetMachine.token}")
                 }
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
@@ -294,7 +447,7 @@ class NewSessionDialog(
                         spawning = false
                         if (!isShowing()) return@post
                         dialog?.dismiss()
-                        if (termId.isNotBlank()) onSessionCreated(machine, termId, resolvedCwd)
+                        if (termId.isNotBlank()) onSessionCreated(targetMachine, termId, resolvedCwd)
                     }
                 }
             } catch (exc: Exception) {
@@ -308,7 +461,7 @@ class NewSessionDialog(
         }
     }
 
-    private fun getJson(path: String): JSONObject? {
+    private fun getJson(machine: MachineProfile, path: String): JSONObject? {
         val reqBuilder = Request.Builder().url("${machine.url}$path")
         if (machine.token.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer ${machine.token}")

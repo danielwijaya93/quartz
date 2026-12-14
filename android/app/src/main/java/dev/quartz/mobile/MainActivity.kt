@@ -589,9 +589,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openNewSessionFor(machine: MachineProfile) {
+        val onlineMachines = lastSnapshots.filter { it.online }.map { it.machine }
+        val knownHomes = lastSnapshots.associate { it.machine.id to it.homeDir }
         NewSessionDialog(
             ctx = this,
-            machine = machine,
+            initialMachine = machine,
+            machines = if (onlineMachines.isNotEmpty()) onlineMachines else listOf(machine),
+            knownHomeDirs = knownHomes,
             httpClient = QuartzHttp.apiClient,
             dark = isDarkTheme,
         ) { targetMachine, newTermId, newCwd ->
