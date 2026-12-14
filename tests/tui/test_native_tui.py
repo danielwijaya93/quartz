@@ -341,11 +341,13 @@ async def test_native_dock_slash_command_output_below_composer_and_esc_dismiss(t
         lines_after, _ = dock.render_frame()
         assert "Last context:" not in "\n".join(lines_after)
 
-        # Long output is height-capped to terminal height.
+        # Long output is height-capped to terminal height, with a scroll hint
+        # instead of a truncation notice (scrolling itself is covered below).
         dock.set_command_output(["\n".join(f"line {i}" for i in range(60))])
         capped_lines, _ = dock.render_frame()
         assert len(capped_lines) <= 24
-        assert any("more lines" in line for line in capped_lines)
+        assert any("scroll" in line for line in capped_lines)
+        assert any("/60" in line for line in capped_lines)
 
         # Submitting a normal chat prompt auto-clears transient command output.
         called = False
@@ -360,6 +362,111 @@ async def test_native_dock_slash_command_output_below_composer_and_esc_dismiss(t
         assert not dock.has_command_output
     finally:
         set_active_dock(None)
+
+
+def test_format_command_output_lines_scroll_window_and_clamp() -> None:
+    import re
+
+    from quartz.tui.native_renderer import format_command_output_lines, render_command_output_window
+
+    def strip_ansi(text: str) -> str:
+        # Rich highlights bare numbers, splitting "line 99" with escape codes.
+        return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+    items = ["\n".join(f"line {i}" for i in range(100))]
+
+    # Offset past the end clamps to the last full window.
+    lines, window = render_command_output_window(items, 80, max_lines=11, scroll_offset=999)
+    plain = strip_ansi("\n".join(lines))
+    assert window.total_lines == 100
+    assert window.content_budget == 10
+    assert window.scroll_offset == 90
+    assert window.max_offset == 90
+    assert len(lines) == 11
+    assert "line 99" in plain
+    assert "line 0" not in plain
+    assert "lines 91\u2013100/100" in plain
+
+    # Negative offsets clamp to the top; the plain helper honours the offset.
+    top = strip_ansi("\n".join(format_command_output_lines(items, 80, max_lines=11, scroll_offset=-5)))
+    assert "line 0" in top
+    assert "line 99" not in top
+
+    # At narrow widths the wrapping footer is reserved from the budget, so
+    # the pane still respects max_lines.
+    narrow = format_command_output_lines(items, 30, max_lines=11)
+    assert len(narrow) <= 11
+    assert len(narrow) > 1
+
+    # Short output keeps the plain dismiss footer and needs no scrolling.
+    short = "\n".join(format_command_output_lines(["only line"], 80, max_lines=11))
+    assert "only line" in short
+    assert "Esc to dismiss" in short
+    assert "scroll" not in short
+
+
+@pytest.mark.asyncio
+async def test_native_dock_command_output_pane_scrolls(tmp_path: Path) -> None:
+    rt = _fake_rt(tmp_path)
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (80, 24))
+    dock._loop = asyncio.get_running_loop()
+
+    def plain_frame() -> str:
+        import re
+
+        frame_lines, _cursor = dock.render_frame()
+        assert len(frame_lines) <= 24
+        # Rich highlights bare numbers, splitting "line 99" with escape codes.
+        return re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(frame_lines))
+
+    dock.set_command_output(["\n".join(f"line {i}" for i in range(60))])
+    assert "line 0" in plain_frame()
+
+    # PgDn works without a prior explicit render (scroll refreshes the window).
+    dock.dispatch_event(KeyEvent("pagedown"))
+    plain = plain_frame()
+    assert "line 0" not in plain
+    assert "line 59" not in plain
+    assert "/60" in plain and "scroll" in plain
+
+    # End jumps to the last window; extra Downs stay clamped (one Up then
+    # leaves the bottom, proving the offset did not accumulate past it).
+    dock.dispatch_event(KeyEvent("end"))
+    assert "line 59" in plain_frame()
+    for _ in range(3):
+        dock.dispatch_event(KeyEvent("down"))
+    assert "line 59" in plain_frame()
+    dock.dispatch_event(KeyEvent("up"))
+    assert "line 59" not in plain_frame()
+
+    # Home returns to the top, and a single Down moves exactly one line.
+    dock.dispatch_event(KeyEvent("home"))
+    assert "line 0" in plain_frame()
+    dock.dispatch_event(KeyEvent("down"))
+    plain = plain_frame()
+    assert "line 0" not in plain
+    assert "line 1\n" in plain
+    assert "lines 2\u2013" in plain
+
+    # Ctrl+N / Ctrl+P are aliases, and scrolling preserves the composer draft.
+    dock.dispatch_event(KeyEvent("d", text="d"))
+    assert dock.input.text == "d"
+    dock.dispatch_event(KeyEvent("ctrl+n"))
+    assert "lines 3\u2013" in plain_frame()
+    dock.dispatch_event(KeyEvent("ctrl+p"))
+    assert "lines 2\u2013" in plain_frame()
+    assert dock.input.text == "d"
+
+    # Fresh output resets the pane to the top.
+    dock.set_command_output(["\n".join(f"fresh {i}" for i in range(60))])
+    plain = plain_frame()
+    assert "fresh 0" in plain
+    assert "fresh 59" not in plain
+
+    # Esc still dismisses, and Up is history again once the pane is gone.
+    dock.dispatch_event(KeyEvent("escape"))
+    assert not dock.has_command_output
+    assert "fresh 0" not in plain_frame()
 
 
 def test_select_tui_accepts_native(monkeypatch: pytest.MonkeyPatch) -> None:

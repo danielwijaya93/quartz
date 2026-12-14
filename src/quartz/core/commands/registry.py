@@ -199,4 +199,5 @@ _CLI_KEYBINDINGS = [
     "  Ctrl+Q           Toggle Enter: steer / queue",
     "  Ctrl+Shift+P     Search every command (fuzzy match)",
     "  @path            Attach or mention a file",
+    "  ↑/↓ PgUp/PgDn    Scroll /helpers, /prompt output (Esc dismisses)",
 ]

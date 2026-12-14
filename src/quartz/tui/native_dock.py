@@ -38,6 +38,7 @@ from quartz.tui.native_keys import InputEvent, KeyDecoder, KeyEvent, PasteEvent
 from quartz.tui.native_modals import NativeModal
 from quartz.tui.native_pickers import NativeCommandPalette
 from quartz.tui.native_renderer import (
+    CommandOutputWindow,
     InlineRenderer,
     _CompletionsSlot,
     build_progress_renderable,
@@ -98,6 +99,9 @@ class NativeDock(DockInputFlowMixin):
         self._live_renderable: Any | None = None
         self._transient_status: Any | None = None
         self._command_output: list[Any] | None = None
+        self._command_output_scroll_offset = 0
+        self._command_output_total_lines = 0
+        self._command_output_content_budget = 0
         self._active_tracker: Any | None = None
         self._turn_task: asyncio.Task[None] | None = None
 
@@ -252,6 +256,16 @@ class NativeDock(DockInputFlowMixin):
             self._refresh_completions()
             self._schedule_paint()
             return
+        # While the transient command-output pane is showing (and no completion
+        # popup owns the arrows), navigation scrolls the pane -- this is the
+        # only way to reach /prompt or /helpers output past one screen. The
+        # draft is preserved; Esc dismisses the pane and restores the keys.
+        if (
+            self.has_command_output
+            and not self.completions_visible()
+            and self.scroll_command_output(key)
+        ):
+            return
         handlers: dict[str, Callable[[], Any]] = {
             "enter": self.input_submit,
             "tab": lambda: self.cycle_completion(1),
@@ -307,7 +321,9 @@ class NativeDock(DockInputFlowMixin):
             return self._modal_stack[-1].render(width)
         with self._lock:
             command_output = list(self._command_output) if self._command_output else None
-        return render_dock_frame(
+            scroll_offset = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
+        window_holder: list[CommandOutputWindow] = []
+        frame = render_dock_frame(
             width=width,
             progress=self._progress_renderable(),
             divider_top=self._divider_text(width),
@@ -316,7 +332,19 @@ class NativeDock(DockInputFlowMixin):
             banner=self._banner_text(width),
             command_output=command_output,
             max_height=self.terminal_height,
+            command_output_scroll_offset=scroll_offset,
+            command_output_window=window_holder,
         )
+        if window_holder:
+            # Cache the clamped window so scroll keys paginate against real
+            # totals, and write the clamped offset back (a resize/rewrap may
+            # have shrunk the maximum between keypresses).
+            window = window_holder[0]
+            with self._lock:
+                self._command_output_total_lines = window.total_lines
+                self._command_output_content_budget = window.content_budget
+                self._command_output_scroll_offset = window.scroll_offset
+        return frame
 
     def _paint_now(self) -> None:
         self._paint_scheduled = False

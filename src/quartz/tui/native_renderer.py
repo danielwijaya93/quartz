@@ -221,31 +221,87 @@ class _CompletionsSlot:
         self._on_change()
 
 
-def format_command_output_lines(
+@dataclass(frozen=True, slots=True)
+class CommandOutputWindow:
+    """Where the transient command-output pane landed after clamping a scroll offset."""
+
+    total_lines: int
+    content_budget: int
+    scroll_offset: int
+
+    @property
+    def max_offset(self) -> int:
+        return max(0, self.total_lines - self.content_budget)
+
+
+def render_command_output_window(
     items: Sequence[Any],
     width: int,
     *,
     max_lines: int = 24,
-) -> list[str]:
-    """Render transient slash-command output lines below the dock, capped to ``max_lines``."""
+    scroll_offset: int = 0,
+) -> tuple[list[str], CommandOutputWindow]:
+    """Render the visible window of transient slash-command output below the dock.
+
+    The window is capped to ``max_lines`` (including the footer) so the dock
+    frame never exceeds the terminal height; ``scroll_offset`` selects which
+    slice is shown and is clamped to the last full window. Returns the ANSI
+    lines plus the clamped window so the dock can paginate against real
+    totals instead of accumulating an unbounded offset.
+    """
     body_lines: list[str] = []
     for item in items:
         rendered = render_rich_lines(item, width)
         while rendered and not rendered[-1].strip():
             rendered.pop()
         body_lines.extend(rendered)
-    if not body_lines:
-        return []
 
     content_budget = max(1, max_lines - 1)
-    if len(body_lines) > content_budget:
-        shown = max(1, content_budget - 1)
-        hidden = len(body_lines) - shown
-        body_lines = body_lines[:shown]
-        body_lines.extend(render_rich_lines(Text(f"… ({hidden} more lines)", style="dim"), width))
+    total = len(body_lines)
+    if not total:
+        return [], CommandOutputWindow(total_lines=0, content_budget=content_budget, scroll_offset=0)
 
-    footer = render_rich_lines(Text("Esc to dismiss", style="dim"), width)
-    return [*body_lines, *footer]
+    # Reserve the footer's actual line count: at narrow widths the scroll
+    # hint wraps to several lines and must not push the frame past max_lines.
+    # The footer text depends on the window, so iterate to a fixed point
+    # (in practice one extra pass; the cap only guards digit-boundary flips).
+    visible: list[str] = []
+    footer: list[str] = []
+    clamped = 0
+    for _ in range(4):
+        max_offset = max(0, total - content_budget)
+        clamped = min(max(0, scroll_offset), max_offset)
+        visible = body_lines[clamped : clamped + content_budget]
+        if total > content_budget:
+            end = clamped + len(visible)
+            footer_text = (
+                f"↑/↓ scroll · PgUp/PgDn · lines {clamped + 1}–{end}/{total} · Esc to dismiss"
+            )
+        else:
+            footer_text = "Esc to dismiss"
+        footer = render_rich_lines(Text(footer_text, style="dim"), width)
+        excess = len(footer) - 1
+        if excess <= 0 or content_budget <= 1:
+            break
+        content_budget = max(1, content_budget - excess)
+    window = CommandOutputWindow(
+        total_lines=total, content_budget=content_budget, scroll_offset=clamped
+    )
+    return [*visible, *footer], window
+
+
+def format_command_output_lines(
+    items: Sequence[Any],
+    width: int,
+    *,
+    max_lines: int = 24,
+    scroll_offset: int = 0,
+) -> list[str]:
+    """Render transient slash-command output lines below the dock, capped to ``max_lines``."""
+    lines, _window = render_command_output_window(
+        items, width, max_lines=max_lines, scroll_offset=scroll_offset
+    )
+    return lines
 
 
 def render_dock_frame(
@@ -258,6 +314,8 @@ def render_dock_frame(
     banner: Text,
     command_output: Sequence[Any] | None = None,
     max_height: int | None = None,
+    command_output_scroll_offset: int = 0,
+    command_output_window: list[CommandOutputWindow] | None = None,
 ) -> tuple[list[str], tuple[int, int]]:
     """Render the inline dock frame and return ``(ansi_lines, cursor)``."""
     lines: list[str] = []
@@ -283,7 +341,11 @@ def render_dock_frame(
     lines.extend(render_rich_lines(banner, width))
     if command_output:
         available = max(3, max_height - len(lines) - 2) if max_height is not None else 24
-        cmd_lines = format_command_output_lines(command_output, width, max_lines=available)
+        cmd_lines, window = render_command_output_window(
+            command_output, width, max_lines=available, scroll_offset=command_output_scroll_offset
+        )
+        if command_output_window is not None:
+            command_output_window.append(window)
         if cmd_lines:
             lines.append("")
             lines.extend(cmd_lines)

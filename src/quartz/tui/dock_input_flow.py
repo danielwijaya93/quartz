@@ -50,6 +50,11 @@ class DockInputFlowMixin:
         _active_tracker: Any
         _queued_prompts: list[str]
         _command_output: list[Any] | None
+        _command_output_scroll_offset: int
+        _command_output_total_lines: int
+        _command_output_content_budget: int
+
+        def render_frame(self) -> Any: ...
 
         @property
         def terminal_width(self) -> int: ...
@@ -158,7 +163,51 @@ class DockInputFlowMixin:
     def set_command_output(self, items: list[Any] | None) -> None:
         with self._lock:
             self._command_output = list(items) if items else None
+            # Every new pane starts at the top; the cached window totals are
+            # repopulated by the next render_frame (see scroll_command_output).
+            self._command_output_scroll_offset = 0
+            self._command_output_total_lines = 0
+            self._command_output_content_budget = 0
         self._invalidate()
+
+    def scroll_command_output(self, key: str) -> bool:
+        """Scroll the transient command-output pane for a navigation key.
+
+        Returns ``True`` when *key* was consumed by the pane (even at a
+        bound, so ``↑`` at the top does not fall through to history). The
+        cached totals are refreshed through ``render_frame`` first -- the
+        output may be new, or the terminal may have resized/rewrapped since
+        the last paint -- and the offset is clamped against them.
+        """
+        if key not in ("up", "ctrl+p", "down", "ctrl+n", "pageup", "pagedown", "home", "end"):
+            return False
+        if not self.has_command_output:
+            return False
+        render_frame = getattr(self, "render_frame", None)
+        if callable(render_frame):
+            with contextlib.suppress(Exception):
+                render_frame()
+        with self._lock:
+            current = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
+            total = int(getattr(self, "_command_output_total_lines", 0) or 0)
+            budget = int(getattr(self, "_command_output_content_budget", 0) or 0)
+            max_offset = max(0, total - budget)
+            page = budget or 10
+            if key in ("up", "ctrl+p"):
+                new_offset = current - 1
+            elif key in ("down", "ctrl+n"):
+                new_offset = current + 1
+            elif key == "pageup":
+                new_offset = current - page
+            elif key == "pagedown":
+                new_offset = current + page
+            elif key == "home":
+                new_offset = 0
+            else:  # "end"
+                new_offset = max_offset
+            self._command_output_scroll_offset = min(max(0, new_offset), max_offset)
+        self._invalidate()
+        return True
 
     def clear_command_output(self) -> None:
         self.set_command_output(None)
