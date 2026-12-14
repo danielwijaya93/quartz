@@ -189,6 +189,7 @@ def _handle_serve_cli(argv: list[str]) -> None:
         host=bind_host,
         port=args.port,
         log_level="warning",
+        timeout_keep_alive=60,
         timeout_graceful_shutdown=2,
     )
     _QuartzServer(config).run()
