@@ -1,6 +1,7 @@
 package dev.quartz.mobile
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 
 data class AccentPreset(
@@ -20,6 +21,22 @@ data class ResolvedAccent(
     val accentSoft: Int,
     val accentHex: String,
     val accentFgHex: String,
+)
+
+data class QuartzPalette(
+    val bg: Int,
+    val surface: Int,
+    val surface2: Int,
+    val border: Int,
+    val fg: Int,
+    val muted: Int,
+    val accent: Int,
+    val accentFg: Int,
+    val accentSoft: Int,
+    val ok: Int,
+    val working: Int,
+    val danger: Int,
+    val warn: Int,
 )
 
 object QuartzTheme {
@@ -46,6 +63,17 @@ object QuartzTheme {
         return ACCENTS[(idx + 1) % ACCENTS.size].id
     }
 
+    fun isDark(ctx: Context): Boolean {
+        val choice = Prefs.getThemeChoice(ctx)
+        val sysDark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        return when (choice) {
+            "dark" -> true
+            "light" -> false
+            else -> sysDark
+        }
+    }
+
     fun resolveAccent(ctx: Context, dark: Boolean): ResolvedAccent =
         resolveAccent(Prefs.getAccentChoice(ctx), dark)
 
@@ -66,5 +94,42 @@ object QuartzTheme {
             accentHex = accentHex,
             accentFgHex = accentFgHex,
         )
+    }
+
+    fun palette(ctx: Context, dark: Boolean): QuartzPalette {
+        val resolved = resolveAccent(ctx, dark)
+        return if (dark) {
+            QuartzPalette(
+                bg = Color.parseColor("#0C0E11"),
+                surface = Color.parseColor("#151920"),
+                surface2 = Color.parseColor("#1C212B"),
+                border = Color.parseColor("#252B36"),
+                fg = Color.parseColor("#E4E7EC"),
+                muted = Color.parseColor("#8B93A1"),
+                accent = resolved.accent,
+                accentFg = resolved.accentFg,
+                accentSoft = resolved.accentSoft,
+                ok = Color.parseColor("#34D399"),
+                working = Color.parseColor("#FBBF24"),
+                danger = Color.parseColor("#F87171"),
+                warn = Color.parseColor("#EAB308"),
+            )
+        } else {
+            QuartzPalette(
+                bg = Color.parseColor("#F7F7F5"),
+                surface = Color.parseColor("#FFFFFF"),
+                surface2 = Color.parseColor("#EEEFE9"),
+                border = Color.parseColor("#D2D4CC"),
+                fg = Color.parseColor("#141619"),
+                muted = Color.parseColor("#555B65"),
+                accent = resolved.accent,
+                accentFg = resolved.accentFg,
+                accentSoft = resolved.accentSoft,
+                ok = Color.parseColor("#157A3C"),
+                working = Color.parseColor("#D97706"),
+                danger = Color.parseColor("#DC2626"),
+                warn = Color.parseColor("#A16207"),
+            )
+        }
     }
 }

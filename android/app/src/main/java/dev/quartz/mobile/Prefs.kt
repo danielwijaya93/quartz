@@ -22,11 +22,12 @@ object Prefs {
     private const val KEY_ACTIVE_ID = "active_machine_id"
     private const val KEY_THEME = "theme_choice"
     private const val KEY_ACCENT = "accent_choice"
-    private const val KEY_PINNED = "pinned_sessions_json"
     private const val KEY_FONT_SIZE = "term_font_size"
     private const val KEY_LAST_KNOWN = "last_known_terminals_json"
     private const val KEY_PENDING_CLOSE = "pending_close_json"
     private const val KEY_PENDING_DISMISS = "pending_dismiss_json"
+
+    @Volatile private var cachedMachines: List<MachineProfile>? = null
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -58,25 +59,31 @@ object Prefs {
     }
 
     fun getMachines(ctx: Context): List<MachineProfile> {
+        cachedMachines?.let { return it }
         migrateLegacyIfNeeded(ctx)
         val raw = prefs(ctx).getString(KEY_MACHINES, "").orEmpty()
-        if (raw.isBlank()) return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").trim()
-                    val url = normalizeUrl(obj.optString("url"))
-                    if (id.isBlank() || url.isBlank()) continue
-                    val name = obj.optString("name").trim().ifBlank { defaultNameForUrl(url) }
-                    val token = obj.optString("token").trim()
-                    add(MachineProfile(id = id, name = name, url = url, token = token))
-                }
-            }
-        } catch (_: Exception) {
+        val parsed = if (raw.isBlank()) {
             emptyList()
+        } else {
+            try {
+                val arr = JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val url = normalizeUrl(obj.optString("url"))
+                        if (id.isBlank() || url.isBlank()) continue
+                        val name = obj.optString("name").trim().ifBlank { defaultNameForUrl(url) }
+                        val token = obj.optString("token").trim()
+                        add(MachineProfile(id = id, name = name, url = url, token = token))
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
+        cachedMachines = parsed
+        return parsed
     }
 
     fun getActiveMachine(ctx: Context): MachineProfile? {
@@ -144,11 +151,28 @@ object Prefs {
         val activeId = prefs(ctx).getString(KEY_ACTIVE_ID, "").orEmpty()
         val nextActive = if (activeId == id) current.firstOrNull()?.id.orEmpty() else activeId
         saveMachinesInternal(ctx, current, nextActive)
+
+        // Prune orphaned per-machine cached state.
+        val prefix = "$id:"
+        val lastKnown = getLastKnownTerminals(ctx)
+        if (id in lastKnown) {
+            saveLastKnownTerminals(ctx, lastKnown - id)
+        }
+        val pendingClose = getPendingClose(ctx)
+        if (pendingClose.any { it.startsWith(prefix) }) {
+            savePendingClose(ctx, pendingClose.filterNot { it.startsWith(prefix) }.toSet())
+        }
+        val pendingDismiss = getPendingDismiss(ctx)
+        if (pendingDismiss.keys.any { it.startsWith(prefix) }) {
+            savePendingDismiss(ctx, pendingDismiss.filterKeys { !it.startsWith(prefix) })
+        }
     }
 
     private fun saveMachinesInternal(ctx: Context, list: List<MachineProfile>, activeId: String) {
+        val snapshot = list.toList()
+        cachedMachines = snapshot
         val arr = JSONArray()
-        for (m in list) {
+        for (m in snapshot) {
             arr.put(
                 JSONObject().apply {
                     put("id", m.id)
@@ -194,40 +218,6 @@ object Prefs {
 
     fun setTermFontSize(ctx: Context, size: Int) {
         prefs(ctx).edit().putInt(KEY_FONT_SIZE, size.coerceIn(10, 18)).apply()
-    }
-
-    fun pinKey(machineId: String, termId: String): String = "$machineId:$termId"
-
-    fun getPinnedSessions(ctx: Context): Set<String> {
-        val raw = prefs(ctx).getString(KEY_PINNED, "").orEmpty()
-        if (raw.isBlank()) return emptySet()
-        return try {
-            val arr = JSONArray(raw)
-            buildSet(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).trim()
-                    if (v.isNotBlank()) add(v)
-                }
-            }
-        } catch (_: Exception) {
-            emptySet()
-        }
-    }
-
-    fun togglePinnedSession(ctx: Context, machineId: String, termId: String): Boolean {
-        val key = pinKey(machineId, termId)
-        val current = getPinnedSessions(ctx).toMutableSet()
-        val added = if (current.contains(key)) {
-            current.remove(key)
-            false
-        } else {
-            current.add(key)
-            true
-        }
-        val arr = JSONArray()
-        for (k in current) arr.put(k)
-        prefs(ctx).edit().putString(KEY_PINNED, arr.toString()).apply()
-        return added
     }
 
     // Last-known terminals per machine (keyed by machine id), shown greyed while

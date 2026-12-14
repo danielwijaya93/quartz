@@ -7,14 +7,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -45,14 +42,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -80,12 +70,6 @@ class MainActivity : AppCompatActivity() {
     private var overlayMode: String = "none" // "none" | "offline"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
 
     private val settingsLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -319,6 +303,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             listener = object : TerminalAccessoryBar.Listener {
                 override fun onSendInput(data: String) {
+                    webView.flushPendingOutputNow()
                     webView.resetImeBuffer()
                     sendToTerminal(data)
                 }
@@ -510,7 +495,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             m?.name ?: "quartz"
         }
-        val hostStr = m?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
+        val hostStr = QuartzFormat.stripScheme(m?.url.orEmpty())
         termTitle.text = titleText
         termSub.text = if (m != null) "${m.name} · $hostStr" else ""
         val pending = lastSnapshots.sumOf { s -> s.terminals.count { it.inInbox } }
@@ -576,6 +561,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        webView.onResume()
         homeHub.attachMonitor()
         MachineStatusMonitor.onForeground(this)
     }
@@ -583,11 +569,15 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         homeHub.detachMonitor()
         MachineStatusMonitor.onBackground(this)
+        webView.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
         homeHub.detachMonitor()
+        webView.stopLoading()
+        webView.removeJavascriptInterface("AndroidQuartz")
+        webView.destroy()
         super.onDestroy()
     }
 
@@ -602,7 +592,7 @@ class MainActivity : AppCompatActivity() {
         NewSessionDialog(
             ctx = this,
             machine = machine,
-            httpClient = httpClient,
+            httpClient = QuartzHttp.apiClient,
             dark = isDarkTheme,
         ) { targetMachine, newTermId, newCwd ->
             homeHub.addTerminalOptimistically(
@@ -634,9 +624,15 @@ class MainActivity : AppCompatActivity() {
         cm.setAcceptThirdPartyCookies(webView, true)
         if (machine.token.isNotBlank()) {
             cm.setCookie(machine.url, "quartz_token=${machine.token}; Path=/; SameSite=Lax")
-            cm.flush()
+        } else {
+            cm.setCookie(machine.url, "quartz_token=; Path=/; Max-Age=0; SameSite=Lax")
         }
-        val target = if (!termId.isNullOrBlank()) "${machine.url}/?term=$termId" else "${machine.url}/"
+        cm.flush()
+        val target = if (!termId.isNullOrBlank()) {
+            "${machine.url}/?term=${QuartzApiClient.encodePathSegment(termId)}"
+        } else {
+            "${machine.url}/"
+        }
         webView.loadUrl(target)
     }
 
@@ -704,8 +700,11 @@ class MainActivity : AppCompatActivity() {
             addRequestHeader("User-Agent", userAgent)
             val cookie = CookieManager.getInstance().getCookie(url)
             if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
-            val token = activeMachine?.token ?: Prefs.getToken(this@MainActivity)
-            if (token.isNotBlank()) addRequestHeader("Authorization", "Bearer $token")
+            val machine = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
+            val token = machine?.token.orEmpty()
+            if (token.isNotBlank() && machine != null && QuartzFormat.sameOrigin(url, machine.url)) {
+                addRequestHeader("Authorization", "Bearer $token")
+            }
         }
         val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         dm.enqueue(req)
@@ -718,7 +717,7 @@ class MainActivity : AppCompatActivity() {
             intent = intent,
             machine = activeMachine,
             activeTermId = activeTermId,
-            httpClient = httpClient,
+            httpClient = QuartzHttp.apiClient,
         )
     }
 
@@ -747,15 +746,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyAppThemeChoice() {
-        val choice = Prefs.getThemeChoice(this)
-        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val resolvedDark = when (choice) {
-            "dark" -> true
-            "light" -> false
-            else -> systemDark
-        }
-        applyNativeTheme(resolvedDark)
+        applyNativeTheme(QuartzTheme.isDark(this))
         pushAppThemeToWeb()
         pushAppAccentToWeb()
     }
@@ -784,37 +775,22 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
-
     private fun applyNativeTheme(dark: Boolean) {
         isDarkTheme = dark
-        val bgColor = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
-        val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
-        val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-        val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
-        val surface2 = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
-        val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
-        val accent = resolvedAccent.accent
-        val accentFg = resolvedAccent.accentFg
+        val p = QuartzTheme.palette(this, dark)
 
-        outerContainer.setBackgroundColor(bgColor)
-        rootLayout.setBackgroundColor(bgColor)
-        termHeader.setBackgroundColor(bgColor)
-        termHeaderDivider.setBackgroundColor(border)
-        termTitle.setTextColor(textPrimary)
-        termSub.setTextColor(textMuted)
-        inboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
-        inboxBadge.setTextColor(accentFg)
-        inboxBadge.background = inboxBadge.sharpBox(accent, null, 3f)
-        attachBtn.imageTintList = ColorStateList.valueOf(textMuted)
-        filesBtn.imageTintList = ColorStateList.valueOf(textMuted)
-        moreBtn.imageTintList = ColorStateList.valueOf(textMuted)
+        outerContainer.setBackgroundColor(p.bg)
+        rootLayout.setBackgroundColor(p.bg)
+        termHeader.setBackgroundColor(p.bg)
+        termHeaderDivider.setBackgroundColor(p.border)
+        termTitle.setTextColor(p.fg)
+        termSub.setTextColor(p.muted)
+        inboxBtn.imageTintList = ColorStateList.valueOf(p.fg)
+        inboxBadge.setTextColor(p.accentFg)
+        inboxBadge.background = inboxBadge.sharpBox(p.accent, null, 3f)
+        attachBtn.imageTintList = ColorStateList.valueOf(p.muted)
+        filesBtn.imageTintList = ColorStateList.valueOf(p.muted)
+        moreBtn.imageTintList = ColorStateList.valueOf(p.muted)
 
         offlineOverlay.applyTheme(dark)
         accessoryBar.applyTheme(dark)
@@ -870,6 +846,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onModifiersChanged(ctrl: Boolean, alt: Boolean) {
             runOnUiThread {
+                webView.ctrlArmed = ctrl
+                webView.altArmed = alt
                 accessoryBar.setModifiers(ctrl, alt)
             }
         }

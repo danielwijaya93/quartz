@@ -4,17 +4,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,11 +26,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 data class ParsedPair(
     val url: String,
@@ -81,43 +75,14 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var statusLabel: TextView
     private lateinit var saveBtn: TextView
 
-    private var colorMuted = Color.parseColor("#8B93A1")
-    private var colorAccent = Color.parseColor("#2DD4BF")
-    private var colorDanger = Color.parseColor("#F87171")
-    private var colorWarn = Color.parseColor("#EAB308")
-
-    private val testClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
-
-    private fun isDark(): Boolean {
-        val choice = Prefs.getThemeChoice(this)
-        val sysDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        return when (choice) {
-            "dark" -> true
-            "light" -> false
-            else -> sysDark
-        }
-    }
+    private lateinit var palette: QuartzPalette
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val dark = isDark()
-        val bg = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
-        val cardBg = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
-        val badgeBg = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
-        val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val fg = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
-        colorMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-        val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
-        colorAccent = resolvedAccent.accent
-        val accentFg = resolvedAccent.accentFg
-        colorDanger = if (dark) Color.parseColor("#F87171") else Color.parseColor("#C62828")
-        colorWarn = if (dark) Color.parseColor("#EAB308") else Color.parseColor("#A16207")
+        val dark = QuartzTheme.isDark(this)
+        palette = QuartzTheme.palette(this, dark)
 
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
@@ -127,7 +92,7 @@ class SettingsActivity : AppCompatActivity() {
         val existing = Prefs.getMachineById(this, editingId)
 
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(bg)
+            setBackgroundColor(palette.bg)
             isFillViewport = true
         }
 
@@ -153,7 +118,7 @@ class SettingsActivity : AppCompatActivity() {
         if (Prefs.getMachines(this).isNotEmpty()) {
             val backBtn = ImageView(this).apply {
                 setImageResource(R.drawable.ic_back)
-                imageTintList = ColorStateList.valueOf(fg)
+                imageTintList = ColorStateList.valueOf(palette.fg)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(4), dp(6), dp(12), dp(6))
                 contentDescription = "Back"
@@ -166,58 +131,49 @@ class SettingsActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            setTextColor(fg)
+            setTextColor(palette.fg)
         }
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(header)
 
         // Section 1: Quick Pair card
-        root.addView(sectionLabel("Quick pair", colorMuted))
-        val pairCard = makeCard(cardBg, border)
+        root.addView(sectionLabel("Quick pair", palette.muted))
+        val pairCard = makeCard(palette.surface, palette.border)
         pairCard.addView(
             makeActionRow(
                 iconRes = R.drawable.ic_dir_add_host,
-                iconTint = colorAccent,
-                badgeBg = badgeBg,
+                iconTint = palette.accent,
                 label = "Scan QR code",
                 hint = "quartz serve --qr",
-                fg = fg,
-                muted = colorMuted,
             ) { startQrScan() },
         )
-        pairCard.addView(hairline(border))
+        pairCard.addView(hairline(palette.border))
         pairCard.addView(
             makeActionRow(
                 iconRes = R.drawable.ic_rail_attach,
-                iconTint = fg,
-                badgeBg = badgeBg,
+                iconTint = palette.fg,
                 label = "Paste pair link",
                 hint = "quartz://pair",
-                fg = fg,
-                muted = colorMuted,
             ) { pastePairingLink() },
         )
-        pairCard.addView(hairline(border))
+        pairCard.addView(hairline(palette.border))
         pairCard.addView(
             makeActionRow(
                 iconRes = R.drawable.ic_spaces,
-                iconTint = fg,
-                badgeBg = badgeBg,
+                iconTint = palette.fg,
                 label = "Termux local",
                 hint = "127.0.0.1:8765",
-                fg = fg,
-                muted = colorMuted,
             ) {
                 nameInput.setText("termux")
                 urlInput.setText("http://127.0.0.1:8765")
-                showStatus("Filled Termux localhost. Add token or tap Connect.", colorMuted)
+                showStatus("Filled Termux localhost. Add token or tap Connect.", palette.muted)
             },
         )
         root.addView(pairCard)
 
         // Section 2: Connection card
-        root.addView(sectionLabel("Connection", colorMuted))
-        val connCard = makeCard(cardBg, border)
+        root.addView(sectionLabel("Connection", palette.muted))
+        val connCard = makeCard(palette.surface, palette.border)
 
         fun addGroupedField(labelText: String, hintText: String, inputTypeFlags: Int): EditText {
             val fieldBox = LinearLayout(this).apply {
@@ -229,15 +185,15 @@ class SettingsActivity : AppCompatActivity() {
                     text = labelText.uppercase()
                     typeface = Typeface.MONOSPACE
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                    setTextColor(colorMuted)
+                    setTextColor(palette.muted)
                 },
             )
             val et = EditText(this).apply {
                 hint = hintText
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setTextColor(fg)
-                setHintTextColor(colorMuted)
+                setTextColor(palette.fg)
+                setHintTextColor(palette.muted)
                 inputType = inputTypeFlags
                 background = null
                 maxLines = 1
@@ -254,13 +210,13 @@ class SettingsActivity : AppCompatActivity() {
             "laptop / mac-mini / vps",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
         )
-        connCard.addView(hairline(border))
+        connCard.addView(hairline(palette.border))
         urlInput = addGroupedField(
             "Server URL",
             "http://100.x.y.z:8765",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
         )
-        connCard.addView(hairline(border))
+        connCard.addView(hairline(palette.border))
         tokenInput = addGroupedField(
             "Bearer token",
             "optional if --no-auth",
@@ -277,7 +233,7 @@ class SettingsActivity : AppCompatActivity() {
         statusLabel = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTextColor(colorMuted)
+            setTextColor(palette.muted)
             setPadding(dp(2), dp(12), dp(2), dp(4))
             visibility = View.GONE
         }
@@ -285,8 +241,8 @@ class SettingsActivity : AppCompatActivity() {
 
         saveBtn = makeActionButton(
             label = if (existing != null) "Save Changes" else "Test & Connect",
-            bgColor = colorAccent,
-            fgColor = accentFg,
+            bgColor = palette.accent,
+            fgColor = palette.accentFg,
             strokeColor = null,
             bold = true,
         ) { verifyAndSave() }
@@ -301,8 +257,8 @@ class SettingsActivity : AppCompatActivity() {
             val deleteBtn = makeActionButton(
                 label = "Remove Machine",
                 bgColor = Color.TRANSPARENT,
-                fgColor = colorDanger,
-                strokeColor = colorDanger,
+                fgColor = palette.danger,
+                strokeColor = palette.danger,
                 bold = false,
             ) {
                 Prefs.deleteMachine(this, existing.id)
@@ -321,6 +277,16 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(scroll)
     }
 
+    override fun onResume() {
+        super.onResume()
+        MachineStatusMonitor.onForeground(this)
+    }
+
+    override fun onPause() {
+        MachineStatusMonitor.onBackground(this)
+        super.onPause()
+    }
+
     private fun startQrScan() {
         val options = GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
@@ -332,7 +298,7 @@ class SettingsActivity : AppCompatActivity() {
                 val raw = barcode.rawValue
                 val parsed = PairingUri.parse(raw)
                 if (parsed == null) {
-                    showStatus("Not a Quartz pairing QR code.", colorDanger)
+                    showStatus("Not a Quartz pairing QR code.", palette.danger)
                     return@addOnSuccessListener
                 }
                 applyParsedPair(parsed)
@@ -340,7 +306,7 @@ class SettingsActivity : AppCompatActivity() {
             .addOnFailureListener { exc ->
                 showStatus(
                     "QR scanner unavailable (${exc.localizedMessage ?: "error"}). Use Paste pair link.",
-                    colorWarn,
+                    palette.warn,
                 )
             }
     }
@@ -360,44 +326,47 @@ class SettingsActivity : AppCompatActivity() {
         nameInput.setText(parsed.name)
         urlInput.setText(parsed.url)
         tokenInput.setText(parsed.token)
-        showStatus("Paired ${parsed.name} — verifying connection…", colorAccent)
+        showStatus("Paired ${parsed.name} — verifying connection…", palette.accent)
         verifyAndSave()
     }
 
     private fun verifyAndSave() {
         val url = Prefs.normalizeUrl(urlInput.text.toString())
         val token = tokenInput.text.toString().trim()
-        val name = nameInput.text.toString().trim().ifBlank { Prefs.defaultNameForUrl(url) }
+        val rawNameInput = nameInput.text.toString().trim()
+        val name = rawNameInput.ifBlank { Prefs.defaultNameForUrl(url) }
 
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            showStatus("URL must start with http:// or https://", colorDanger)
+            showStatus("URL must start with http:// or https://", palette.danger)
             return
         }
 
         saveBtn.isEnabled = false
-        showStatus("Checking $url…", colorMuted)
+        showStatus("Checking $url…", palette.muted)
+        val appCtx = applicationContext
 
-        Thread {
+        QuartzHttp.ioExecutor.execute {
             var verifiedName = name
             var warningMsg: String? = null
             try {
                 val reqBuilder = Request.Builder().url("$url/api/info")
                 if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
-                testClient.newCall(reqBuilder.build()).execute().use { resp ->
+                QuartzHttp.testClient.newCall(reqBuilder.build()).execute().use { resp ->
                     when {
                         resp.isSuccessful -> {
                             val body = resp.body?.string().orEmpty()
                             val host = runCatching { JSONObject(body).optString("hostname") }.getOrDefault("")
-                            if (nameInput.text.toString().isBlank() && host.isNotBlank()) {
+                            if (rawNameInput.isBlank() && host.isNotBlank()) {
                                 verifiedName = host
                             }
                         }
                         resp.code == 401 -> {
                             runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
                                 saveBtn.isEnabled = true
-                                showStatus("Unauthorized (401) — check bearer token.", colorDanger)
+                                showStatus("Unauthorized (401) — check bearer token.", palette.danger)
                             }
-                            return@Thread
+                            return@execute
                         }
                         else -> warningMsg = "Server returned HTTP ${resp.code}; saved anyway."
                     }
@@ -407,7 +376,7 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             val saved = Prefs.upsertMachine(
-                this,
+                appCtx,
                 id = editingId,
                 name = verifiedName,
                 url = url,
@@ -415,6 +384,7 @@ class SettingsActivity : AppCompatActivity() {
                 makeActive = true,
             )
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (warningMsg != null) {
                     Toast.makeText(this, warningMsg, Toast.LENGTH_SHORT).show()
                 }
@@ -422,7 +392,7 @@ class SettingsActivity : AppCompatActivity() {
                 setResult(RESULT_OK, result)
                 finish()
             }
-        }.start()
+        }
     }
 
     private fun showStatus(msg: String, color: Int) {
@@ -431,37 +401,11 @@ class SettingsActivity : AppCompatActivity() {
         statusLabel.visibility = View.VISIBLE
     }
 
-    private fun sectionLabel(text: String, color: Int): TextView = TextView(this).apply {
-        this.text = text.uppercase()
-        typeface = Typeface.MONOSPACE
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-        setTextColor(color)
-        setPadding(dp(2), dp(14), dp(2), dp(6))
-    }
-
-    private fun makeCard(bg: Int, border: Int): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(6f)
-            setColor(bg)
-            setStroke(dp(1), border)
-        }
-    }
-
-    private fun hairline(color: Int): View = View(this).apply {
-        setBackgroundColor(color)
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-    }
-
     private fun makeActionRow(
         iconRes: Int,
         iconTint: Int,
-        badgeBg: Int,
         label: String,
         hint: String,
-        fg: Int,
-        muted: Int,
         onClick: () -> Unit,
     ): LinearLayout {
         return LinearLayout(this).apply {
@@ -475,11 +419,7 @@ class SettingsActivity : AppCompatActivity() {
                 imageTintList = ColorStateList.valueOf(iconTint)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(6), dp(6), dp(6), dp(6))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(4f)
-                    setColor(badgeBg)
-                }
+                background = sharpBox(palette.surface2, null, 4f)
             }
             addView(badge, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
 
@@ -488,7 +428,7 @@ class SettingsActivity : AppCompatActivity() {
                     text = label
                     typeface = Typeface.MONOSPACE
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    setTextColor(fg)
+                    setTextColor(palette.fg)
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -497,13 +437,13 @@ class SettingsActivity : AppCompatActivity() {
                 text = hint
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(muted)
+                setTextColor(palette.muted)
             })
 
             addView(
                 ImageView(context).apply {
                     setImageResource(R.drawable.ic_rail_expand)
-                    imageTintList = ColorStateList.valueOf(muted)
+                    imageTintList = ColorStateList.valueOf(palette.muted)
                 },
                 LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) },
             )
@@ -525,20 +465,8 @@ class SettingsActivity : AppCompatActivity() {
             if (bold) setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(fgColor)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(4f)
-                setColor(bgColor)
-                if (strokeColor != null) setStroke(dp(1), strokeColor)
-            }
+            background = sharpBox(bgColor, strokeColor, 4f)
             setOnClickListener { onClick() }
         }
     }
-
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 }

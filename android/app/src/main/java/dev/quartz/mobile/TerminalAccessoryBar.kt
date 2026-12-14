@@ -98,6 +98,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     private val pagesRow: LinearLayout
     private val dotsRow: LinearLayout
     private val dots = mutableListOf<View>()
+    private val dotDrawables = mutableListOf<GradientDrawable>()
     private val inlineArrowRow: LinearLayout
     private val rightPill: FrameLayout
     private val hideKeyboardIcon: ImageView
@@ -173,15 +174,18 @@ class TerminalAccessoryBar @JvmOverloads constructor(
         val dotSize = dp(4)
         val dotGap = dp(4)
         repeat(4) { i ->
+            val drawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
             val dot = View(context).apply {
                 isFocusable = false
                 isFocusableInTouchMode = false
+                background = drawable
             }
             val dlp = LayoutParams(dotSize, dotSize).apply {
                 if (i > 0) marginStart = dotGap
             }
             dotsRow.addView(dot, dlp)
             dots.add(dot)
+            dotDrawables.add(drawable)
         }
         leftPill.addView(
             dotsRow,
@@ -569,12 +573,8 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     }
 
     private fun updateDots(activeIndex: Int) {
-        for (i in dots.indices) {
-            val d = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (i == activeIndex) palette.dotActive else palette.dotInactive)
-            }
-            dots[i].background = d
+        for (i in dotDrawables.indices) {
+            dotDrawables[i].setColor(if (i == activeIndex) palette.dotActive else palette.dotInactive)
         }
     }
 
@@ -606,13 +606,6 @@ class TerminalAccessoryBar @JvmOverloads constructor(
         return RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
     }
 
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
-
     /**
      * Lightweight horizontal snapping pager with zero external dependencies.
      */
@@ -641,14 +634,12 @@ class TerminalAccessoryBar @JvmOverloads constructor(
                 if (rowLp.width != totalW || rowLp.height != h) {
                     rowLp.width = totalW
                     rowLp.height = h
-                    pagesRow.layoutParams = rowLp
                 }
                 for (page in pageContainers) {
                     val lp = page.layoutParams
                     if (lp.width != w || lp.height != h) {
                         lp.width = w
                         lp.height = h
-                        page.layoutParams = lp
                     }
                 }
             }

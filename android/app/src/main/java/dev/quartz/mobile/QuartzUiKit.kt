@@ -1,21 +1,53 @@
 package dev.quartz.mobile
 
+import android.content.Context
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure formatting helpers shared across HomeHubView, CommandCenterDrawer,
- * OfflineOverlayView, and MainActivity. Kept free of Android framework calls
- * so they can be unit-tested directly on the JVM.
+ * Pure formatting helpers shared across HomeHubView, OfflineOverlayView,
+ * and MainActivity. Kept free of Android framework calls so they can be
+ * unit-tested directly on the JVM.
  */
 object QuartzFormat {
 
     fun sessionKey(machineId: String, termId: String): String = "$machineId:$termId"
+
+    fun stripScheme(url: String): String =
+        url.removePrefix("http://").removePrefix("https://")
+
+    /** Returns true when [urlA] and [urlB] share the same scheme, host, and effective port. */
+    fun sameOrigin(urlA: String, urlB: String): Boolean {
+        return try {
+            val a = URI(urlA)
+            val b = URI(urlB)
+            val schemeA = a.scheme?.lowercase() ?: return false
+            val schemeB = b.scheme?.lowercase() ?: return false
+            val hostA = a.host?.lowercase() ?: return false
+            val hostB = b.host?.lowercase() ?: return false
+            val portA = if (a.port != -1) a.port else defaultPort(schemeA)
+            val portB = if (b.port != -1) b.port else defaultPort(schemeB)
+            schemeA == schemeB && hostA == hostB && portA == portB
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun defaultPort(scheme: String): Int = when (scheme) {
+        "http" -> 80
+        "https" -> 443
+        else -> -1
+    }
 
     fun shortPath(path: String, home: String): String {
         if (home.isNotEmpty() && path == home) return "~"
@@ -145,21 +177,8 @@ object QuartzFormat {
                 val terminals = mutableListOf<RemoteTerminal>()
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val id = item.optString("term_id")
-                    if (id.isBlank()) continue
-                    terminals.add(
-                        RemoteTerminal(
-                            termId = id,
-                            cwd = item.optString("cwd"),
-                            alive = true,
-                            title = if (item.isNull("title")) null else item.optString("title", "").trim().takeIf { it.isNotEmpty() },
-                            sessionId = if (item.isNull("session_id")) null else item.optString("session_id", "").trim().takeIf { it.isNotEmpty() },
-                            status = if (item.isNull("status")) "idle" else item.optString("status", "idle").trim().ifEmpty { "idle" },
-                            statusMessage = if (item.isNull("status_message")) null else item.optString("status_message", "").trim().takeIf { it.isNotEmpty() },
-                            statusUpdatedAt = item.optDouble("status_updated_at", 0.0).let { if (it.isNaN()) 0.0 else it },
-                            inInbox = item.optBoolean("in_inbox", false),
-                        ),
-                    )
+                    val parsed = RemoteTerminal.fromJson(item, requireAlive = false) ?: continue
+                    terminals.add(parsed)
                 }
                 out[machineId] = CachedMachineTerminals(homeDir = obj.optString("home"), terminals = terminals)
             }
@@ -181,17 +200,42 @@ data class MergedTerminals(
     val pendingDismissUpdatedAt: Map<String, Double>,
 )
 
-internal fun View.dp(value: Int): Int =
+internal fun Context.dp(value: Int): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
         .roundToInt()
 
-internal fun View.dpF(value: Float): Float =
+internal fun Context.dpF(value: Float): Float =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 
-internal fun View.sharpBox(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable =
+internal fun Context.sharpBox(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable =
     GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpF(radiusDp)
         setColor(fill)
         if (stroke != null) setStroke(dp(1), stroke)
     }
+
+internal fun View.dp(value: Int): Int = context.dp(value)
+
+internal fun View.dpF(value: Float): Float = context.dpF(value)
+
+internal fun View.sharpBox(fill: Int, stroke: Int?, radiusDp: Float): GradientDrawable =
+    context.sharpBox(fill, stroke, radiusDp)
+
+internal fun Context.sectionLabel(text: String, color: Int): TextView = TextView(this).apply {
+    this.text = text.uppercase()
+    typeface = Typeface.MONOSPACE
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+    setTextColor(color)
+    setPadding(dp(2), dp(14), dp(2), dp(6))
+}
+
+internal fun Context.makeCard(bg: Int, border: Int): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    background = sharpBox(bg, border, 6f)
+}
+
+internal fun Context.hairline(color: Int): View = View(this).apply {
+    setBackgroundColor(color)
+    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+}
