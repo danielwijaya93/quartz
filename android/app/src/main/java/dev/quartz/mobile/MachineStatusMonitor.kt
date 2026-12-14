@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class MachineStatus { UNKNOWN, ONLINE, OFFLINE }
+enum class MachineStatus { UNKNOWN, RECONNECTING, ONLINE, OFFLINE }
 
 internal data class SseFailureDecision(
     val markOffline: Boolean,
@@ -35,8 +35,9 @@ internal data class SseFailureDecision(
 /**
  * Pure hysteresis policy for SSE stream drops.
  * - Auth failures (401/403) mark OFFLINE immediately without a fast retry.
- * - A single transient drop while ONLINE triggers one immediate reconnect while
- *   keeping ONLINE status so brief Tailscale/radio blips do not flicker the UI.
+ * - A single transient drop while ONLINE or RECONNECTING triggers one immediate
+ *   reconnect before marking OFFLINE, avoiding flicker from Tailscale rekeys,
+ *   brief radio blips, or stale pre-lock sockets failing on unlock.
  * - Any second consecutive failure (or initial failure from UNKNOWN) marks OFFLINE.
  */
 internal fun decideSseFailure(
@@ -47,7 +48,7 @@ internal fun decideSseFailure(
     if (httpStatusCode == 401 || httpStatusCode == 403) {
         return SseFailureDecision(markOffline = true, immediateRetry = false)
     }
-    if (currentStatus == MachineStatus.ONLINE && consecutiveFailures <= 1) {
+    if ((currentStatus == MachineStatus.ONLINE || currentStatus == MachineStatus.RECONNECTING) && consecutiveFailures <= 1) {
         return SseFailureDecision(markOffline = false, immediateRetry = true)
     }
     return SseFailureDecision(markOffline = true, immediateRetry = false)
@@ -83,11 +84,13 @@ object MachineStatusMonitor {
         val token: String,
     ) {
         val stopped = AtomicBoolean(false)
+        val resetFailuresOnWake = AtomicBoolean(false)
         val wakeLock = Object()
         @Volatile var activeCall: Call? = null
         @Volatile var thread: Thread? = null
 
-        fun wakeIfSleeping() {
+        fun wakeIfSleeping(resetFailures: Boolean = false) {
+            if (resetFailures) resetFailuresOnWake.set(true)
             synchronized(wakeLock) {
                 wakeLock.notifyAll()
             }
@@ -152,6 +155,9 @@ object MachineStatusMonitor {
 
     fun isRunning(): Boolean = running.get()
 
+    private fun shouldRunInBackground(ctx: Context): Boolean =
+        Prefs.isNotificationsEnabled(ctx) || Prefs.isKeepConnectedEnabled(ctx)
+
     /**
      * Call from every visible Activity's `onResume()`.
      * Uses a reference count so navigating between MainActivity,
@@ -161,26 +167,40 @@ object MachineStatusMonitor {
     fun onForeground(ctx: Context) {
         val appCtx = ctx.applicationContext
         appContext = appCtx
-        foregroundCount.incrementAndGet()
+        val wasBackground = foregroundCount.getAndIncrement() == 0
         ensureAlertChannel(appCtx)
         registerNetworkCallback(appCtx)
         reconcileStreams(appCtx)
-        wakeSleepingWorkers()
+        if (wasBackground && hasActiveNetwork(appCtx)) {
+            markOfflineMachinesReconnecting(appCtx)
+        }
+        wakeSleepingWorkers(resetFailures = wasBackground)
+        QuartzConnectionService.sync(appCtx)
     }
 
     /**
      * Call from every visible Activity's `onPause()`.
      * When the last Activity leaves foreground (`count == 0`), SSE streams stop
-     * if alerts are disabled.
+     * unless notifications or Keep connected are enabled.
      */
     fun onBackground(ctx: Context) {
         val count = foregroundCount.updateAndGet { if (it > 0) it - 1 else 0 }
         if (count == 0) {
-            if (!Prefs.isNotificationsEnabled(ctx)) {
+            if (!shouldRunInBackground(ctx)) {
                 stopStreams()
                 unregisterNetworkCallback(ctx.applicationContext)
             }
         }
+    }
+
+    /** Called by QuartzConnectionService to keep SSE streams running in the background. */
+    fun ensureBackgroundStreams(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        appContext = appCtx
+        ensureAlertChannel(appCtx)
+        registerNetworkCallback(appCtx)
+        reconcileStreams(appCtx)
+        wakeSleepingWorkers(resetFailures = false)
     }
 
     fun stop(ctx: Context) {
@@ -190,23 +210,32 @@ object MachineStatusMonitor {
         unregisterNetworkCallback(ctx.applicationContext)
     }
 
-    /** Rebuild streams after machine list changes (add/edit/delete, notify toggle). */
+    /** Rebuild streams after machine list changes (add/edit/delete, notify/keep-connected toggle). */
     fun refresh(ctx: Context) {
         val appCtx = ctx.applicationContext
         appContext = appCtx
         ensureAlertChannel(appCtx)
-        if (foregroundCount.get() > 0 || Prefs.isNotificationsEnabled(appCtx)) {
+        if (foregroundCount.get() > 0 || shouldRunInBackground(appCtx)) {
             registerNetworkCallback(appCtx)
             reconcileStreams(appCtx)
-            wakeSleepingWorkers()
+            wakeSleepingWorkers(resetFailures = false)
         } else {
             stopStreams()
             unregisterNetworkCallback(appCtx)
         }
+        QuartzConnectionService.sync(appCtx)
     }
 
-    private fun wakeSleepingWorkers() {
-        for (entry in workers.values) entry.wakeIfSleeping()
+    private fun markOfflineMachinesReconnecting(ctx: Context) {
+        for (machine in Prefs.getMachines(ctx)) {
+            if (statusOf(machine.id) == MachineStatus.OFFLINE) {
+                setStatus(machine.id, MachineStatus.RECONNECTING)
+            }
+        }
+    }
+
+    private fun wakeSleepingWorkers(resetFailures: Boolean = false) {
+        for (entry in workers.values) entry.wakeIfSleeping(resetFailures)
     }
 
     @Synchronized
@@ -264,6 +293,10 @@ object MachineStatusMonitor {
         var backoffMs = BACKOFF_START_MS
         var consecutiveFailures = 0
         while (running.get() && !entry.stopped.get() && !Thread.currentThread().isInterrupted) {
+            if (entry.resetFailuresOnWake.getAndSet(false)) {
+                backoffMs = BACKOFF_START_MS
+                consecutiveFailures = 0
+            }
             val reqBuilder = Request.Builder()
                 .url("${machine.url}/api/notifications/stream")
                 .header("Accept", "text/event-stream")
@@ -318,6 +351,10 @@ object MachineStatusMonitor {
             }
 
             if (!running.get() || entry.stopped.get() || Thread.currentThread().isInterrupted) break
+            if (entry.resetFailuresOnWake.getAndSet(false)) {
+                backoffMs = BACKOFF_START_MS
+                consecutiveFailures = 0
+            }
             consecutiveFailures += 1
             val decision = decideSseFailure(
                 currentStatus = statusOf(machine.id),
@@ -432,11 +469,13 @@ object MachineStatusMonitor {
             override fun onAvailable(network: Network) {
                 mainHandler.removeCallbacks(networkLostRunnable)
                 val appCtx = appContext ?: ctx
-                if (foregroundCount.get() > 0 || Prefs.isNotificationsEnabled(appCtx)) {
+                val inForeground = foregroundCount.get() > 0
+                if (inForeground || shouldRunInBackground(appCtx)) {
+                    if (inForeground) markOfflineMachinesReconnecting(appCtx)
                     if (!running.get()) {
                         reconcileStreams(appCtx)
                     } else {
-                        wakeSleepingWorkers()
+                        wakeSleepingWorkers(resetFailures = inForeground)
                     }
                 }
             }

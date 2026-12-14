@@ -562,8 +562,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
-        homeHub.attachMonitor()
         MachineStatusMonitor.onForeground(this)
+        homeHub.attachMonitor()
     }
 
     override fun onPause() {
