@@ -18,6 +18,7 @@ object Prefs {
     private const val KEY_URL = "server_url"
     private const val KEY_TOKEN = "bearer_token"
     private const val KEY_NOTIFY = "notifications_enabled"
+    private const val KEY_KEEP_CONNECTED = "keep_connected_enabled"
     private const val KEY_MACHINES = "machines_json"
     private const val KEY_ACTIVE_ID = "active_machine_id"
     private const val KEY_THEME = "theme_choice"
@@ -197,6 +198,13 @@ object Prefs {
 
     fun setNotificationsEnabled(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_NOTIFY, enabled).apply()
+    }
+
+    fun isKeepConnectedEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean(KEY_KEEP_CONNECTED, false)
+
+    fun setKeepConnectedEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_KEEP_CONNECTED, enabled).apply()
     }
 
     fun getThemeChoice(ctx: Context): String =

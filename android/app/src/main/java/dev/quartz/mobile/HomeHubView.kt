@@ -822,13 +822,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             val title: String,
             val shortCwd: String,
             val isCurrent: Boolean,
-            val online: Boolean,
+            val status: MachineStatus,
         )
 
         val items = mutableListOf<Item>()
         var totalLive = 0
         for (snap in lastSnapshots) {
-            val machineOnline = MachineStatusMonitor.isOnline(snap.machine.id)
+            val machineStatus = MachineStatusMonitor.statusOf(snap.machine.id)
             totalLive += snap.terminals.size
             val unnamedCountsByCwd = snap.terminals
                 .filter { it.title.isNullOrBlank() }
@@ -849,7 +849,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     continue
                 }
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                items.add(Item(snap.machine, t, label, shortCwd, isCurrent, machineOnline))
+                items.add(Item(snap.machine, t, label, shortCwd, isCurrent, machineStatus))
             }
         }
 
@@ -949,7 +949,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     shortCwd = it.shortCwd,
                     isCurrent = it.isCurrent,
                     isInboxMode = !isSearching,
-                    disconnected = !it.online,
+                    disconnected = it.status != MachineStatus.ONLINE,
+                    reconnecting = it.status == MachineStatus.RECONNECTING || it.status == MachineStatus.UNKNOWN,
                 ),
             )
         }
@@ -1024,7 +1025,11 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
             if (!isOnline) {
                 val cleanHost = QuartzFormat.stripScheme(snap.machine.url)
-                val label = if (liveStatus == MachineStatus.UNKNOWN) "checking · $cleanHost" else "offline · $cleanHost"
+                val label = when (liveStatus) {
+                    MachineStatus.RECONNECTING -> "reconnecting · $cleanHost"
+                    MachineStatus.UNKNOWN -> "checking · $cleanHost"
+                    else -> "offline · $cleanHost"
+                }
                 listContainer.addView(
                     TextView(context).apply {
                         text = label
@@ -1066,6 +1071,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         isCurrent = isCurrent,
                         isInboxMode = false,
                         disconnected = !isOnline,
+                        reconnecting = liveStatus == MachineStatus.RECONNECTING || liveStatus == MachineStatus.UNKNOWN,
                     ),
                 )
             }
@@ -1113,6 +1119,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         isCurrent: Boolean,
         isInboxMode: Boolean,
         disconnected: Boolean = false,
+        reconnecting: Boolean = false,
     ): LinearLayout {
         val card = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -1154,6 +1161,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             ellipsize = TextUtils.TruncateAt.END
         })
         val subText = when {
+            disconnected && reconnecting && isInboxMode -> "${machine.name} · reconnecting…"
             disconnected && isInboxMode -> "${machine.name} · disconnected"
             disconnected -> "${machine.name} · $shortCwd"
             isInboxMode && !term.statusMessage.isNullOrBlank() -> "${machine.name} · ${term.statusMessage}"

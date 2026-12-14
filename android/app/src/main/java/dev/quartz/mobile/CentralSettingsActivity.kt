@@ -140,6 +140,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                 name = m.name,
                 sub = when (status) {
                     MachineStatus.ONLINE -> cleanHost
+                    MachineStatus.RECONNECTING -> "reconnecting · $cleanHost"
                     MachineStatus.OFFLINE -> "offline · $cleanHost"
                     MachineStatus.UNKNOWN -> "checking · $cleanHost"
                 },
@@ -248,6 +249,24 @@ class CentralSettingsActivity : AppCompatActivity() {
             ) {
                 val next = !notifyOn
                 Prefs.setNotificationsEnabled(this, next)
+                MachineStatusMonitor.refresh(this)
+                publishResult()
+                render()
+            },
+        )
+        moreCard.addView(hairline(p.border))
+
+        val keepConnectedOn = Prefs.isKeepConnectedEnabled(this)
+        moreCard.addView(
+            makeSettingRow(
+                iconRes = R.drawable.ic_keep_connected,
+                iconTint = if (keepConnectedOn) p.ok else p.muted,
+                label = "Keep connected",
+                value = if (keepConnectedOn) "On" else "Off",
+                p = p,
+            ) {
+                val next = !keepConnectedOn
+                Prefs.setKeepConnectedEnabled(this, next)
                 MachineStatusMonitor.refresh(this)
                 publishResult()
                 render()

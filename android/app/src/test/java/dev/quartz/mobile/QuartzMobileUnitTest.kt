@@ -405,4 +405,40 @@ class QuartzMobileUnitTest {
             assertEquals(1, server.requestCount)
         }
     }
+
+    @Test
+    fun sseFailureHysteresisGivesReconnectingOneImmediateRetry() {
+        val firstDrop = decideSseFailure(MachineStatus.RECONNECTING, consecutiveFailures = 1)
+        assertFalse(firstDrop.markOffline)
+        assertTrue(firstDrop.immediateRetry)
+
+        val secondDrop = decideSseFailure(MachineStatus.RECONNECTING, consecutiveFailures = 2)
+        assertTrue(secondDrop.markOffline)
+        assertFalse(secondDrop.immediateRetry)
+
+        val authFail = decideSseFailure(MachineStatus.RECONNECTING, consecutiveFailures = 1, httpStatusCode = 401)
+        assertTrue(authFail.markOffline)
+        assertFalse(authFail.immediateRetry)
+    }
+
+    @Test
+    fun formatConnectionSummaryReflectsSingleAndMultipleMachines() {
+        val m1 = MachineProfile("m1", "mac-mini", "http://100.64.0.1:8765", "t1")
+        val m2 = MachineProfile("m2", "laptop", "http://100.64.0.2:8765", "t2")
+
+        assertEquals("No machines configured", formatConnectionSummary(emptyList()) { MachineStatus.OFFLINE })
+        assertEquals("Connected · mac-mini", formatConnectionSummary(listOf(m1)) { MachineStatus.ONLINE })
+        assertEquals("Reconnecting · mac-mini", formatConnectionSummary(listOf(m1)) { MachineStatus.RECONNECTING })
+        assertEquals("Offline · mac-mini", formatConnectionSummary(listOf(m1)) { MachineStatus.OFFLINE })
+
+        assertEquals("2/2 connected", formatConnectionSummary(listOf(m1, m2)) { MachineStatus.ONLINE })
+        assertEquals(
+            "1/2 connected · reconnecting",
+            formatConnectionSummary(listOf(m1, m2)) { if (it == "m1") MachineStatus.ONLINE else MachineStatus.RECONNECTING },
+        )
+        assertEquals(
+            "1/2 connected",
+            formatConnectionSummary(listOf(m1, m2)) { if (it == "m1") MachineStatus.ONLINE else MachineStatus.OFFLINE },
+        )
+    }
 }
