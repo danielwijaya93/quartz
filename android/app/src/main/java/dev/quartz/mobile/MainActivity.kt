@@ -589,7 +589,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openNewSessionFor(machine: MachineProfile) {
-        val onlineMachines = lastSnapshots.filter { it.online }.map { it.machine }
+        val onlineMachines = Prefs.getMachines(this).filter { MachineStatusMonitor.isOnline(it.id) }
         val knownHomes = lastSnapshots.associate { it.machine.id to it.homeDir }
         NewSessionDialog(
             ctx = this,
