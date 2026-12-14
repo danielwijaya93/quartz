@@ -352,9 +352,34 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     fun attachMonitor() {
         MachineStatusMonitor.addStatusListener(statusListener)
         MachineStatusMonitor.addTerminalStatusListener(terminalStatusListener)
+        syncMonitorStatusesOnAttach()
         if (isOpen() && !hubPollRunning) {
             hubPollRunning = true
             mainHandler.postDelayed(hubPollRunnable, HUB_POLL_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * Reconcile cached snapshots immediately against MachineStatusMonitor when
+     * re-attaching (e.g. returning from Settings or background), catching any
+     * ONLINE/OFFLINE transitions that occurred while detached.
+     */
+    private fun syncMonitorStatusesOnAttach() {
+        val machines = Prefs.getMachines(context)
+        if (machines.isEmpty()) return
+        val prevOnlineIds = lastSnapshots.filter { it.online }.map { it.machine.id }.toSet()
+        val reconciled = reconciledSnapshots(machines)
+        val changed = reconciled != lastSnapshots
+        lastSnapshots = reconciled
+        if (changed) {
+            updateTabStyles()
+            listener?.onSnapshotsUpdated(reconciled)
+        }
+        if (isOpen()) renderCurrentTab()
+        for (snap in reconciled) {
+            if (snap.online && snap.machine.id !in prevOnlineIds) {
+                fetchAndApplyMachine(snap.machine)
+            }
         }
     }
 
@@ -677,10 +702,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         Prefs.saveLastKnownTerminals(context, current)
     }
 
-    private fun isMachineOnline(machineId: String): Boolean {
-        val snap = lastSnapshots.firstOrNull { it.machine.id == machineId }
-        return snap?.online ?: (MachineStatusMonitor.statusOf(machineId) == MachineStatus.ONLINE)
-    }
+    private fun isMachineOnline(machineId: String): Boolean =
+        MachineStatusMonitor.isOnline(machineId)
 
     /** Replay offline-recorded dismiss/close intent after a successful fetch. One attempt per key at a time. */
     private fun replayPendingForMachine(machine: MachineProfile) {
@@ -805,6 +828,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         val items = mutableListOf<Item>()
         var totalLive = 0
         for (snap in lastSnapshots) {
+            val machineOnline = MachineStatusMonitor.isOnline(snap.machine.id)
             totalLive += snap.terminals.size
             val unnamedCountsByCwd = snap.terminals
                 .filter { it.title.isNullOrBlank() }
@@ -825,7 +849,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     continue
                 }
                 val isCurrent = snap.machine.id == activeMachineId && t.termId == activeTermId
-                items.add(Item(snap.machine, t, label, shortCwd, isCurrent, snap.online))
+                items.add(Item(snap.machine, t, label, shortCwd, isCurrent, machineOnline))
             }
         }
 
@@ -834,7 +858,9 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }
 
         if (items.isEmpty()) {
-            val onlineMachines = lastSnapshots.filter { it.online }.map { it.machine }
+            val onlineMachines = lastSnapshots
+                .filter { MachineStatusMonitor.isOnline(it.machine.id) }
+                .map { it.machine }
             val onlineMachine = onlineMachines.firstOrNull { it.id == activeMachineId }
                 ?: onlineMachines.firstOrNull()
             listContainer.addView(
@@ -944,6 +970,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         }
 
         for (snap in lastSnapshots) {
+            val liveStatus = MachineStatusMonitor.statusOf(snap.machine.id)
+            val isOnline = liveStatus == MachineStatus.ONLINE
             val groupHead = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -953,8 +981,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dpF(1.5f)
-                    setColor(if (snap.online) okColor else Color.TRANSPARENT)
-                    if (!snap.online) setStroke(dp(1), muted)
+                    setColor(if (isOnline) okColor else Color.TRANSPARENT)
+                    if (!isOnline) setStroke(dp(1), muted)
                 }
             }
             groupHead.addView(sq, LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
@@ -982,21 +1010,21 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
             val addBtn = ImageView(context).apply {
                 setImageResource(R.drawable.ic_dir_plus)
-                imageTintList = ColorStateList.valueOf(if (snap.online) accent else muted)
+                imageTintList = ColorStateList.valueOf(if (isOnline) accent else muted)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(6), dp(6), dp(6), dp(6))
-                background = sharpBox(surface, if (snap.online) accent else border, 4f)
+                background = sharpBox(surface, if (isOnline) accent else border, 4f)
                 contentDescription = "New session on ${snap.machine.name}"
-                if (snap.online) {
+                if (isOnline) {
                     setOnClickListener { listener?.onOpenNewSession(snap.machine) }
                 }
             }
             groupHead.addView(addBtn, LayoutParams(dp(28), dp(28)))
             listContainer.addView(groupHead)
 
-            if (!snap.online) {
+            if (!isOnline) {
                 val cleanHost = QuartzFormat.stripScheme(snap.machine.url)
-                val label = if (snap.status == MachineStatus.UNKNOWN) "checking · $cleanHost" else "offline · $cleanHost"
+                val label = if (liveStatus == MachineStatus.UNKNOWN) "checking · $cleanHost" else "offline · $cleanHost"
                 listContainer.addView(
                     TextView(context).apply {
                         text = label
@@ -1037,7 +1065,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         shortCwd = shortCwd,
                         isCurrent = isCurrent,
                         isInboxMode = false,
-                        disconnected = !snap.online,
+                        disconnected = !isOnline,
                     ),
                 )
             }
