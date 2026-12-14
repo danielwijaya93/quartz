@@ -1,10 +1,12 @@
 package dev.quartz.mobile
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,8 +23,6 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -36,7 +37,6 @@ enum class MachineStatus { UNKNOWN, ONLINE, OFFLINE }
 internal fun probeMachineInfo(client: OkHttpClient, machine: MachineProfile): Boolean {
     val req = Request.Builder()
         .url("${machine.url}/api/info")
-        .header("Connection", "close")
         .apply {
             if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
         }
@@ -65,17 +65,9 @@ object MachineStatusMonitor {
     private const val VISIBLE_PROBE_INTERVAL_MS = 5_000L
     private const val BACKOFF_START_MS = 2_000L
     private const val BACKOFF_MAX_MS = 15_000L
-    private const val SSE_CONNECT_TIMEOUT_S = 10L
-    private const val SSE_READ_TIMEOUT_S = 35L // server sends `: ping` every 20s
-    private const val PROBE_CONNECT_TIMEOUT_MS = 1_500L
-    private const val PROBE_READ_TIMEOUT_MS = 2_000L
 
     fun interface StatusListener {
         fun onMachineStatusChanged(machineId: String, status: MachineStatus)
-    }
-
-    fun interface AlertListener {
-        fun onAlert(machine: MachineProfile, title: String, body: String, termId: String?)
     }
 
     fun interface TerminalStatusListener {
@@ -125,24 +117,7 @@ object MachineStatusMonitor {
     private val alertIdCounter = AtomicInteger(2000)
 
     @Volatile private var appContext: Context? = null
-    @Volatile private var alertListener: AlertListener? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    private val probeExecutor = Executors.newFixedThreadPool(4) { r ->
-        Thread(r, "quartz-probe").apply { isDaemon = true }
-    }
-
-    private val sseClient = OkHttpClient.Builder()
-        .connectTimeout(SSE_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
-        .readTimeout(SSE_READ_TIMEOUT_S, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
-
-    private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(PROBE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .readTimeout(PROBE_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
 
     private val visibleProbeRunnable = object : Runnable {
         override fun run() {
@@ -157,10 +132,6 @@ object MachineStatusMonitor {
         statuses[machineId] ?: MachineStatus.UNKNOWN
 
     fun isOnline(machineId: String): Boolean = statusOf(machineId) == MachineStatus.ONLINE
-
-    fun setAlertListener(listener: AlertListener?) {
-        alertListener = listener
-    }
 
     fun addStatusListener(listener: StatusListener) {
         listeners.add(listener)
@@ -182,8 +153,9 @@ object MachineStatusMonitor {
 
     /**
      * Call from every visible Activity's `onResume()`.
-     * Uses a reference count so navigating between MainActivity and
-     * CentralSettingsActivity keeps monitoring active without tearing down streams.
+     * Uses a reference count so navigating between MainActivity,
+     * CentralSettingsActivity, and SettingsActivity keeps monitoring active
+     * without tearing down streams.
      */
     fun onForeground(ctx: Context) {
         val appCtx = ctx.applicationContext
@@ -297,7 +269,7 @@ object MachineStatusMonitor {
             if (machine.token.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${machine.token}")
             }
-            val call = sseClient.newCall(reqBuilder.build())
+            val call = QuartzHttp.sseClient.newCall(reqBuilder.build())
             entry.activeCall = call
             try {
                 call.execute().use { resp ->
@@ -306,7 +278,7 @@ object MachineStatusMonitor {
                     } else {
                         backoffMs = BACKOFF_START_MS
                         val body = resp.body ?: return@use
-                        BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                        BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                             var evName = ""
                             val dataBuf = StringBuilder()
                             while (running.get() && !entry.stopped.get() && !Thread.currentThread().isInterrupted) {
@@ -363,18 +335,14 @@ object MachineStatusMonitor {
     }
 
     private fun handleAlertEvent(machine: MachineProfile, rawJson: String) {
+        val ctx = appContext ?: return
+        if (!Prefs.isNotificationsEnabled(ctx)) return
         try {
             val obj = JSONObject(rawJson)
             val title = obj.optString("title", "Quartz")
             val body = obj.optString("body", "Task update")
             val termId = obj.optString("term_id", "").ifBlank { null }
-            val listener = alertListener
-            if (listener != null) {
-                listener.onAlert(machine, title, body, termId)
-            } else {
-                val ctx = appContext ?: return
-                postAlertNotification(ctx, machine, title, body, termId)
-            }
+            postAlertNotification(ctx, machine, title, body, termId)
         } catch (_: Exception) {
         }
     }
@@ -391,6 +359,13 @@ object MachineStatusMonitor {
     }
 
     private fun postAlertNotification(ctx: Context, machine: MachineProfile, title: String, body: String, termId: String?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
         ensureAlertChannel(ctx)
         val openIntent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -425,10 +400,10 @@ object MachineStatusMonitor {
         if (!probeInFlight.compareAndSet(false, true)) return
         val remaining = AtomicInteger(machines.size)
         for (machine in machines) {
-            probeExecutor.execute {
+            QuartzHttp.ioExecutor.execute {
                 try {
                     if (foregroundCount.get() > 0 || running.get()) {
-                        val online = probeMachineInfo(probeClient, machine)
+                        val online = probeMachineInfo(QuartzHttp.probeClient, machine)
                         if (statuses.containsKey(machine.id)) {
                             setStatus(machine.id, if (online) MachineStatus.ONLINE else MachineStatus.OFFLINE)
                         }

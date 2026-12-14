@@ -3,13 +3,10 @@ package dev.quartz.mobile
 import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -46,17 +43,19 @@ class CentralSettingsActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
-            changedMachineId = result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID)
-            setResult(
-                RESULT_OK,
-                Intent().apply {
-                    if (!changedMachineId.isNullOrBlank()) {
-                        putExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID, changedMachineId)
-                    }
-                },
-            )
+            val id = result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID)
+            if (!id.isNullOrBlank()) changedMachineId = id
+            publishResult()
             render()
         }
+    }
+
+    private fun publishResult() {
+        val data = Intent().apply {
+            val id = changedMachineId
+            if (!id.isNullOrBlank()) putExtra(SettingsActivity.EXTRA_RESULT_MACHINE_ID, id)
+        }
+        setResult(RESULT_OK, data)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,30 +92,12 @@ class CentralSettingsActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun isDark(): Boolean {
-        val choice = Prefs.getThemeChoice(this)
-        val sysDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        return when (choice) {
-            "dark" -> true
-            "light" -> false
-            else -> sysDark
-        }
-    }
-
     private fun render() {
-        val dark = isDark()
-        val bg = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
-        val cardBg = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
-        val badgeBg = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
-        val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val fg = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
-        val muted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
+        val dark = QuartzTheme.isDark(this)
+        val p = QuartzTheme.palette(this, dark)
         val resolvedAccent = QuartzTheme.resolveAccent(this, dark)
-        val accent = resolvedAccent.accent
-        val ok = if (dark) Color.parseColor("#34D399") else Color.parseColor("#157A3C")
 
-        scroll.setBackgroundColor(bg)
+        scroll.setBackgroundColor(p.bg)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
@@ -131,7 +112,7 @@ class CentralSettingsActivity : AppCompatActivity() {
         }
         val backBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_back)
-            imageTintList = ColorStateList.valueOf(fg)
+            imageTintList = ColorStateList.valueOf(p.fg)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(4), dp(6), dp(12), dp(6))
             contentDescription = "Back"
@@ -142,18 +123,18 @@ class CentralSettingsActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            setTextColor(fg)
+            setTextColor(p.fg)
         }
         header.addView(backBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
         header.addView(title)
         content.addView(header)
 
         // Section 1: Machines
-        content.addView(sectionLabel("Machines", muted))
-        val machinesCard = makeCard(cardBg, border)
+        content.addView(sectionLabel("Machines", p.muted))
+        val machinesCard = makeCard(p.surface, p.border)
         val machines = Prefs.getMachines(this)
         for (m in machines) {
-            val cleanHost = m.url.removePrefix("http://").removePrefix("https://")
+            val cleanHost = QuartzFormat.stripScheme(m.url)
             val status = MachineStatusMonitor.statusOf(m.id)
             val row = makeMachineRow(
                 name = m.name,
@@ -163,16 +144,14 @@ class CentralSettingsActivity : AppCompatActivity() {
                     MachineStatus.UNKNOWN -> "checking · $cleanHost"
                 },
                 status = status,
-                okColor = ok,
-                fg = fg,
-                muted = muted,
+                p = p,
             ) {
                 val i = Intent(this, SettingsActivity::class.java)
                     .putExtra(SettingsActivity.EXTRA_MACHINE_ID, m.id)
                 machineEditorLauncher.launch(i)
             }
             machinesCard.addView(row)
-            machinesCard.addView(hairline(border))
+            machinesCard.addView(hairline(p.border))
         }
         val addRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -184,7 +163,7 @@ class CentralSettingsActivity : AppCompatActivity() {
         }
         val plusIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_dir_plus)
-            imageTintList = ColorStateList.valueOf(accent)
+            imageTintList = ColorStateList.valueOf(p.accent)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
         }
         val addLabel = TextView(this).apply {
@@ -192,7 +171,7 @@ class CentralSettingsActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTextColor(accent)
+            setTextColor(p.accent)
         }
         addRow.addView(plusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(10) })
         addRow.addView(addLabel)
@@ -200,8 +179,8 @@ class CentralSettingsActivity : AppCompatActivity() {
         content.addView(machinesCard)
 
         // Section 2: Look
-        content.addView(sectionLabel("Look", muted))
-        val lookCard = makeCard(cardBg, border)
+        content.addView(sectionLabel("Look", p.muted))
+        val lookCard = makeCard(p.surface, p.border)
 
         val themeLabel = when (Prefs.getThemeChoice(this)) {
             "dark" -> "Dark"
@@ -211,79 +190,70 @@ class CentralSettingsActivity : AppCompatActivity() {
         lookCard.addView(
             makeSettingRow(
                 iconRes = R.drawable.ic_rail_theme,
-                iconTint = accent,
-                badgeBg = badgeBg,
+                iconTint = p.accent,
                 label = "Appearance",
                 value = themeLabel,
-                fg = fg,
-                muted = muted,
+                p = p,
             ) {
                 val modes = listOf("system", "dark", "light")
                 val cur = Prefs.getThemeChoice(this)
                 val next = modes[(modes.indexOf(cur).coerceAtLeast(0) + 1) % modes.size]
                 Prefs.setThemeChoice(this, next)
-                setResult(RESULT_OK)
+                publishResult()
                 render()
             },
         )
-        lookCard.addView(hairline(border))
+        lookCard.addView(hairline(p.border))
 
         lookCard.addView(
             makeAccentRow(
-                swatchColor = accent,
-                badgeBg = badgeBg,
                 value = resolvedAccent.label,
-                fg = fg,
-                muted = muted,
+                p = p,
             ) {
-                showAccentPickerDialog(dark, bg, cardBg, border, fg, muted)
+                showAccentPickerDialog(dark, p)
             },
         )
-        lookCard.addView(hairline(border))
+        lookCard.addView(hairline(p.border))
 
         val fontSize = Prefs.getTermFontSize(this)
         lookCard.addView(
             makeSettingRow(
                 iconRes = R.drawable.ic_font,
-                iconTint = fg,
-                badgeBg = badgeBg,
+                iconTint = p.fg,
                 label = "Font size",
                 value = "${fontSize}pt",
-                fg = fg,
-                muted = muted,
+                p = p,
             ) {
                 val sizes = listOf(11, 12, 13, 14, 15, 16)
                 val next = sizes[(sizes.indexOf(fontSize).let { if (it < 0) 1 else it } + 1) % sizes.size]
                 Prefs.setTermFontSize(this, next)
-                setResult(RESULT_OK)
+                publishResult()
                 render()
             },
         )
         content.addView(lookCard)
 
         // Section 3: More
-        content.addView(sectionLabel("More", muted))
-        val moreCard = makeCard(cardBg, border)
+        content.addView(sectionLabel("More", p.muted))
+        val moreCard = makeCard(p.surface, p.border)
 
         val notifyOn = Prefs.isNotificationsEnabled(this)
         moreCard.addView(
             makeSettingRow(
                 iconRes = if (notifyOn) R.drawable.ic_dir_bell else R.drawable.ic_dir_bell_off,
-                iconTint = if (notifyOn) ok else muted,
-                badgeBg = badgeBg,
+                iconTint = if (notifyOn) p.ok else p.muted,
                 label = "Notifications",
                 value = if (notifyOn) "On" else "Off",
-                fg = fg,
-                muted = muted,
+                p = p,
             ) {
                 val next = !notifyOn
                 Prefs.setNotificationsEnabled(this, next)
                 MachineStatusMonitor.refresh(this)
-                setResult(RESULT_OK)
+                publishResult()
                 render()
             },
         )
-        moreCard.addView(hairline(border))
+        moreCard.addView(hairline(p.border))
 
         val versionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
@@ -291,12 +261,10 @@ class CentralSettingsActivity : AppCompatActivity() {
         moreCard.addView(
             makeSettingRow(
                 iconRes = R.drawable.ic_spaces,
-                iconTint = muted,
-                badgeBg = badgeBg,
+                iconTint = p.muted,
                 label = "Version",
                 value = "v$versionName",
-                fg = fg,
-                muted = muted,
+                p = p,
                 showChevron = false,
                 onClick = null,
             ),
@@ -304,36 +272,11 @@ class CentralSettingsActivity : AppCompatActivity() {
         content.addView(moreCard)
     }
 
-    private fun sectionLabel(text: String, color: Int): TextView = TextView(this).apply {
-        this.text = text.uppercase()
-        typeface = Typeface.MONOSPACE
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-        setTextColor(color)
-        setPadding(dp(2), dp(14), dp(2), dp(6))
-    }
-
-    private fun makeCard(bg: Int, border: Int): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(6f)
-            setColor(bg)
-            setStroke(dp(1), border)
-        }
-    }
-
-    private fun hairline(color: Int): View = View(this).apply {
-        setBackgroundColor(color)
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-    }
-
     private fun makeMachineRow(
         name: String,
         sub: String,
         status: MachineStatus,
-        okColor: Int,
-        fg: Int,
-        muted: Int,
+        p: QuartzPalette,
         onClick: () -> Unit,
     ): LinearLayout {
         return LinearLayout(this).apply {
@@ -346,8 +289,8 @@ class CentralSettingsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dpF(1.5f)
-                    setColor(if (status == MachineStatus.ONLINE) okColor else Color.TRANSPARENT)
-                    if (status != MachineStatus.ONLINE) setStroke(dp(1), muted)
+                    setColor(if (status == MachineStatus.ONLINE) p.ok else Color.TRANSPARENT)
+                    if (status != MachineStatus.ONLINE) setStroke(dp(1), p.muted)
                 }
             }
             addView(sq, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(10) })
@@ -358,7 +301,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                 typeface = Typeface.MONOSPACE
                 setTypeface(typeface, Typeface.BOLD)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setTextColor(fg)
+                setTextColor(p.fg)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -366,7 +309,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                 text = sub
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(muted)
+                setTextColor(p.muted)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -375,7 +318,7 @@ class CentralSettingsActivity : AppCompatActivity() {
             addView(
                 ImageView(context).apply {
                     setImageResource(R.drawable.ic_rail_expand)
-                    imageTintList = ColorStateList.valueOf(muted)
+                    imageTintList = ColorStateList.valueOf(p.muted)
                 },
                 LinearLayout.LayoutParams(dp(14), dp(14)),
             )
@@ -385,11 +328,9 @@ class CentralSettingsActivity : AppCompatActivity() {
     private fun makeSettingRow(
         iconRes: Int,
         iconTint: Int,
-        badgeBg: Int,
         label: String,
         value: String,
-        fg: Int,
-        muted: Int,
+        p: QuartzPalette,
         showChevron: Boolean = true,
         onClick: (() -> Unit)?,
     ): LinearLayout {
@@ -404,11 +345,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                 imageTintList = ColorStateList.valueOf(iconTint)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(6), dp(6), dp(6), dp(6))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(4f)
-                    setColor(badgeBg)
-                }
+                background = sharpBox(p.surface2, null, 4f)
             }
             addView(badge, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
 
@@ -417,7 +354,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                     text = label
                     typeface = Typeface.MONOSPACE
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    setTextColor(fg)
+                    setTextColor(p.fg)
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -426,14 +363,14 @@ class CentralSettingsActivity : AppCompatActivity() {
                 text = value
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setTextColor(muted)
+                setTextColor(p.muted)
             })
 
             if (showChevron) {
                 addView(
                     ImageView(context).apply {
                         setImageResource(R.drawable.ic_rail_expand)
-                        imageTintList = ColorStateList.valueOf(muted)
+                        imageTintList = ColorStateList.valueOf(p.muted)
                     },
                     LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) },
                 )
@@ -442,11 +379,8 @@ class CentralSettingsActivity : AppCompatActivity() {
     }
 
     private fun makeAccentRow(
-        swatchColor: Int,
-        badgeBg: Int,
         value: String,
-        fg: Int,
-        muted: Int,
+        p: QuartzPalette,
         onClick: () -> Unit,
     ): LinearLayout {
         return LinearLayout(this).apply {
@@ -457,18 +391,10 @@ class CentralSettingsActivity : AppCompatActivity() {
 
             val badgeWrap = LinearLayout(context).apply {
                 gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(4f)
-                    setColor(badgeBg)
-                }
+                background = sharpBox(p.surface2, null, 4f)
             }
             val swatch = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(3f)
-                    setColor(swatchColor)
-                }
+                background = sharpBox(p.accent, null, 3f)
             }
             badgeWrap.addView(swatch, LinearLayout.LayoutParams(dp(14), dp(14)))
             addView(badgeWrap, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
@@ -478,7 +404,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                     text = "Accent"
                     typeface = Typeface.MONOSPACE
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    setTextColor(fg)
+                    setTextColor(p.fg)
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -487,27 +413,20 @@ class CentralSettingsActivity : AppCompatActivity() {
                 text = value
                 typeface = Typeface.MONOSPACE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setTextColor(muted)
+                setTextColor(p.muted)
             })
 
             addView(
                 ImageView(context).apply {
                     setImageResource(R.drawable.ic_rail_expand)
-                    imageTintList = ColorStateList.valueOf(muted)
+                    imageTintList = ColorStateList.valueOf(p.muted)
                 },
                 LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) },
             )
         }
     }
 
-    private fun showAccentPickerDialog(
-        dark: Boolean,
-        bg: Int,
-        cardBg: Int,
-        border: Int,
-        fg: Int,
-        muted: Int,
-    ) {
+    private fun showAccentPickerDialog(dark: Boolean, p: QuartzPalette) {
         val currentId = QuartzTheme.presetFor(Prefs.getAccentChoice(this)).id
         val dialog = Dialog(this).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -517,12 +436,7 @@ class CentralSettingsActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(8f)
-                setColor(bg)
-                setStroke(dp(1), border)
-            }
+            background = sharpBox(p.bg, p.border, 8f)
         }
         root.addView(
             TextView(this).apply {
@@ -530,11 +444,11 @@ class CentralSettingsActivity : AppCompatActivity() {
                 typeface = Typeface.MONOSPACE
                 setTypeface(typeface, Typeface.BOLD)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setTextColor(fg)
+                setTextColor(p.fg)
                 setPadding(dp(2), 0, dp(2), dp(10))
             },
         )
-        val listCard = makeCard(cardBg, border)
+        val listCard = makeCard(p.surface, p.border)
         QuartzTheme.ACCENTS.forEachIndexed { idx, preset ->
             val resolved = QuartzTheme.resolveAccent(preset.id, dark)
             val isSelected = preset.id == currentId
@@ -545,17 +459,13 @@ class CentralSettingsActivity : AppCompatActivity() {
                 if (isSelected) setBackgroundColor(resolved.accentSoft)
                 setOnClickListener {
                     Prefs.setAccentChoice(this@CentralSettingsActivity, preset.id)
-                    setResult(RESULT_OK)
+                    publishResult()
                     dialog.dismiss()
                     render()
                 }
             }
             val sq = View(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(3f)
-                    setColor(resolved.accent)
-                }
+                background = sharpBox(resolved.accent, null, 3f)
             }
             row.addView(sq, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(12) })
             row.addView(
@@ -564,7 +474,7 @@ class CentralSettingsActivity : AppCompatActivity() {
                     typeface = Typeface.MONOSPACE
                     setTypeface(typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    setTextColor(if (isSelected) resolved.accent else fg)
+                    setTextColor(if (isSelected) resolved.accent else p.fg)
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -574,12 +484,12 @@ class CentralSettingsActivity : AppCompatActivity() {
                         text = "active"
                         typeface = Typeface.MONOSPACE
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                        setTextColor(muted)
+                        setTextColor(p.muted)
                     },
                 )
             }
             listCard.addView(row)
-            if (idx < QuartzTheme.ACCENTS.lastIndex) listCard.addView(hairline(border))
+            if (idx < QuartzTheme.ACCENTS.lastIndex) listCard.addView(hairline(p.border))
         }
         root.addView(listCard)
         dialog.setContentView(root)
@@ -590,11 +500,4 @@ class CentralSettingsActivity : AppCompatActivity() {
         )
         dialog.show()
     }
-
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics)
-            .roundToInt()
-
-    private fun dpF(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 }

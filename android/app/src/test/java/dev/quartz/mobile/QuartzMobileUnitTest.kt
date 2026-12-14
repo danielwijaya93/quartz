@@ -332,4 +332,49 @@ class QuartzMobileUnitTest {
         assertEquals("teal", QuartzTheme.nextAccentId("mono"))
         assertEquals(7, QuartzTheme.ACCENTS.size)
     }
+
+    @Test
+    fun sameOriginValidatesSchemeHostAndEffectivePort() {
+        assertTrue(QuartzFormat.sameOrigin("http://100.64.0.1:8765/api/files/a.txt", "http://100.64.0.1:8765"))
+        assertTrue(QuartzFormat.sameOrigin("https://host.example/dl", "https://host.example:443"))
+        assertTrue(QuartzFormat.sameOrigin("http://host.example:80/dl", "http://host.example"))
+        assertFalse(QuartzFormat.sameOrigin("https://evil.example/dl", "https://host.example"))
+        assertFalse(QuartzFormat.sameOrigin("http://host.example:8765/dl", "https://host.example:8765"))
+        assertFalse(QuartzFormat.sameOrigin("http://host.example:9000/dl", "http://host.example:8765"))
+        assertFalse(QuartzFormat.sameOrigin("not a url", "http://host.example"))
+    }
+
+    @Test
+    fun stripSchemeAndEncodePathSegment() {
+        assertEquals("100.1.2.3:8765", QuartzFormat.stripScheme("http://100.1.2.3:8765"))
+        assertEquals("box.ts.net", QuartzFormat.stripScheme("https://box.ts.net"))
+        assertEquals("term%201%2F2", QuartzApiClient.encodePathSegment("term 1/2"))
+    }
+
+    @Test
+    fun fetchMachineSnapshotSkipsInfoCallWhenHomeDirKnown() {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"terminals":[{"term_id":"t1","cwd":"/home/dw/app","alive":true}]}"""),
+            )
+            server.start()
+            val machine = MachineProfile(
+                id = "m7",
+                name = "cached",
+                url = server.url("").toString().trimEnd('/'),
+                token = "",
+            )
+            val snap = QuartzApiClient.fetchMachineSnapshot(
+                client = OkHttpClient(),
+                machine = machine,
+                knownHomeDir = "/home/dw",
+            )
+            assertTrue(snap.online)
+            assertEquals("/home/dw", snap.homeDir)
+            assertEquals(1, snap.terminals.size)
+            assertEquals(1, server.requestCount)
+        }
+    }
 }

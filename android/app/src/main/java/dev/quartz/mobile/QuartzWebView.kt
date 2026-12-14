@@ -111,9 +111,17 @@ class QuartzWebView @JvmOverloads constructor(
     private val pendingOutput = StringBuilder()
     private var flushOutputScheduled: Boolean = false
     private val flushOutputRunnable = Runnable {
+        flushPendingOutputNow()
+    }
+
+    /**
+     * Synchronously flushes any queued IME diff to [onModifiedSequence] so
+     * out-of-band inputs (accessory bar keys, etc.) never overtake typed text.
+     */
+    fun flushPendingOutputNow() {
         val seq = synchronized(pendingOutput) {
             flushOutputScheduled = false
-            if (pendingOutput.isEmpty()) return@Runnable
+            if (pendingOutput.isEmpty()) return
             val s = pendingOutput.toString()
             pendingOutput.setLength(0)
             s
@@ -199,43 +207,42 @@ class QuartzWebView @JvmOverloads constructor(
         return conn
     }
 
+    private fun handleModifiedText(text: CharSequence?, resetTerminalBuffer: Boolean): Boolean {
+        if ((!ctrlArmed && !altArmed) || text.isNullOrEmpty()) return false
+        val seq = encodeModifiedText(text.toString(), ctrlArmed, altArmed)
+        if (resetTerminalBuffer) activeTerminalConnection?.resetBuffer(restartIme = false)
+        consumeModifiersAndEmit(seq)
+        return true
+    }
+
+    private fun handleModifiedDelete(beforeLength: Int, resetTerminalBuffer: Boolean): Boolean {
+        if ((!ctrlArmed && !altArmed) || beforeLength <= 0) return false
+        var seq = if (ctrlArmed) "\u0008" else "\u007f"
+        if (altArmed) seq = "\u001b$seq"
+        if (resetTerminalBuffer) activeTerminalConnection?.resetBuffer(restartIme = false)
+        consumeModifiersAndEmit(seq)
+        return true
+    }
+
     private fun createModifierOnlyWrapper(base: InputConnection): InputConnection =
         object : InputConnectionWrapper(base, true) {
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if ((ctrlArmed || altArmed) && !text.isNullOrEmpty()) {
-                    val seq = encodeModifiedText(text.toString(), ctrlArmed, altArmed)
-                    consumeModifiersAndEmit(seq)
-                    return true
-                }
+                if (handleModifiedText(text, resetTerminalBuffer = false)) return true
                 return super.setComposingText(text, newCursorPosition)
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if ((ctrlArmed || altArmed) && !text.isNullOrEmpty()) {
-                    val seq = encodeModifiedText(text.toString(), ctrlArmed, altArmed)
-                    consumeModifiersAndEmit(seq)
-                    return true
-                }
+                if (handleModifiedText(text, resetTerminalBuffer = false)) return true
                 return super.commitText(text, newCursorPosition)
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if ((ctrlArmed || altArmed) && beforeLength > 0) {
-                    var seq = if (ctrlArmed) "\u0008" else "\u007f"
-                    if (altArmed) seq = "\u001b$seq"
-                    consumeModifiersAndEmit(seq)
-                    return true
-                }
+                if (handleModifiedDelete(beforeLength, resetTerminalBuffer = false)) return true
                 return super.deleteSurroundingText(beforeLength, afterLength)
             }
 
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-                if ((ctrlArmed || altArmed) && beforeLength > 0) {
-                    var seq = if (ctrlArmed) "\u0008" else "\u007f"
-                    if (altArmed) seq = "\u001b$seq"
-                    consumeModifiersAndEmit(seq)
-                    return true
-                }
+                if (handleModifiedDelete(beforeLength, resetTerminalBuffer = false)) return true
                 return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             }
 
@@ -351,12 +358,7 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if ((ctrlArmed || altArmed) && !text.isNullOrEmpty()) {
-                val seq = encodeModifiedText(text.toString(), ctrlArmed, altArmed)
-                resetBuffer(restartIme = false)
-                consumeModifiersAndEmit(seq)
-                return true
-            }
+            if (handleModifiedText(text, resetTerminalBuffer = true)) return true
             val ok = super.setComposingText(text, newCursorPosition)
             syncBufferToTerminal()
             return ok
@@ -369,12 +371,7 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if ((ctrlArmed || altArmed) && !text.isNullOrEmpty()) {
-                val seq = encodeModifiedText(text.toString(), ctrlArmed, altArmed)
-                resetBuffer(restartIme = false)
-                consumeModifiersAndEmit(seq)
-                return true
-            }
+            if (handleModifiedText(text, resetTerminalBuffer = true)) return true
             val ok = super.commitText(text, newCursorPosition)
             syncBufferToTerminal()
             return ok
@@ -387,15 +384,12 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            if ((ctrlArmed || altArmed) && beforeLength > 0) {
-                var seq = if (ctrlArmed) "\u0008" else "\u007f"
-                if (altArmed) seq = "\u001b$seq"
-                resetBuffer(restartIme = false)
-                consumeModifiersAndEmit(seq)
-                return true
-            }
+            if (handleModifiedDelete(beforeLength, resetTerminalBuffer = true)) return true
             val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
-            val overflow = (beforeLength - selStart).coerceAtLeast(0)
+            val availableCodePoints = Character.codePointCount(buffer, 0, selStart)
+            // Cap overflow so IMEs that pass a large beforeLength to clear a field
+            // cannot flood the PTY with dozens of DEL bytes.
+            val overflow = (beforeLength - availableCodePoints).coerceIn(0, MAX_OVERFLOW_DELETES)
             val ok = super.deleteSurroundingText(beforeLength, afterLength)
             if (overflow > 0) {
                 pendingExtraDeletes += overflow
@@ -405,16 +399,10 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-            if ((ctrlArmed || altArmed) && beforeLength > 0) {
-                var seq = if (ctrlArmed) "\u0008" else "\u007f"
-                if (altArmed) seq = "\u001b$seq"
-                resetBuffer(restartIme = false)
-                consumeModifiersAndEmit(seq)
-                return true
-            }
+            if (handleModifiedDelete(beforeLength, resetTerminalBuffer = true)) return true
             val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
             val availableCodePoints = Character.codePointCount(buffer, 0, selStart)
-            val overflow = (beforeLength - availableCodePoints).coerceAtLeast(0)
+            val overflow = (beforeLength - availableCodePoints).coerceIn(0, MAX_OVERFLOW_DELETES)
             val ok = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             if (overflow > 0) {
                 pendingExtraDeletes += overflow
@@ -543,9 +531,14 @@ class QuartzWebView @JvmOverloads constructor(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowedKeyCode) {
+            swallowedKeyCode = KeyEvent.KEYCODE_UNKNOWN
+            return true
+        }
         if ((ctrlArmed || altArmed) && event.action == KeyEvent.ACTION_DOWN) {
             val seq = encodeModifiedKeyEvent(event, ctrlArmed, altArmed)
             if (seq != null) {
+                swallowedKeyCode = event.keyCode
                 activeTerminalConnection?.resetBuffer(restartIme = false)
                 consumeModifiersAndEmit(seq)
                 return true
@@ -555,6 +548,7 @@ class QuartzWebView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val MAX_OVERFLOW_DELETES = 8
         fun toCtrlChar(ch: Char): String {
             val code = ch.code
             return when {
@@ -618,7 +612,7 @@ class QuartzWebView @JvmOverloads constructor(
                 KeyEvent.KEYCODE_PAGE_DOWN -> encodeCsiTildeKey(6, ctrl, alt)
                 else -> {
                     val u = event.unicodeChar
-                    if (u > 0) encodeModifiedText(u.toChar().toString(), ctrl, alt) else null
+                    if (u > 0) encodeModifiedText(String(Character.toChars(u)), ctrl, alt) else null
                 }
             }
         }

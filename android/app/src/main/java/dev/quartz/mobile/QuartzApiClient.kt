@@ -4,11 +4,119 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class RemoteTerminal(
+    val termId: String,
+    val cwd: String,
+    val alive: Boolean,
+    val title: String? = null,
+    val sessionId: String? = null,
+    val status: String = "idle",
+    val statusMessage: String? = null,
+    val statusUpdatedAt: Double = 0.0,
+    val inInbox: Boolean = false,
+) {
+    companion object {
+        fun fromJson(item: JSONObject, requireAlive: Boolean = true): RemoteTerminal? {
+            if (requireAlive && !item.optBoolean("alive", false)) return null
+            val id = item.optString("term_id")
+            if (id.isBlank()) return null
+            val cwd = item.optString("cwd")
+            val rawTitle = if (item.isNull("title")) "" else item.optString("title", "")
+            val rawSessionId = if (item.isNull("session_id")) "" else item.optString("session_id", "")
+            val rawStatus = if (item.isNull("status")) "idle" else item.optString("status", "idle")
+            val rawStatusMsg = if (item.isNull("status_message")) "" else item.optString("status_message", "")
+            val statusUpdatedAt = item.optDouble("status_updated_at", 0.0)
+            val inInbox = item.optBoolean("in_inbox", false)
+            return RemoteTerminal(
+                termId = id,
+                cwd = cwd,
+                alive = true,
+                title = rawTitle.trim().takeIf { it.isNotEmpty() },
+                sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() },
+                status = rawStatus.trim().ifEmpty { "idle" },
+                statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
+                statusUpdatedAt = if (statusUpdatedAt.isNaN()) 0.0 else statusUpdatedAt,
+                inInbox = inInbox,
+            )
+        }
+    }
+}
+
+data class MachineSnapshot(
+    val machine: MachineProfile,
+    val online: Boolean,
+    val homeDir: String,
+    val terminals: List<RemoteTerminal>,
+    val errorDetail: String? = null,
+    val status: MachineStatus = if (online) MachineStatus.ONLINE else MachineStatus.OFFLINE,
+)
+
+/**
+ * Shared OkHttp clients (all sharing a single ConnectionPool & Dispatcher) and
+ * bounded background I/O executor.
+ */
+object QuartzHttp {
+    private val ioThreadCounter = AtomicInteger(1)
+
+    val ioExecutor: ExecutorService = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "quartz-io-${ioThreadCounter.getAndIncrement()}").apply { isDaemon = true }
+    }
+
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    /** Standard API calls (uploads, spawning sessions, browsing folders). */
+    val apiClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    /** Fast polling & optimistic close/dismiss calls. */
+    val pollClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    /** Short reachability probe against `/api/info`. */
+    val probeClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    /** Long-lived SSE stream client (`: ping` arrives every 20s). */
+    val sseClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /** Settings connection test client. */
+    val testClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+}
 
 /**
  * Shared HTTP & JSON client helpers for talking to `quartz serve` instances.
  */
 object QuartzApiClient {
+
+    fun encodePathSegment(segment: String): String =
+        URLEncoder.encode(segment, Charsets.UTF_8.name()).replace("+", "%20")
 
     fun parseTerminalsJson(
         json: JSONObject,
@@ -19,29 +127,9 @@ object QuartzApiClient {
         val list = mutableListOf<RemoteTerminal>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            if (!item.optBoolean("alive", false)) continue
-            val id = item.optString("term_id")
-            val cwd = item.optString("cwd")
-            if (id.isBlank() || excludedKeys.contains(QuartzFormat.sessionKey(machineId, id))) continue
-            val rawTitle = if (item.isNull("title")) "" else item.optString("title", "")
-            val rawSessionId = if (item.isNull("session_id")) "" else item.optString("session_id", "")
-            val rawStatus = if (item.isNull("status")) "idle" else item.optString("status", "idle")
-            val rawStatusMsg = if (item.isNull("status_message")) "" else item.optString("status_message", "")
-            val statusUpdatedAt = item.optDouble("status_updated_at", 0.0)
-            val inInbox = item.optBoolean("in_inbox", false)
-            list.add(
-                RemoteTerminal(
-                    termId = id,
-                    cwd = cwd,
-                    alive = true,
-                    title = rawTitle.trim().takeIf { it.isNotEmpty() },
-                    sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() },
-                    status = rawStatus.trim().ifEmpty { "idle" },
-                    statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
-                    statusUpdatedAt = if (statusUpdatedAt.isNaN()) 0.0 else statusUpdatedAt,
-                    inInbox = inInbox,
-                ),
-            )
+            val term = RemoteTerminal.fromJson(item, requireAlive = true) ?: continue
+            if (excludedKeys.contains(QuartzFormat.sessionKey(machineId, term.termId))) continue
+            list.add(term)
         }
         return list
     }
@@ -50,11 +138,11 @@ object QuartzApiClient {
         client: OkHttpClient,
         machine: MachineProfile,
         excludedKeys: Set<String> = emptySet(),
+        knownHomeDir: String = "",
     ): MachineSnapshot {
         fun getJson(path: String): Pair<Int, JSONObject?> {
             val req = Request.Builder()
                 .url("${machine.url}$path")
-                .header("Connection", "close")
                 .apply {
                     if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
                 }
@@ -76,8 +164,9 @@ object QuartzApiClient {
                 errorDetail = "HTTP $statusCode",
             )
         }
-        val infoJson = runCatching { getJson("/api/info").second }.getOrNull()
-        val homeDir = infoJson?.optString("home").orEmpty()
+        val homeDir = knownHomeDir.ifBlank {
+            runCatching { getJson("/api/info").second?.optString("home").orEmpty() }.getOrDefault("")
+        }
         val terminals = parseTerminalsJson(termsJson, machine.id, excludedKeys)
         return MachineSnapshot(
             machine = machine,
@@ -94,7 +183,7 @@ object QuartzApiClient {
         termId: String,
     ): Boolean {
         val req = Request.Builder()
-            .url("${machine.url}/api/terminals/$termId")
+            .url("${machine.url}/api/terminals/${encodePathSegment(termId)}")
             .delete()
             .apply {
                 if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")
@@ -115,7 +204,7 @@ object QuartzApiClient {
         termId: String,
     ): Boolean {
         val req = Request.Builder()
-            .url("${machine.url}/api/terminals/$termId/dismiss")
+            .url("${machine.url}/api/terminals/${encodePathSegment(termId)}/dismiss")
             .post("".toRequestBody(null))
             .apply {
                 if (machine.token.isNotBlank()) header("Authorization", "Bearer ${machine.token}")

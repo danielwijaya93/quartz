@@ -1,5 +1,7 @@
 package dev.quartz.mobile
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
@@ -17,7 +19,6 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -25,15 +26,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import okhttp3.ConnectionPool
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Full-screen Inbox + Spaces home hub.
@@ -78,13 +74,6 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     private val machineFetchSeq = ConcurrentHashMap<String, AtomicLong>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pollClient = OkHttpClient.Builder()
-        .connectTimeout(1500, TimeUnit.MILLISECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
-        .build()
 
     private var hubPollRunning = false
     private val hubPollRunnable = object : Runnable {
@@ -383,13 +372,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         val termId = payload.optString("term_id", "").ifBlank { return }
         ensurePendingLoaded()
         val alive = payload.optBoolean("alive", true)
-        val rawTitle = if (payload.isNull("title")) "" else payload.optString("title", "")
-        val rawSessionId = if (payload.isNull("session_id")) "" else payload.optString("session_id", "")
-        val rawStatus = if (payload.isNull("status")) "idle" else payload.optString("status", "idle")
-        val rawStatusMsg = if (payload.isNull("status_message")) "" else payload.optString("status_message", "")
-        val statusUpdatedAt = payload.optDouble("status_updated_at", 0.0)
-        val inInbox = payload.optBoolean("in_inbox", false)
-        val cwd = payload.optString("cwd", "")
+        val parsed = if (alive) RemoteTerminal.fromJson(payload, requireAlive = false) else null
 
         var found = false
         val updated = lastSnapshots.map { snap ->
@@ -399,12 +382,12 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 found = true
                 clearPendingForKey(sessionKey(machineId, termId))
                 snap.copy(terminals = snap.terminals.filterNot { it.termId == termId })
-            } else {
+            } else if (parsed != null) {
                 val idx = snap.terminals.indexOfFirst { it.termId == termId }
                 if (idx >= 0) {
                     found = true
                     val prev = snap.terminals[idx]
-                    val effectiveStatusUpdatedAt = if (statusUpdatedAt.isNaN() || statusUpdatedAt <= 0.0) prev.statusUpdatedAt else statusUpdatedAt
+                    val effectiveStatusUpdatedAt = if (parsed.statusUpdatedAt <= 0.0) prev.statusUpdatedAt else parsed.statusUpdatedAt
                     val pendingDismissTs = pendingDismissUpdatedAt[sessionKey(machineId, termId)]
                     val pendingDismissMatches = pendingDismissTs != null && abs(effectiveStatusUpdatedAt - pendingDismissTs) <= 0.001
                     if (pendingDismissTs != null && !pendingDismissMatches) {
@@ -412,13 +395,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         clearPendingForKey(sessionKey(machineId, termId))
                     }
                     val nextTerm = prev.copy(
-                        cwd = cwd.ifBlank { prev.cwd },
-                        title = rawTitle.trim().takeIf { it.isNotEmpty() },
-                        sessionId = rawSessionId.trim().takeIf { it.isNotEmpty() } ?: prev.sessionId,
-                        status = rawStatus.trim().ifEmpty { prev.status },
-                        statusMessage = rawStatusMsg.trim().takeIf { it.isNotEmpty() },
+                        cwd = parsed.cwd.ifBlank { prev.cwd },
+                        title = parsed.title,
+                        sessionId = parsed.sessionId ?: prev.sessionId,
+                        status = parsed.status.ifEmpty { prev.status },
+                        statusMessage = parsed.statusMessage,
                         statusUpdatedAt = effectiveStatusUpdatedAt,
-                        inInbox = inInbox && !pendingDismissMatches && !isSuppressedDismiss(machineId, termId, SystemClock.elapsedRealtime()),
+                        inInbox = parsed.inInbox && !pendingDismissMatches && !isSuppressedDismiss(machineId, termId, SystemClock.elapsedRealtime()),
                     )
                     val nextList = snap.terminals.toMutableList()
                     nextList[idx] = nextTerm
@@ -426,14 +409,19 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 } else {
                     snap
                 }
+            } else {
+                snap
             }
         }
         if (found) {
+            val changed = updated != lastSnapshots
             lastSnapshots = updated
-            persistLastKnownIfChanged()
-            updateTabStyles()
-            listener?.onSnapshotsUpdated(updated)
-            if (isOpen()) renderCurrentTab()
+            if (changed) {
+                persistLastKnownIfChanged()
+                updateTabStyles()
+                listener?.onSnapshotsUpdated(updated)
+                if (isOpen()) renderCurrentTab()
+            }
         } else if (alive) {
             val machine = Prefs.getMachineById(context, machineId)
             if (machine != null) fetchAndApplyMachine(machine)
@@ -441,33 +429,34 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     }
 
     private fun onMonitorStatusChanged(machineId: String, status: MachineStatus) {
-        var changed = false
-        val updated = lastSnapshots.map { snap ->
-            if (snap.machine.id != machineId) {
-                snap
-            } else {
-                changed = true
-                // Retention: disconnect changes connectivity only, never the session list.
-                snap.copy(
-                    online = status == MachineStatus.ONLINE,
-                    status = status,
-                )
+        val nextSnapshots = if (lastSnapshots.any { it.machine.id == machineId }) {
+            lastSnapshots.map { snap ->
+                if (snap.machine.id != machineId) {
+                    snap
+                } else {
+                    // Retention: disconnect changes connectivity only, never the session list.
+                    snap.copy(
+                        online = status == MachineStatus.ONLINE,
+                        status = status,
+                    )
+                }
             }
-        }
-        if (!changed) {
-            val machine = Prefs.getMachineById(context, machineId) ?: return
-            lastSnapshots = reconciledSnapshots(Prefs.getMachines(context)).map {
+        } else {
+            if (Prefs.getMachineById(context, machineId) == null) return
+            reconciledSnapshots(Prefs.getMachines(context)).map {
                 if (it.machine.id == machineId) {
                     it.copy(online = status == MachineStatus.ONLINE, status = status)
                 } else {
                     it
                 }
             }
-        } else {
-            lastSnapshots = updated
         }
-        listener?.onSnapshotsUpdated(lastSnapshots)
-        if (isOpen()) renderCurrentTab()
+        val changed = nextSnapshots != lastSnapshots
+        lastSnapshots = nextSnapshots
+        if (changed) {
+            listener?.onSnapshotsUpdated(lastSnapshots)
+            if (isOpen()) renderCurrentTab()
+        }
         if (status == MachineStatus.ONLINE) {
             val machine = Prefs.getMachineById(context, machineId)
             if (machine != null) fetchAndApplyMachine(machine)
@@ -482,34 +471,19 @@ class HomeHubView(context: Context) : LinearLayout(context) {
 
     fun applyTheme(dark: Boolean) {
         isDarkTheme = dark
-        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
-        if (dark) {
-            bg = Color.parseColor("#0C0E11")
-            surface = Color.parseColor("#151920")
-            surface2 = Color.parseColor("#1C212B")
-            border = Color.parseColor("#252B36")
-            fg = Color.parseColor("#E4E7EC")
-            muted = Color.parseColor("#8B93A1")
-            accent = resolvedAccent.accent
-            accentFg = resolvedAccent.accentFg
-            accentSoft = resolvedAccent.accentSoft
-            okColor = Color.parseColor("#34D399")
-            workingColor = Color.parseColor("#FBBF24")
-            dangerColor = Color.parseColor("#F87171")
-        } else {
-            bg = Color.parseColor("#F7F7F5")
-            surface = Color.parseColor("#FFFFFF")
-            surface2 = Color.parseColor("#EEEFE9")
-            border = Color.parseColor("#D2D4CC")
-            fg = Color.parseColor("#141619")
-            muted = Color.parseColor("#555B65")
-            accent = resolvedAccent.accent
-            accentFg = resolvedAccent.accentFg
-            accentSoft = resolvedAccent.accentSoft
-            okColor = Color.parseColor("#157A3C")
-            workingColor = Color.parseColor("#D97706")
-            dangerColor = Color.parseColor("#DC2626")
-        }
+        val p = QuartzTheme.palette(context, dark)
+        bg = p.bg
+        surface = p.surface
+        surface2 = p.surface2
+        border = p.border
+        fg = p.fg
+        muted = p.muted
+        accent = p.accent
+        accentFg = p.accentFg
+        accentSoft = p.accentSoft
+        okColor = p.ok
+        workingColor = p.working
+        dangerColor = p.danger
 
         setBackgroundColor(bg)
         headerTitle.setTextColor(fg)
@@ -603,14 +577,19 @@ class HomeHubView(context: Context) : LinearLayout(context) {
     fun refreshAllMachines() {
         val machines = Prefs.getMachines(context)
         if (machines.isEmpty()) {
+            val changed = lastSnapshots.isNotEmpty()
             lastSnapshots = emptyList()
-            if (isOpen()) renderCurrentTab()
-            listener?.onSnapshotsUpdated(emptyList())
+            if (changed) {
+                if (isOpen()) renderCurrentTab()
+                listener?.onSnapshotsUpdated(emptyList())
+            }
             return
         }
 
-        lastSnapshots = reconciledSnapshots(machines)
-        if (isOpen()) renderCurrentTab()
+        val reconciled = reconciledSnapshots(machines)
+        val changed = reconciled != lastSnapshots
+        lastSnapshots = reconciled
+        if (changed && isOpen()) renderCurrentTab()
 
         for (m in machines) {
             fetchAndApplyMachine(m)
@@ -707,8 +686,8 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         pendingCloseKeys.filter { it.startsWith(prefix) }.forEach { key ->
             val termId = key.substringAfter(':')
             if (!replayInFlightKeys.add(key)) return@forEach
-            Thread {
-                val ok = QuartzApiClient.deleteTerminal(pollClient, machine, termId)
+            QuartzHttp.ioExecutor.execute {
+                val ok = QuartzApiClient.deleteTerminal(QuartzHttp.pollClient, machine, termId)
                 mainHandler.post {
                     replayInFlightKeys.remove(key)
                     if (ok) {
@@ -716,13 +695,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         closedAtByKey[key] = SystemClock.elapsedRealtime()
                     }
                 }
-            }.start()
+            }
         }
         pendingDismissUpdatedAt.keys.filter { it.startsWith(prefix) }.forEach { key ->
             val termId = key.substringAfter(':')
             if (!replayInFlightKeys.add(key)) return@forEach
-            Thread {
-                val ok = QuartzApiClient.dismissFromInbox(pollClient, machine, termId)
+            QuartzHttp.ioExecutor.execute {
+                val ok = QuartzApiClient.dismissFromInbox(QuartzHttp.pollClient, machine, termId)
                 mainHandler.post {
                     replayInFlightKeys.remove(key)
                     if (ok) {
@@ -730,16 +709,23 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                         dismissedAtByKey[key] = SystemClock.elapsedRealtime()
                     }
                 }
-            }.start()
+            }
         }
     }
 
     private fun fetchAndApplyMachine(machine: MachineProfile) {
         val seq = machineFetchSeq.computeIfAbsent(machine.id) { AtomicLong(0L) }.incrementAndGet()
         val fetchStartedAt = SystemClock.elapsedRealtime()
-        Thread {
+        val cachedHome = lastSnapshots.firstOrNull { it.machine.id == machine.id }?.homeDir.orEmpty()
+            .ifBlank { knownCache()[machine.id]?.homeDir.orEmpty() }
+        QuartzHttp.ioExecutor.execute {
             val snap = try {
-                fetchMachineSnapshot(machine)
+                QuartzApiClient.fetchMachineSnapshot(
+                    client = QuartzHttp.pollClient,
+                    machine = machine,
+                    excludedKeys = closingKeys,
+                    knownHomeDir = cachedHome,
+                )
             } catch (exc: Exception) {
                 MachineSnapshot(
                     machine = machine,
@@ -763,10 +749,13 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                             s
                         }
                     }
+                    val changed = updated != lastSnapshots
                     lastSnapshots = updated
-                    updateTabStyles()
-                    listener?.onSnapshotsUpdated(updated)
-                    if (isOpen()) renderCurrentTab()
+                    if (changed) {
+                        updateTabStyles()
+                        listener?.onSnapshotsUpdated(updated)
+                        if (isOpen()) renderCurrentTab()
+                    }
                     return@post
                 }
                 ensurePendingLoaded()
@@ -792,18 +781,18 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                     terminals = merged.terminals,
                 )
                 val updated = base.map { if (it.machine.id == machine.id) filteredSnap else it }
+                val changed = updated != lastSnapshots
                 lastSnapshots = updated
-                persistLastKnownIfChanged()
-                updateTabStyles()
-                listener?.onSnapshotsUpdated(updated)
-                if (isOpen()) renderCurrentTab()
+                if (changed) {
+                    persistLastKnownIfChanged()
+                    updateTabStyles()
+                    listener?.onSnapshotsUpdated(updated)
+                    if (isOpen()) renderCurrentTab()
+                }
                 replayPendingForMachine(machine)
             }
-        }.start()
+        }
     }
-
-    private fun fetchMachineSnapshot(machine: MachineProfile): MachineSnapshot =
-        QuartzApiClient.fetchMachineSnapshot(pollClient, machine, closingKeys)
 
     private fun renderCurrentTab() {
         cancelPulseAnimators()
@@ -1014,7 +1003,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             listContainer.addView(groupHead)
 
             if (!snap.online) {
-                val cleanHost = snap.machine.url.removePrefix("http://").removePrefix("https://")
+                val cleanHost = QuartzFormat.stripScheme(snap.machine.url)
                 val label = if (snap.status == MachineStatus.UNKNOWN) "checking · $cleanHost" else "offline · $cleanHost"
                 listContainer.addView(
                     TextView(context).apply {
@@ -1226,6 +1215,33 @@ class HomeHubView(context: Context) : LinearLayout(context) {
         if (isOpen()) renderCurrentTab()
     }
 
+    /**
+     * Animates a session card out and guarantees [onFinish] runs exactly once
+     * even if a concurrent render detaches the view and cancels the animation.
+     */
+    private fun animateCardOut(card: View, actionBtn: View, onFinish: () -> Unit) {
+        card.isEnabled = false
+        card.isClickable = false
+        actionBtn.isEnabled = false
+        actionBtn.isClickable = false
+        var finished = false
+        fun finishOnce() {
+            if (finished) return
+            finished = true
+            onFinish()
+        }
+        card.animate()
+            .alpha(0f)
+            .translationX(dpF(36f))
+            .scaleY(0.92f)
+            .setDuration(180L)
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = finishOnce()
+                override fun onAnimationCancel(animation: Animator) = finishOnce()
+            })
+            .start()
+    }
+
     private fun dismissFromInbox(machine: MachineProfile, termId: String, card: View, clearBtn: View) {
         val key = sessionKey(machine.id, termId)
         if (!isMachineOnline(machine.id)) {
@@ -1235,39 +1251,16 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 ?.terminals?.firstOrNull { it.termId == termId }
             pendingDismissUpdatedAt[key] = term?.statusUpdatedAt ?: 0.0
             savePendingDismiss()
-            card.isEnabled = false
-            card.isClickable = false
-            clearBtn.isEnabled = false
-            clearBtn.isClickable = false
-            card.animate()
-                .alpha(0f)
-                .translationX(dpF(36f))
-                .scaleY(0.92f)
-                .setDuration(180L)
-                .withEndAction { dismissOptimistically(machine.id, termId) }
-                .start()
+            animateCardOut(card, clearBtn) { dismissOptimistically(machine.id, termId) }
             return
         }
         if (!dismissingKeys.add(key)) return
         dismissedAtByKey[key] = SystemClock.elapsedRealtime()
 
-        card.isEnabled = false
-        card.isClickable = false
-        clearBtn.isEnabled = false
-        clearBtn.isClickable = false
+        animateCardOut(card, clearBtn) { dismissOptimistically(machine.id, termId) }
 
-        card.animate()
-            .alpha(0f)
-            .translationX(dpF(36f))
-            .scaleY(0.92f)
-            .setDuration(180L)
-            .withEndAction {
-                dismissOptimistically(machine.id, termId)
-            }
-            .start()
-
-        Thread {
-            val ok = QuartzApiClient.dismissFromInbox(pollClient, machine, termId)
+        QuartzHttp.ioExecutor.execute {
+            val ok = QuartzApiClient.dismissFromInbox(QuartzHttp.pollClient, machine, termId)
             mainHandler.post {
                 dismissingKeys.remove(key)
                 if (!ok) {
@@ -1278,7 +1271,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 }
                 refreshSingleMachine(machine)
             }
-        }.start()
+        }
     }
 
     private fun removeTerminalOptimistically(machineId: String, termId: String) {
@@ -1309,43 +1302,22 @@ class HomeHubView(context: Context) : LinearLayout(context) {
             pendingDismissUpdatedAt.remove(key)
             savePendingClose()
             savePendingDismiss()
-            card.isEnabled = false
-            card.isClickable = false
-            closeBtn.isEnabled = false
-            closeBtn.isClickable = false
-            card.animate()
-                .alpha(0f)
-                .translationX(dpF(36f))
-                .scaleY(0.92f)
-                .setDuration(180L)
-                .withEndAction {
-                    removeTerminalOptimistically(machine.id, termId)
-                    listener?.onSessionClosed(machine, termId)
-                }
-                .start()
+            animateCardOut(card, closeBtn) {
+                removeTerminalOptimistically(machine.id, termId)
+                listener?.onSessionClosed(machine, termId)
+            }
             return
         }
         if (!closingKeys.add(key)) return
         closedAtByKey[key] = SystemClock.elapsedRealtime()
 
-        card.isEnabled = false
-        card.isClickable = false
-        closeBtn.isEnabled = false
-        closeBtn.isClickable = false
+        animateCardOut(card, closeBtn) {
+            removeTerminalOptimistically(machine.id, termId)
+            listener?.onSessionClosed(machine, termId)
+        }
 
-        card.animate()
-            .alpha(0f)
-            .translationX(dpF(36f))
-            .scaleY(0.92f)
-            .setDuration(180L)
-            .withEndAction {
-                removeTerminalOptimistically(machine.id, termId)
-                listener?.onSessionClosed(machine, termId)
-            }
-            .start()
-
-        Thread {
-            val ok = QuartzApiClient.deleteTerminal(pollClient, machine, termId)
+        QuartzHttp.ioExecutor.execute {
+            val ok = QuartzApiClient.deleteTerminal(QuartzHttp.pollClient, machine, termId)
             mainHandler.post {
                 closingKeys.remove(key)
                 if (!ok) {
@@ -1356,7 +1328,7 @@ class HomeHubView(context: Context) : LinearLayout(context) {
                 }
                 refreshSingleMachine(machine)
             }
-        }.start()
+        }
     }
 
     private fun shortPath(p: String, home: String): String = QuartzFormat.shortPath(p, home)

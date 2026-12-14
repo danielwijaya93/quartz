@@ -163,7 +163,7 @@ class OfflineOverlayView(
     }
 
     fun setConnecting(machine: MachineProfile) {
-        val cleanHost = machine.url.removePrefix("http://").removePrefix("https://")
+        val cleanHost = QuartzFormat.stripScheme(machine.url)
         statusBadge.text = "CONNECTING · ${machine.name.uppercase()}"
         titleView.text = "Connecting to ${machine.name}…"
         subView.text = cleanHost
@@ -173,7 +173,7 @@ class OfflineOverlayView(
     }
 
     fun showOffline(machine: MachineProfile?, reason: String) {
-        val cleanHost = machine?.url?.removePrefix("http://")?.removePrefix("https://").orEmpty()
+        val cleanHost = QuartzFormat.stripScheme(machine?.url.orEmpty())
         val isLocal = cleanHost.startsWith("127.0.0.1") || cleanHost.startsWith("localhost")
         val friendly = QuartzFormat.friendlyOfflineReason(reason)
         statusBadge.text = if (machine != null) "OFFLINE · ${machine.name.uppercase()}" else "OFFLINE"
@@ -187,35 +187,27 @@ class OfflineOverlayView(
     }
 
     fun applyTheme(dark: Boolean) {
-        val bgColor = if (dark) Color.parseColor("#0C0E11") else Color.parseColor("#F7F7F5")
-        val textPrimary = if (dark) Color.parseColor("#E4E7EC") else Color.parseColor("#141619")
-        val textMuted = if (dark) Color.parseColor("#8B93A1") else Color.parseColor("#555B65")
-        val surface = if (dark) Color.parseColor("#151920") else Color.parseColor("#FFFFFF")
-        val surface2 = if (dark) Color.parseColor("#1C212B") else Color.parseColor("#EEEFE9")
-        val border = if (dark) Color.parseColor("#252B36") else Color.parseColor("#D2D4CC")
-        val resolvedAccent = QuartzTheme.resolveAccent(context, dark)
-        val accent = resolvedAccent.accent
-        val accentFg = resolvedAccent.accentFg
+        val p = QuartzTheme.palette(context, dark)
 
-        setBackgroundColor(bgColor)
-        inboxBtn.imageTintList = ColorStateList.valueOf(textPrimary)
-        settingsBtn.imageTintList = ColorStateList.valueOf(textMuted)
-        card.background = sharpBox(surface, border, 6f)
+        setBackgroundColor(p.bg)
+        inboxBtn.imageTintList = ColorStateList.valueOf(p.fg)
+        settingsBtn.imageTintList = ColorStateList.valueOf(p.muted)
+        card.background = sharpBox(p.surface, p.border, 6f)
         statusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dpF(1.5f)
             setColor(Color.TRANSPARENT)
-            setStroke(dp(1), textMuted)
+            setStroke(dp(1), p.muted)
         }
-        statusBadge.setTextColor(textMuted)
-        titleView.setTextColor(textPrimary)
-        subView.setTextColor(textMuted)
-        cmdBox.background = sharpBox(surface2, border, 4f)
-        cmdLabel.setTextColor(textMuted)
-        cmdText.setTextColor(accent)
-        retryBtn.setTextColor(accentFg)
-        retryBtn.background = sharpBox(accent, null, 6f)
-        switchBtn.setTextColor(textPrimary)
-        switchBtn.background = sharpBox(surface2, border, 6f)
+        statusBadge.setTextColor(p.muted)
+        titleView.setTextColor(p.fg)
+        subView.setTextColor(p.muted)
+        cmdBox.background = sharpBox(p.surface2, p.border, 4f)
+        cmdLabel.setTextColor(p.muted)
+        cmdText.setTextColor(p.accent)
+        retryBtn.setTextColor(p.accentFg)
+        retryBtn.background = sharpBox(p.accent, null, 6f)
+        switchBtn.setTextColor(p.fg)
+        switchBtn.background = sharpBox(p.surface2, p.border, 6f)
     }
 }
