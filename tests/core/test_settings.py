@@ -459,11 +459,15 @@ def test_settings_efficient_toggles_prompt_variant_next_turn(
     assert rt.efficient_mode is False
 
 
-def test_settings_provider_model_effort_set_the_new_session_default(
+def test_settings_model_sets_the_whole_new_session_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.providers.registry import load_model_config
+    from quartz.providers.registry import discover_model_efforts, load_model_config
 
+    monkeypatch.setattr(
+        "quartz.providers.registry.discover_model_efforts", lambda *a, **kw: (None, None)
+    )
+    del discover_model_efforts  # referenced for the monkeypatch target name
     cfg = tmp_path / "config.json"
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
     rt = _fake_runtime()
@@ -471,26 +475,38 @@ def test_settings_provider_model_effort_set_the_new_session_default(
     rt.model = "deepseek-flash"
     rt.effort = "high"
 
-    res = cmd_settings(rt, "provider openai")
+    # One command writes one coherent triple; the session is untouched.
+    res = cmd_settings(rt, "model openai/o4-mini low")
     assert res is not None and res.kind == "text"
-    assert load_model_config() == {"provider": "openai", "model": "gpt-4.1", "effort": "medium"}
-    # The active session is untouched: defaults only seed new sessions.
+    assert load_model_config() == {"provider": "openai", "model": "o4-mini", "effort": "low"}
     assert (rt.provider_name, rt.model, rt.effort) == ("deepseek", "deepseek-flash", "high")
 
-    assert cmd_settings(rt, "model o4-mini") is not None
-    assert load_model_config()["model"] == "o4-mini"
-    assert load_model_config()["provider"] == "openai"
+    # Model-only form infers the provider and resolves that model's effort.
+    res_infer = cmd_settings(rt, "model anthropic/claude-sonnet-4")
+    assert res_infer is not None and res_infer.kind == "text"
+    assert load_model_config() == {
+        "provider": "openrouter",
+        "model": "anthropic/claude-sonnet-4",
+        "effort": "medium",
+    }
 
-    res_effort = cmd_settings(rt, "effort low")
-    assert res_effort is not None and res_effort.kind == "text"
-    assert load_model_config()["effort"] == "low"
+    # An effort the model does not support falls back with a note, atomically.
+    res_bad_effort = cmd_settings(rt, "model openai/gpt-4.1 minimal")
+    assert res_bad_effort is not None and res_bad_effort.kind == "text"
+    assert "not supported" in res_bad_effort.body
+    assert load_model_config() == {"provider": "openai", "model": "gpt-4.1", "effort": "medium"}
 
-    res_bad = cmd_settings(rt, "effort ultra")
-    assert res_bad is not None and res_bad.kind == "error"
-    assert load_model_config()["effort"] == "low"
+    # Bare form lists the current default without changing it.
+    res_bare = cmd_settings(rt, "model")
+    assert res_bare is not None and res_bare.kind == "text"
+    assert "openai / gpt-4.1" in res_bare.body
+    assert load_model_config()["model"] == "gpt-4.1"
 
-    res_bad_provider = cmd_settings(rt, "provider nope")
-    assert res_bad_provider is not None and res_bad_provider.kind == "error"
+    # Unknown providers are rejected by the atomic writer.
+    from quartz.core.commands.settings_cmds import apply_settings_default_model
+
+    res_bad = apply_settings_default_model(rt, "nope", "x", "low")
+    assert res_bad.kind == "error"
 
     # An unrelated save must not leak the session's triple into the default.
     res_theme = cmd_settings(rt, "theme quartz-ansi")
@@ -499,6 +515,4 @@ def test_settings_provider_model_effort_set_the_new_session_default(
 
     overview = cmd_settings(rt, "")
     assert overview is not None
-    assert "Defaults for new sessions" in overview.body
-    assert "openai" in overview.body
-
+    assert "default_model: openai / gpt-4.1" in overview.body

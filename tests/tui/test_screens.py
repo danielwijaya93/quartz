@@ -185,30 +185,68 @@ def test_settings_screen_efficient_toggle_uses_own_state(
     assert rt.notifications is True
 
 
-def test_settings_screen_default_provider_uses_global_not_session(
+def test_settings_screen_default_model_is_one_picker_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from quartz.providers.catalog import PROVIDERS
+    from quartz.providers.registry import load_model_config, save_model_config
+    from quartz.tui.native_screens import DEFAULT_MODEL_SENTINEL
+
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
+    save_model_config("openai", "gpt-4.1", "high")
+    rt = _rt(tmp_path)
+    rt.provider_name = "deepseek"
+    screen = NativeSettingsScreen(rt)
+
+    keys = [item.key for item in screen._visible]
+    assert "provider" not in keys and "effort" not in keys
+    items = [item for item in screen._visible if item.key == "default_model"]
+    assert len(items) == 1
+    # Shown as one combined value from the stored default, not the session.
+    assert screen._current_value(items[0]) == "openai / gpt-4.1 \u00b7 high"
+
+    screen._cursor = screen._visible.index(items[0])
+    screen.handle_event(KeyEvent("enter"))
+    assert screen._done and screen._result == DEFAULT_MODEL_SENTINEL
+    # Activating the item only opens the picker; nothing saved yet.
+    assert load_model_config()["provider"] == "openai"
+
+
+def test_pick_default_model_writes_one_coherent_triple(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
     from quartz.providers.registry import load_model_config
+    from quartz.tui import command_modals
 
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
     rt = _rt(tmp_path)
-    rt.provider_name = "openai"
-    screen = NativeSettingsScreen(rt)
+    rt.provider_name = "deepseek"
+    rt.model = "deepseek-flash"
+    rt.effort = "high"
+    seen: dict[str, object] = {}
 
-    for ch in "Default Provider":
-        screen.handle_event(KeyEvent(ch, text=ch))
-    assert len(screen._visible) == 1
-    assert screen._current_value(screen._visible[0]) == "(auto)"
+    async def _fake_pick_option(title: str, options: Any, current: Any = None) -> str:
+        seen["provider_options"] = [o[0] for o in options]
+        return "openai"
 
-    screen.handle_event(KeyEvent("right"))
-    names = list(PROVIDERS)
-    expected = names[(names.index("openai") + 1) % len(names)]
-    cfg = load_model_config()
-    assert cfg["provider"] == expected
-    assert cfg["model"] == PROVIDERS[expected].default_model
-    assert cfg["effort"] == PROVIDERS[expected].default_effort
-    assert rt.provider_name == "openai"
+    async def _fake_pick_model(
+        rt_: Any, provider: str, *, current: Any = None, allow_custom: Any = None
+    ) -> tuple[str, str]:
+        seen["current"] = current
+        seen["allow_custom"] = allow_custom
+        return "o4-mini", "low"
+
+    monkeypatch.setattr(command_modals, "is_provider_ready", lambda p: p in ("openai", "deepseek"))
+    monkeypatch.setattr(command_modals, "_pick_option", _fake_pick_option)
+    monkeypatch.setattr(command_modals, "_pick_model_for_provider", _fake_pick_model)
+
+    asyncio.run(command_modals._pick_default_model(rt))
+
+    assert seen["provider_options"] == ["openai", "deepseek"]
+    assert seen["allow_custom"] is False  # selection only: no typing a model name
+    assert load_model_config() == {"provider": "openai", "model": "o4-mini", "effort": "low"}
+    assert (rt.provider_name, rt.model, rt.effort) == ("deepseek", "deepseek-flash", "high")
 
 
 # --- Model picker & Command palette --------------------------------------
