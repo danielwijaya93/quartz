@@ -167,7 +167,8 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     assert creds is not None
     assert creds.api_key == "sk-or-live-123"
 
-    # /model auto-skips provider when only openrouter is ready, picks model+effort, and saves config
+    # /model auto-skips provider when only openrouter is ready, picks model+effort,
+    # and persists the triple on the session (the global default belongs to /settings)
     async def _pick_model(title: str, models: list[str], **kwargs: object) -> tuple[str, str]:
         return ("qwen/qwen3-coder", "high")
 
@@ -177,11 +178,10 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     assert rt.provider_name == "openrouter"
     assert rt.model == "qwen/qwen3-coder"
     assert rt.effort == "high"
-    assert load_model_config() == {
-        "provider": "openrouter",
-        "model": "qwen/qwen3-coder",
-        "effort": "high",
-    }
+    assert load_model_config() == {}
+    rt.active_session.save_messages([{"role": "user", "content": "hi"}])
+    loaded, _ = Session.load(rt.active_session.id, sessions_dir=rt.active_session.sessions_dir)
+    assert (loaded.provider, loaded.model, loaded.effort) == ("openrouter", "qwen/qwen3-coder", "high")
 
     # /logout openrouter removes stored credentials
     assert _handle_slash_command(rt, "/logout openrouter") is False

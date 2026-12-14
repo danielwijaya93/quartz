@@ -58,6 +58,14 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.todos = normalize_todos(rec.get("todos"))
         except ValueError:
             session.todos = []
+    for _field in ("provider", "model", "effort"):
+        if _field in rec:
+            _raw = rec.get(_field)
+            setattr(
+                session,
+                _field,
+                _raw.strip() if isinstance(_raw, str) and _raw.strip() else None,
+            )
     if "progress_every" in rec:
         raw_progress = rec.get("progress_every")
         if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):

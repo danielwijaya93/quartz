@@ -41,7 +41,7 @@ _SETTING_ALIASES: dict[str, str] = {
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | "
     "notifications <on|off> | theme <name> | agents <default|name|off> | "
-    "efficient <on|off> | reset | list"
+    "efficient <on|off> | provider <name> | model <name> | effort <level> | reset | list"
 )
 
 
@@ -93,7 +93,100 @@ def _rebuild_system_prompt(rt: AgentRuntime) -> None:
         )
 
 
+def _seeded_default_triple(rt: AgentRuntime) -> tuple[str, str, str]:
+    """The stored default triple, seeding unset pieces from the runtime.
+
+    Only used when the user explicitly edits one default: with nothing stored,
+    changing e.g. the default effort also adopts the current provider/model as
+    the rest of the default, instead of writing an incoherent partial triple.
+    Unrelated settings saves never call this, so a session's triple cannot leak
+    into the default.
+    """
+    from quartz.providers.registry import PROVIDERS, load_model_config
+
+    cfg = load_model_config()
+    rt_provider = getattr(rt, "provider_name", "")
+    provider = cfg.get("provider") or rt_provider or next(iter(PROVIDERS))
+    spec = PROVIDERS.get(provider)
+    model = (
+        cfg.get("model")
+        or (getattr(rt, "model", "") if provider == rt_provider else "")
+        or (spec.default_model if spec else getattr(rt, "model", ""))
+    )
+    effort = (
+        cfg.get("effort")
+        or (getattr(rt, "effort", "") if provider == rt_provider else "")
+        or (spec.default_effort if spec else getattr(rt, "effort", ""))
+    )
+    return provider, model, effort
+
+
+def _cmd_settings_model_triple(rt: AgentRuntime, field: str, value: str) -> CommandResult:
+    """Handle `/settings provider|model|effort`: the default for NEW sessions.
+
+    Stored via `save_model_config` (the same config keys startup already
+    reads); the active session is never modified.
+    """
+    from quartz.providers.registry import PROVIDERS, policy_efforts, resolve_effort, save_model_config
+
+    def _saved(provider: str, model: str, effort: str, note: str = "") -> CommandResult:
+        save_model_config(provider, model, effort)
+        return CommandResult.text(
+            f"Saved. Default {field} = {value if field != 'provider' else provider} "
+            f"(provider {provider}, model {model}, effort {effort}).{note} "
+            f"Applies to new sessions; current session stays on "
+            f"{getattr(rt, 'provider_name', '?')} / {getattr(rt, 'model', '?')} (effort {getattr(rt, 'effort', '?')})."
+        )
+
+    if field == "provider":
+        name = value.strip().lower()
+        spec = PROVIDERS.get(name)
+        if spec is None:
+            return CommandResult.error(
+                f"Unknown provider {value!r}. Available: {', '.join(PROVIDERS)}.",
+                body="Usage: /settings provider <name>",
+            )
+        from quartz.providers.registry import load_model_config
+
+        cfg = load_model_config()
+        if cfg.get("provider") == name and cfg.get("model") and cfg.get("effort"):
+            return _saved(name, cfg["model"], cfg["effort"])
+        return _saved(name, spec.default_model, spec.default_effort)
+
+    if field == "model":
+        if not value:
+            return CommandResult.error("Model name cannot be empty.", body="Usage: /settings model <name>")
+        provider, _old_model, effort = _seeded_default_triple(rt)
+        note = ""
+        levels = policy_efforts(provider, value)
+        if levels and effort not in levels:
+            effort = resolve_effort(provider, value)
+            note = f" Effort reset to {effort} (previous level is not supported by this model)."
+        return _saved(provider, value, effort, note)
+
+    # effort
+    level = value.strip().lower()
+    if not level:
+        return CommandResult.error("Effort level cannot be empty.", body="Usage: /settings effort <level>")
+    provider, model, _old_effort = _seeded_default_triple(rt)
+    levels = policy_efforts(provider, model)
+    if not levels:
+        return CommandResult.error(
+            f"No known effort levels for {provider}/{model}.",
+            body="Usage: /settings effort <level>",
+        )
+    if level not in levels:
+        return CommandResult.error(
+            f"Effort {level!r} is not supported by {provider}/{model}. Supported: {', '.join(levels)}.",
+            body="Usage: /settings effort <level>",
+        )
+    return _saved(provider, model, level)
+
+
 def _format_settings_overview(current: Settings, cfg_path: str) -> str:
+    from quartz.providers.registry import load_model_config
+
+    _cfg = load_model_config()
     return (
         "Session & UI:\n"
         f"  reserve_tokens: {current.compact_reserve_tokens:,} (default {DEFAULT_COMPACT_RESERVE_TOKENS:,})\n"
@@ -101,7 +194,11 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
         f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n"
-        f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /settings efficient)\n\n"
+        f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /settings efficient)\n"
+        f"\nDefaults for new sessions (see /settings provider|model|effort):\n"
+        f"  provider: {_cfg.get('provider') or '(auto)'}\n"
+        f"  model: {_cfg.get('model') or '(auto)'}\n"
+        f"  effort: {_cfg.get('effort') or '(auto)'}\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
     )
 
@@ -109,7 +206,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|notifications|reset|list]",
+    usage="[reserve|keep|progress|notifications|provider|model|effort|reset|list]",
     immediate=True,
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
@@ -150,6 +247,14 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         return CommandResult.text(
             f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,})."
         )
+
+    if parts[0] in ("provider", "model", "effort"):
+        if len(parts) != 2 or not parts[1].strip():
+            return CommandResult.error(
+                f"Usage: /settings {parts[0]} <{'name' if parts[0] != 'effort' else 'level'}>",
+                body=_SETTINGS_USAGE,
+            )
+        return _cmd_settings_model_triple(rt, parts[0], parts[1].strip())
 
     if len(parts) == 2 and parts[0] in _INT_SETTINGS:
         spec = _INT_SETTINGS[parts[0]]

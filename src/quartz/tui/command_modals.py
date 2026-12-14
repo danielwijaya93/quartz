@@ -21,6 +21,7 @@ from quartz.core.commands import (
     CommandHandler,
     CommandResult,
     SlashCommand,
+    apply_effort_switch,
     apply_model_switch,
     cmd_jobs,
     cmd_mcp,
@@ -160,6 +161,28 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         return
     picked_model, picked_effort = picked
     _apply_picked_model(rt, picked_provider, picked_model, picked_effort)
+
+
+async def _terminal_effort(rt: AgentRuntime, arg: str) -> None:
+    trimmed = arg.strip()
+    if trimmed:
+        ok, msg = apply_effort_switch(rt, trimmed)
+        console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
+        return
+    levels = policy_efforts(rt.provider_name, rt.model)
+    if not levels:
+        console_print("[yellow]This provider exposes no effort levels.[/yellow]")
+        return
+    picked = await _pick_option(
+        "Effort",
+        [(lvl, lvl, "current" if lvl == rt.effort else "") for lvl in levels],
+        current=rt.effort,
+    )
+    if not picked:
+        console_print("[dim]Cancelled.[/dim]")
+        return
+    ok, msg = apply_effort_switch(rt, picked)
+    console_print(f"[green]{escape(msg)}[/green]" if ok else f"[red]Error: {escape(msg)}[/red]")
 
 
 async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
@@ -419,6 +442,7 @@ _TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
     "/login": _terminal_login,
     "/logout": _terminal_logout,
     "/model": _terminal_model,
+    "/effort": _terminal_effort,
     "/theme": _terminal_theme,
     "/settings": _terminal_settings,
     "/mcp": _terminal_mcp,

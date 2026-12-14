@@ -46,15 +46,28 @@ def resolve_provider_selection(
     effort_override: str | None = None,
     *,
     allow_network: bool = True,
+    session_provider: str | None = None,
+    session_model: str | None = None,
+    session_effort: str | None = None,
 ) -> tuple[str, str, str]:
-    """Resolve (provider_name, model, effort) without instantiating a client."""
+    """Resolve (provider_name, model, effort) without instantiating a client.
+
+    Precedence (below the explicit provider/model/effort arguments): the
+    resuming session's own persisted triple, then the saved global default in
+    config, then ``MODEL``/``EFFORT`` env, then the provider's defaults. The
+    session triple only applies under ``provider == "auto"`` and only while its
+    provider is still logged in -- a logged-out session falls through to the
+    same auto-selection as a fresh start rather than failing.
+    """
     logged_in = list_logged_in_providers()
     saved = load_model_config()
     env_model = model_override or os.getenv("MODEL")
 
     if provider == "auto":
         saved_provider = saved.get("provider")
-        if saved_provider in PROVIDERS and _provider_ready(saved_provider):
+        if session_provider in PROVIDERS and _provider_ready(session_provider):
+            chosen_provider = session_provider
+        elif saved_provider in PROVIDERS and _provider_ready(saved_provider):
             chosen_provider = saved_provider
         elif any(p in PROVIDERS for p in logged_in):
             chosen_provider = next(p for p in PROVIDERS if p in logged_in)
@@ -68,6 +81,8 @@ def resolve_provider_selection(
     spec = PROVIDERS[chosen_provider]
     if model_override:
         model = model_override
+    elif provider == "auto" and session_provider == chosen_provider and session_model:
+        model = session_model
     elif provider == "auto" and saved.get("provider") == chosen_provider and saved.get("model"):
         model = saved["model"]
     elif env_model and (spec.backend == "openai" or env_model in spec.models):
@@ -82,6 +97,8 @@ def resolve_provider_selection(
     effort_source: str
     if effort_override:
         requested_effort, effort_source = effort_override, "--effort"
+    elif provider == "auto" and session_provider == chosen_provider and session_effort:
+        requested_effort, effort_source = session_effort, "session"
     elif provider == "auto" and saved.get("provider") == chosen_provider and saved.get("effort"):
         requested_effort, effort_source = saved["effort"], "saved config"
     elif os.getenv("EFFORT"):
@@ -104,6 +121,9 @@ def build_provider(
     effort_override: str | None = None,
     *,
     shared_http: bool = False,
+    session_provider: str | None = None,
+    session_model: str | None = None,
+    session_effort: str | None = None,
 ) -> tuple[LLMProvider, str, str, str]:
     """Instantiate an LLMProvider, returning (client, provider_name, model, effort).
 
@@ -115,6 +135,9 @@ def build_provider(
         model_override=model_override,
         effort_override=effort_override,
         allow_network=True,
+        session_provider=session_provider,
+        session_model=session_model,
+        session_effort=session_effort,
     )
     api_key, base_url, _ = resolve_provider_credentials(chosen_provider)
     if not api_key:

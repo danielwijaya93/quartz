@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 
 from quartz import herdr
@@ -17,11 +18,19 @@ from quartz.core.todo import format_todo_progress_line, is_todo_complete, render
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
+logger = logging.getLogger(__name__)
+
 __all__ = ["cmd_compact", "cmd_jobs", "switch_session"]
 
 
 async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
-    """Load *session_id*, reset runtime counters, restart the kernel, and restore usage."""
+    """Load *session_id*, reset runtime counters, restart the kernel, and restore usage.
+
+    If the target session persisted its own provider/model/effort, the runtime
+    switches to it (without touching the global default); a session with no
+    stored triple -- or one whose provider is no longer available -- keeps the
+    current runtime's model untouched.
+    """
     new_session, new_messages = Session.load(session_id)
     rt.active_session = new_session
     herdr.session_changed(new_session.id)
@@ -32,6 +41,17 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     rt.turn_count = 0
     await asyncio.to_thread(rt.kernel.restart)
     rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
+    if new_session.provider is not None or new_session.model is not None or new_session.effort is not None:
+        from quartz.core.commands.model_cmds import apply_model_switch
+
+        ok, msg = apply_model_switch(
+            rt,
+            new_session.provider or rt.provider_name,
+            new_session.model,
+            new_session.effort,
+        )
+        if not ok:
+            logger.warning("Could not restore model config of session %s: %s", new_session.id, msg)
     return new_session
 
 
@@ -200,7 +220,12 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
     rt.turn_count = 0
     rt.kernel.restart()
     rt.active_session = Session.create(
-        rt.cwd, sessions_dir=rt.active_session.sessions_dir, origin=rt.active_session.origin
+        rt.cwd,
+        sessions_dir=rt.active_session.sessions_dir,
+        origin=rt.active_session.origin,
+        provider=rt.provider_name,
+        model=rt.model,
+        effort=rt.effort,
     )
     herdr.session_changed(rt.active_session.id)
     emit_session_title(rt.active_session, rt.messages)

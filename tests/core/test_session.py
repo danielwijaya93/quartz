@@ -70,6 +70,42 @@ def test_session_fork_and_latest(tmp_path: Path) -> None:
     assert f_msgs == [{"role": "user", "content": "one"}]
 
 
+def test_session_model_config_round_trips(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    s = Session.create(
+        tmp_path, sessions_dir=sessions_dir, provider="deepseek", model="deepseek-pro", effort="max"
+    )
+    s.save_messages([{"role": "user", "content": "hello"}])
+
+    loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
+    assert (loaded.provider, loaded.model, loaded.effort) == ("deepseek", "deepseek-pro", "max")
+
+    loaded.set_effort("low")
+    reloaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
+    assert (reloaded.provider, reloaded.model, reloaded.effort) == ("deepseek", "deepseek-pro", "low")
+
+
+def test_session_without_model_config_loads_as_none(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    s = Session.create(tmp_path, sessions_dir=sessions_dir)
+    s.save_messages([{"role": "user", "content": "hello"}])
+
+    loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
+    assert (loaded.provider, loaded.model, loaded.effort) == (None, None, None)
+
+
+def test_session_fork_copies_model_config(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    s = Session.create(
+        tmp_path, sessions_dir=sessions_dir, provider="openai", model="o4-mini", effort="high"
+    )
+    s.save_messages([{"role": "user", "content": "one"}])
+
+    forked, _ = Session.fork(s.id, tmp_path, sessions_dir=sessions_dir)
+    loaded, _ = Session.load(forked.id, sessions_dir=sessions_dir)
+    assert (loaded.provider, loaded.model, loaded.effort) == ("openai", "o4-mini", "high")
+
+
 def test_session_lazy_create_and_latest_skips_empty(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s1 = Session.create(tmp_path, sessions_dir=sessions_dir)

@@ -23,6 +23,7 @@ from quartz.core.commands import CommandResult, cmd_mcp
 from quartz.core.commands.mcp_cmds import list_mcp_servers, save_mcp_server
 from quartz.core.commands.settings_cmds import cmd_settings
 from quartz.core.prompt import list_global_agents_profiles
+from quartz.core.providers_service import PROVIDERS, load_model_config, policy_efforts
 from quartz.settings import DEFAULT_THEME, load_settings
 from quartz.tui.native_editor import TextBuffer
 from quartz.tui.native_keys import InputEvent, KeyEvent
@@ -39,7 +40,7 @@ from quartz.tui.render import _fmt_stopwatch
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-SettingKind = Literal["theme", "agents", "bool", "int", "action"]
+SettingKind = Literal["theme", "agents", "bool", "int", "action", "provider", "model", "effort"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,8 +60,36 @@ _ITEMS: tuple[_SettingItem, ...] = (
     _SettingItem("reserve", "Reserve Tokens", "Tokens held back before auto-compaction triggers.", "int", (1024, 2048, 4096, 8192, 16384, 32768, 65536)),
     _SettingItem("keep", "Keep Recent Tokens", "Approximate token budget of recent turns preserved verbatim.", "int", (4096, 8192, 16000, 32000, 64000, 128000)),
     _SettingItem("progress", "Progress Every N Calls", "Emit a brief progress update every N ipython calls (0 disables).", "int", (0, 1, 2, 3, 5, 10, 20)),
+    _SettingItem("provider", "Default Provider", "Provider new sessions start with; the current session is unchanged.", "provider"),
+    _SettingItem("model", "Default Model", "Model new sessions start with (enter to type a custom name).", "model"),
+    _SettingItem("effort", "Default Effort", "Reasoning effort new sessions start with.", "effort"),
     _SettingItem("reset", "Reset Defaults", "Restore all settings to their default values.", "action"),
 )
+
+
+def _cycle_choice(choices: list[str], current: str, delta: int) -> str | None:
+    if not choices:
+        return None
+    if current in choices:
+        return choices[(choices.index(current) + delta) % len(choices)]
+    return choices[0] if delta > 0 else choices[-1]
+
+
+def _seeded_default(rt: AgentRuntime, cfg: dict[str, str]) -> tuple[str, str, str]:
+    rt_provider = getattr(rt, "provider_name", "")
+    provider = cfg.get("provider") or rt_provider or next(iter(PROVIDERS))
+    spec = PROVIDERS.get(provider)
+    model = (
+        cfg.get("model")
+        or (getattr(rt, "model", "") if provider == rt_provider else "")
+        or (spec.default_model if spec else getattr(rt, "model", ""))
+    )
+    effort = (
+        cfg.get("effort")
+        or (getattr(rt, "effort", "") if provider == rt_provider else "")
+        or (spec.default_effort if spec else getattr(rt, "effort", ""))
+    )
+    return provider, model, effort
 
 
 def _step_preset(current: int, presets: tuple[int, ...], delta: int) -> int:
@@ -115,6 +144,8 @@ class NativeSettingsScreen(NativeModal):
             return "on" if bool(getattr(self._rt, attr, getattr(settings, attr))) else "off"
         if item.kind == "int":
             return str(self._int_value(item.key))
+        if item.kind in ("provider", "model", "effort"):
+            return load_model_config().get(item.kind) or "(auto)"
         return "Restore defaults"
 
     def _apply_cmd(self, arg: str) -> None:
@@ -147,6 +178,25 @@ class NativeSettingsScreen(NativeModal):
             cur_val = int(self._current_value(item))
             nxt_val = _step_preset(cur_val, item.presets, delta)
             self._apply_cmd(f"{item.key} {nxt_val}")
+        elif item.kind in ("provider", "model", "effort"):
+            self._step_default_triple(item, delta)
+
+    def _step_default_triple(self, item: _SettingItem, delta: int) -> None:
+        cfg = load_model_config()
+        if item.kind == "provider":
+            base = cfg.get("provider") or getattr(self._rt, "provider_name", "") or next(iter(PROVIDERS))
+            nxt = _cycle_choice(list(PROVIDERS), base, delta)
+            if nxt:
+                self._apply_cmd(f"provider {nxt}")
+            return
+        provider, model, effort = _seeded_default(self._rt, cfg)
+        if item.kind == "model":
+            spec = PROVIDERS.get(provider)
+            nxt = _cycle_choice(list(spec.models) if spec else [], model, delta)
+        else:
+            nxt = _cycle_choice(policy_efforts(provider, model) or [effort], effort, delta)
+        if nxt:
+            self._apply_cmd(f"{item.kind} {nxt}")
 
     def handle_event(self, event: InputEvent) -> None:
         if self._editing_key is not None:
@@ -178,7 +228,7 @@ class NativeSettingsScreen(NativeModal):
                     self._apply_cmd("reset")
                     if self._host is not None and hasattr(self._host, "apply_theme"):
                         self._host.apply_theme(DEFAULT_THEME)
-                elif item.kind == "int":
+                elif item.kind == "int" or item.key == "model":
                     self._editing_key = item.key
                     self._edit.load_text(self._current_value(item))
                 else:

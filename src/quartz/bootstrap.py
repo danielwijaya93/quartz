@@ -96,6 +96,10 @@ def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
 
 def _resolve_provider_client(
     options: BootstrapOptions,
+    *,
+    session_provider: str | None = None,
+    session_model: str | None = None,
+    session_effort: str | None = None,
 ) -> tuple[Any, str, str, str, int]:
     """Build the provider client and return ``(client, provider, model, effort, max_ctx)``."""
     if options.client_factory is not None:
@@ -116,6 +120,9 @@ def _resolve_provider_client(
         provider=options.provider or "auto",
         model_override=options.model,
         effort_override=options.effort,
+        session_provider=session_provider,
+        session_model=session_model,
+        session_effort=session_effort,
     )
     # Resolve from the offline table immediately so startup never blocks on /models;
     # refreshed in the background once the runtime is built.
@@ -166,6 +173,25 @@ def _maybe_refresh_context_tokens(
     threading.Thread(target=_refresh, daemon=True).start()
 
 
+def _stamp_session_model_config(
+    session: Session, provider_name: str, model: str, effort: str
+) -> None:
+    """Record the resolved triple on the session (best effort).
+
+    New sessions are born with the triple they resolved from the global
+    default; resumed sessions keep theirs unless explicit CLI flags resolved
+    something else, in which case the resolution wins and is what the next
+    resume must restore. A session whose triple cannot be written still runs:
+    persistence here is never worth failing startup over.
+    """
+    if (session.provider, session.model, session.effort) == (provider_name, model, effort):
+        return
+    try:
+        session.set_model_config(provider=provider_name, model=model, effort=effort)
+    except Exception:
+        logger.debug("Failed to stamp model config on session %s", session.id, exc_info=True)
+
+
 def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     """Build a live runtime around a started kernel. Returns ``(runtime, resumed)``.
 
@@ -187,7 +213,16 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
     kernel_thread.start()
     try:
         try:
-            client, provider_name, model, effort, max_context_tokens = _resolve_provider_client(options)
+            # Load (or create) the session first: a resumed session's persisted
+            # provider/model/effort outranks the global default, so resolution
+            # needs the session's triple before it builds a client.
+            active_session, messages, resumed = _load_or_create_session(options, cwd)
+            client, provider_name, model, effort, max_context_tokens = _resolve_provider_client(
+                options,
+                session_provider=active_session.provider,
+                session_model=active_session.model,
+                session_effort=active_session.effort,
+            )
             efficient_mode = settings.efficient_mode if options.efficient_mode is None else options.efficient_mode
             system_prompt = build_system_prompt(cwd, headless=options.headless, efficient_mode=efficient_mode)
         finally:
@@ -195,7 +230,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         if kernel_err:
             raise kernel_err[0]
 
-        active_session, messages, resumed = _load_or_create_session(options, cwd)
+        _stamp_session_model_config(active_session, provider_name, model, effort)
         kernel.configure(headless=options.headless, inline_wait_s=settings.headless_inline_wait_s)
 
         compact_reserve_tokens = (
