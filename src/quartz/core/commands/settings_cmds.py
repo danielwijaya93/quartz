@@ -26,7 +26,7 @@ from quartz.settings import (
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
-__all__ = ["cmd_settings", "cmd_theme"]
+__all__ = ["apply_settings_default_model", "cmd_settings", "cmd_theme"]
 
 _SETTING_ALIASES: dict[str, str] = {
     "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
@@ -36,12 +36,13 @@ _SETTING_ALIASES: dict[str, str] = {
     "theme": "theme",
     "agents": "agents", "agents_profile": "agents",
     "efficient": "efficient", "efficient_mode": "efficient",
+    "model": "model", "default": "model", "default_model": "model",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | "
     "notifications <on|off> | theme <name> | agents <default|name|off> | "
-    "efficient <on|off> | provider <name> | model <name> | effort <level> | reset | list"
+    "efficient <on|off> | model [<provider>/]<model> [effort] | reset | list"
 )
 
 
@@ -93,94 +94,65 @@ def _rebuild_system_prompt(rt: AgentRuntime) -> None:
         )
 
 
-def _seeded_default_triple(rt: AgentRuntime) -> tuple[str, str, str]:
-    """The stored default triple, seeding unset pieces from the runtime.
+def _default_model_display(cfg: dict[str, str]) -> str:
+    """One-line rendering of the stored default triple, e.g. ``openai / gpt-4.1 \u00b7 medium``."""
+    if cfg.get("provider") and cfg.get("model"):
+        effort = cfg.get("effort")
+        return f"{cfg['provider']} / {cfg['model']}" + (f" \u00b7 {effort}" if effort else "")
+    return "(auto)"
 
-    Only used when the user explicitly edits one default: with nothing stored,
-    changing e.g. the default effort also adopts the current provider/model as
-    the rest of the default, instead of writing an incoherent partial triple.
-    Unrelated settings saves never call this, so a session's triple cannot leak
-    into the default.
+
+def apply_settings_default_model(
+    rt: AgentRuntime,
+    provider: str,
+    model: str | None = None,
+    effort: str | None = None,
+) -> CommandResult:
+    """Write the whole default (provider, model, effort) for NEW sessions atomically.
+
+    The triple is one setting because its parts depend on each other: the model
+    must belong to the provider and the effort must be supported by the model.
+    Missing pieces resolve from the provider catalog / the stored default for
+    the same provider; an unsupported effort falls back to the model's own
+    default with a note. The active session is never modified.
     """
-    from quartz.providers.registry import PROVIDERS, load_model_config
+    from quartz.providers.registry import (
+        PROVIDERS,
+        load_model_config,
+        policy_efforts,
+        resolve_effort,
+        save_model_config,
+    )
 
+    name = (provider or "").strip().lower()
+    spec = PROVIDERS.get(name)
+    if spec is None:
+        return CommandResult.error(
+            f"Unknown provider {provider!r}. Available: {', '.join(PROVIDERS)}.",
+            body="Usage: /settings model [<provider>/]<model> [effort]",
+        )
+    model_name = (model or "").strip() or spec.default_model
     cfg = load_model_config()
-    rt_provider = getattr(rt, "provider_name", "")
-    provider = cfg.get("provider") or rt_provider or next(iter(PROVIDERS))
-    spec = PROVIDERS.get(provider)
-    model = (
-        cfg.get("model")
-        or (getattr(rt, "model", "") if provider == rt_provider else "")
-        or (spec.default_model if spec else getattr(rt, "model", ""))
+    levels = policy_efforts(name, model_name)
+    requested = (effort or "").strip().lower()
+    note = ""
+    if requested and levels and requested not in levels:
+        resolved = resolve_effort(name, model_name)
+        note = f" Effort '{requested}' is not supported by {name}/{model_name}; using '{resolved}'."
+        requested = resolved
+    if not requested:
+        stored_effort = cfg.get("effort") if cfg.get("provider") == name else None
+        requested = (
+            stored_effort
+            if stored_effort and (not levels or stored_effort in levels)
+            else resolve_effort(name, model_name)
+        )
+    save_model_config(name, model_name, requested)
+    return CommandResult.text(
+        f"Saved. Default model = {name} / {model_name} \u00b7 {requested}.{note} "
+        f"Applies to new sessions; current session stays on "
+        f"{getattr(rt, 'provider_name', '?')} / {getattr(rt, 'model', '?')} (effort {getattr(rt, 'effort', '?')})."
     )
-    effort = (
-        cfg.get("effort")
-        or (getattr(rt, "effort", "") if provider == rt_provider else "")
-        or (spec.default_effort if spec else getattr(rt, "effort", ""))
-    )
-    return provider, model, effort
-
-
-def _cmd_settings_model_triple(rt: AgentRuntime, field: str, value: str) -> CommandResult:
-    """Handle `/settings provider|model|effort`: the default for NEW sessions.
-
-    Stored via `save_model_config` (the same config keys startup already
-    reads); the active session is never modified.
-    """
-    from quartz.providers.registry import PROVIDERS, policy_efforts, resolve_effort, save_model_config
-
-    def _saved(provider: str, model: str, effort: str, note: str = "") -> CommandResult:
-        save_model_config(provider, model, effort)
-        return CommandResult.text(
-            f"Saved. Default {field} = {value if field != 'provider' else provider} "
-            f"(provider {provider}, model {model}, effort {effort}).{note} "
-            f"Applies to new sessions; current session stays on "
-            f"{getattr(rt, 'provider_name', '?')} / {getattr(rt, 'model', '?')} (effort {getattr(rt, 'effort', '?')})."
-        )
-
-    if field == "provider":
-        name = value.strip().lower()
-        spec = PROVIDERS.get(name)
-        if spec is None:
-            return CommandResult.error(
-                f"Unknown provider {value!r}. Available: {', '.join(PROVIDERS)}.",
-                body="Usage: /settings provider <name>",
-            )
-        from quartz.providers.registry import load_model_config
-
-        cfg = load_model_config()
-        if cfg.get("provider") == name and cfg.get("model") and cfg.get("effort"):
-            return _saved(name, cfg["model"], cfg["effort"])
-        return _saved(name, spec.default_model, spec.default_effort)
-
-    if field == "model":
-        if not value:
-            return CommandResult.error("Model name cannot be empty.", body="Usage: /settings model <name>")
-        provider, _old_model, effort = _seeded_default_triple(rt)
-        note = ""
-        levels = policy_efforts(provider, value)
-        if levels and effort not in levels:
-            effort = resolve_effort(provider, value)
-            note = f" Effort reset to {effort} (previous level is not supported by this model)."
-        return _saved(provider, value, effort, note)
-
-    # effort
-    level = value.strip().lower()
-    if not level:
-        return CommandResult.error("Effort level cannot be empty.", body="Usage: /settings effort <level>")
-    provider, model, _old_effort = _seeded_default_triple(rt)
-    levels = policy_efforts(provider, model)
-    if not levels:
-        return CommandResult.error(
-            f"No known effort levels for {provider}/{model}.",
-            body="Usage: /settings effort <level>",
-        )
-    if level not in levels:
-        return CommandResult.error(
-            f"Effort {level!r} is not supported by {provider}/{model}. Supported: {', '.join(levels)}.",
-            body="Usage: /settings effort <level>",
-        )
-    return _saved(provider, model, level)
 
 
 def _format_settings_overview(current: Settings, cfg_path: str) -> str:
@@ -195,10 +167,8 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
         f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n"
         f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /settings efficient)\n"
-        f"\nDefaults for new sessions (see /settings provider|model|effort):\n"
-        f"  provider: {_cfg.get('provider') or '(auto)'}\n"
-        f"  model: {_cfg.get('model') or '(auto)'}\n"
-        f"  effort: {_cfg.get('effort') or '(auto)'}\n\n"
+        f"\nDefaults for new sessions:\n"
+        f"  default_model: {_default_model_display(_cfg)} (see /settings model)\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
     )
 
@@ -206,7 +176,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|notifications|provider|model|effort|reset|list]",
+    usage="[reserve|keep|progress|notifications|model|reset|list]",
     immediate=True,
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
@@ -248,13 +218,22 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
             f"Reset all settings to defaults (reserve_tokens={defaults.compact_reserve_tokens:,})."
         )
 
-    if parts[0] in ("provider", "model", "effort"):
-        if len(parts) != 2 or not parts[1].strip():
-            return CommandResult.error(
-                f"Usage: /settings {parts[0]} <{'name' if parts[0] != 'effort' else 'level'}>",
-                body=_SETTINGS_USAGE,
+    if parts[0] == "model":
+        from quartz.providers.registry import load_model_config
+
+        cfg = load_model_config()
+        value = parts[1].strip() if len(parts) == 2 else ""
+        if not value:
+            return CommandResult.text(
+                f"Default model for new sessions: {_default_model_display(cfg)}\n"
+                f"Usage: /settings model [<provider>/]<model> [effort]",
+                title="Settings",
             )
-        return _cmd_settings_model_triple(rt, parts[0], parts[1].strip())
+        from quartz.core.commands.model_cmds import resolve_model_arg
+
+        guess = cfg.get("provider") or getattr(rt, "provider_name", "")
+        provider, model_name, effort = resolve_model_arg(value, guess)
+        return apply_settings_default_model(rt, provider, model_name, effort)
 
     if len(parts) == 2 and parts[0] in _INT_SETTINGS:
         spec = _INT_SETTINGS[parts[0]]

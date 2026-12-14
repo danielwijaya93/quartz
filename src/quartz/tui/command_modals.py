@@ -23,6 +23,7 @@ from quartz.core.commands import (
     SlashCommand,
     apply_effort_switch,
     apply_model_switch,
+    apply_settings_default_model,
     cmd_jobs,
     cmd_mcp,
     cmd_settings,
@@ -34,6 +35,7 @@ from quartz.core.providers_service import (
     PROVIDERS,
     discover_models,
     is_provider_ready,
+    load_model_config,
     policy_efforts,
     provider_status_label,
     resolve_effort,
@@ -93,7 +95,22 @@ async def _discover_models_for_provider(picked_provider: str) -> list[str]:
     return list(models)
 
 
-async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> tuple[str, str] | None:
+async def _pick_model_for_provider(
+    rt: AgentRuntime,
+    picked_provider: str,
+    *,
+    current: tuple[str, str, str] | None = None,
+    allow_custom: bool | None = None,
+) -> tuple[str, str] | None:
+    """Discover *picked_provider*'s models and pick a model + effort.
+
+    ``current`` is the (provider, model, effort) triple to preselect when the
+    picked provider matches it (the session's triple for ``/model``, the
+    stored default for Settings). ``allow_custom=None`` keeps the historical
+    behavior (custom entry for openai-backend providers); an empty discovered
+    list always re-enables it so the picker cannot dead-end.
+    """
+    del rt  # preselection comes from ``current``; kept for caller symmetry
     pspec = PROVIDERS[picked_provider]
     models = await _discover_models_for_provider(picked_provider)
 
@@ -101,17 +118,18 @@ async def _pick_model_for_provider(rt: AgentRuntime, picked_provider: str) -> tu
         return policy_efforts(picked_provider, model_name) or list(pspec.efforts)
 
     def _default_effort_for(model_name: str) -> str:
-        if picked_provider == rt.provider_name and model_name == rt.model:
-            return rt.effort
+        if current is not None and picked_provider == current[0] and model_name == current[1]:
+            return current[2]
         return resolve_effort(picked_provider, model_name)
 
+    effective_allow_custom = (pspec.backend == "openai") if allow_custom is None else allow_custom
     return await _pick_model_and_effort(
         f"Model ({pspec.label})",
         models,
         efforts_for=_efforts_for,
         default_effort_for=_default_effort_for,
-        current_model=rt.model if picked_provider == rt.provider_name else None,
-        allow_custom=(pspec.backend == "openai"),
+        current_model=current[1] if current is not None and picked_provider == current[0] else None,
+        allow_custom=effective_allow_custom or not models,
     )
 
 
@@ -155,7 +173,11 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
         )
         return
 
-    picked = await _pick_model_for_provider(rt, picked_provider)
+    picked = await _pick_model_for_provider(
+        rt,
+        picked_provider,
+        current=(rt.provider_name, rt.model, rt.effort),
+    )
     if not picked:
         console_print("[dim]Cancelled.[/dim]")
         return
@@ -340,13 +362,62 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         )
 
 
+async def _pick_default_model(rt: AgentRuntime) -> None:
+    """Pick the default (provider, model, effort) for NEW sessions.
+
+    One chained picker -- ready providers only, discovered models, per-model
+    effort -- with no typing required. Preselection shows the stored default,
+    falling back to the current session's triple. Writes via
+    `apply_settings_default_model`; the active session is untouched.
+    """
+    cfg = load_model_config()
+    current_provider = cfg.get("provider") or rt.provider_name
+    current_model = cfg.get("model") or rt.model
+    current_effort = cfg.get("effort") or rt.effort
+    ready = [pname for pname in PROVIDERS if is_provider_ready(pname)]
+    if not ready:
+        console_print("[yellow]No provider is logged in yet. Run /login <provider> first.[/yellow]")
+        return
+    if len(ready) == 1:
+        picked_provider: str | None = ready[0]
+    else:
+        picked_provider = await _pick_option(
+            "Default provider",
+            [(pname, PROVIDERS[pname].label, provider_status_label(pname)) for pname in ready],
+            current=current_provider if current_provider in ready else None,
+        )
+    if not picked_provider:
+        console_print("[dim]Cancelled.[/dim]")
+        return
+    current = (
+        (current_provider, current_model, current_effort) if picked_provider == current_provider else None
+    )
+    picked = await _pick_model_for_provider(rt, picked_provider, current=current, allow_custom=False)
+    if not picked:
+        console_print("[dim]Cancelled.[/dim]")
+        return
+    picked_model, picked_effort = picked
+    result = apply_settings_default_model(rt, picked_provider, picked_model, picked_effort)
+    if result.kind == "error":
+        console_print(f"[red]Error: {escape(result.message)}[/red]")
+    else:
+        console_print(f"[green]{escape(result.body)}[/green]")
+
+
 async def _terminal_settings(rt: AgentRuntime, arg: str) -> None:
     trimmed = arg.strip()
+    if trimmed in ("model", "default", "default_model"):
+        await _pick_default_model(rt)
+        return
     dock = get_active_dock()
     if not trimmed and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
-        from quartz.tui.native_screens import NativeSettingsScreen
+        from quartz.tui.native_screens import DEFAULT_MODEL_SENTINEL, NativeSettingsScreen
 
-        await _ask(NativeSettingsScreen(rt))
+        while True:
+            result = await _ask(NativeSettingsScreen(rt))
+            if result != DEFAULT_MODEL_SENTINEL:
+                break
+            await _pick_default_model(rt)
         return
     result = await _run_core_handler("/settings", cmd_settings, rt, trimmed)
     if result is not None:

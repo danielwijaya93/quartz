@@ -28,7 +28,7 @@ from quartz.core.commands.registry import (
     SlashCommand,
 )
 from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs, switch_session
-from quartz.core.commands.settings_cmds import cmd_settings
+from quartz.core.commands.settings_cmds import apply_settings_default_model, cmd_settings
 
 # Keep submodules referenced so registration decorators are guaranteed to execute.
 _ = (_model_cmds, _session_cmds, _settings_cmds, _mcp_cmds)
@@ -42,6 +42,7 @@ __all__ = [
     "SlashCommand",
     "apply_effort_switch",
     "apply_model_switch",
+    "apply_settings_default_model",
     "areload_runtime_mcp",
     "cmd_compact",
     "cmd_jobs",
