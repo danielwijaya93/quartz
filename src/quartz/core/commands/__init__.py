@@ -18,7 +18,7 @@ from quartz.core.commands.mcp_cmds import (
     list_mcp_servers,
     save_mcp_server,
 )
-from quartz.core.commands.model_cmds import apply_model_switch, resolve_model_arg
+from quartz.core.commands.model_cmds import apply_effort_switch, apply_model_switch, resolve_model_arg
 from quartz.core.commands.registry import (
     COMMAND_REGISTRY,
     CommandHandler,
@@ -40,6 +40,7 @@ __all__ = [
     "CommandRegistry",
     "CommandResult",
     "SlashCommand",
+    "apply_effort_switch",
     "apply_model_switch",
     "areload_runtime_mcp",
     "cmd_compact",

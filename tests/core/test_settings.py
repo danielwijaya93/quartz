@@ -458,3 +458,47 @@ def test_settings_efficient_toggles_prompt_variant_next_turn(
     assert res_bad is not None and res_bad.kind == "error"
     assert rt.efficient_mode is False
 
+
+def test_settings_provider_model_effort_set_the_new_session_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.providers.registry import load_model_config
+
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
+    rt = _fake_runtime()
+    rt.provider_name = "deepseek"
+    rt.model = "deepseek-flash"
+    rt.effort = "high"
+
+    res = cmd_settings(rt, "provider openai")
+    assert res is not None and res.kind == "text"
+    assert load_model_config() == {"provider": "openai", "model": "gpt-4.1", "effort": "medium"}
+    # The active session is untouched: defaults only seed new sessions.
+    assert (rt.provider_name, rt.model, rt.effort) == ("deepseek", "deepseek-flash", "high")
+
+    assert cmd_settings(rt, "model o4-mini") is not None
+    assert load_model_config()["model"] == "o4-mini"
+    assert load_model_config()["provider"] == "openai"
+
+    res_effort = cmd_settings(rt, "effort low")
+    assert res_effort is not None and res_effort.kind == "text"
+    assert load_model_config()["effort"] == "low"
+
+    res_bad = cmd_settings(rt, "effort ultra")
+    assert res_bad is not None and res_bad.kind == "error"
+    assert load_model_config()["effort"] == "low"
+
+    res_bad_provider = cmd_settings(rt, "provider nope")
+    assert res_bad_provider is not None and res_bad_provider.kind == "error"
+
+    # An unrelated save must not leak the session's triple into the default.
+    res_theme = cmd_settings(rt, "theme quartz-ansi")
+    assert res_theme is not None and res_theme.kind == "text"
+    assert load_model_config()["provider"] == "openai"
+
+    overview = cmd_settings(rt, "")
+    assert overview is not None
+    assert "Defaults for new sessions" in overview.body
+    assert "openai" in overview.body
+

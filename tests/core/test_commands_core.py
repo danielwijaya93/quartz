@@ -98,6 +98,7 @@ def test_the_registry_lists_every_command_once() -> None:
         "/login",
         "/logout",
         "/model",
+        "/effort",
         "/rename",
         "/continue",
         "/image",
@@ -120,6 +121,49 @@ def test_the_registry_lists_every_command_once() -> None:
 def test_aliases_resolve_to_their_command() -> None:
     assert COMMAND_REGISTRY.get("/quit") is COMMAND_REGISTRY.get("/exit")
     assert COMMAND_REGISTRY.get("/nope") is None
+
+
+def test_effort_command_changes_only_effort_and_only_for_this_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.providers.registry import load_model_config
+
+    rt = _make_rt(tmp_path, monkeypatch)
+    client_before = rt.client
+
+    res = _run(rt, "/effort", "low")
+
+    assert res is not None and res.kind == "text"
+    assert rt.effort == "low"
+    assert rt.client is client_before
+    assert rt.model == "deepseek-flash"
+    rt.active_session.save_messages(rt.messages)
+    loaded, _ = Session.load(rt.active_session.id, sessions_dir=rt.active_session.sessions_dir)
+    assert loaded.effort == "low"
+    assert load_model_config() == {}
+
+
+def test_effort_command_rejects_unsupported_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = _make_rt(tmp_path, monkeypatch)
+
+    res = _run(rt, "/effort", "ultra")
+
+    assert res is not None and res.kind == "error"
+    assert rt.effort == "high"
+
+
+def test_effort_command_without_arg_lists_levels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = _make_rt(tmp_path, monkeypatch)
+
+    res = _run(rt, "/effort", "")
+
+    assert res is not None and res.kind == "text"
+    assert "high" in res.body
+    assert rt.effort == "high"
 
 
 async def test_every_command_returns_a_documented_kind(

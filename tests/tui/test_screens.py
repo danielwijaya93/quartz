@@ -185,6 +185,32 @@ def test_settings_screen_efficient_toggle_uses_own_state(
     assert rt.notifications is True
 
 
+def test_settings_screen_default_provider_uses_global_not_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.providers.catalog import PROVIDERS
+    from quartz.providers.registry import load_model_config
+
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
+    rt = _rt(tmp_path)
+    rt.provider_name = "openai"
+    screen = NativeSettingsScreen(rt)
+
+    for ch in "Default Provider":
+        screen.handle_event(KeyEvent(ch, text=ch))
+    assert len(screen._visible) == 1
+    assert screen._current_value(screen._visible[0]) == "(auto)"
+
+    screen.handle_event(KeyEvent("right"))
+    names = list(PROVIDERS)
+    expected = names[(names.index("openai") + 1) % len(names)]
+    cfg = load_model_config()
+    assert cfg["provider"] == expected
+    assert cfg["model"] == PROVIDERS[expected].default_model
+    assert cfg["effort"] == PROVIDERS[expected].default_effort
+    assert rt.provider_name == "openai"
+
+
 # --- Model picker & Command palette --------------------------------------
 
 

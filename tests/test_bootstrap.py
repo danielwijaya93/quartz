@@ -68,9 +68,21 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _stub_provider(
-    *, provider: str | None = None, model_override: str | None = None, effort_override: str | None = None
+    *,
+    provider: str | None = None,
+    model_override: str | None = None,
+    effort_override: str | None = None,
+    session_provider: str | None = None,
+    session_model: str | None = None,
+    session_effort: str | None = None,
 ) -> tuple[Any, str, str, str]:
-    return object(), "stub", "stub-model", "medium"
+    # Mirror `resolve_provider_selection` precedence so bootstrap tests can
+    # exercise session-vs-global-vs-CLI resolution at this boundary.
+    if provider and provider != "auto":
+        return object(), provider, model_override or f"{provider}-model", effort_override or "medium"
+    if session_provider:
+        return object(), session_provider, model_override or session_model or "session-model", effort_override or session_effort or "medium"
+    return object(), "stub", model_override or "stub-model", effort_override or "medium"
 
 
 def _options(tmp_path: Path, **overrides: Any) -> bootstrap.BootstrapOptions:
@@ -175,6 +187,66 @@ def test_continue_picks_the_latest_session(env: Path, monkeypatch: pytest.Monkey
     assert runtime.active_session.id == session_id
 
 
+def test_resume_restores_the_sessions_own_model_triple(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
+    cwd = env / "proj"
+    session_id = _saved_session(cwd)
+    sess, _ = Session.load(session_id)
+    sess.set_model_config(provider="deepseek", model="deepseek-pro", effort="max")
+
+    runtime, resumed = bootstrap.build_runtime(_options(env, resume_id=session_id))
+
+    assert resumed is True
+    assert (runtime.provider_name, runtime.model, runtime.effort) == ("deepseek", "deepseek-pro", "max")
+
+
+def test_resume_triple_is_forwarded_to_build_provider(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, seen = _recording_provider()
+    monkeypatch.setattr(bootstrap, "build_provider", provider)
+    cwd = env / "proj"
+    session_id = _saved_session(cwd)
+    sess, _ = Session.load(session_id)
+    sess.set_model_config(provider="openai", model="o4-mini", effort="low")
+
+    bootstrap.build_runtime(_options(env, resume_id=session_id))
+
+    assert seen["session_provider"] == "openai"
+    assert seen["session_model"] == "o4-mini"
+    assert seen["session_effort"] == "low"
+
+
+def test_explicit_effort_beats_the_sessions_stored_triple(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
+    cwd = env / "proj"
+    session_id = _saved_session(cwd)
+    sess, _ = Session.load(session_id)
+    sess.set_model_config(provider="deepseek", model="deepseek-pro", effort="max")
+
+    runtime, _ = bootstrap.build_runtime(_options(env, resume_id=session_id, effort="low"))
+
+    assert runtime.effort == "low"
+    loaded, _ = Session.load(session_id)
+    assert loaded.effort == "low"
+
+
+def test_a_new_session_is_stamped_with_its_resolved_triple(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bootstrap, "build_provider", _stub_provider)
+
+    runtime, _ = bootstrap.build_runtime(_options(env))
+    runtime.active_session.save_messages([{"role": "user", "content": "hi"}])
+
+    loaded, _ = Session.load(runtime.active_session.id)
+    assert (loaded.provider, loaded.model, loaded.effort) == ("stub", "stub-model", "medium")
+
+
 def test_continue_with_no_session_raises_and_closes_the_kernel(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,10 +301,16 @@ def _recording_provider() -> tuple[Any, dict[str, Any]]:
         provider: str | None = None,
         model_override: str | None = None,
         effort_override: str | None = None,
+        session_provider: str | None = None,
+        session_model: str | None = None,
+        session_effort: str | None = None,
     ) -> tuple[Any, str, str, str]:
         seen["provider"] = provider
         seen["model_override"] = model_override
         seen["effort_override"] = effort_override
+        seen["session_provider"] = session_provider
+        seen["session_model"] = session_model
+        seen["session_effort"] = session_effort
         return object(), "stub", "stub-model", "medium"
 
     return _provider, seen

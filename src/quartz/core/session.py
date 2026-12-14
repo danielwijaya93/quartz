@@ -61,6 +61,12 @@ class Session:
         self.origin = ORIGIN_CLI
         self.name: str | None = None
         self.progress_every: int | None = None
+        # The provider/model/effort this session runs on, persisted in meta so a
+        # resume restores its own triple instead of whatever the global default
+        # has become since. ``None`` on logs written before this existed.
+        self.provider: str | None = None
+        self.model: str | None = None
+        self.effort: str | None = None
         self.todos: list[dict[str, str]] = []
         self._seen_todo_meta: bool = False
         self._persisted_count = 0
@@ -74,7 +80,14 @@ class Session:
 
     @classmethod
     def create(
-        cls, cwd: Path, sessions_dir: Path | None = None, *, origin: str = ORIGIN_CLI
+        cls,
+        cwd: Path,
+        sessions_dir: Path | None = None,
+        *,
+        origin: str = ORIGIN_CLI,
+        provider: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> Session:
         """Start a session log, stamping which front end created it.
 
@@ -91,6 +104,11 @@ class Session:
             "created_at": datetime.now(UTC).isoformat(),
             "origin": session.origin,
         }
+        for field, value in (("provider", provider), ("model", model), ("effort", effort)):
+            if isinstance(value, str) and value.strip():
+                cleaned = value.strip()
+                setattr(session, field, cleaned)
+                session._pending_meta[field] = cleaned
         return session
 
     def _update_meta_fields(self, patch: dict[str, Any]) -> None:
@@ -123,6 +141,34 @@ class Session:
                 raise ValueError("progress_every must be an integer between 0 and 1,000.")
         self.progress_every = value
         self._update_meta_field("progress_every", value)
+
+    def set_model_config(
+        self,
+        provider: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+    ) -> None:
+        """Persist (parts of) this session's provider/model/effort triple in meta.
+
+        ``None`` fields are left unchanged, so callers can stamp a full resolved
+        triple at startup or patch just the effort from ``/effort``. Provider and
+        model must be non-empty when given; effort may be any string.
+        """
+        patch: dict[str, Any] = {}
+        for field, value in (("provider", provider), ("model", model), ("effort", effort)):
+            if value is None:
+                continue
+            if not isinstance(value, str) or (field != "effort" and not value.strip()):
+                raise ValueError(f"session {field} must be a non-empty string.")
+            cleaned = value.strip()
+            setattr(self, field, cleaned)
+            patch[field] = cleaned
+        if patch:
+            self._update_meta_fields(patch)
+
+    def set_effort(self, effort: str) -> None:
+        """Persist this session's reasoning effort (see `set_model_config`)."""
+        self.set_model_config(effort=effort)
 
     def set_todos(self, todos: list[dict[str, str]]) -> list[dict[str, str]]:
         """Store the todo list and persist it in meta.
@@ -346,6 +392,8 @@ class Session:
         forked = cls.create(cwd, sessions_dir=src.sessions_dir, origin=src.origin)
         if src.progress_every is not None:
             forked.set_progress_every(src.progress_every)
+        if src.provider is not None or src.model is not None or src.effort is not None:
+            forked.set_model_config(provider=src.provider, model=src.model, effort=src.effort)
         if getattr(src, "todos", None):
             forked.set_todos(src.todos)
         if messages:

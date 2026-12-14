@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["apply_model_switch", "resolve_model_arg"]
+__all__ = ["apply_effort_switch", "apply_model_switch", "resolve_model_arg"]
 
 
 COMMAND_REGISTRY.register_terminal_only(
@@ -85,9 +85,13 @@ def apply_model_switch(
     model: str | None = None,
     effort: str | None = None,
 ) -> tuple[bool, str]:
-    """Switch the runtime to a new provider/model/effort, persisting to config."""
+    """Switch the runtime to a new provider/model/effort for this session only.
+
+    The global default (Settings) is deliberately not touched: it seeds new
+    sessions, while this session carries its own triple in its meta record.
+    """
     from quartz.errors import CredentialError, EndpointConfigError
-    from quartz.providers.registry import resolve_context_tokens, save_model_config
+    from quartz.providers.registry import resolve_context_tokens
     from quartz.providers.selection import build_provider
 
     old_client = rt.client
@@ -115,10 +119,7 @@ def apply_model_switch(
             except Exception:
                 logger.debug("Failed to close previous client", exc_info=True)
 
-    try:
-        save_model_config(rt.provider_name, rt.model, rt.effort)
-    except Exception:
-        logger.debug("Failed to save model config", exc_info=True)
+    _persist_session_model_config(rt)
 
     # Resolve from the offline table immediately so model switching never blocks
     # on a /models HTTP round-trip; refresh from the provider in the background.
@@ -147,6 +148,67 @@ def apply_model_switch(
         threading.Thread(target=_refresh_context_tokens, daemon=True).start()
 
     return True, f"Switched to {rt.provider_name} / {rt.model} (effort: {rt.effort})."
+
+
+def _persist_session_model_config(rt: AgentRuntime) -> None:
+    setter = getattr(getattr(rt, "active_session", None), "set_model_config", None)
+    if not callable(setter):
+        return
+    try:
+        setter(provider=rt.provider_name, model=rt.model, effort=rt.effort)
+    except Exception:
+        logger.debug("Failed to persist model config on session", exc_info=True)
+
+
+def apply_effort_switch(rt: AgentRuntime, effort: str) -> tuple[bool, str]:
+    """Set only the reasoning effort for the current session's model.
+
+    Effort is a per-request parameter, so this never rebuilds the provider
+    client. The new level is persisted on the session, not the global default.
+    """
+    from quartz.providers.registry import policy_efforts
+
+    requested = effort.strip().lower()
+    if not requested:
+        return False, "Usage: /effort <level>"
+    levels = policy_efforts(rt.provider_name, rt.model)
+    if levels and requested not in levels:
+        return False, (
+            f"Effort '{requested}' is not supported by {rt.provider_name}/{rt.model}. "
+            f"Supported: {', '.join(levels)}."
+        )
+    rt.effort = requested
+    setter = getattr(getattr(rt, "active_session", None), "set_effort", None)
+    if callable(setter):
+        try:
+            setter(requested)
+        except Exception:
+            logger.debug("Failed to persist effort on session", exc_info=True)
+    return True, f"Effort set to {requested} for {rt.provider_name} / {rt.model} (this session)."
+
+
+@COMMAND_REGISTRY.register(
+    "/effort",
+    "Set reasoning effort for the current model (this session)",
+    usage="[level]",
+)
+def _cmd_effort(rt: AgentRuntime, arg: str) -> CommandResult | None:
+    trimmed = arg.strip()
+    if trimmed:
+        ok, msg = apply_effort_switch(rt, trimmed)
+        if not ok:
+            return CommandResult.error(msg)
+        return CommandResult.text(msg, title="/effort")
+    from quartz.providers.registry import policy_efforts
+
+    levels = policy_efforts(rt.provider_name, rt.model)
+    listing = ", ".join(levels) if levels else "(provider defaults)"
+    return CommandResult.text(
+        f"Effort for {rt.provider_name} / {rt.model}: {rt.effort}\n"
+        f"Supported: {listing}\n"
+        f"Usage: /effort <level>  (applies to this session; /settings effort sets the default for new sessions)",
+        title="/effort",
+    )
 
 
 @COMMAND_REGISTRY.register(
