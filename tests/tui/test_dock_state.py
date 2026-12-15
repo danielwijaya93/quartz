@@ -53,6 +53,21 @@ def test_popup_cycle_wraps_and_opens_from_either_end() -> None:
     assert fresh.index == 2
 
 
+def test_popup_accepted_prefers_highlighted_row_else_top_row() -> None:
+    popup = CompletionPopup()
+    assert popup.accepted is None
+
+    popup.update("", _items("a", "b"))
+    assert popup.accepted is not None and popup.accepted.value == "a"
+
+    popup.cycle(1)
+    popup.cycle(1)
+    assert popup.accepted is not None and popup.accepted.value == "b"
+
+    popup.close()
+    assert popup.accepted is None
+
+
 def test_popup_cycle_with_no_items_is_a_noop() -> None:
     popup = CompletionPopup()
     popup.cycle(1)

@@ -93,16 +93,79 @@ def test_enter_submits_and_records_history(tmp_path: Path) -> None:
     assert dock._history.prev("") == "hello"
 
 
-def test_completion_popup_and_enter_applies(tmp_path: Path) -> None:
+def test_completion_popup_and_tab_applies(tmp_path: Path) -> None:
     dock, _ = _new_dock(tmp_path)
     dock._engine = CompletionEngine(tmp_path, {"/help": "Show help", "/helpers": "List helpers"})
     for ch in "/he":
         dock.dispatch_event(KeyEvent(ch, text=ch))
     assert dock.completions_visible()
     dock.dispatch_event(KeyEvent("tab"))
-    dock.dispatch_event(KeyEvent("enter"))
     assert dock.input.text == "/help"
     assert not dock.completions_visible()
+
+
+def test_tab_accepts_highlighted_completion(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    (tmp_path / "src" / "apple.py").write_text("")
+    dock, _ = _new_dock(tmp_path)
+    dock._engine = CompletionEngine(tmp_path, {})
+    for ch in "look at @app":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.completions_visible()
+    dock.dispatch_event(KeyEvent("down"))
+    dock.dispatch_event(KeyEvent("down"))
+    dock.dispatch_event(KeyEvent("tab"))
+    assert dock.input.text == "look at @src/apple.py"
+    assert not dock.completions_visible()
+
+
+def test_tab_without_selection_accepts_top_completion(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("")
+    dock, _ = _new_dock(tmp_path)
+    dock._engine = CompletionEngine(tmp_path, {})
+    for ch in "@ap":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.completions_visible()
+    dock.dispatch_event(KeyEvent("tab"))
+    assert dock.input.text == "@app.py"
+    assert not dock.completions_visible()
+
+
+def test_up_down_cycle_and_tab_completes_then_enter_submits(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("")
+    (tmp_path / "apple.py").write_text("")
+    dock, _ = _new_dock(tmp_path)
+    dock._engine = CompletionEngine(tmp_path, {})
+    submitted: list[str] = []
+    dock._launch_worker = lambda fn: submitted.append("launched")  # type: ignore[assignment]
+    for ch in "see @ap":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    dock.dispatch_event(KeyEvent("up"))
+    dock.dispatch_event(KeyEvent("tab"))
+    assert dock.input.text == "see @apple.py"
+    dock.dispatch_event(KeyEvent("enter"))
+    assert submitted == ["launched"]
+    assert dock.input.text == ""
+
+
+def test_tab_without_popup_is_a_noop(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    for ch in "hello":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    dock.dispatch_event(KeyEvent("tab"))
+    assert dock.input.text == "hello"
+
+
+def test_shift_tab_is_unbound_in_composer(tmp_path: Path) -> None:
+    dock, _ = _new_dock(tmp_path)
+    dock._engine = CompletionEngine(tmp_path, {"/help": "Show help", "/helpers": "List helpers"})
+    for ch in "/he":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.completions_visible()
+    dock.dispatch_event(KeyEvent("shift+tab"))
+    assert dock.input.text == "/he"
+    assert dock._completions.selected is None
 
 
 def test_backslash_enter_inserts_newline(tmp_path: Path) -> None:

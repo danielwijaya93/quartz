@@ -268,8 +268,7 @@ class NativeDock(DockInputFlowMixin):
             return
         handlers: dict[str, Callable[[], Any]] = {
             "enter": self.input_submit,
-            "tab": lambda: self.cycle_completion(1),
-            "shift+tab": lambda: self.cycle_completion(-1),
+            "tab": self.apply_completion,
             "up": self._cursor_up_or_history,
             "ctrl+p": self._cursor_up_or_history,
             "down": self._cursor_down_or_history,
