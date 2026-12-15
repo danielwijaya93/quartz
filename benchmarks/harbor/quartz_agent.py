@@ -45,6 +45,17 @@ class QuartzOptions(InstalledAgentOptions):
         default=None,
         description="Explicit `quartz --provider` override (default: inferred from model prefix).",
     )
+    no_meter: Annotated[
+        bool,
+        Cli("--no-meter"),
+    ] = Field(
+        default=False,
+        description="Disable the per-turn [harness] meter via `quartz --no-meter`.",
+    )
+    wheel_path: str | None = Field(
+        default=None,
+        description="Optional local .whl path to upload and install instead of PyPI.",
+    )
 
 
 class QuartzAgent(BaseInstalledAgent):
@@ -98,8 +109,16 @@ class QuartzAgent(BaseInstalledAgent):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
-        version = self._version or DEFAULT_QUARTZ_VERSION
-        pkg_spec = "quartz-agent" if version == "latest" else f"quartz-agent=={version}"
+        if self.options.wheel_path:
+            from pathlib import Path
+
+            local_wheel = Path(self.options.wheel_path).expanduser().resolve()
+            remote_wheel = f"/tmp/{local_wheel.name}"
+            await environment.upload_file(local_wheel, remote_wheel)
+            pkg_spec = remote_wheel
+        else:
+            version = self._version or DEFAULT_QUARTZ_VERSION
+            pkg_spec = "quartz-agent" if version == "latest" else f"quartz-agent=={version}"
         await self.ensure_system_dependencies(environment, ("curl",))
         await self.exec_as_agent(
             environment,

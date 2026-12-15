@@ -390,9 +390,14 @@ async def test_notice_lands_after_the_tool_results_it_was_raised_by() -> None:
         i for i, m in enumerate(messages) if str(m.get("content", "")).startswith("[progress]")
     )
     # The results it is reporting on are all behind it, so the model is not asked
-    # to summarise work it has not done yet.
+    # to summarise work it has not done yet (the per-turn [harness] meter sits
+    # between the tool result and the [progress] notice when meter is enabled).
     assert messages[notice_idx]["role"] == "user"
-    assert messages[notice_idx - 1]["role"] == "tool"
+    prev = messages[notice_idx - 1]
+    if prev["role"] == "user" and str(prev.get("content", "")).startswith("[harness] "):
+        assert messages[notice_idx - 2]["role"] == "tool"
+    else:
+        assert prev["role"] == "tool"
     assert sum(1 for m in messages[:notice_idx] if m["role"] == "tool") == 5
 
 

@@ -137,6 +137,8 @@ async def run_turn(
             )
         else:
             loop_kwargs["initial_todos"] = None
+    if "meter" in loop_params:
+        loop_kwargs["meter"] = bool(getattr(rt, "meter", True))
     try:
         call_res = effective_loop(
             rt.client,

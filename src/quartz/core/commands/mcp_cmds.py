@@ -59,7 +59,12 @@ async def areload_runtime_mcp(rt: AgentRuntime) -> None:
     try:
         from quartz.core.prompt import build_system_prompt
 
-        rt.system_prompt = build_system_prompt(rt.cwd, headless=rt.headless, efficient_mode=bool(getattr(rt, "efficient_mode", False)))
+        rt.system_prompt = build_system_prompt(
+            rt.cwd,
+            headless=rt.headless,
+            efficient_mode=bool(getattr(rt, "efficient_mode", False)),
+            meter=bool(getattr(rt, "meter", True)),
+        )
     except Exception:
         logger.debug("Failed to rebuild system prompt", exc_info=True)
 

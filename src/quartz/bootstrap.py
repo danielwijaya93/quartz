@@ -87,6 +87,9 @@ class BootstrapOptions:
     # `None` inherits the persisted setting; `True` forces efficient mode for
     # this session only (the CLI `--efficient` flag); `False` forces default.
     efficient_mode: bool | None = None
+    # Model-facing per-turn `[harness]` status footer; enabled by default,
+    # disabled via CLI `--no-meter`.
+    meter: bool = True
 
 
 def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
@@ -224,7 +227,12 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 session_effort=active_session.effort,
             )
             efficient_mode = settings.efficient_mode if options.efficient_mode is None else options.efficient_mode
-            system_prompt = build_system_prompt(cwd, headless=options.headless, efficient_mode=efficient_mode)
+            system_prompt = build_system_prompt(
+                cwd,
+                headless=options.headless,
+                efficient_mode=efficient_mode,
+                meter=options.meter,
+            )
         finally:
             kernel_thread.join()
         if kernel_err:
@@ -275,6 +283,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 ),
                 notifications=settings.notifications,
                 efficient_mode=efficient_mode,
+                meter=options.meter,
             ),
         )
         _maybe_refresh_context_tokens(options, runtime, client, provider_name, model)

@@ -325,6 +325,7 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         plain_output=bool(args.prompt) or not sys.stdout.isatty(),
         progress_every=args.progress_every,
         efficient_mode=True if getattr(args, "efficient", False) else None,
+        meter=getattr(args, "meter", True),
     )
 
 
@@ -393,6 +394,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--efficient",
         action="store_true",
         help="Use efficient mode for this session: surgical-edit prompt routing instead of aggressive batching (default off; follows the persisted setting when omitted).",
+    )
+    parser.add_argument(
+        "--no-meter",
+        dest="meter",
+        action="store_false",
+        default=True,
+        help="Disable the per-turn [harness] status meter appended to model context.",
     )
     parser.add_argument(
         "--verbose",

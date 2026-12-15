@@ -91,6 +91,7 @@ def _rebuild_system_prompt(rt: AgentRuntime) -> None:
             cwd,
             headless=bool(getattr(rt, "headless", False)),
             efficient_mode=bool(getattr(rt, "efficient_mode", load_settings().efficient_mode)),
+            meter=bool(getattr(rt, "meter", True)),
         )
 
 
