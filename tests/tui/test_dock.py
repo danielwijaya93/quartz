@@ -40,7 +40,7 @@ def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
         has_pending_events=lambda: False,
         close=lambda: None,
     )
-    session = SimpleNamespace(id="sess-test", name=None, cell_meta={}, steering_indices=set())
+    session = SimpleNamespace(id="sess-test", name=None)
     return _CLIRuntime(
         cwd=tmp_path,
         kernel=kernel,  # type: ignore[arg-type]

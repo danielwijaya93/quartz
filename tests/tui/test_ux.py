@@ -1169,7 +1169,7 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
         assert len(ln) <= 52
 
 
-def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_faithful_session_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.core.session import Session
     from quartz.tui.replay import _replay_session
 
@@ -1183,21 +1183,13 @@ def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeyp
                 {"id": "tc_1", "type": "function", "function": {"name": "ipython", "arguments": '{"code": "1 / 0"}'}},
             ],
         },
-        {"role": "tool", "tool_call_id": "tc_1", "content": "ZeroDivisionError"},
+        {"role": "tool", "tool_call_id": "tc_1", "content": "[stderr]\nZeroDivisionError"},
         {"role": "user", "content": "Try something else instead"},
         {"role": "assistant", "content": "Done!"},
     ]
-    sess.record_cell_meta("tc_1", ok=False, duration_s=1.25)
-    sess.record_steering(3)
     sess.save_messages(msgs)
-    sess.save_ui_meta()
 
-    # Ensure messages themselves were not polluted with ui_meta
-    assert all("ui_meta" not in m for m in msgs)
-
-    loaded, loaded_msgs = Session.load(sess.id, sessions_dir=tmp_path)
-    assert loaded.cell_meta == {"tc_1": {"ok": False, "duration_s": 1.25}}
-    assert loaded.steering_indices == {3}
+    _, loaded_msgs = Session.load(sess.id, sessions_dir=tmp_path)
 
     buf = io.StringIO()
     test_console = Console(file=buf, force_terminal=False, width=100, color_system=None)
@@ -1208,15 +1200,12 @@ def test_faithful_session_replay_and_ui_meta_persistence(tmp_path: Path, monkeyp
         loaded_msgs,
         cell_history,
         verbose=False,
-        cell_meta=loaded.cell_meta,
-        steering_indices=loaded.steering_indices,
     )
     out = buf.getvalue()
     assert "❯ Run a failing cell" in out
     assert "> Run a failing cell" not in out
     assert "× #1 · Run Python" in out
-    assert "1.25s" in out
-    assert "[steering] Try something else instead" in out
+    assert "❯ Try something else instead" in out
     assert "Done!" in out
 
 
@@ -1368,22 +1357,21 @@ def test_async_replay_matches_sync_output(monkeypatch: pytest.MonkeyPatch) -> No
                 {"id": "tc_1", "type": "function", "function": {"name": "ipython", "arguments": '{"code": "1 / 0"}'}},
             ],
         },
-        {"role": "tool", "tool_call_id": "tc_1", "content": "ZeroDivisionError"},
+        {"role": "tool", "tool_call_id": "tc_1", "content": "[stderr]\nZeroDivisionError"},
         {"role": "user", "content": "Done?"},
         {"role": "assistant", "content": "Done!"},
     ]
-    meta = {"tc_1": {"ok": False, "duration_s": 1.25}}
 
     buf = io.StringIO()
     monkeypatch.setattr(ui, "printer", _printer(buf))
     sync_hist: list[Any] = []
-    _replay_session(messages, sync_hist, verbose=False, cell_meta=meta)
+    _replay_session(messages, sync_hist, verbose=False)
     sync_out = buf.getvalue()
 
     buf.truncate(0)
     buf.seek(0)
     async_hist: list[Any] = []
-    asyncio.run(_areplay_session(messages, async_hist, verbose=False, cell_meta=meta))
+    asyncio.run(_areplay_session(messages, async_hist, verbose=False))
     assert buf.getvalue() == sync_out
     assert len(async_hist) == len(sync_hist) == 1
 

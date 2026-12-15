@@ -341,8 +341,6 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
                 rt.messages,
                 rt.cell_history,
                 verbose=rt.verbose,
-                cell_meta=getattr(rt.active_session, "cell_meta", None),
-                steering_indices=getattr(rt.active_session, "steering_indices", None),
             )
         return
     try:
@@ -357,8 +355,6 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             rt.messages,
             rt.cell_history,
             verbose=rt.verbose,
-            cell_meta=getattr(rt.active_session, "cell_meta", None),
-            steering_indices=getattr(rt.active_session, "steering_indices", None),
         )
 
 

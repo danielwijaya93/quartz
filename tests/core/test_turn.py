@@ -50,16 +50,9 @@ class _Session:
 
     def __init__(self) -> None:
         self.steps: list[str] = []
-        self.cell_meta: dict[str, dict[str, Any]] = {}
 
     def save_messages(self, messages: list[dict[str, Any]], *, compacted: bool = False) -> None:
         self.steps.append("messages")
-
-    def save_ui_meta(self) -> None:
-        self.steps.append("ui_meta")
-
-    def record_cell_meta(self, tool_call_id: str, *, ok: bool, duration_s: float) -> None:
-        self.cell_meta[tool_call_id] = {"ok": ok, "duration_s": duration_s}
 
 
 def _runtime(tmp_path: Path, interrupts: list[str]) -> AgentRuntime:
@@ -115,7 +108,7 @@ async def test_successful_turn_persists_once_and_advances_the_counters(
     assert (outcome.tokens, outcome.error) == (7, None)
     assert rt.messages is updated
     assert (rt.turn_count, rt.total_elapsed_s > 0) == (1, True)
-    assert rt.active_session.steps == ["messages", "ui_meta"]  # one persist()
+    assert rt.active_session.steps == ["messages"]  # one persist()
     assert view.calls == ["reset", "finish", "final:answer"]
     assert interrupts == []
 
@@ -169,7 +162,7 @@ async def test_aborted_turn_interrupts_and_persists_before_reporting(
 
     assert outcome.status is TurnStatus.ABORTED
     assert interrupts == ["interrupt"]
-    assert rt.active_session.steps == ["messages", "ui_meta"]
+    assert rt.active_session.steps == ["messages"]
     assert rt.turn_count == 0
     assert view.calls == ["reset", "finish"]
 
@@ -203,31 +196,6 @@ async def test_failed_turn_persists_nothing_and_reports_the_error(
     assert rt.active_session.steps == []
     assert rt.turn_count == 0
     assert interrupts == []
-
-
-async def test_turn_records_cell_metadata_for_the_tool_calls_it_produced(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rt = _runtime(tmp_path, [])
-    messages = [
-        {"role": "user", "content": "hi"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "tc_1", "function": {"name": "ipython", "arguments": "{}"}}],
-        },
-    ]
-
-    async def _loop(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]], int]:
-        cell = SimpleNamespace(ok=True)
-        rt.cell_history.append(("1 + 1", cell, 0.25))
-        return "", messages, 3
-
-    monkeypatch.setattr(turn, "agent_loop", _loop)
-
-    await run_interactive_turn(rt, _View())
-
-    assert rt.active_session.cell_meta == {"tc_1": {"ok": True, "duration_s": 0.25}}
 
 
 def _snapshot_runtime(tmp_path: Path, manifest: dict[str, Any]) -> AgentRuntime:

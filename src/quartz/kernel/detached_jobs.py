@@ -26,6 +26,8 @@ __all__ = ["DetachedJobRegistry", "normalize_check_every"]
 type _Detached = tuple[Path, dict[str, Any]]
 type _SpawnSpec = Callable[[str], "tuple[list[str] | None, dict[str, str]]"]
 
+MAX_OUTPUT_READ_BYTES = 2 * 1024 * 1024
+
 
 def normalize_check_every(value: Any) -> float | None:
     """Return a positive tick interval in seconds, or None for completion-only watching."""
@@ -130,11 +132,23 @@ class DetachedJobRegistry:
             return ""
 
     @staticmethod
-    def output(job_dir: Path) -> str:
+    def output(job_dir: Path, max_bytes: int = MAX_OUTPUT_READ_BYTES) -> str:
         path = job_dir / "output.log"
         if not path.is_file():
             return ""
         try:
+            size = path.stat().st_size
+            if size == 0:
+                return ""
+            if max_bytes > 0 and size > max_bytes:
+                with path.open("rb") as fh:
+                    fh.seek(size - max_bytes)
+                    raw = fh.read(max_bytes)
+                tail_text = raw.decode("utf-8", errors="replace")
+                return (
+                    f"[output.log is {size:,} bytes; showing last {max_bytes:,} bytes]\n"
+                    f"{tail_text}"
+                )
             return path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""

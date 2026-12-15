@@ -345,24 +345,15 @@ def test_session_id_rejects_path_traversal(tmp_path: Path) -> None:
             Session.recorded_cwd(bad_id, sessions_dir=sessions_dir)
 
 
-def test_save_messages_clears_steering_indices_on_compaction(tmp_path: Path) -> None:
+def test_load_ignores_legacy_ui_meta_records(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
-    msgs = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply"},
-        {"role": "user", "content": "steer"},
-    ]
-    s.record_steering(2)
-    s.save_messages(msgs)
-    assert s.steering_indices == {2}
-
-    compacted_msgs = [{"role": "user", "content": "[compacted summary]"}]
-    s.save_messages(compacted_msgs, compacted=True)
-    assert s.steering_indices == set()
-
-    loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
-    assert loaded.steering_indices == set()
+    s.save_messages([{"role": "user", "content": "hello"}])
+    with s.jsonl_path.open("a", encoding="utf-8") as fh:
+        fh.write('{"type":"ui_meta","cell_meta":{"tc_1":{"ok":true,"duration_s":1.5}},"steering_indices":[0]}\n')
+    loaded, loaded_msgs = Session.load(s.id, sessions_dir=sessions_dir)
+    assert loaded.id == s.id
+    assert loaded_msgs == [{"role": "user", "content": "hello"}]
 
 
 def test_list_all_includes_preview_for_forked_session(tmp_path: Path) -> None:
@@ -751,7 +742,8 @@ class TestSessionIndex:
         assert len(pairs) == 3
         assert all(int(r[0]) == int(r[1]) for r in pairs)
 
-        # Appending a new message + meta_patch uses tail delta without full JSONL re-parse!
+        # Appending a new message + meta_patch updates metadata via tail delta
+        # with zero full JSONL re-parses and defers FTS5 re-indexing until search.
         full_parse_calls = 0
         orig_full = si._parse_jsonl_for_index
 
@@ -764,14 +756,22 @@ class TestSessionIndex:
         s1_messages.append({"role": "assistant", "content": "delta unique keyword"})
         s1.save_messages(s1_messages)
         s1.set_name("renamed-via-patch")
-        hits = idx_a.search(sessions_dir, "delta unique")
-        assert [h["sessionId"] for h in hits] == [s1.id]
         assert full_parse_calls == 0
 
+        # Metadata listing already reflects the tail delta without touching FTS.
         cwd_list = idx_a.list_for_cwd(sessions_dir, ws)
         by_id = {row["id"]: row for row in cwd_list}
         assert by_id[s1.id]["name"] == "renamed-via-patch"
         assert by_id[s1.id]["message_count"] == 2
+        assert full_parse_calls == 0
+
+        # Search lazily refreshes the dirty FTS entry once, then reuses it.
+        hits = idx_a.search(sessions_dir, "delta unique")
+        assert [h["sessionId"] for h in hits] == [s1.id]
+        assert full_parse_calls == 1
+        hits_again = idx_a.search(sessions_dir, "delta unique")
+        assert [h["sessionId"] for h in hits_again] == [s1.id]
+        assert full_parse_calls == 1
 
 
 # --- from test_session_naming.py ---

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
@@ -74,9 +73,6 @@ class Session:
         self._pending_meta: dict[str, Any] | None = None
         self._io_lock = threading.RLock()
         self.last_usage: dict[str, int] | None = None
-        self.cell_meta: dict[str, dict[str, Any]] = {}
-        self.steering_indices: set[int] = set()
-        self._persisted_ui_meta: tuple[dict[str, dict[str, Any]], tuple[int, ...]] = ({}, ())
 
     @classmethod
     def create(
@@ -377,10 +373,6 @@ class Session:
             session.todos = todo_items_from_messages(messages)
         session._persisted_count = len(messages)
         session._persisted_ids = [id(m) for m in messages]
-        session._persisted_ui_meta = (
-            copy.deepcopy(session.cell_meta),
-            tuple(sorted(session.steering_indices)),
-        )
         messages = repair_dangling_tool_calls(messages)
         return session, messages
 
@@ -398,19 +390,7 @@ class Session:
             forked.set_todos(src.todos)
         if messages:
             forked._ensure_meta_written()
-            rec: dict[str, Any] = {"type": "compaction", "messages": messages}
-            if src.cell_meta or src.steering_indices:
-                forked.cell_meta = copy.deepcopy(src.cell_meta)
-                forked.steering_indices = set(src.steering_indices)
-                rec["ui_meta"] = {
-                    "cell_meta": forked.cell_meta,
-                    "steering_indices": sorted(forked.steering_indices),
-                }
-                forked._persisted_ui_meta = (
-                    copy.deepcopy(forked.cell_meta),
-                    tuple(sorted(forked.steering_indices)),
-                )
-            forked._append_record(rec)
+            forked._append_record({"type": "compaction", "messages": messages})
             forked._persisted_count = len(messages)
             forked._persisted_ids = [id(m) for m in messages]
         if src.last_usage:
@@ -455,62 +435,22 @@ class Session:
                 for i in range(self._persisted_count)
             )
             if compacted or prefix_changed:
-                self.steering_indices.clear()
-                rec: dict[str, Any] = {"type": "compaction", "messages": messages}
-                if self.cell_meta or self.steering_indices:
-                    rec["ui_meta"] = {
-                        "cell_meta": self.cell_meta,
-                        "steering_indices": sorted(self.steering_indices),
-                    }
-                    self._persisted_ui_meta = (
-                        copy.deepcopy(self.cell_meta),
-                        tuple(sorted(self.steering_indices)),
-                    )
-                self._append_record(rec)
+                self._append_record({"type": "compaction", "messages": messages})
                 self._persisted_count = len(messages)
                 self._persisted_ids = [id(m) for m in messages]
                 return
 
             new_msgs = messages[self._persisted_count :]
             if new_msgs:
-                lines_list: list[str] = []
-                for offset, msg in enumerate(new_msgs):
-                    rec = {"type": "message", "message": msg}
-                    if (self._persisted_count + offset) in self.steering_indices:
-                        rec["ui_meta"] = {"is_steering": True}
-                    lines_list.append(json.dumps(rec, ensure_ascii=False) + "\n")
+                lines_list = [
+                    json.dumps({"type": "message", "message": msg}, ensure_ascii=False) + "\n"
+                    for msg in new_msgs
+                ]
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
                     f.write("".join(lines_list))
                 self._sync_index()
                 self._persisted_ids.extend(id(m) for m in new_msgs)
             self._persisted_count = len(messages)
-
-    def record_cell_meta(self, tool_call_id: str, *, ok: bool, duration_s: float) -> None:
-        if tool_call_id:
-            existing = dict(self.cell_meta.get(tool_call_id) or {})
-            existing["ok"] = bool(ok)
-            existing["duration_s"] = float(duration_s)
-            self.cell_meta[tool_call_id] = existing
-
-    def record_steering(self, message_index: int) -> None:
-        if message_index >= 0:
-            self.steering_indices.add(message_index)
-
-    def save_ui_meta(self, *, sync: bool = False) -> None:
-        with self._io_lock:
-            snap = (copy.deepcopy(self.cell_meta), tuple(sorted(self.steering_indices)))
-            if snap == self._persisted_ui_meta:
-                return
-            self._ensure_meta_written(sync=False)
-            self._append_record(
-                {
-                    "type": "ui_meta",
-                    "cell_meta": self.cell_meta,
-                    "steering_indices": sorted(self.steering_indices),
-                },
-                sync=sync,
-            )
-            self._persisted_ui_meta = snap
 
     def save_usage(self, usage: dict[str, int], *, sync: bool = False) -> None:
         with self._io_lock:

@@ -37,6 +37,10 @@ _DIR_CACHE_TTL_S = 5.0
 _DIR_CACHE_MAX = 512
 _DIR_CACHE_LOCK = threading.Lock()
 _DIR_CACHE: TTLCache[str, bool] = TTLCache(maxsize=_DIR_CACHE_MAX, ttl=_DIR_CACHE_TTL_S)
+# Sentinel stored in ``sessions_index.content_chars`` when per-turn write-through
+# updated metadata without rewriting ``sessions_fts``. Refreshed lazily on search
+# or during ``sync_dir``.
+_FTS_DIRTY = -1
 
 
 def _is_dir(path: str) -> bool:
@@ -67,8 +71,17 @@ class SessionIndex:
     def invalidate_cache(self) -> None:
         """No-op kept for API compatibility; metadata is always read fresh from SQLite."""
 
-    def _upsert_full_locked(self, conn: sqlite3.Connection, item: _ParsedSession) -> int:
+    def _upsert_full_locked(
+        self,
+        conn: sqlite3.Connection,
+        item: _ParsedSession,
+        *,
+        update_fts: bool = True,
+    ) -> int:
         has_msgs_flag = 1 if item.has_messages and item.cwd else 0
+        content_chars = (
+            len(item.content) if update_fts else (_FTS_DIRTY if has_msgs_flag else 0)
+        )
         row = conn.execute(
             """
             INSERT INTO sessions_index
@@ -99,7 +112,7 @@ class SessionIndex:
                 has_msgs_flag,
                 item.message_count,
                 item.last_user_preview,
-                len(item.content),
+                content_chars,
                 item.mtime_ns,
                 item.file_size,
                 item.inode,
@@ -107,15 +120,24 @@ class SessionIndex:
             ),
         ).fetchone()
         idx_rowid = int(row[0])
-        conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
-        if has_msgs_flag:
-            conn.execute(
-                "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
-                (idx_rowid, item.session_id, item.title, item.content),
-            )
+        if update_fts:
+            conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
+            if has_msgs_flag:
+                conn.execute(
+                    "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
+                    (idx_rowid, item.session_id, item.title, item.content),
+                )
+        elif not has_msgs_flag:
+            conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
         return idx_rowid
 
-    def _apply_tail_delta_locked(self, conn: sqlite3.Connection, delta: _TailDelta) -> int | None:
+    def _apply_tail_delta_locked(
+        self,
+        conn: sqlite3.Connection,
+        delta: _TailDelta,
+        *,
+        update_fts: bool = True,
+    ) -> int | None:
         row = conn.execute(
             """
             SELECT rowid, cwd, origin, name, title, has_messages, message_count,
@@ -155,7 +177,17 @@ class SessionIndex:
         )
 
         new_content_chars = prev_chars
-        if need_fts_update:
+        if not update_fts:
+            if not new_has_msgs:
+                new_content_chars = 0
+                if prev_has_msgs:
+                    conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
+            elif need_fts_update:
+                new_content_chars = _FTS_DIRTY
+        elif prev_chars == _FTS_DIRTY:
+            # Previously deferred FTS update — let caller fall back to a full re-index.
+            return None
+        elif need_fts_update:
             if new_has_msgs:
                 existing_fts = conn.execute(
                     "SELECT content FROM sessions_fts WHERE rowid = ?", (idx_rowid,)
@@ -224,19 +256,23 @@ class SessionIndex:
             return None
         return disk_files
 
-    def _load_existing_meta(self, _root: Path) -> dict[str, _CachedFileMeta]:
+    def _load_existing_meta(self, _root: Path) -> tuple[dict[str, _CachedFileMeta], set[str]]:
         rows = self._db.read_connection().execute(
-            "SELECT rowid, session_id, mtime_ns, file_size, inode FROM sessions_index"
+            "SELECT rowid, session_id, mtime_ns, file_size, inode, content_chars FROM sessions_index"
         ).fetchall()
-        return {
-            str(r["session_id"]): _CachedFileMeta(
+        meta: dict[str, _CachedFileMeta] = {}
+        dirty_fts: set[str] = set()
+        for r in rows:
+            sid = str(r["session_id"])
+            meta[sid] = _CachedFileMeta(
                 mtime_ns=int(r["mtime_ns"]),
                 file_size=int(r["file_size"]),
                 inode=int(r["inode"]),
                 rowid=int(r["rowid"]),
             )
-            for r in rows
-        }
+            if int(r["content_chars"]) == _FTS_DIRTY:
+                dirty_fts.add(sid)
+        return meta, dirty_fts
 
     def _apply_sync_writes(
         self,
@@ -284,10 +320,12 @@ class SessionIndex:
         self.sync_dir(root)
 
     def sync_file(self, jsonl_path: Path) -> None:
-        """Fold one file's latest append into the index (the write-through path).
+        """Fold one file's latest append into the metadata index (the write-through path).
 
         Costs one row lookup plus a tail parse of the appended bytes; falls back
         to a full parse when the file was rewritten or has no index row yet.
+        FTS5 re-indexing is deferred (marked via ``_FTS_DIRTY``) so per-turn saves
+        avoid O(N^2) delete+reinsert churn in ``sessions_fts``.
         """
         try:
             st = jsonl_path.stat()
@@ -311,9 +349,39 @@ class SessionIndex:
                 and st.st_size > int(row["file_size"]) > 0
             ):
                 delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
-                if delta is not None and self._apply_tail_delta_locked(conn, delta) is not None:
+                if (
+                    delta is not None
+                    and self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None
+                ):
                     return
-            self._upsert_full_locked(conn, _parse_jsonl_for_index(jsonl_path, st))
+            self._upsert_full_locked(conn, _parse_jsonl_for_index(jsonl_path, st), update_fts=False)
+
+    def refresh_dirty_fts(self, sessions_dir: Path) -> None:
+        """Materialize any sessions marked ``_FTS_DIRTY`` into ``sessions_fts``."""
+        root = sessions_dir.resolve()
+        if not root.is_dir():
+            return
+        with self._sync_lock:
+            rows = self._db.read_connection().execute(
+                "SELECT session_id FROM sessions_index WHERE content_chars = ?",
+                (_FTS_DIRTY,),
+            ).fetchall()
+            if not rows:
+                return
+            updates: list[_ParsedSession] = []
+            for r in rows:
+                sid = str(r["session_id"])
+                path = root / f"{sid}.jsonl"
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                updates.append(_parse_jsonl_for_index(path, st))
+            if not updates:
+                return
+            with self._db.write_transaction() as conn:
+                for item in updates:
+                    self._upsert_full_locked(conn, item, update_fts=True)
 
     def sync_dir(self, sessions_dir: Path) -> None:
         """Incrementally sync ``sessions_index`` and ``sessions_fts`` with ``sessions_dir``."""
@@ -322,13 +390,16 @@ class SessionIndex:
             disk_files = self._scan_disk_files(root)
             if disk_files is None:
                 return
-            existing = self._load_existing_meta(root)
+            existing, dirty_fts = self._load_existing_meta(root)
             deleted_ids = [sid for sid in existing if sid not in disk_files]
             tail_updates: list[tuple[Path, os.stat_result, _TailDelta]] = []
             full_updates: list[_ParsedSession] = []
 
             for sid, (path, st) in disk_files.items():
                 prev = existing.get(sid)
+                if sid in dirty_fts:
+                    full_updates.append(_parse_jsonl_for_index(path, st))
+                    continue
                 if prev is not None and prev.mtime_ns == st.st_mtime_ns and prev.file_size == st.st_size:
                     continue
                 if (
@@ -501,6 +572,7 @@ class SessionIndex:
         if not root.is_dir():
             return []
         self._sync_once(root)
+        self.refresh_dirty_fts(root)
 
         capped_limit = max(1, min(int(limit), 200))
         target_cwd = str(cwd.resolve()) if cwd is not None else None

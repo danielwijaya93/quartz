@@ -724,3 +724,36 @@ def test_detached_registry_signal_skips_finished_job(tmp_path: Path, monkeypatch
     monkeypatch.setattr("os.killpg", lambda pid, sig: killed.append(pid))
     assert reg.signal(job_dir, {"pid": 99999}, signal.SIGTERM) is False
     assert killed == []
+
+
+@pytest.mark.asyncio
+async def test_bash_handle_caps_output_log_size(tmp_path: Path) -> None:
+    from quartz.kernel.bash_jobs import BashHandle
+
+    log_path = tmp_path / "output.log"
+    handle = BashHandle(
+        "python3 -c \"print('x' * 4000)\"",
+        timeout=10.0,
+        started_cell_id=None,
+        on_done_callback=lambda _h: None,
+        output_path=log_path,
+        max_output_bytes=256,
+    )
+    res = await handle
+    assert res.exit_code == 0
+    written = log_path.read_text(encoding="utf-8")
+    assert "output log capped at 256 bytes" in written
+    assert log_path.stat().st_size < 512
+
+
+def test_detached_registry_output_caps_large_reads(tmp_path: Path) -> None:
+    from quartz.kernel.detached_jobs import DetachedJobRegistry
+
+    job_dir = tmp_path / "job-big"
+    job_dir.mkdir()
+    (job_dir / "output.log").write_text("A" * 500 + "TAIL-MARKER", encoding="utf-8")
+
+    out = DetachedJobRegistry.output(job_dir, max_bytes=64)
+    assert "showing last 64 bytes" in out
+    assert out.endswith("TAIL-MARKER")
+    assert len(out) < 200

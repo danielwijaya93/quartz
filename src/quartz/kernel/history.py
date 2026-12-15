@@ -14,6 +14,8 @@ from quartz.storage.db import QuartzDB, default_db_path
 _MAX_SEARCH_LIMIT = 50
 _MAX_READ_LIMIT = 100
 _MAX_MSG_CHARS = 1200
+_MAX_FTS_CONTENT_CHARS = 256 * 1024
+_FTS_DIRTY = -1
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _VALID_SID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -129,11 +131,91 @@ def list_sessions(
     return out
 
 
+def _extract_searchable_text(msg: Any) -> str:
+    if not isinstance(msg, dict):
+        return ""
+    role = msg.get("role")
+    if role not in ("user", "assistant"):
+        return ""
+    raw = msg.get("content", "")
+    if isinstance(raw, str):
+        text = raw.strip()
+    elif isinstance(raw, list):
+        parts = [
+            str(b.get("text", "")).strip()
+            for b in raw
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+        ]
+        text = "\n".join(parts).strip()
+    else:
+        return ""
+    if not text or (role == "user" and text.startswith("[")):
+        return ""
+    return text
+
+
+def _collect_fts_content(jsonl_path: Path) -> str:
+    chunks: list[str] = []
+    total = 0
+    for record in iter_file_records(jsonl_path):
+        rec_type = type_of(record)
+        if rec_type == COMPACTION and isinstance(record.get("messages"), list):
+            chunks.clear()
+            total = 0
+            for msg in record["messages"]:
+                if total >= _MAX_FTS_CONTENT_CHARS:
+                    break
+                piece = _extract_searchable_text(msg)
+                if piece:
+                    rem = _MAX_FTS_CONTENT_CHARS - total
+                    chunks.append(piece[:rem])
+                    total += min(len(piece), rem)
+        elif rec_type == MESSAGE and total < _MAX_FTS_CONTENT_CHARS:
+            piece = _extract_searchable_text(record.get("message"))
+            if piece:
+                rem = _MAX_FTS_CONTENT_CHARS - total
+                chunks.append(piece[:rem])
+                total += min(len(piece), rem)
+    return "\n".join(chunks)
+
+
+def _refresh_dirty_fts(db: QuartzDB, sessions_dir: Path) -> None:
+    """Materialize any ``sessions_index`` rows marked ``_FTS_DIRTY`` into ``sessions_fts``."""
+    rows = db.read_connection().execute(
+        "SELECT rowid, session_id, title FROM sessions_index WHERE content_chars = ? AND has_messages = 1",
+        (_FTS_DIRTY,),
+    ).fetchall()
+    if not rows:
+        return
+    updates: list[tuple[int, str, str, str]] = []
+    for row in rows:
+        sid = str(row["session_id"])
+        path = sessions_dir / f"{sid}.jsonl"
+        if not path.is_file():
+            continue
+        content = _collect_fts_content(path)
+        updates.append((int(row["rowid"]), sid, str(row["title"] or ""), content))
+    if not updates:
+        return
+    with db.write_transaction() as conn:
+        for rowid, sid, title, content in updates:
+            conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (rowid,))
+            conn.execute(
+                "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
+                (rowid, sid, title, content),
+            )
+            conn.execute(
+                "UPDATE sessions_index SET content_chars = ? WHERE rowid = ?",
+                (len(content), rowid),
+            )
+
+
 def search_history(
     query: str,
     *,
     limit: int = 10,
     db_path: Path | None = None,
+    sessions_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Search across all Quartz session transcripts via SQLite FTS5."""
     fts_expr = _build_fts_query(query)
@@ -145,6 +227,9 @@ def search_history(
     capped = max(1, min(int(limit), _MAX_SEARCH_LIMIT))
     db = QuartzDB(target_db)
     try:
+        refresh_dir = sessions_dir or (_default_sessions_dir() if db_path is None else None)
+        if refresh_dir is not None and refresh_dir.is_dir():
+            _refresh_dirty_fts(db, refresh_dir)
         rows = db.read_connection().execute(
             """
             SELECT

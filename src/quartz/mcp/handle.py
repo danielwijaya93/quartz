@@ -8,7 +8,6 @@ import inspect
 import json
 import logging
 import os
-import tempfile
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ _TRANSPORT_ERROR_CODES = frozenset({-32001, -32000})  # REQUEST_TIMEOUT, CONNECT
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _STDERR_TAIL_MAX_BYTES = 4096
 _STDERR_TAIL_MAX_LINES = 20
+_STDERR_RING_MAX_BYTES = 16_384
 
 
 def _is_application_error(exc: BaseException) -> bool:
@@ -117,14 +117,130 @@ def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any
     return _RetryTransport(httpx2.AsyncHTTPTransport())
 
 
+class _StderrRingProtocol(asyncio.Protocol):
+    """Collects child stderr bytes from a read pipe into a bounded ring buffer."""
+
+    def __init__(self, buf: bytearray, max_bytes: int) -> None:
+        self._buf = buf
+        self._max_bytes = max_bytes
+
+    def data_received(self, data: bytes) -> None:
+        if not data:
+            return
+        if len(data) >= self._max_bytes:
+            self._buf[:] = data[-self._max_bytes :]
+            return
+        self._buf.extend(data)
+        overflow = len(self._buf) - self._max_bytes
+        if overflow > 0:
+            del self._buf[:overflow]
+
+
+class _BoundedStderrCapture:
+    """In-memory bounded pipe for stdio MCP server stderr (zero disk usage)."""
+
+    def __init__(self, max_bytes: int = _STDERR_RING_MAX_BYTES) -> None:
+        self._max_bytes = max(1, int(max_bytes))
+        self._buf = bytearray()
+        self._transport: asyncio.ReadTransport | None = None
+        self._r_file: Any = None
+        self.writer: Any = None
+        self._closed = False
+
+    async def start(self) -> Any:
+        r_fd, w_fd = os.pipe()
+        try:
+            self._r_file = os.fdopen(r_fd, "rb", 0)
+            self.writer = os.fdopen(w_fd, "w", encoding="utf-8", errors="replace")
+        except BaseException:
+            if self._r_file is not None:
+                with contextlib.suppress(OSError):
+                    self._r_file.close()
+                self._r_file = None
+            else:
+                with contextlib.suppress(OSError):
+                    os.close(r_fd)
+            if self.writer is not None:
+                with contextlib.suppress(OSError):
+                    self.writer.close()
+                self.writer = None
+            else:
+                with contextlib.suppress(OSError):
+                    os.close(w_fd)
+            raise
+        loop = asyncio.get_running_loop()
+        self._transport, _ = await loop.connect_read_pipe(
+            lambda: _StderrRingProtocol(self._buf, self._max_bytes),
+            self._r_file,
+        )
+        return self.writer
+
+    def _drain_nonblocking(self) -> None:
+        if self._closed or self._r_file is None:
+            return
+        try:
+            fd = self._r_file.fileno()
+        except (OSError, ValueError):
+            return
+        for _ in range(16):
+            try:
+                chunk = os.read(fd, 4096)
+            except (BlockingIOError, OSError):
+                break
+            if not chunk:
+                break
+            if len(chunk) >= self._max_bytes:
+                self._buf[:] = chunk[-self._max_bytes :]
+            else:
+                self._buf.extend(chunk)
+                overflow = len(self._buf) - self._max_bytes
+                if overflow > 0:
+                    del self._buf[:overflow]
+
+    def tail(
+        self,
+        *,
+        max_bytes: int = _STDERR_TAIL_MAX_BYTES,
+        max_lines: int = _STDERR_TAIL_MAX_LINES,
+    ) -> str:
+        self._drain_nonblocking()
+        if not self._buf:
+            return ""
+        raw = bytes(self._buf[-max_bytes:]) if max_bytes > 0 else bytes(self._buf)
+        text = raw.decode("utf-8", errors="replace")
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        return "\n".join(lines[-max_lines:])
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.writer is not None:
+            with contextlib.suppress(OSError):
+                self.writer.close()
+            self.writer = None
+        if self._transport is not None:
+            with contextlib.suppress(Exception):
+                self._transport.close()
+            self._transport = None
+        if self._r_file is not None:
+            with contextlib.suppress(OSError):
+                self._r_file.close()
+            self._r_file = None
+
+
 def _read_stderr_tail(
     fh: Any,
     *,
     max_bytes: int = _STDERR_TAIL_MAX_BYTES,
     max_lines: int = _STDERR_TAIL_MAX_LINES,
 ) -> str:
-    """Read the last non-empty lines from a stdio MCP stderr capture file."""
-    if fh is None or getattr(fh, "closed", True):
+    """Read the last non-empty lines from a stdio MCP stderr capture."""
+    if fh is None:
+        return ""
+    if isinstance(fh, _BoundedStderrCapture):
+        return fh.tail(max_bytes=max_bytes, max_lines=max_lines)
+    if getattr(fh, "closed", True):
         return ""
     try:
         fh.flush()
@@ -197,10 +313,10 @@ class _ServerHandle:
                 env=merged_env,
                 cwd=str(spec["cwd"]) if spec.get("cwd") else str(self._cwd),
             )
-            errlog = stack.enter_context(
-                tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace")  # noqa: SIM115
-            )
-            self._errlog = errlog
+            capture = _BoundedStderrCapture()
+            errlog = await capture.start()
+            stack.callback(capture.close)
+            self._errlog = capture
             read_stream, write_stream = await stack.enter_async_context(
                 stdio_client(params, errlog=errlog)
             )
