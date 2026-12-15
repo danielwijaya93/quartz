@@ -14,7 +14,7 @@ from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
 # Default variant "A": aggressive batching in one cell (pre-0.74 wording).
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 
-You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind].
+You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind] (e.g. `[bash-done]`—never poll).
 
 Chain aggressively in ONE cell: run sequential steps in one Python block. One call per step wastes a turn and re-sends context — prefer 1 big cell over 5 small ones. Helpers are synchronous (never `await`/`gather`); reserve `await` / `gather` for `bash()`, `wait_job()`, and `mcp.*`.
 
@@ -25,7 +25,7 @@ Skills and MCP servers below extend you. If the user names one, go straight ther
 # Opt-in efficient variant "B": surgical-edit routing (0.74 wording).
 PROMPT_CORE_EFFICIENT = """You are Quartz, a minimal coding agent.
 
-You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind].
+You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind] (e.g. `[bash-done]`—never poll).
 
 Batch sequential steps in one cell. Change files surgically: `edit()` for existing files, `write()` only for new files; never rewrite a whole file in code for a small change. After failure, smallest fix only; do not resend the whole cell.
 
