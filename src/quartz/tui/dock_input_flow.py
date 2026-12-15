@@ -116,8 +116,8 @@ class DockInputFlowMixin:
         self._completions.close()
         self.completions_pane.show(None)
 
-    def apply_selected_completion(self) -> None:
-        completion = self._completions.selected
+    def apply_completion(self) -> None:
+        completion = self._completions.accepted
         if completion is None:
             return
         # Recompute the prefix: the cursor may have moved since the popup opened.
@@ -250,7 +250,7 @@ class DockInputFlowMixin:
         text_before = self._text_before_cursor()
         action = decide_enter(self._input_context(), text_before)
         if action is EnterAction.APPLY_COMPLETION:
-            self.apply_selected_completion()
+            self.apply_completion()
             return
         if action is EnterAction.INSERT_NEWLINE:
             row, col = self.input.cursor_location

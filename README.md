@@ -71,7 +71,8 @@ After pulling dependency changes in `pyproject.toml` or `uv.lock`, refresh with 
 | --- | --- |
 | `Enter` | Submit prompt or steer a running turn |
 | `Ctrl+J` | Insert a newline (a trailing `\` + Enter also continues the line) |
-| `Tab` / `Shift+Tab` | Cycle `/command` and `@file` completions |
+| `Up` / `Down` | Cycle `/command` and `@file` completions (otherwise walk history) |
+| `Tab` | Accept the highlighted `/command` or `@file` completion |
 | `Esc` | Abort the running turn |
 | `Ctrl+C` | Abort the turn, clear the draft, or exit |
 | `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |

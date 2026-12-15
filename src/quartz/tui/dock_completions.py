@@ -39,6 +39,13 @@ class CompletionPopup:
             return None
         return self.items[self.index]
 
+    @property
+    def accepted(self) -> Completion | None:
+        """The candidate Tab applies: the highlighted row, else the top row."""
+        if self.selected is not None:
+            return self.selected
+        return self.items[0] if self.items else None
+
     def is_suppressed(self, now: float | None = None) -> bool:
         """Whether a selection still holds the popup shut."""
         return (now if now is not None else time.monotonic()) < self.suppress_until
