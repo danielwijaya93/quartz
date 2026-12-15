@@ -85,7 +85,8 @@ TOOLS: list[ToolDef] = [
                 "Variables do not persist across calls; batch related steps in one cell. "
                 "Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for "
                 "known long work (builds, tests, installs). On timeout the cell is killed: re-call "
-                "with a larger `timeout`, split the work, or use bash(...) jobs and poll them."
+                "with a larger `timeout`, split the work, or start an un-awaited `bash(...)` job "
+                "and let `[bash-done]` wake you (never poll)."
             ),
             "parameters": {
                 "type": "object",

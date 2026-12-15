@@ -216,18 +216,22 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
-        "- `bash(command, timeout=120, detach=False, check_every=None) -> BashHandle`: `await bash(cmd)` or `h = bash(cmd); await h` -> "
-        "`BashResult(.exit_code, .output, .duration)` (never await); `.pid`, `.running`, `.tail(n=50)`, "
-        "`.output()`, `.poll()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
-        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s, else `await bash()`; "
-        "never `sleep`. `detach=True` survives end; `check_every=<s>` emits `[bash-tick]`, completion `[bash-done]`. "
-        "Never await daemons: keep `h.pid`."
+        "- `bash(command, timeout=120, detach=False, check_every=None) -> BashHandle`: "
+        "`BashResult(.exit_code, .output, .duration)`; `.pid`, `.running`, `.tail(n=50)`, "
+        "`.output()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
+        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s; "
+        "`await bash(cmd)` if needed now; "
     )
     if headless:
-        bash_line += " Sync in `-p`."
+        bash_line += (
+            "never `sleep`. `detach=True` survives exit (`check_every=<s>` emits `[bash-tick]`, "
+            "completion `[bash-done]`). Never await daemons: keep `h.pid`. Sync in `-p`."
+        )
     else:
         bash_line += (
-            " Run headless workers inline with "
+            "long waits: un-awaited `bash(cmd)`, end turn—`[bash-done]` wakes you "
+            "(never poll, never `sleep`). `detach=True` survives exit (`check_every=<s>` "
+            "emits `[bash-tick]`). Never await daemons: keep `h.pid`. Workers: "
             "`bash('... quartz -p ...')` (never `Popen`/`run()`)."
         )
     lines = [
