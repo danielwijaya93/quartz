@@ -209,10 +209,13 @@ async def auto_name_session(
             ),
             timeout=timeout_s,
         )
-    except (TimeoutError, asyncio.CancelledError, KeyboardInterrupt):
+    except TimeoutError:
+        logger.info("Auto-naming session on exit timed out after %.1fs", timeout_s)
+        return None
+    except (asyncio.CancelledError, KeyboardInterrupt):
         return None
     except Exception:
-        logger.debug("Auto-naming session on exit failed", exc_info=True)
+        logger.info("Auto-naming session on exit failed", exc_info=True)
         return None
 
     title = sanitize_session_name(getattr(result, "text", "") or "")
@@ -225,7 +228,7 @@ async def auto_name_session(
     try:
         return rt.active_session.set_name(title)
     except Exception:
-        logger.debug("Persisting auto-generated session name failed", exc_info=True)
+        logger.info("Persisting auto-generated session name failed", exc_info=True)
         return None
 
 
@@ -242,5 +245,5 @@ def auto_name_session_sync(
     except (KeyboardInterrupt, SystemExit):
         return None
     except Exception:
-        logger.debug("Sync auto-naming session on exit failed", exc_info=True)
+        logger.info("Sync auto-naming session on exit failed", exc_info=True)
         return None
