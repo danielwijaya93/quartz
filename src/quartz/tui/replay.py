@@ -11,6 +11,7 @@ from typing import Any
 from quartz.core.background import is_bash_notice_text
 from quartz.core.events import CellResult
 from quartz.core.images import content_to_text
+from quartz.core.meter import is_meter_text
 from quartz.tui.render import (
     CellGroupBuffer,
     _active_printer,
@@ -59,8 +60,8 @@ def _replay_chunks(
                 cell_group.flush()
                 # One aggregated block per user turn (see below).
                 text = content_to_text(content)
-                if is_bash_notice_text(text):
-                    # Bash notices are agent-only harness messages. Render nothing.
+                if is_bash_notice_text(text) or is_meter_text(text):
+                    # Agent-only harness messages. Render nothing.
                     pass
                 elif (text.startswith("[") and text.endswith("]")) or text.startswith(("[progress]", "[todo]", "[compaction-summary]", "[python-state")):
                     _render_gutter_block("notice", text)

@@ -66,6 +66,7 @@ class RuntimeOptions:
     progress_every: int = 0
     notifications: bool = True
     efficient_mode: bool = False
+    meter: bool = True
 
 
 @dataclasses.dataclass
@@ -112,6 +113,7 @@ class AgentRuntime:
     progress_every: _Delegate[int] = _Delegate("options", "progress_every")
     notifications: _Delegate[bool] = _Delegate("options", "notifications")
     efficient_mode: _Delegate[bool] = _Delegate("options", "efficient_mode")
+    meter: _Delegate[bool] = _Delegate("options", "meter")
 
     active_session: _Delegate[Session] = _Delegate("session_state", "session")
     messages: _Delegate[list[dict[str, Any]]] = _Delegate("session_state", "messages")
@@ -150,6 +152,7 @@ class AgentRuntime:
         total_elapsed_s: float = 0.0,
         turn_count: int = 0,
         efficient_mode: bool = False,
+        meter: bool = True,
     ) -> None:
         self._init_from_parts(
             cwd=cwd,
@@ -182,6 +185,7 @@ class AgentRuntime:
                 progress_every=progress_every,
                 notifications=notifications,
                 efficient_mode=efficient_mode,
+                meter=meter,
             ),
             pending_images=pending_images if pending_images is not None else [],
         )

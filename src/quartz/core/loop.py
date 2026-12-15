@@ -23,7 +23,8 @@ from quartz.core.compact import (
 )
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.core.images import prune_old_images
-from quartz.core.pricing import TurnUsage
+from quartz.core.meter import meter_message
+from quartz.core.pricing import TurnUsage, lookup_pricing
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
 from quartz.core.session import repair_dangling_tool_calls
 from quartz.core.todo import (
@@ -854,6 +855,7 @@ async def agent_loop(
     steering_queue: asyncio.Queue[str] | None = None, progress_every: int = 0,
     todo_sink: TodoStore | None = None,
     initial_todos: Sequence[TodoItem] | None = None,
+    meter: bool = True,
 ) -> tuple[str, _MessageList, int]:
     """Run the agent loop (`ipython` cells with host-delegated `update_todo` helper).
 
@@ -871,6 +873,9 @@ async def agent_loop(
     system_tokens = estimate_context_tokens([{"role": "system", "content": system_prompt}])
     compact_threshold = max(4096, max_context_tokens - compact_reserve_tokens)
     overflow_recoveries = 0
+    loop_step = 0
+    active_usage = usage_stats if usage_stats is not None else TurnUsage()
+    known_cost = lookup_pricing(model) is not None
 
     try:
         while True:
@@ -911,8 +916,12 @@ async def agent_loop(
             if usage and usage.input_tokens:
                 last_prompt_tokens = int(usage.input_tokens)
                 measured_count = len(messages)
-            if usage_stats is not None and usage is not None:
-                usage_stats.update(usage, model=model)
+            if usage is not None:
+                raw_cost = getattr(usage, "cost_usd", None)
+                if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and raw_cost >= 0.0:
+                    known_cost = True
+                active_usage.update(usage, model=model)
+            loop_step += 1
 
             tool_calls = assistant_dict.get("tool_calls") or []
             if not tool_calls and assistant_dict.get("content") is None and _drain_steering(steering_queue, messages, observer):
@@ -933,5 +942,22 @@ async def agent_loop(
                 observer=observer, abort_event=abort_event, steering_queue=steering_queue,
                 step_todo_applied=step_todo_applied,
             )
+            if meter:
+                current_ctx = (
+                    last_prompt_tokens + estimate_context_tokens(messages[measured_count:])
+                    if last_prompt_tokens > 0
+                    else system_tokens + estimate_context_tokens(messages)
+                )
+                messages.append(
+                    meter_message(
+                        step=loop_step,
+                        context_tokens=current_ctx,
+                        max_context_tokens=max_context_tokens,
+                        total_input_tokens=active_usage.total_prompt_tokens,
+                        total_cached_tokens=active_usage.total_cached_tokens,
+                        total_output_tokens=active_usage.total_completion_tokens,
+                        total_cost_usd=active_usage.total_cost_usd if known_cost else None,
+                    )
+                )
     finally:
         unbind_todo()

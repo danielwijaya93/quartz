@@ -168,9 +168,9 @@ async def test_kernel_view_image_and_loop_forwards_mid_turn(tmp_path: Path) -> N
         assert answer == "I see the PNG."
         assert calls[0] == 2
         second_call_msgs = seen_messages[1]
-        img_msg = second_call_msgs[-1]
-        assert img_msg["role"] == "user"
-        assert isinstance(img_msg["content"], list)
+        img_msgs = [m for m in second_call_msgs if m["role"] == "user" and isinstance(m["content"], list)]
+        assert len(img_msgs) == 1
+        img_msg = img_msgs[0]
         assert img_msg["content"][1]["type"] == "image_url"
     finally:
         kernel.close()

@@ -7,6 +7,7 @@ import platform
 import sys
 from pathlib import Path
 
+from quartz.core.meter import METER_PROMPT_NOTE
 from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, load_helpers
 from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
 from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
@@ -137,6 +138,7 @@ def build_system_prompt(
     project_helpers_path: Path | None = None,
     headless: bool = False,
     efficient_mode: bool | None = None,
+    meter: bool = True,
 ) -> str:
     """Assemble the static prompt plus dynamic environment, skills, and context files.
 
@@ -152,6 +154,8 @@ def build_system_prompt(
     helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless)
     efficient = load_settings().efficient_mode if efficient_mode is None else efficient_mode
     core = PROMPT_CORE_EFFICIENT if efficient else PROMPT_CORE
+    if meter:
+        core = f"{core}\n\n{METER_PROMPT_NOTE}"
     prompt_base = f"{core}\n\n{helpers_block}"
     sections = [prompt_base]
 

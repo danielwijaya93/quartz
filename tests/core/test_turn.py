@@ -356,7 +356,10 @@ async def test_default_observer_is_a_no_op_and_the_turn_is_unchanged() -> None:
     # Pinned so "unchanged" is measured against a transcript, not just itself.
     assert answer_default == "The answer is 42."
     assert tokens_default == 120
-    assert messages_default == [
+    assert len(messages_default) == 5
+    assert messages_default[3]["role"] == "user"
+    assert str(messages_default[3]["content"]).startswith("[harness] step 1 | ")
+    assert [m for i, m in enumerate(messages_default) if i != 3] == [
         {"role": "user", "content": "6 * 7?"},
         {
             "role": "assistant",
@@ -476,8 +479,9 @@ def test_agent_loop_takes_an_observer_and_no_callback_parameters() -> None:
     # Raised 16 -> 18 deliberately for todo_sink + initial_todos: todo state
     # is core turn state (persisted on Session), like progress_every, not a
     # new knob per transport.
+    # Raised 18 -> 19 deliberately for `meter` (per-turn [harness] footer).
     for module, name, limit in (
-        (loop_mod, "agent_loop", 18),
+        (loop_mod, "agent_loop", 19),
         (loop_mod, "_call_model", 9),
     ):
         params = _params(_function(_loop_ast(module), name))
