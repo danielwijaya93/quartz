@@ -158,7 +158,7 @@ class NativeDock(DockInputFlowMixin):
             interrupted = True
             raise
         finally:
-            finish_dock_exit(self.rt, interrupted=interrupted)
+            finish_dock_exit(self.rt, interrupted=interrupted, auto_name=False)
 
     async def _run_async(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -172,6 +172,7 @@ class NativeDock(DockInputFlowMixin):
         self._terminal.enter(self._loop, on_bytes=self._on_stdin_bytes, on_resize=self._on_resize)
         bg_task: asyncio.Task[Any] | None = None
         tick_task: asyncio.Task[Any] | None = None
+        clean_exit = False
         try:
             set_active_dock(self)
             self._refresh_bg_count()
@@ -185,6 +186,7 @@ class NativeDock(DockInputFlowMixin):
             bg_task = self._spawn(self._bg_watcher_loop())
             tick_task = self._spawn(self._tick_loop())
             await self._stop_event.wait()
+            clean_exit = True
         finally:
             self._exiting = True
             set_active_dock(None)
@@ -201,6 +203,16 @@ class NativeDock(DockInputFlowMixin):
             self._terminal.leave(self._loop)
             if self._tasks:
                 await asyncio.gather(*self._tasks, return_exceptions=True)
+            from quartz.core.session_naming import (
+                EXIT_AUTO_NAME_TIMEOUT_S,
+                auto_name_session,
+                cancel_pending_auto_name,
+            )
+
+            if clean_exit:
+                await auto_name_session(self.rt, timeout_s=EXIT_AUTO_NAME_TIMEOUT_S)
+            else:
+                cancel_pending_auto_name()
             self._loop = None
 
     def exit(self, result: Any = None, return_code: int = 0, message: Any = None) -> None:

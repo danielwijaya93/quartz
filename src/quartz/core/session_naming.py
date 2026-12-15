@@ -1,19 +1,17 @@
-"""Automatic session naming on interactive exit using the active agent context."""
+"""Automatic session naming using a compact prompt, background scheduling, and live-loop exit."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import inspect
 import logging
 import os
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TextIO, cast
-
-from quartz.core.images import prune_old_images
-from quartz.core.loop import TOOLS
-from quartz.core.session import repair_dangling_tool_calls
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -22,18 +20,25 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "AUTO_NAME_PROMPT",
+    "AUTO_NAME_SYSTEM_PROMPT",
     "AUTO_NAME_TIMEOUT_S",
+    "EXIT_AUTO_NAME_TIMEOUT_S",
     "MAX_SESSION_NAME_CHARS",
     "auto_name_session",
     "auto_name_session_sync",
+    "build_auto_name_messages",
+    "cancel_pending_auto_name",
     "emit_session_title",
     "format_osc7501_session",
     "resolve_session_title",
     "sanitize_session_name",
+    "schedule_auto_name",
     "should_auto_name",
 ]
 
 _LAST_EMITTED_SESSION_META: tuple[str | None, str | None] | None = None
+_PENDING_AUTO_NAME_TASKS: dict[str, asyncio.Task[str | None]] = {}
+_BG_ATTEMPTED_SESSIONS: set[str] = set()
 
 
 def format_osc7501_session(session_id: str | None = None, *, title: str | None = None) -> str:
@@ -106,6 +111,12 @@ def resolve_session_title(session: object, messages: Any = None, *, max_chars: i
             return collapsed
     return None
 
+AUTO_NAME_SYSTEM_PROMPT = (
+    "Generate a short, specific title (3–6 words, plain text, no quotes, "
+    "no markdown, no trailing punctuation) summarizing this coding session. "
+    "Output ONLY the title."
+)
+
 AUTO_NAME_PROMPT = (
     "[session-name] Give this session a short, specific title (3–6 words, plain text, "
     "no quotes, no markdown, no trailing period) summarizing what we worked on. "
@@ -113,11 +124,86 @@ AUTO_NAME_PROMPT = (
 )
 
 AUTO_NAME_TIMEOUT_S = 8.0
+EXIT_AUTO_NAME_TIMEOUT_S = 4.0
 MAX_SESSION_NAME_CHARS = 60
+
+_FIRST_USER_MAX_CHARS = 600
+_RECENT_USER_MAX_CHARS = 350
+_ASSISTANT_MAX_CHARS = 300
 
 _LEADING_DECORATION_RE = re.compile(r"^(?:[#>*\-•]+\s*)+")
 _TRAILING_PUNCT_RE = re.compile(r"[.:;!?\s]+$")
 _WRAPPER_CHARS = "\"'`*_"
+
+
+def _extract_message_text(msg: Mapping[str, Any]) -> str:
+    """Extract collapsed plain text from a chat message dict."""
+    content = msg.get("content", "")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(
+            str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    else:
+        text = ""
+    return " ".join(text.split())
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars].rsplit(" ", 1)[0].strip()
+    return (cut or text[:max_chars].strip()) + "…"
+
+
+def build_auto_name_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Build a compact, tool-free prompt from the session's key user/assistant turns.
+
+    Keeps input small (~200-500 tokens) so naming is fast regardless of transcript
+    length, provider prompt-cache state, or idle time before exit.
+    """
+    user_texts: list[str] = []
+    bracketed_user_texts: list[str] = []
+    assistant_texts: list[str] = []
+
+    for msg in messages:
+        if not isinstance(msg, Mapping):
+            continue
+        role = msg.get("role")
+        if role == "user":
+            text = _extract_message_text(msg)
+            if not text:
+                continue
+            if text.startswith("["):
+                bracketed_user_texts.append(text)
+            else:
+                user_texts.append(text)
+        elif role == "assistant":
+            text = _extract_message_text(msg)
+            if text:
+                assistant_texts.append(text)
+
+    if not user_texts:
+        user_texts = bracketed_user_texts
+
+    excerpt_lines: list[str] = []
+    if user_texts:
+        excerpt_lines.append(f"User: {_truncate_text(user_texts[0], _FIRST_USER_MAX_CHARS)}")
+    if assistant_texts:
+        excerpt_lines.append(f"Assistant: {_truncate_text(assistant_texts[0], _ASSISTANT_MAX_CHARS)}")
+    if len(user_texts) > 1:
+        for recent_user in user_texts[1:][-2:]:
+            excerpt_lines.append(f"User: {_truncate_text(recent_user, _RECENT_USER_MAX_CHARS)}")
+    if len(assistant_texts) > 1:
+        excerpt_lines.append(f"Assistant: {_truncate_text(assistant_texts[-1], _ASSISTANT_MAX_CHARS)}")
+
+    body = "\n".join(excerpt_lines)
+    user_content = f"{body}\n\n{AUTO_NAME_PROMPT}" if body else AUTO_NAME_PROMPT
+    return [
+        {"role": "system", "content": AUTO_NAME_SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
 
 
 def sanitize_session_name(raw: str, *, max_chars: int = MAX_SESSION_NAME_CHARS) -> str | None:
@@ -177,34 +263,24 @@ async def _resolve_client_and_model(rt: AgentRuntime) -> tuple[Any, str]:
     return client, model
 
 
-async def auto_name_session(
+async def _run_auto_name(
     rt: AgentRuntime,
+    target_session: Any,
+    messages_snapshot: list[dict[str, Any]],
     *,
-    timeout_s: float = AUTO_NAME_TIMEOUT_S,
+    timeout_s: float,
 ) -> str | None:
-    """Ask the active session's model for a concise title and persist it if still unnamed.
-
-    Reuses the exact `[system_prompt, *prune_old_images(messages)]` prefix and
-    `TOOLS` from the session to maximize provider prompt-cache hits, without
-    mutating `rt.messages` or writing the synthetic prompt to the JSONL log.
-    """
-    if not should_auto_name(rt):
-        return None
+    """Execute one compact naming completion and persist the title to *target_session*."""
     try:
         client, model = await _resolve_client_and_model(rt)
         if not callable(getattr(client, "complete", None)):
             return None
-        repaired = repair_dangling_tool_calls(list(rt.messages))
-        full_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": rt.system_prompt},
-            *prune_old_images(repaired),
-            {"role": "user", "content": AUTO_NAME_PROMPT},
-        ]
+        naming_messages = build_auto_name_messages(messages_snapshot)
         result = await asyncio.wait_for(
             client.complete(
                 model=model,
-                messages=full_messages,
-                tools=TOOLS,
+                messages=naming_messages,
+                tools=None,
                 effort="low",
             ),
             timeout=timeout_s,
@@ -222,14 +298,109 @@ async def auto_name_session(
     if not title:
         return None
     # Re-check right before saving so a name set concurrently is never overwritten.
-    existing = getattr(rt.active_session, "name", None)
+    existing = getattr(target_session, "name", None)
     if isinstance(existing, str) and existing.strip():
         return None
     try:
-        return rt.active_session.set_name(title)
+        saved = target_session.set_name(title)
     except Exception:
         logger.info("Persisting auto-generated session name failed", exc_info=True)
         return None
+    if saved and getattr(rt, "active_session", None) is target_session:
+        emit_session_title(target_session, getattr(rt, "messages", None))
+    return saved
+
+
+def schedule_auto_name(
+    rt: AgentRuntime,
+    *,
+    timeout_s: float = AUTO_NAME_TIMEOUT_S,
+) -> asyncio.Task[str | None] | None:
+    """Start background auto-naming on the running loop once per unnamed session."""
+    if not should_auto_name(rt):
+        return None
+    target_session = rt.active_session
+    sid = getattr(target_session, "id", None)
+    if not isinstance(sid, str) or not sid:
+        return None
+    existing_task = _PENDING_AUTO_NAME_TASKS.get(sid)
+    if existing_task is not None and not existing_task.done():
+        return existing_task
+    if sid in _BG_ATTEMPTED_SESSIONS:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    _BG_ATTEMPTED_SESSIONS.add(sid)
+    messages_snapshot = list(rt.messages)
+    task: asyncio.Task[str | None] = loop.create_task(
+        _run_auto_name(rt, target_session, messages_snapshot, timeout_s=timeout_s),
+        name=f"auto-name-{sid}",
+    )
+    _PENDING_AUTO_NAME_TASKS[sid] = task
+    task.add_done_callback(lambda _t, _sid=sid: _PENDING_AUTO_NAME_TASKS.pop(_sid, None))
+    return task
+
+
+def cancel_pending_auto_name(session_id: str | None = None) -> None:
+    """Cancel an in-flight background auto-name task (for *session_id* or on current loop)."""
+    if session_id is not None:
+        task = _PENDING_AUTO_NAME_TASKS.pop(session_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for sid, task in list(_PENDING_AUTO_NAME_TASKS.items()):
+        if task.get_loop() is loop:
+            _PENDING_AUTO_NAME_TASKS.pop(sid, None)
+            if not task.done():
+                task.cancel()
+
+
+async def auto_name_session(
+    rt: AgentRuntime,
+    *,
+    timeout_s: float = AUTO_NAME_TIMEOUT_S,
+) -> str | None:
+    """Ask the active session's model for a concise title and persist it if still unnamed.
+
+    Uses a compact, tool-free excerpt of the session so naming stays fast even
+    when prompt caches are cold, without mutating `rt.messages` or writing the
+    synthetic prompt to the JSONL log. If a background naming task is already
+    running for this session on the current loop, awaits that task instead of
+    issuing a duplicate request.
+    """
+    if not should_auto_name(rt):
+        return None
+    target_session = rt.active_session
+    sid = getattr(target_session, "id", None)
+    if isinstance(sid, str):
+        pending = _PENDING_AUTO_NAME_TASKS.get(sid)
+        if (
+            pending is not None
+            and not pending.done()
+            and pending is not asyncio.current_task()
+            and pending.get_loop() is asyncio.get_running_loop()
+        ):
+            try:
+                return await asyncio.wait_for(asyncio.shield(pending), timeout=timeout_s)
+            except TimeoutError:
+                logger.info("Auto-naming session on exit timed out after %.1fs", timeout_s)
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending
+                return None
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                pending.cancel()
+                return None
+            except Exception:
+                logger.info("Auto-naming session on exit failed", exc_info=True)
+                return None
+    return await _run_auto_name(rt, target_session, list(rt.messages), timeout_s=timeout_s)
 
 
 def auto_name_session_sync(
