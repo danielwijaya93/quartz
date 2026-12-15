@@ -18,7 +18,7 @@ You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh —
 
 Chain aggressively in ONE cell: run sequential steps in one Python block. One call per step wastes a turn and re-sends context — prefer 1 big cell over 5 small ones. Helpers are synchronous (never `await`/`gather`); reserve `await` / `gather` for `bash()`, `wait_job()`, and `mcp.*`.
 
-You also have curated helpers refined from real usage (verify, now, run, wait, find_skills, read, edit). Prefer them over re-solving the same problem.
+Prefer the built-in helpers below over re-solving the same problem; add reusable custom helpers in `~/.quartz/helpers.py` (global) or `.quartz/helpers.py` (project).
 
 Skills and MCP servers below extend you. If the user names one, go straight there; otherwise load a SKILL.md or schema only when needed."""
 
@@ -29,7 +29,7 @@ You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh —
 
 Batch sequential steps in one cell. Change files surgically: `edit()` for existing files, `write()` only for new files; never rewrite a whole file in code for a small change. After failure, smallest fix only; do not resend the whole cell.
 
-You also have curated helpers refined from real usage (verify, now, run, wait, find_skills, read, edit). Prefer them over re-solving the same problem.
+Prefer the built-in helpers below over re-solving the same problem; add reusable custom helpers in `~/.quartz/helpers.py` (global) or `.quartz/helpers.py` (project).
 
 Skills and MCP servers below extend you. If the user names one, go straight there; otherwise load a SKILL.md or schema only when needed."""
 

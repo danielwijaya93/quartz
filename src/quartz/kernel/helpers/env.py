@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ._shared import _require_dir
 
@@ -154,3 +156,22 @@ def env_info(*tools: str, cwd: str | Path = ".") -> str:
     manifests = [name for name in _ENV_MANIFESTS if (base / name).is_file()]
     lines.append(f"manifests: {', '.join(manifests) if manifests else 'none'}")
     return "\n".join(lines)
+
+
+def now(tz: str | None = None) -> str:
+    """Return current time in ``tz`` (default: local timezone) plus UTC."""
+    current_utc = datetime.datetime.now(datetime.UTC)
+    utc_str = current_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    if tz is not None:
+        if tz.upper() == "UTC":
+            return current_utc.strftime("%Y-%m-%d %H:%M:%S UTC (%A)")
+        try:
+            target = current_utc.astimezone(ZoneInfo(tz))
+        except Exception:
+            target = current_utc.astimezone()
+    else:
+        target = current_utc.astimezone()
+    if target.tzname() == "UTC":
+        return current_utc.strftime("%Y-%m-%d %H:%M:%S UTC (%A)")
+    local_str = target.strftime("%Y-%m-%d %H:%M:%S %Z (%A)")
+    return f"{local_str} | UTC: {utc_str}"

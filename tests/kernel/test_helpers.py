@@ -448,8 +448,10 @@ def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     assert "Change files surgically" in PROMPT_CORE_EFFICIENT
     assert "do not resend the whole cell" in PROMPT_CORE_EFFICIENT
     assert "Chain aggressively in ONE cell" not in PROMPT_CORE_EFFICIENT
-    assert "curated helpers refined from real usage" in PROMPT_CORE
-    assert "curated helpers refined from real usage" in PROMPT_CORE_EFFICIENT
+    assert "Prefer the built-in helpers below" in PROMPT_CORE
+    assert "Prefer the built-in helpers below" in PROMPT_CORE_EFFICIENT
+    assert "~/.quartz/helpers.py" in PROMPT_CORE and ".quartz/helpers.py" in PROMPT_CORE
+    assert "~/.quartz/helpers.py" in PROMPT_CORE_EFFICIENT and ".quartz/helpers.py" in PROMPT_CORE_EFFICIENT
     # Tool text stays neutral for both modes (see loop.py TOOLS comment).
     tool_desc = TOOLS[0]["function"]["description"]
     assert "batch related steps in one cell" in tool_desc
@@ -945,7 +947,10 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "never `sleep`" in formatted
     assert "[bash-tick]" in formatted and "[bash-done]" in formatted
     assert "[bash-status]" not in formatted
-    assert "find_skills" in PROMPT_CORE
+    assert "now(tz=None)" in formatted
+    assert "run(cmd," in formatted
+    assert "~/.quartz/helpers.py" in PROMPT_CORE
+    assert ".quartz/helpers.py" in PROMPT_CORE
 
     (tmp_path / ".quartz").mkdir()
     (tmp_path / ".quartz" / "mcp.json").write_text('{"mcpServers": {"demo": {"command": "echo"}}}', encoding="utf-8")
@@ -953,9 +958,13 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
         cwd=tmp_path,
         skills_dir=tmp_path / "skills",
         global_agents_path=tmp_path / "missing-global.md",
+        global_helpers_path=tmp_path / "missing-helpers.py",
     )
     assert "mcp." in prompt
     assert "list_tools(server)" in prompt
+    # Fresh install (no custom helpers.py) must not reference personal/project-only helpers.
+    assert "verify" not in prompt
+    assert "wait(" not in prompt
     # budget: grows only when AGENTS.md/skills demand it
     assert estimate_text_tokens(prompt) < 1000
     # Efficient variant B shares the helpers block; it must fit the same budget.
@@ -963,6 +972,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
         cwd=tmp_path,
         skills_dir=tmp_path / "skills",
         global_agents_path=tmp_path / "missing-global.md",
+        global_helpers_path=tmp_path / "missing-helpers.py",
         efficient_mode=True,
     )
     assert "Change files surgically" in efficient_prompt
@@ -972,6 +982,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
         cwd=tmp_path,
         skills_dir=tmp_path / "skills",
         global_agents_path=tmp_path / "missing-global.md",
+        global_helpers_path=tmp_path / "missing-helpers.py",
         efficient_mode=False,
     )
     assert "Chain aggressively in ONE cell" in default_prompt
@@ -1644,3 +1655,48 @@ async def test_eval_cell_module_not_found_hints_virtual_env_conda_and_container(
     )
     assert not res_same_conda["ok"]
     assert "[hint]" not in res_same_conda["stderr"]
+
+
+def test_builtin_run_and_now(tmp_path: Path) -> None:
+    from quartz.kernel.helpers import BUILTIN_HELPERS, RunResult, now, run
+
+    assert "run" in BUILTIN_HELPERS
+    assert "now" in BUILTIN_HELPERS
+
+    # run(): captures stdout+stderr, cwd, ok, str/repr
+    res = run("echo hello && echo err >&2", cwd=tmp_path)
+    assert isinstance(res, RunResult)
+    assert res.ok
+    assert res.exit_code == 0
+    assert not res.timed_out
+    assert "hello" in res.stdout
+    assert "err" in res.stderr
+    assert "hello" in res.output and "err" in res.output
+    assert str(res) == res.output
+    assert "exit=0" in repr(res)
+
+    # run(): non-zero exit and check=True
+    fail = run("echo oops >&2; exit 3")
+    assert not fail.ok
+    assert fail.exit_code == 3
+    assert "[exit 3]" in str(fail)
+    with pytest.raises(RuntimeError, match="exit 3"):
+        run("exit 3", check=True)
+
+    # run(): timeout kills command and sets timed_out
+    timed = run("sleep 5", timeout=0.1)
+    assert timed.timed_out
+    assert not timed.ok
+    assert timed.exit_code == -1
+    assert "[timed out" in str(timed)
+
+    # now(): UTC, named timezone, default, and invalid timezone fallback
+    utc_text = now("UTC")
+    assert "UTC" in utc_text and "| UTC:" not in utc_text
+    ny_text = now("America/New_York")
+    assert "| UTC:" in ny_text
+    assert any(z in ny_text for z in ("EST", "EDT"))
+    default_text = now()
+    assert "UTC" in default_text
+    fallback_text = now("Invalid/Timezone_Does_Not_Exist")
+    assert "UTC" in fallback_text
