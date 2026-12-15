@@ -185,6 +185,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             dock._notify("Quartz: Turn finished", done_msg)
             final_state = ("done", done_msg)
             should_drain_queued = True
+            from quartz.core.session_naming import schedule_auto_name
+
+            schedule_auto_name(dock.rt)
     except asyncio.CancelledError:
         active_printer.block(Text("Aborted (Esc).", style=active_palette().warning))
     finally:

@@ -1004,8 +1004,7 @@ def test_sanitize_session_name() -> None:
 async def test_auto_name_session_names_unnamed_interactive_session(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
-    from quartz.core.loop import TOOLS
-    from quartz.core.session_naming import AUTO_NAME_PROMPT, auto_name_session
+    from quartz.core.session_naming import AUTO_NAME_PROMPT, AUTO_NAME_SYSTEM_PROMPT, auto_name_session
     from quartz.providers.base import CompletionResult, Usage
 
     sessions_dir = tmp_path / "sessions"
@@ -1035,7 +1034,7 @@ async def test_auto_name_session_names_unnamed_interactive_session(tmp_path: Pat
 
     rt = SimpleNamespace(
         headless=False,
-        system_prompt="SYS",
+        system_prompt="HUGE SYSTEM PROMPT",
         messages=messages,
         active_session=session,
         client=_FakeClient(),
@@ -1048,13 +1047,132 @@ async def test_auto_name_session_names_unnamed_interactive_session(tmp_path: Pat
     # Transcript is untouched (synthetic naming prompt is not persisted).
     assert len(rt.messages) == 2
     assert seen["model"] == "test-model"
-    assert seen["tools"] == TOOLS
+    assert seen["tools"] is None
     assert seen["effort"] == "low"
-    assert seen["messages"][0] == {"role": "system", "content": "SYS"}
-    assert seen["messages"][-1] == {"role": "user", "content": AUTO_NAME_PROMPT}
+    assert seen["messages"][0] == {"role": "system", "content": AUTO_NAME_SYSTEM_PROMPT}
+    assert len(seen["messages"]) == 2
+    assert "Fix the /continue picker navigation" in seen["messages"][1]["content"]
+    assert AUTO_NAME_PROMPT in seen["messages"][1]["content"]
 
     reloaded, _ = Session.load(session.id, sessions_dir=sessions_dir)
     assert reloaded.name == "Fix continue picker navigation"
+
+
+def test_build_auto_name_messages_compacts_long_transcript() -> None:
+    from quartz.core.session_naming import AUTO_NAME_SYSTEM_PROMPT, build_auto_name_messages
+
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "First user prompt " + ("alpha " * 300)},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "name": "bash"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "HUGE TOOL OUTPUT " * 5000},
+        {"role": "assistant", "content": "First assistant reply " + ("beta " * 200)},
+    ]
+    for i in range(10):
+        messages.append({"role": "user", "content": f"Follow-up turn {i}"})
+        messages.append({"role": "assistant", "content": f"Reply {i}"})
+
+    built = build_auto_name_messages(messages)
+    assert len(built) == 2
+    assert built[0] == {"role": "system", "content": AUTO_NAME_SYSTEM_PROMPT}
+    user_body = built[1]["content"]
+    assert "HUGE TOOL OUTPUT" not in user_body
+    assert "First user prompt" in user_body
+    assert "Follow-up turn 9" in user_body
+    assert len(user_body) < 2500
+
+
+async def test_schedule_auto_name_deduplicates_and_exit_joins_inflight(tmp_path: Path) -> None:
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from quartz.core.session_naming import auto_name_session, schedule_auto_name
+    from quartz.providers.base import CompletionResult, Usage
+
+    sessions_dir = tmp_path / "sessions"
+    session = Session.create(tmp_path, sessions_dir=sessions_dir)
+    messages = [{"role": "user", "content": "Speed up exit session naming"}]
+    session.save_messages(messages)
+
+    started = _asyncio.Event()
+    release = _asyncio.Event()
+    calls = 0
+
+    class _ControlledClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletionResult:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return CompletionResult(text="Speed up exit naming", tool_calls=[], usage=Usage())
+
+    rt = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=messages,
+        active_session=session,
+        client=_ControlledClient(),
+        model="m",
+    )
+
+    t1 = schedule_auto_name(rt)  # type: ignore[arg-type]
+    assert t1 is not None
+    t2 = schedule_auto_name(rt)  # type: ignore[arg-type]
+    assert t2 is t1
+
+    await started.wait()
+    exit_task = _asyncio.create_task(auto_name_session(rt))  # type: ignore[arg-type]
+    await _asyncio.sleep(0)
+    release.set()
+
+    name = await exit_task
+    assert name == "Speed up exit naming"
+    assert session.name == "Speed up exit naming"
+    assert calls == 1
+    # Already named: a subsequent exit call is an immediate no-op.
+    assert await auto_name_session(rt) is None  # type: ignore[arg-type]
+    assert calls == 1
+
+
+async def test_schedule_auto_name_persists_to_original_session_after_switch(tmp_path: Path) -> None:
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    from quartz.core.session_naming import schedule_auto_name
+    from quartz.providers.base import CompletionResult, Usage
+
+    sessions_dir = tmp_path / "sessions"
+    s1 = Session.create(tmp_path, sessions_dir=sessions_dir)
+    s2 = Session.create(tmp_path, sessions_dir=sessions_dir)
+    s1.save_messages([{"role": "user", "content": "Refactor database pool"}])
+
+    started = _asyncio.Event()
+    release = _asyncio.Event()
+
+    class _ControlledClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletionResult:
+            started.set()
+            await release.wait()
+            return CompletionResult(text="Refactor database pool", tool_calls=[], usage=Usage())
+
+    rt = SimpleNamespace(
+        headless=False,
+        system_prompt="SYS",
+        messages=[{"role": "user", "content": "Refactor database pool"}],
+        active_session=s1,
+        client=_ControlledClient(),
+        model="m",
+    )
+
+    task = schedule_auto_name(rt)  # type: ignore[arg-type]
+    assert task is not None
+    await started.wait()
+    # User switches to a new session while background naming is still running.
+    rt.active_session = s2
+    release.set()
+    await task
+
+    assert s1.name == "Refactor database pool"
+    assert s2.name is None
 
 
 async def test_auto_name_session_skips_named_headless_empty_and_errors(tmp_path: Path) -> None:

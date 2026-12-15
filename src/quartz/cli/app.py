@@ -282,10 +282,13 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             rt.messages.append({"role": "user", "content": build_user_content(user_input, attached_images)})
             emit_session_title(rt.active_session, rt.messages)
             await _run_one_turn()
+            from quartz.core.session_naming import schedule_auto_name
 
-        from quartz.core.session_naming import auto_name_session
+            schedule_auto_name(rt)
 
-        await auto_name_session(rt)
+        from quartz.core.session_naming import EXIT_AUTO_NAME_TIMEOUT_S, auto_name_session
+
+        await auto_name_session(rt, timeout_s=EXIT_AUTO_NAME_TIMEOUT_S)
 
     import asyncio
 

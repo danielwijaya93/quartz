@@ -58,12 +58,12 @@ def terminal_size(fallback: tuple[int, int] = (80, 24)) -> tuple[int, int]:
     return fallback_size.columns, fallback_size.lines
 
 
-def finish_dock_exit(rt: Any, *, interrupted: bool) -> None:
+def finish_dock_exit(rt: Any, *, interrupted: bool, auto_name: bool = True) -> None:
     """Auto-name an unnamed interactive session on clean exit, then print the resume footer."""
-    if not interrupted:
-        from quartz.core.session_naming import auto_name_session_sync
+    if not interrupted and auto_name:
+        from quartz.core.session_naming import EXIT_AUTO_NAME_TIMEOUT_S, auto_name_session_sync
 
-        auto_name_session_sync(rt)
+        auto_name_session_sync(rt, timeout_s=EXIT_AUTO_NAME_TIMEOUT_S)
     if rt.messages:
         from rich.markup import escape
 
