@@ -234,10 +234,8 @@ class AgentRuntime:
         return runtime
 
     def persist(self, *, compacted: bool = False) -> None:
-        """Persist conversation messages, UI metadata, and usage statistics."""
+        """Persist conversation messages and usage statistics."""
         self.active_session.save_messages(self.messages, compacted=compacted)
-        if hasattr(self.active_session, "save_ui_meta"):
-            self.active_session.save_ui_meta()
         if self.usage_stats.prompt_tokens > 0 or self.usage_stats.total_prompt_tokens > 0:
             self.active_session.save_usage(self.usage_stats.to_dict())
 

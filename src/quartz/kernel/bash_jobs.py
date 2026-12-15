@@ -78,6 +78,7 @@ class BashHandle:
     MAX_LINES = 20_000
     _READ_CHUNK = 65_536
     _MAX_PARTIAL_CHARS = 65_536
+    MAX_OUTPUT_LOG_BYTES = 25 * 1024 * 1024
 
     def __init__(
         self,
@@ -91,6 +92,7 @@ class BashHandle:
         env: dict[str, str] | None = None,
         is_worker: bool = False,
         output_path: Path | None = None,
+        max_output_bytes: int | None = MAX_OUTPUT_LOG_BYTES,
     ) -> None:
         self.command = command
         self.is_worker = is_worker
@@ -105,9 +107,11 @@ class BashHandle:
         self._result: BashResult | None = None
         self._awaited = False
         self._timed_out = False
-        self._output_sink = (
-            output_path.open("a", encoding="utf-8") if output_path is not None else None
+        self._max_output_bytes = (
+            max(0, int(max_output_bytes)) if max_output_bytes is not None else None
         )
+        self._output_bytes_written = 0
+        self._output_sink = output_path.open("ab") if output_path is not None else None
 
         spawn_cmd: str | list[str] = argv if argv is not None else command
         use_shell = argv is None
@@ -196,12 +200,34 @@ class BashHandle:
             self.dropped_lines += 1
         self._lines.append(line)
 
+    def _write_output_sink(self, text: str) -> None:
+        sink = self._output_sink
+        if sink is None or not text:
+            return
+        data = text.encode("utf-8", errors="replace")
+        cap = self._max_output_bytes
+        try:
+            if cap is not None and self._output_bytes_written + len(data) > cap:
+                remaining = max(0, cap - self._output_bytes_written)
+                if remaining > 0:
+                    sink.write(data[:remaining])
+                    self._output_bytes_written += remaining
+                notice = f"\n... [output log capped at {cap:,} bytes; further output suppressed]\n"
+                sink.write(notice.encode("utf-8"))
+                sink.flush()
+                sink.close()
+                self._output_sink = None
+                return
+            sink.write(data)
+            sink.flush()
+            self._output_bytes_written += len(data)
+        except OSError:
+            pass
+
     def _feed(self, text: str) -> None:
         """Split decoded text into complete newline-delimited lines, keeping any trailing partial."""
         if self._output_sink is not None:
-            with contextlib.suppress(OSError):
-                self._output_sink.write(text)
-                self._output_sink.flush()
+            self._write_output_sink(text)
         buf = (self._partial + text).replace("\r\n", "\n")
         self._partial = ""
         parts = buf.split("\n")

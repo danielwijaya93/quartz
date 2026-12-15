@@ -13,7 +13,6 @@ from quartz.kernel.records import (
     MESSAGE,
     META,
     META_PATCH,
-    UI_META,
     USAGE,
     meta_fields,
     type_of,
@@ -76,16 +75,6 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.progress_every = None
 
 
-def _safe_int_set(items: list[Any]) -> set[int]:
-    out: set[int] = set()
-    for item in items:
-        try:
-            out.add(int(item))
-        except (TypeError, ValueError):
-            continue
-    return out
-
-
 def _safe_int_dict(mapping: dict[Any, Any]) -> dict[str, int]:
     out: dict[str, int] = {}
     for k, v in mapping.items():
@@ -94,30 +83,6 @@ def _safe_int_dict(mapping: dict[Any, Any]) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return out
-
-
-def _absorb_ui_meta(
-    session: Session,
-    ui_meta: Any,
-    *,
-    replace_steering: bool,
-    clear_first: bool,
-) -> None:
-    """Fold a record's `ui_meta` into the loaded session's cell/steering state."""
-    if not isinstance(ui_meta, dict):
-        return
-    if clear_first:
-        session.steering_indices.clear()
-    cell_meta = ui_meta.get("cell_meta")
-    if isinstance(cell_meta, dict):
-        session.cell_meta.update(cell_meta)
-    steering = ui_meta.get("steering_indices")
-    if isinstance(steering, list):
-        parsed = _safe_int_set(steering)
-        if replace_steering:
-            session.steering_indices = parsed
-        else:
-            session.steering_indices.update(parsed)
 
 
 @dataclasses.dataclass
@@ -254,26 +219,10 @@ def _absorb_load_record(
     if rec_type == MESSAGE:
         if isinstance(record.get("message"), dict):
             messages.append(record["message"])
-            ui_meta = record.get("ui_meta")
-            if isinstance(ui_meta, dict) and ui_meta.get("is_steering"):
-                session.steering_indices.add(len(messages) - 1)
         return
     if rec_type == COMPACTION:
         if isinstance(record.get("messages"), list):
             messages[:] = record["messages"]
-            ui_meta = record.get("ui_meta")
-            if isinstance(ui_meta, dict):
-                if isinstance(ui_meta.get("cell_meta"), dict):
-                    session.cell_meta.update(ui_meta["cell_meta"])
-                if isinstance(ui_meta.get("steering_indices"), list):
-                    session.steering_indices = _safe_int_set(ui_meta["steering_indices"])
-                else:
-                    session.steering_indices.clear()
-            else:
-                session.steering_indices.clear()
-        return
-    if rec_type == UI_META:
-        _absorb_ui_meta(session, record, replace_steering=False, clear_first=False)
         return
     if rec_type == USAGE and isinstance(record.get("usage"), dict):
         session.last_usage = _safe_int_dict(record["usage"])

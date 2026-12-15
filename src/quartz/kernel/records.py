@@ -8,9 +8,8 @@ Record kinds (the `type` field of each line):
 
 - `meta`        first line; session fields (`id`, `cwd`, `created_at`, ...)
 - `meta_patch`  `patch` dict applied over the session fields
-- `message`     `message` dict (chat message), optional `ui_meta`
-- `compaction`  `messages` list replacing the transcript, optional `ui_meta`
-- `ui_meta`     `cell_meta` / `steering_indices`
+- `message`     `message` dict (chat message)
+- `compaction`  `messages` list replacing the transcript
 - `usage`       `usage` dict of integer counters
 
 How a record's fields normalize (blank strings, unknown origins) is left to each
@@ -30,7 +29,6 @@ __all__ = [
     "MESSAGE",
     "META",
     "META_PATCH",
-    "UI_META",
     "USAGE",
     "decode_line",
     "decode_lines",
@@ -46,7 +44,6 @@ META = "meta"
 META_PATCH = "meta_patch"
 MESSAGE = "message"
 COMPACTION = "compaction"
-UI_META = "ui_meta"
 USAGE = "usage"
 
 

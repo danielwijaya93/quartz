@@ -8,8 +8,6 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
-from rich.text import Text
-
 from quartz.core.background import is_bash_notice_text
 from quartz.core.events import CellResult
 from quartz.core.images import content_to_text
@@ -34,8 +32,6 @@ def _replay_chunks(
     cell_history: list[tuple[str, CellResult, float]],
     *,
     verbose: bool = False,
-    cell_meta: dict[str, dict[str, Any]] | None = None,
-    steering_indices: set[int] | None = None,
 ) -> Iterator[None]:
     """Render the replay one message at a time, yielding after each message.
 
@@ -55,7 +51,7 @@ def _replay_chunks(
             if m.get("role") == "tool" and m.get("tool_call_id")
         }
 
-        for idx, msg in enumerate(messages):
+        for msg in messages:
             role = msg.get("role")
             content = msg.get("content") or ""
 
@@ -68,9 +64,6 @@ def _replay_chunks(
                     pass
                 elif (text.startswith("[") and text.endswith("]")) or text.startswith(("[progress]", "[todo]", "[compaction-summary]", "[python-state")):
                     _render_gutter_block("notice", text)
-                elif steering_indices and idx in steering_indices:
-                    preview = text[:60] + ("..." if len(text) > 60 else "")
-                    p.block(Text(f"[steering] {preview}", style="cyan"))
                 else:
                     p.block(render_user_prompt(text))
             elif role == "assistant":
@@ -92,16 +85,11 @@ def _replay_chunks(
                         code = fn.get("arguments") or ""
                     tc_id = str(tc.get("id", ""))
                     raw_out = tool_outputs.get(tc_id, "")
-                    meta = (cell_meta or {}).get(tc_id)
-                    if meta is not None:
-                        is_ok = bool(meta.get("ok", True))
-                        duration = float(meta.get("duration_s", 0.0))
-                    else:
-                        is_err = (
-                            "[stderr]" in raw_out or raw_out.startswith(("[error]", "[aborted", "[interrupted"))
-                        )
-                        is_ok = not is_err
-                        duration = 0.0
+                    is_err = (
+                        "[stderr]" in raw_out or raw_out.startswith(("[error]", "[aborted", "[interrupted"))
+                    )
+                    is_ok = not is_err
+                    duration = 0.0
                     cell_res = CellResult(
                         ok=is_ok,
                         stdout="" if not is_ok else raw_out,
@@ -125,17 +113,9 @@ def _replay_session(
     cell_history: list[tuple[str, CellResult, float]],
     *,
     verbose: bool = False,
-    cell_meta: dict[str, dict[str, Any]] | None = None,
-    steering_indices: set[int] | None = None,
 ) -> None:
     """Replay a resumed session's full conversation and tool cells into the terminal."""
-    for _ in _replay_chunks(
-        messages,
-        cell_history,
-        verbose=verbose,
-        cell_meta=cell_meta,
-        steering_indices=steering_indices,
-    ):
+    for _ in _replay_chunks(messages, cell_history, verbose=verbose):
         pass
 
 
@@ -144,8 +124,6 @@ async def _areplay_session(
     cell_history: list[tuple[str, CellResult, float]],
     *,
     verbose: bool = False,
-    cell_meta: dict[str, dict[str, Any]] | None = None,
-    steering_indices: set[int] | None = None,
 ) -> None:
     """Async replay for the dock: render in slices, yielding to the loop between.
 
@@ -153,13 +131,7 @@ async def _areplay_session(
     ``_REPLAY_CHUNK_SECONDS`` of wall time, then sleeps 0 so input, paint, and
     the dock tick stay responsive while a long session restores.
     """
-    chunks = _replay_chunks(
-        messages,
-        cell_history,
-        verbose=verbose,
-        cell_meta=cell_meta,
-        steering_indices=steering_indices,
-    )
+    chunks = _replay_chunks(messages, cell_history, verbose=verbose)
     slice_start = time.monotonic()
     slice_count = 0
     for _ in chunks:

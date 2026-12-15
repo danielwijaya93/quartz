@@ -148,8 +148,6 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
     def _on_steering(msg: str) -> None:
         tracker.refresh()
         tracker.clear_steering_messages()
-        if hasattr(dock.rt.active_session, "record_steering") and dock.rt.messages:
-            dock.rt.active_session.record_steering(len(dock.rt.messages) - 1)
         preview = msg[:60] + ("..." if len(msg) > 60 else "")
         active_printer.block(Text(f"[steered] {preview}", style=active_palette().accent))
 
@@ -331,8 +329,6 @@ async def replay_and_drain(dock: DockHost) -> None:
             dock.rt.messages,
             dock.rt.cell_history,
             verbose=dock.rt.verbose,
-            cell_meta=getattr(dock.rt.active_session, "cell_meta", None),
-            steering_indices=getattr(dock.rt.active_session, "steering_indices", None),
         )
     finally:
         with dock._lock:

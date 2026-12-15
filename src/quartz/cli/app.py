@@ -222,8 +222,6 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             rt.messages,
             rt.cell_history,
             verbose=rt.verbose,
-            cell_meta=getattr(rt.active_session, "cell_meta", None),
-            steering_indices=getattr(rt.active_session, "steering_indices", None),
         )
 
     herdr = _get_attr("herdr")

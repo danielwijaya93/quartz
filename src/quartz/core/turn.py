@@ -79,72 +79,6 @@ class TurnOutcome:
     error: BaseException | None = None
 
 
-class _CellMetaObserver(TurnView):
-    """Thin TurnView wrapper that records per-cell ok/duration by exact tool_call_id."""
-
-    def __init__(self, inner: TurnView, session: Any) -> None:
-        super().__init__()
-        self._inner = inner
-        self._session = session
-        self._starts: dict[str, float] = {}
-        self.recorded_ids: set[str] = set()
-
-    def on_status(self, label: str | None) -> None:
-        self._inner.on_status(label)
-
-    def on_text_delta(self, text: str) -> None:
-        self._inner.on_text_delta(text)
-
-    def on_thinking_delta(self, text: str) -> None:
-        self._inner.on_thinking_delta(text)
-
-    def on_tool_call(self, tool_call_id: str, code: str) -> None:
-        self._starts[tool_call_id] = time.monotonic()
-        self._inner.on_tool_call(tool_call_id, code)
-
-    def on_tool_result(self, tool_call_id: str, cell: Any) -> None:
-        started = self._starts.pop(tool_call_id, None)
-        duration = max(0.0, time.monotonic() - started) if started is not None else 0.0
-        if tool_call_id and hasattr(self._session, "record_cell_meta"):
-            self._session.record_cell_meta(tool_call_id, ok=bool(cell.ok), duration_s=duration)
-            self.recorded_ids.add(tool_call_id)
-        self._inner.on_tool_result(tool_call_id, cell)
-
-    def on_compaction(self, result: Any) -> None:
-        self._inner.on_compaction(result)
-
-    def on_bash_notice(self, notice: str) -> None:
-        self._inner.on_bash_notice(notice)
-
-    def on_todo(self, todos: list[dict[str, str]]) -> None:
-        self._inner.on_todo(todos)
-
-    def on_steering(self, text: str) -> None:
-        self._inner.on_steering(text)
-
-
-def _record_cell_meta(rt: AgentRuntime, updated_msgs: list[dict[str, Any]], cell_start_idx: int) -> None:
-    """Fallback for custom loop_fn doubles that append cell_history without observer callbacks."""
-    if not hasattr(rt.active_session, "record_cell_meta"):
-        return
-    new_cells = rt.cell_history[cell_start_idx:]
-    if not new_cells:
-        return
-    existing_meta = getattr(rt.active_session, "cell_meta", {})
-    unrecorded_ids: list[str] = []
-    for msg in updated_msgs:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            if tc.get("function", {}).get("name") != "ipython":
-                continue
-            tc_id = str(tc.get("id", ""))
-            if tc_id and tc_id not in existing_meta:
-                unrecorded_ids.append(tc_id)
-    for tc_id, (_, res, dur) in zip(unrecorded_ids[-len(new_cells):], new_cells, strict=False):
-        rt.active_session.record_cell_meta(tc_id, ok=res.ok, duration_s=dur)
-
-
 async def run_turn(
     rt: AgentRuntime,
     view: TurnView,
@@ -172,7 +106,6 @@ async def run_turn(
         rt.effort = effort
 
     view.reset()
-    cell_start_idx = len(rt.cell_history)
     def _record_usage(usage: Any, step_cost: float) -> None:
         record_usage_event(
             UsageRecord(
@@ -204,7 +137,6 @@ async def run_turn(
             )
         else:
             loop_kwargs["initial_todos"] = None
-    meta_observer = _CellMetaObserver(view, rt.active_session)
     try:
         call_res = effective_loop(
             rt.client,
@@ -215,7 +147,7 @@ async def run_turn(
             max_context_tokens=rt.max_context_tokens,
             compact_reserve_tokens=rt.compact_reserve_tokens,
             keep_recent_tokens=rt.keep_recent_tokens,
-            observer=meta_observer,
+            observer=view,
             usage_stats=rt.usage_stats,
             initial_prompt_tokens=rt.usage_stats.prompt_tokens,
             effort=rt.effort,
@@ -231,8 +163,6 @@ async def run_turn(
     finally:
         rt.usage_stats.recorder = prev_recorder
         view.finish()
-    if not meta_observer.recorded_ids:
-        _record_cell_meta(rt, updated_msgs, cell_start_idx)
     if not view.streamed_any[0] and answer:
         view.show_final(answer)
     return answer, updated_msgs, tokens

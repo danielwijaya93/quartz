@@ -331,3 +331,26 @@ def test_importing_oauth_does_not_eagerly_import_mcp_sdk() -> None:
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.asyncio
+async def test_bounded_stderr_capture_keeps_tail_in_memory() -> None:
+    import asyncio
+
+    from quartz.mcp.handle import _BoundedStderrCapture, _read_stderr_tail
+
+    cap = _BoundedStderrCapture(max_bytes=128)
+    writer = await cap.start()
+    try:
+        for i in range(50):
+            writer.write(f"line-{i:02d}-payload\n")
+        writer.flush()
+        await asyncio.sleep(0.02)
+        tail = _read_stderr_tail(cap, max_bytes=128, max_lines=5)
+        lines = tail.splitlines()
+        assert len(lines) == 5
+        assert lines[-1] == "line-49-payload"
+        assert "line-00-payload" not in tail
+        assert len(cap._buf) <= 128
+    finally:
+        cap.close()
