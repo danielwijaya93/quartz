@@ -1133,3 +1133,45 @@ async def test_auto_name_session_skips_named_headless_empty_and_errors(tmp_path:
     )
     assert await auto_name_session(rt_err) is None  # type: ignore[arg-type]
     assert err_s.name is None
+
+
+async def test_auto_name_session_logs_failures_at_info(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    import asyncio as _asyncio
+    import logging as _logging
+
+    from quartz.core.session_naming import auto_name_session
+
+    sessions_dir = tmp_path / "sessions"
+
+    class _FailingClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("Event loop is closed")
+
+    class _SlowClient:
+        async def complete(self, *args: Any, **kwargs: Any) -> Any:
+            await _asyncio.sleep(1)
+            return None
+
+    def _rt(session: Session, client: Any) -> Any:
+        return SimpleNamespace(
+            headless=False,
+            system_prompt="SYS",
+            messages=[{"role": "user", "content": "hi"}],
+            active_session=session,
+            client=client,
+            model="m",
+        )
+
+    failed = Session.create(tmp_path, sessions_dir=sessions_dir)
+    failed.save_messages([{"role": "user", "content": "hi"}])
+    with caplog.at_level(_logging.INFO, logger="quartz.core.session_naming"):
+        assert await auto_name_session(_rt(failed, _FailingClient())) is None  # type: ignore[arg-type]
+    failures = [r for r in caplog.records if "Auto-naming session on exit failed" in r.getMessage()]
+    assert failures and failures[0].exc_info is not None
+
+    caplog.clear()
+    slow = Session.create(tmp_path, sessions_dir=sessions_dir)
+    slow.save_messages([{"role": "user", "content": "hi"}])
+    with caplog.at_level(_logging.INFO, logger="quartz.core.session_naming"):
+        assert await auto_name_session(_rt(slow, _SlowClient()), timeout_s=0.01) is None  # type: ignore[arg-type]
+    assert any("timed out after" in r.getMessage() for r in caplog.records)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -294,6 +295,7 @@ class OpenAIProvider:
         self._timeout = timeout or resolve_http_timeout()
         self._shared_http = shared_http
         self._async_client: httpx2.AsyncClient | None = async_http_client
+        self._async_loop: asyncio.AbstractEventLoop | None = None
         self._owns_async_http = async_http_client is None and not shared_http
         self.capabilities = capabilities or ProviderCapabilities()
 
@@ -302,10 +304,20 @@ class OpenAIProvider:
             client = get_shared_async_http_client(self._timeout)
             self._async_client = client
             return client
-        if self._async_client is None or getattr(self._async_client, "is_closed", False):
-            self._async_client = build_async_http_client(self._timeout)
+        loop = asyncio.get_running_loop()
+        client = self._async_client
+        # An AsyncClient's pooled connections belong to the loop that opened them.
+        # Reusing it from another loop (e.g. the exit hook's own asyncio.run after
+        # the TUI loop closed) fails on the stale transport with "Event loop is
+        # closed", so drop it and build one for the current loop instead.
+        if client is None or getattr(client, "is_closed", False) or (
+            self._async_loop is not None and self._async_loop is not loop
+        ):
+            client = build_async_http_client(self._timeout)
+            self._async_client = client
             self._owns_async_http = True
-        return self._async_client
+        self._async_loop = loop
+        return client
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -473,6 +485,7 @@ class OpenAIProvider:
     async def aclose(self) -> None:
         client = self._async_client
         self._async_client = None
+        self._async_loop = None
         if client is not None and self._owns_async_http:
             aclose_fn = getattr(client, "aclose", None)
             if callable(aclose_fn):

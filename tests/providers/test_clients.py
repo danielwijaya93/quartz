@@ -700,6 +700,35 @@ async def test_private_provider_close_closes_owned_http_client() -> None:
     assert getattr(client, "is_closed", False) is True
 
 
+def test_private_async_client_rebuilt_on_a_new_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached AsyncClient belongs to its loop; a second asyncio.run must not reuse it."""
+    from quartz.providers import openai as openai_mod
+
+    built: list[tuple[Any, Any]] = []
+
+    class _FakeAsyncHttp:
+        is_closed = False
+
+    def _fake_build(timeout: Any = None) -> Any:
+        del timeout
+        client = _FakeAsyncHttp()
+        built.append((client, asyncio.get_running_loop()))
+        return client
+
+    monkeypatch.setattr(openai_mod, "build_async_http_client", _fake_build)
+    provider = OpenAIProvider(api_key="k", base_url="https://example.com/v1")
+
+    async def _get_pair() -> tuple[Any, Any]:
+        return provider._get_async_http(), provider._get_async_http()
+
+    first, same_loop = asyncio.run(_get_pair())
+    assert first is same_loop
+    second, _ = asyncio.run(_get_pair())
+    assert second is not first
+    assert len(built) == 2
+    assert built[0][1] is not built[1][1]
+
+
 # --- from test_opencode_go.py ---
 SPEC = PROVIDERS["opencode-go"]
 
