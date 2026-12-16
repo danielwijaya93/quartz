@@ -113,6 +113,7 @@ def test_the_registry_lists_every_command_once() -> None:
         "/jobs",
         "/schedule",
         "/todo",
+        "/scratch",
         "/help",
         "/theme",
         "/exit",
@@ -184,21 +185,36 @@ async def test_every_command_returns_a_documented_kind(
         assert result.kind in KINDS, f"{cmd.name} returned kind={result.kind!r}"
 
 
-#: Commands that must answer while a turn is running. They either touch only local
-#: state or read a value the kernel already pushed; none of them waits on the worker.
-#: `/jobs` belongs here because its whole purpose is showing the background work that a
-#: running turn kicked off -- queueing it behind that turn made it answer the wrong
-#: question, which is the bug this set exists to keep fixed.
-IMMEDIATE = {"/jobs", "/schedule", "/settings", "/help", "/theme"}
+#: Commands that must answer while a turn is running. They touch only local
+#: state, read host-side metadata, or inspect values the kernel already pushed;
+#: none of them mutates the live model/history or restarts the kernel.
+IMMEDIATE = {
+    "/jobs",
+    "/schedule",
+    "/settings",
+    "/help",
+    "/theme",
+    "/mcp",
+    "/rename",
+    "/helpers",
+    "/usage",
+    "/prompt",
+    "/todo",
+    "/scratch",
+    "/session",
+    "/image",
+    "/login",
+    "/logout",
+}
 
 
 def test_the_immediate_commands_are_exactly_the_ones_that_never_wait() -> None:
     """The dock runs these beside a live turn, so the set must not drift silently."""
     immediate = {cmd.name for cmd in COMMAND_REGISTRY.list_commands() if cmd.immediate}
     assert immediate == IMMEDIATE
-    for name in ("/helpers",):
+    for name in ("/compact", "/reset", "/continue", "/model", "/effort", "/exit"):
         cmd = COMMAND_REGISTRY.get(name)
-        assert cmd is not None and cmd.immediate is False, f"{name} asks the kernel; it must queue"
+        assert cmd is not None and cmd.immediate is False, f"{name} mutates turn/kernel; it must queue"
 
 
 def test_terminal_only_commands_are_exactly_the_handlerless_ones() -> None:

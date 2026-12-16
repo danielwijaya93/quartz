@@ -14,6 +14,7 @@ from typing import Any
 from .env import env_info, now
 from .fs import edit, find, ls, outline, read, write
 from .media import attach_file, view_image
+from .scratch import scratch
 from .search import rg
 from .skills import find_skills
 from .todo import update_todo
@@ -55,6 +56,7 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
     "find_skills": find_skills,
     "env_info": env_info,
     "now": now,
+    "scratch": scratch,
     "update_todo": update_todo,
 }
 
@@ -245,7 +247,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "(r'...' regex, fixed=True for literal search, context=3; keep outputs lean, check `docs/` or repo index first)",
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
-        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, "
+        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, `scratch()`, "
         "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
     ]
     if not headless:

@@ -85,6 +85,7 @@ class BaseKernel:
         self._running_bash_count = 0
         self._running_bash_jobs: list[dict[str, Any]] = []
         self._headless = False
+        self._scratch_dir: Path | None = None
         self._configured = False
         self._restart_notice: str | None = None
         self._atexit_registered = False
@@ -122,9 +123,16 @@ class BaseKernel:
             atexit.unregister(self.close)
             self._atexit_registered = False
 
-    def _apply_config_values(self, *, headless: bool | None = None) -> None:
+    def _apply_config_values(
+        self,
+        *,
+        headless: bool | None = None,
+        scratch_dir: Path | None = None,
+    ) -> None:
         if headless is not None:
             self._headless = bool(headless)
+        if scratch_dir is not None:
+            self._scratch_dir = Path(scratch_dir).expanduser().resolve()
         self._configured = True
 
     def _update_bg_count(self, count: int) -> None:

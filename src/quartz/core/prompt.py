@@ -126,6 +126,7 @@ def build_system_prompt(
     project_helpers_path: Path | None = None,
     headless: bool = False,
     meter: bool = True,
+    scratch_dir: Path | None = None,
 ) -> str:
     """Assemble the static prompt plus dynamic environment, skills, and context files."""
     work_dir = (cwd or Path.cwd()).resolve()
@@ -145,6 +146,12 @@ def build_system_prompt(
         "## Environment\n\n"
         f"Cwd: `{work_dir}` | {platform.system()} {platform.release()} | Python {sys.version.split()[0]}"
     )
+    if scratch_dir is not None:
+        env_block += (
+            f"\nScratch: `{scratch_dir}` "
+            "(throwaway scripts, intermediate data, and scratch files go here—keep the repo clean; "
+            "`scratch()` returns this path)"
+        )
     sections.append(env_block)
 
     if not headless:

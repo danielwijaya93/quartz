@@ -97,6 +97,8 @@ class KernelClient(BaseKernel):
 
     def _build_env(self, *, for_worker: bool) -> dict[str, str]:
         env = os.environ.copy()
+        if self._scratch_dir is not None:
+            env["QUARTZ_SCRATCH_DIR"] = str(self._scratch_dir)
         if for_worker:
             pkg_root = str(Path(__file__).resolve().parent.parent.parent)
             existing_pp = env.get("PYTHONPATH", "")
@@ -371,6 +373,10 @@ class KernelClient(BaseKernel):
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
 
+    def reload_mcp(self) -> None:
+        """Drop cached host MCP sessions so subsequent calls reload mcp.json."""
+        self._host_rpc.reload_mcp()
+
     def set_todo_handler(self, handler: Any) -> None:
         """Register (or clear) the host handler for `todo.update` RPCs."""
         self._host_rpc.set_todo_handler(handler)
@@ -400,8 +406,9 @@ class KernelClient(BaseKernel):
         *,
         headless: bool | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
+        scratch_dir: Path | None = None,
     ) -> None:
-        self._apply_config_values(headless=headless)
+        self._apply_config_values(headless=headless, scratch_dir=scratch_dir)
         self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
 
     async def _exec_cell_on_io_loop(

@@ -83,12 +83,17 @@ _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
 
 
 def _rebuild_system_prompt(rt: AgentRuntime) -> None:
+    rebuild_fn = getattr(rt, "rebuild_system_prompt", None)
+    if callable(rebuild_fn):
+        rebuild_fn()
+        return
     cwd = getattr(rt, "cwd", None)
     if cwd is not None:
         rt.system_prompt = build_system_prompt(
             cwd,
             headless=bool(getattr(rt, "headless", False)),
             meter=bool(getattr(rt, "meter", True)),
+            scratch_dir=getattr(rt, "scratch_dir", None),
         )
 
 

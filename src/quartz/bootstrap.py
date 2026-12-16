@@ -37,6 +37,7 @@ from quartz.core.runtime import (
     SessionState,
     ViewConfig,
 )
+from quartz.core.scratch import session_scratch_dir
 from quartz.core.session import Session
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.client import KernelClient
@@ -217,6 +218,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             # provider/model/effort outranks the global default, so resolution
             # needs the session's triple before it builds a client.
             active_session, messages, resumed = _load_or_create_session(options, cwd)
+            scratch_dir = session_scratch_dir(active_session.id, create=False)
             client, provider_name, model, effort, max_context_tokens = _resolve_provider_client(
                 options,
                 session_provider=active_session.provider,
@@ -227,6 +229,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 cwd,
                 headless=options.headless,
                 meter=options.meter,
+                scratch_dir=scratch_dir,
             )
         finally:
             kernel_thread.join()
@@ -234,7 +237,11 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             raise kernel_err[0]
 
         _stamp_session_model_config(active_session, provider_name, model, effort)
-        kernel.configure(headless=options.headless, inline_wait_s=settings.headless_inline_wait_s)
+        kernel.configure(
+            headless=options.headless,
+            inline_wait_s=settings.headless_inline_wait_s,
+            scratch_dir=scratch_dir,
+        )
 
         compact_reserve_tokens = (
             options.compact_reserve_tokens

@@ -19,11 +19,13 @@ COMMAND_REGISTRY.register_terminal_only(
     "/login",
     "Log in to a provider (OAuth or API key)",
     usage="[prov]",
+    immediate=True,
 )
 COMMAND_REGISTRY.register_terminal_only(
     "/logout",
     "Log out and remove stored provider credentials",
     usage="[prov]",
+    immediate=True,
 )
 
 

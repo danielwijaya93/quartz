@@ -495,8 +495,34 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     assert "Run pytest" in shown, "the job is labelled, not dumped as a raw command"
 
 
+def test_mcp_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> None:
+    """`/mcp list` runs immediately beside a live turn without queueing behind it."""
+    cfg_path = tmp_path / "mcp.json"
+    cfg_path.write_text('{"mcpServers": {"demo": {"url": "https://example.com/mcp"}}}\n', encoding="utf-8")
+    monkeypatch.setattr("quartz.core.commands.mcp_cmds.default_mcp_config_path", lambda: cfg_path)
+
+    dock = _bare_dock(turn_running=True)
+    dock.rt = SimpleNamespace(cwd=tmp_path, headless=True, kernel=SimpleNamespace())  # type: ignore[assignment]
+
+    printed: list[str] = []
+    monkeypatch.setattr(
+        "quartz.tui.command_render._print",
+        lambda msg: printed.append(str(msg)),
+    )
+
+    queued: list[Any] = []
+    dock._launch_worker = lambda fn: queued.append(fn)  # type: ignore[assignment]
+    dock._launch_immediate = lambda fn: asyncio.run(fn())  # type: ignore[assignment]
+
+    dock._handle_local_command("/mcp list")
+
+    assert queued == [], "/mcp must not queue behind a live turn"
+    shown = "\n".join(printed)
+    assert "demo" in shown
+
+
 def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -> None:
-    """A kernel-reading command waits for the turn, and no longer waits silently."""
+    """A turn-mutating command waits for the turn, and no longer waits silently."""
     import quartz.tui.command_modals as commands
     import quartz.tui.native_dock as dock_mod
 
@@ -514,12 +540,14 @@ def test_non_immediate_command_queues_and_says_so(tmp_path: Path, monkeypatch) -
     queued: list[Any] = []
     dock._launch_worker = lambda fn: queued.append(fn)  # type: ignore[assignment]
 
-    dock._handle_local_command("/helpers")
+    dock._handle_local_command("/compact")
 
-    assert len(queued) == 1, "/helpers queues behind the turn"
+    assert len(queued) == 1, "/compact queues behind the turn"
     assert len(printed) == 1
-    assert "queued" in printed[0] and "/helpers" in printed[0]
-    assert commands.COMMAND_REGISTRY.get("/helpers").immediate is False  # type: ignore[union-attr]
+    assert "queued" in printed[0] and "/compact" in printed[0]
+    assert commands.COMMAND_REGISTRY.get("/compact").immediate is False  # type: ignore[union-attr]
+    assert commands.COMMAND_REGISTRY.get("/mcp").immediate is True  # type: ignore[union-attr]
+    assert commands.COMMAND_REGISTRY.get("/helpers").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/settings").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/help").immediate is True  # type: ignore[union-attr]
     assert commands.COMMAND_REGISTRY.get("/jobs").immediate is True  # type: ignore[union-attr]
