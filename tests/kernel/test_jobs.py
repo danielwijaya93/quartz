@@ -380,6 +380,7 @@ def test_detached_running_entries_carry_check_every(
 
 def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     from quartz.tui.native_dock import NativeDock
+    from quartz.tui.native_renderer import build_bg_jobs_renderable
 
     dock = NativeDock.__new__(NativeDock)
     dock._lock = __import__("threading").RLock()
@@ -390,13 +391,14 @@ def test_dock_progress_shows_bg_jobs_when_idle() -> None:
     dock._live_renderable = None
     dock._transient_status = None
     dock._bg_jobs = [{"pid": 4242, "command": "uv run pytest -q", "elapsed_s": 12.3}]
+    assert dock._progress_renderable() is None
     buf = io.StringIO()
     Console(file=buf, force_terminal=False, width=100, color_system=None).print(
-        dock._progress_renderable()
+        build_bg_jobs_renderable(dock._bg_jobs, width=100)
     )
     text = buf.getvalue()
-    assert "Run pytest... 12s" in text
-    assert "pid 4242" in text
+    assert "uv run pytest -q" in text
+    assert "running" in text
 
 
 def test_slash_command_not_steered_while_turn_running(tmp_path: Path) -> None:

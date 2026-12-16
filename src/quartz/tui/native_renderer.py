@@ -318,6 +318,81 @@ def format_command_output_lines(
     return lines
 
 
+def _format_job_clock(started_at: Any) -> str:
+    """Return ``[HH:MM:SS]`` for a job's ``started_at`` epoch timestamp, or ``""``."""
+    import datetime
+
+    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or started_at <= 0:
+        return ""
+    return datetime.datetime.fromtimestamp(float(started_at)).astimezone().strftime("[%H:%M:%S]")
+
+
+def build_bg_jobs_renderable(
+    jobs: Sequence[dict[str, Any]],
+    width: int,
+    *,
+    max_rows: int = 5,
+) -> Any | None:
+    """Render running background jobs/schedules in the dock below the prompt box.
+
+    Layout mirrors the compact task list style:
+      ``  ● [12:10:34] cron (every 10 minutes) running``
+      ``  ● [12:06:51] rm -rf ~/harbor-jobs/bench-tb2-nohelpers-10 ... running``
+    """
+    if not jobs:
+        return None
+    from rich.console import Group
+
+    from quartz.core.background import format_job_check_every
+
+    pal = active_palette()
+    ordered = sorted(
+        enumerate(jobs),
+        key=lambda pair: (float(pair[1].get("started_at") or 0.0), -pair[0]),
+        reverse=True,
+    )
+    visible_jobs = [job for _, job in ordered[: max(1, max_rows)]]
+    rows: list[Text] = []
+    safe_width = max(24, width)
+
+    for job in visible_jobs:
+        clock = _format_job_clock(job.get("started_at"))
+        prefix_lead = "  ● "
+        clock_part = f"{clock} " if clock else ""
+        status_part = " running"
+
+        if job.get("kind") == "cron":
+            desc = str(job.get("description") or job.get("schedule") or "scheduled")
+            body = f"cron ({desc})"
+        else:
+            raw_cmd = " ".join(str(job.get("command") or "").split())
+            body = raw_cmd or f"pid {job.get('pid', '?')}"
+            check_every = format_job_check_every(job)
+            if check_every:
+                body = f"{body} · {check_every}"
+
+        fixed_cells = cell_len(prefix_lead) + cell_len(clock_part) + cell_len(status_part)
+        body_budget = max(8, safe_width - fixed_cells)
+        if cell_len(body) > body_budget:
+            if body_budget > 4:
+                body = _clip_cells(body, body_budget - 4).rstrip() + " ..."
+            else:
+                body = _clip_cells(body, body_budget)
+
+        row = Text()
+        row.append(prefix_lead, style=pal.warning)
+        if clock_part:
+            row.append(clock_part, style="dim")
+        row.append(body)
+        row.append(status_part, style=pal.warning)
+        rows.append(row)
+
+    overflow = len(jobs) - len(visible_jobs)
+    if overflow > 0:
+        rows.append(Text(f"  +{overflow} more · /jobs", style="dim"))
+    return Group(*rows)
+
+
 def render_dock_frame(
     *,
     width: int,
@@ -326,6 +401,7 @@ def render_dock_frame(
     editor: Any,
     completions: Text | None,
     banner: Text,
+    bg_jobs: Sequence[dict[str, Any]] | None = None,
     command_output: Sequence[Any] | None = None,
     max_height: int | None = None,
     command_output_scroll_offset: int = 0,
@@ -352,6 +428,11 @@ def render_dock_frame(
     if completions is not None:
         lines.extend(render_rich_lines(completions, width))
     lines.extend(render_rich_lines(format_divider_text(width=width), width))
+    if bg_jobs:
+        bg_renderable = build_bg_jobs_renderable(bg_jobs, width)
+        if bg_renderable is not None:
+            lines.extend(render_rich_lines(bg_renderable, width))
+            lines.extend(render_rich_lines(format_divider_text(width=width), width))
     lines.extend(render_rich_lines(banner, width))
     if command_output:
         available = max(3, max_height - len(lines) - 2) if max_height is not None else 24
