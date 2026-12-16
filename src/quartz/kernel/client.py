@@ -472,6 +472,17 @@ class KernelClient(BaseKernel):
         self._update_bg_count(len(merged))
         return merged
 
+    def all_bash_jobs(self, *, finished_limit: int = 20) -> list[BashJobInfo]:
+        """Return running background jobs followed by recently finished jobs."""
+        running = self.running_bash_jobs()
+        running_pids = {str(job.get("pid")) for job in running if job.get("pid") is not None}
+        finished = [
+            job
+            for job in self._bash_manager.finished_jobs(limit=finished_limit)
+            if str(job.get("pid")) not in running_pids
+        ]
+        return cast(list[BashJobInfo], [*running, *finished])
+
     async def abash_tail(self, pid: int, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
         del timeout
         return self._bash_manager.tail_job(pid, lines)
@@ -479,6 +490,10 @@ class KernelClient(BaseKernel):
     def bash_tail(self, pid: int, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
         del timeout
         return self._bash_manager.tail_job(pid, lines)
+
+    def bash_output(self, pid: int, timeout: float = 5.0) -> tuple[bool, str]:
+        del timeout
+        return self._bash_manager.output_job(pid)
 
     async def akill_bash(self, pid: int, timeout: float = 5.0) -> bool:
         grace = min(1.5, max(0.2, timeout * 0.3))

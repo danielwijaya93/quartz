@@ -111,12 +111,57 @@ class HostBashManager:
                 "elapsed_s": max(0.0, now - h._start_time),
                 "started_at": h._started_wall,
                 "kind": "subagent" if h.is_worker else "bash",
+                "status": "running",
+                "cwd": h.cwd,
             }
             for h in self._running.values()
             if h.running
         ]
         jobs.extend(self._detached.running_entries())
         return jobs
+
+    def finished_jobs(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recently finished tracked + detached jobs (newest-first)."""
+        out: list[dict[str, Any]] = []
+        seen_pids: set[int] = set()
+        for h in reversed(self._finished.values()):
+            res = h._result
+            if res is None:
+                continue
+            seen_pids.add(h.pid)
+            status = "timed_out" if res.timed_out else ("done" if res.exit_code == 0 else "failed")
+            out.append(
+                {
+                    "pid": h.pid,
+                    "command": h.command,
+                    "elapsed_s": res.duration,
+                    "duration": res.duration,
+                    "started_at": h._started_wall,
+                    "kind": "subagent" if h.is_worker else "bash",
+                    "status": status,
+                    "exit_code": res.exit_code,
+                    "timed_out": res.timed_out,
+                    "cwd": h.cwd,
+                }
+            )
+        for entry in self._detached.finished_entries(limit=limit):
+            pid = int(entry.get("pid", 0) or 0)
+            if pid and pid not in seen_pids:
+                seen_pids.add(pid)
+                out.append(entry)
+        out.sort(key=lambda item: float(item.get("started_at") or 0.0), reverse=True)
+        return out[: max(0, limit)]
+
+    def all_jobs(self, *, finished_limit: int = 20) -> list[dict[str, Any]]:
+        """Return running jobs followed by recently finished jobs."""
+        running = self.running_jobs()
+        running_pids = {str(job.get("pid")) for job in running if job.get("pid") is not None}
+        finished = [
+            job
+            for job in self.finished_jobs(limit=finished_limit)
+            if str(job.get("pid")) not in running_pids
+        ]
+        return [*running, *finished]
 
     def _emit_done_event(self, handle: BashHandle) -> None:
         if handle._result is None:

@@ -275,10 +275,42 @@ class DetachedJobRegistry:
                     "elapsed_s": max(0.0, time.time() - started),
                     "started_at": started,
                     "kind": "bash-detached",
+                    "status": "running",
+                    "cwd": str(meta.get("cwd", "")),
                     "check_every": normalize_check_every(meta.get("check_every")),
                 }
             )
         return out
+
+    def finished_entries(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Recently finished detached jobs (newest-first, up to *limit*)."""
+        out: list[dict[str, Any]] = []
+        for job_dir, meta in self._metas():
+            res = self.read_result(job_dir)
+            if res is None:
+                continue
+            started = float(meta.get("started_at") or 0.0)
+            duration = float(res.get("duration") or 0.0)
+            exit_code = int(res.get("exit_code", -1))
+            timed_out = bool(res.get("timed_out", False))
+            status = "timed_out" if timed_out else ("done" if exit_code == 0 else "failed")
+            out.append(
+                {
+                    "pid": int(meta["pid"]),
+                    "command": str(meta.get("command", "")),
+                    "elapsed_s": duration,
+                    "duration": duration,
+                    "started_at": started,
+                    "kind": "bash-detached",
+                    "status": status,
+                    "exit_code": exit_code,
+                    "timed_out": timed_out,
+                    "cwd": str(meta.get("cwd", "")),
+                    "check_every": normalize_check_every(meta.get("check_every")),
+                }
+            )
+        out.sort(key=lambda item: float(item.get("started_at") or 0.0), reverse=True)
+        return out[: max(0, limit)]
 
     def start(
         self,
