@@ -12,23 +12,11 @@ from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, lo
 from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
 from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
 
-# Default variant "A": aggressive batching in one cell (pre-0.74 wording).
 PROMPT_CORE = """You are Quartz, a minimal coding agent.
 
 You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind] (e.g. `[bash-done]`—never poll).
 
 Chain aggressively in ONE cell: run sequential steps in one Python block. One call per step wastes a turn and re-sends context — prefer 1 big cell over 5 small ones. Helpers are synchronous (never `await`/`gather`); reserve `await` / `gather` for `bash()`, `wait_job()`, and `mcp.*`.
-
-Prefer the built-in helpers below over re-solving the same problem; add reusable custom helpers in `~/.quartz/helpers.py` (global) or `.quartz/helpers.py` (project).
-
-Skills and MCP servers below extend you. If the user names one, go straight there; otherwise load a SKILL.md or schema only when needed."""
-
-# Opt-in efficient variant "B": surgical-edit routing (0.74 wording).
-PROMPT_CORE_EFFICIENT = """You are Quartz, a minimal coding agent.
-
-You have one tool: ipython, a stateless Python 3.14 REPL. Each cell is fresh — variables, chdir, and env do not persist. Write files to keep state. Harness messages start with [kind] (e.g. `[bash-done]`—never poll).
-
-Batch sequential steps in one cell. Change files surgically: `edit()` for existing files, `write()` only for new files; never rewrite a whole file in code for a small change. After failure, smallest fix only; do not resend the whole cell.
 
 Prefer the built-in helpers below over re-solving the same problem; add reusable custom helpers in `~/.quartz/helpers.py` (global) or `.quartz/helpers.py` (project).
 
@@ -137,14 +125,9 @@ def build_system_prompt(
     global_helpers_path: Path | None = None,
     project_helpers_path: Path | None = None,
     headless: bool = False,
-    efficient_mode: bool | None = None,
     meter: bool = True,
 ) -> str:
-    """Assemble the static prompt plus dynamic environment, skills, and context files.
-
-    ``efficient_mode=None`` inherits the persisted setting (default variant A);
-    ``True`` selects the surgical-edit variant B for this build only.
-    """
+    """Assemble the static prompt plus dynamic environment, skills, and context files."""
     work_dir = (cwd or Path.cwd()).resolve()
     loaded_helpers = load_helpers(
         cwd=work_dir,
@@ -152,8 +135,7 @@ def build_system_prompt(
         project_helpers_path=project_helpers_path,
     )
     helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless)
-    efficient = load_settings().efficient_mode if efficient_mode is None else efficient_mode
-    core = PROMPT_CORE_EFFICIENT if efficient else PROMPT_CORE
+    core = PROMPT_CORE
     if meter:
         core = f"{core}\n\n{METER_PROMPT_NOTE}"
     prompt_base = f"{core}\n\n{helpers_block}"

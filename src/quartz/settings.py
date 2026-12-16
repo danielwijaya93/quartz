@@ -22,7 +22,6 @@ DEFAULT_PROGRESS_EVERY = 0
 DEFAULT_NOTIFICATIONS_ENABLED = True
 DEFAULT_THEME = "quartz-ansi"
 DEFAULT_AGENTS_PROFILE = "default"
-DEFAULT_EFFICIENT_MODE = False
 
 _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
@@ -38,7 +37,6 @@ _PERSISTED_FIELDS = (
     "notifications",
     "theme",
     "agents_profile",
-    "efficient_mode",
 )
 
 
@@ -53,7 +51,6 @@ class Settings:
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
     theme: str = DEFAULT_THEME
     agents_profile: str = DEFAULT_AGENTS_PROFILE
-    efficient_mode: bool = DEFAULT_EFFICIENT_MODE
 
 
 def config_file_path() -> Path:
@@ -113,6 +110,7 @@ _REMOVED_SETTINGS_KEYS: frozenset[str] = frozenset(
         "unpriced_fallback_output_per_m",
         "notify_approval",
         "notify_background",
+        "efficient_mode",
         "notify_error",
         "notify_turn",
         "rich_ui",
@@ -224,7 +222,6 @@ def load_settings(path: Path | None = None) -> Settings:
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
         theme=_coerce_text(raw.get("theme"), DEFAULT_THEME),
         agents_profile=_coerce_text(raw.get("agents_profile"), DEFAULT_AGENTS_PROFILE),
-        efficient_mode=_coerce_bool(raw.get("efficient_mode"), DEFAULT_EFFICIENT_MODE),
     )
     if cacheable:
         # Only cache if the file did not change mid-read.

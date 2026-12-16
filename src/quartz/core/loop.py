@@ -73,9 +73,8 @@ __all__ = [
 ]
 
 
-# Tool text stays neutral for both prompt variants: the mode routing lives in
-# PROMPT_CORE / PROMPT_CORE_EFFICIENT. A mode-rendered description here would
-# split the provider prompt cache and need mode plumbing through agent_loop.
+# Tool text stays neutral for both interactive and headless modes so the
+# provider prompt cache is never split across modes.
 TOOLS: list[ToolDef] = [
     {
         "type": "function",

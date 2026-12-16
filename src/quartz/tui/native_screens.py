@@ -64,7 +64,6 @@ _ITEMS: tuple[_SettingItem, ...] = (
     _SettingItem("theme", "Theme", "Color theme for the dock and transcript.", "theme"),
     _SettingItem("agents", "Agents Profile", "Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off).", "agents"),
     _SettingItem("notifications", "Notifications", "Send desktop/terminal notifications when a turn or job finishes.", "bool"),
-    _SettingItem("efficient", "Efficient Mode", "Surgical-edit prompt instead of aggressive batching. Applies next turn.", "bool"),
     _SettingItem("reserve", "Reserve Tokens", "Tokens held back before auto-compaction triggers.", "int", (1024, 2048, 4096, 8192, 16384, 32768, 65536)),
     _SettingItem("keep", "Keep Recent Tokens", "Approximate token budget of recent turns preserved verbatim.", "int", (4096, 8192, 16000, 32000, 64000, 128000)),
     _SettingItem("progress", "Progress Every N Calls", "Emit a brief progress update every N ipython calls (0 disables).", "int", (0, 1, 2, 3, 5, 10, 20)),
@@ -121,8 +120,7 @@ class NativeSettingsScreen(NativeModal):
         if item.key == "agents":
             return settings.agents_profile or "default"
         if item.kind == "bool":
-            attr = "efficient_mode" if item.key == "efficient" else "notifications"
-            return "on" if bool(getattr(self._rt, attr, getattr(settings, attr))) else "off"
+            return "on" if bool(getattr(self._rt, "notifications", settings.notifications)) else "off"
         if item.kind == "int":
             return str(self._int_value(item.key))
         if item.kind == "picker":
@@ -156,8 +154,7 @@ class NativeSettingsScreen(NativeModal):
             idx = (profiles.index(cur) + delta) % len(profiles) if cur in profiles else 0
             self._apply_cmd(f"agents {profiles[idx]}")
         elif item.kind == "bool":
-            attr = "efficient_mode" if item.key == "efficient" else "notifications"
-            current = bool(getattr(self._rt, attr, getattr(settings, attr)))
+            current = bool(getattr(self._rt, "notifications", settings.notifications))
             self._apply_cmd(f"{item.key} {'off' if current else 'on'}")
         elif item.kind == "int":
             cur_val = int(self._current_value(item))

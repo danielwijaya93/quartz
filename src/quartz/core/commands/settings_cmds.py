@@ -35,14 +35,13 @@ _SETTING_ALIASES: dict[str, str] = {
     "notifications": "notifications", "notify": "notifications", "notification": "notifications",
     "theme": "theme",
     "agents": "agents", "agents_profile": "agents",
-    "efficient": "efficient", "efficient_mode": "efficient",
     "model": "model", "default": "model", "default_model": "model",
 }
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | "
     "notifications <on|off> | theme <name> | agents <default|name|off> | "
-    "efficient <on|off> | model [<provider>/]<model> [effort] | reset | list"
+    "model [<provider>/]<model> [effort] | reset | list"
 )
 
 
@@ -80,7 +79,6 @@ _INT_SETTINGS: dict[str, _IntSettingSpec] = {
 
 _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
     "notifications": ("notifications", "notifications"),
-    "efficient": ("efficient_mode", "efficient_mode"),
 }
 
 
@@ -90,7 +88,6 @@ def _rebuild_system_prompt(rt: AgentRuntime) -> None:
         rt.system_prompt = build_system_prompt(
             cwd,
             headless=bool(getattr(rt, "headless", False)),
-            efficient_mode=bool(getattr(rt, "efficient_mode", load_settings().efficient_mode)),
             meter=bool(getattr(rt, "meter", True)),
         )
 
@@ -167,7 +164,6 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
         f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n"
-        f"  efficient_mode: {'on' if current.efficient_mode else 'off'} (default off; surgical-edit prompt, see /settings efficient)\n"
         f"\nDefaults for new sessions:\n"
         f"  default_model: {_default_model_display(_cfg)} (see /settings model)\n\n"
         f"Stored in {cfg_path}\n\n{_SETTINGS_USAGE}"
@@ -190,7 +186,6 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         keep_recent_tokens=rt.keep_recent_tokens,
         progress_every=rt.progress_every,
         notifications=getattr(rt, "notifications", stored_settings.notifications),
-        efficient_mode=getattr(rt, "efficient_mode", stored_settings.efficient_mode),
     )
     parts = (arg or "").split(None, 1)
     if parts:
@@ -212,7 +207,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     if parts[0] == "reset":
         defaults = Settings()
         save_settings(defaults)
-        for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "notifications", "efficient_mode"):
+        for attr in ("compact_reserve_tokens", "keep_recent_tokens", "progress_every", "notifications"):
             setattr(rt, attr, getattr(defaults, attr))
         _rebuild_system_prompt(rt)
         return CommandResult.text(
@@ -287,11 +282,6 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(dataclasses.replace(current, **{field_name: enabled}))
         if rt_attr is not None:
             setattr(rt, rt_attr, enabled)
-        if field_name == "efficient_mode":
-            _rebuild_system_prompt(rt)
-            return CommandResult.text(
-                f"Saved. efficient_mode = {'on' if enabled else 'off'}. Applies from your next message."
-            )
         return CommandResult.text(f"Saved. {parts[0]} = {'on' if enabled else 'off'}.")
 
     return CommandResult.error(f"Unknown settings argument {arg!r}.", body=_SETTINGS_USAGE)
