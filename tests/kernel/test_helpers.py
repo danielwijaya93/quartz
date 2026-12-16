@@ -436,22 +436,15 @@ def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None
 
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.loop import TOOLS
-    from quartz.core.prompt import PROMPT_CORE, PROMPT_CORE_EFFICIENT
+    from quartz.core.prompt import PROMPT_CORE
 
-    # Default variant A (aggressive batching); efficient variant B is opt-in.
     assert "Chain aggressively in ONE cell" in PROMPT_CORE
     assert "prefer 1 big cell over 5 small ones" in PROMPT_CORE
     assert "Helpers are synchronous" in PROMPT_CORE
     assert "Change files surgically" not in PROMPT_CORE
     assert "do not resend the whole cell" not in PROMPT_CORE
-    assert "Batch sequential steps in one cell" in PROMPT_CORE_EFFICIENT
-    assert "Change files surgically" in PROMPT_CORE_EFFICIENT
-    assert "do not resend the whole cell" in PROMPT_CORE_EFFICIENT
-    assert "Chain aggressively in ONE cell" not in PROMPT_CORE_EFFICIENT
     assert "Prefer the built-in helpers below" in PROMPT_CORE
-    assert "Prefer the built-in helpers below" in PROMPT_CORE_EFFICIENT
     assert "~/.quartz/helpers.py" in PROMPT_CORE and ".quartz/helpers.py" in PROMPT_CORE
-    assert "~/.quartz/helpers.py" in PROMPT_CORE_EFFICIENT and ".quartz/helpers.py" in PROMPT_CORE_EFFICIENT
     # Tool text stays neutral for both modes (see loop.py TOOLS comment).
     tool_desc = TOOLS[0]["function"]["description"]
     assert "batch related steps in one cell" in tool_desc
@@ -981,27 +974,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "wait(" not in prompt
     # budget: grows only when AGENTS.md/skills demand it
     assert estimate_text_tokens(prompt) < 1000
-    # Efficient variant B shares the helpers block; it must fit the same budget.
-    efficient_prompt = build_system_prompt(
-        cwd=tmp_path,
-        skills_dir=tmp_path / "skills",
-        global_agents_path=tmp_path / "missing-global.md",
-        global_helpers_path=tmp_path / "missing-helpers.py",
-        efficient_mode=True,
-    )
-    assert "Change files surgically" in efficient_prompt
-    assert "Chain aggressively in ONE cell" not in efficient_prompt
-    assert estimate_text_tokens(efficient_prompt) < 1000
-    default_prompt = build_system_prompt(
-        cwd=tmp_path,
-        skills_dir=tmp_path / "skills",
-        global_agents_path=tmp_path / "missing-global.md",
-        global_helpers_path=tmp_path / "missing-helpers.py",
-        efficient_mode=False,
-    )
-    assert "Chain aggressively in ONE cell" in default_prompt
-    assert "Change files surgically" not in default_prompt
-    assert estimate_text_tokens(default_prompt) < 1000
+    assert "Chain aggressively in ONE cell" in prompt
+    assert "Change files surgically" not in prompt
 
 
 # --- from test_env_info_helper.py ---
