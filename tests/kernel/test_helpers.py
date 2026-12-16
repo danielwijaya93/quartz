@@ -962,7 +962,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "[bash-tick]" in formatted and "[bash-done]" in formatted
     assert "[bash-status]" not in formatted
     assert "now(tz=None)" in formatted
-    assert "run(cmd," in formatted
+    assert "run(cmd," not in formatted
     assert "~/.quartz/helpers.py" in PROMPT_CORE
     assert ".quartz/helpers.py" in PROMPT_CORE
 
@@ -1671,38 +1671,11 @@ async def test_eval_cell_module_not_found_hints_virtual_env_conda_and_container(
     assert "[hint]" not in res_same_conda["stderr"]
 
 
-def test_builtin_run_and_now(tmp_path: Path) -> None:
-    from quartz.kernel.helpers import BUILTIN_HELPERS, RunResult, now, run
+def test_builtin_now() -> None:
+    from quartz.kernel.helpers import BUILTIN_HELPERS, now
 
-    assert "run" in BUILTIN_HELPERS
+    assert "run" not in BUILTIN_HELPERS
     assert "now" in BUILTIN_HELPERS
-
-    # run(): captures stdout+stderr, cwd, ok, str/repr
-    res = run("echo hello && echo err >&2", cwd=tmp_path)
-    assert isinstance(res, RunResult)
-    assert res.ok
-    assert res.exit_code == 0
-    assert not res.timed_out
-    assert "hello" in res.stdout
-    assert "err" in res.stderr
-    assert "hello" in res.output and "err" in res.output
-    assert str(res) == res.output
-    assert "exit=0" in repr(res)
-
-    # run(): non-zero exit and check=True
-    fail = run("echo oops >&2; exit 3")
-    assert not fail.ok
-    assert fail.exit_code == 3
-    assert "[exit 3]" in str(fail)
-    with pytest.raises(RuntimeError, match="exit 3"):
-        run("exit 3", check=True)
-
-    # run(): timeout kills command and sets timed_out
-    timed = run("sleep 5", timeout=0.1)
-    assert timed.timed_out
-    assert not timed.ok
-    assert timed.exit_code == -1
-    assert "[timed out" in str(timed)
 
     # now(): UTC, named timezone, default, and invalid timezone fallback
     utc_text = now("UTC")

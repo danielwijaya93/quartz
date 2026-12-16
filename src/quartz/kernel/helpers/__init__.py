@@ -54,7 +54,6 @@ from .loader import (
 )
 from .media import attach_file, view_image
 from .search import _RG_DEFAULT_EXCLUDES, _RG_MAX_COLUMNS, _RG_TIMEOUT, _rg_external, _rg_python, rg
-from .shell import RunResult, run
 from .skills import _parse_skill_frontmatter, discover_skills, find_skills
 from .todo import _set_todo_rpc, update_todo
 
@@ -65,7 +64,6 @@ __all__ = [
     "PROTECTED_NAMES",
     "HelperInfo",
     "LoadedHelpers",
-    "RunResult",
     "attach_file",
     "discover_skills",
     "edit",
@@ -79,7 +77,6 @@ __all__ = [
     "outline",
     "read",
     "rg",
-    "run",
     "update_todo",
     "view_image",
     "write",
