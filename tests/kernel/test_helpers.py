@@ -456,6 +456,20 @@ def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     tool_desc = TOOLS[0]["function"]["description"]
     assert "batch related steps in one cell" in tool_desc
     assert "Use `edit()` for file changes instead of rewriting" not in tool_desc
+    assert "wake you" not in tool_desc
+
+
+def test_format_helpers_for_prompt_headless_vs_interactive_bash_guidance(tmp_path: Path) -> None:
+    loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
+
+    interactive = format_helpers_for_prompt(loaded, headless=False)
+    headless = format_helpers_for_prompt(loaded, headless=True)
+
+    assert "end turn—`[bash-done]` wakes you" in interactive
+    assert "Sync in `-p`." not in headless
+    assert "Un-awaited jobs drain at cell end" in headless
+    assert "await wait_job(pid)" in headless
+    assert "raise both `ipython` and `bash` `timeout`" in headless
 
 
 def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) -> None:
