@@ -167,7 +167,7 @@ def test_banner_shows_count_only_even_with_job_labels() -> None:
         branch="",
     )
     line = format_banner_plain(state, width=140)[0]
-    assert line.rstrip().endswith("· bg x2")
+    assert line.rstrip().endswith("· bg x2 · /jobs")
     assert "Run pytest" not in line
     assert "git log" not in line
 
@@ -185,7 +185,50 @@ def test_banner_count_without_jobs() -> None:
         branch="",
     )
     line = format_banner_plain(state, width=140)[0]
-    assert line.rstrip().endswith("· bg x3")
+    assert line.rstrip().endswith("· bg x3 · /jobs")
+
+
+def test_describe_job_label_skips_shell_control_flow_and_boilerplate() -> None:
+    loop_script = (
+        "set -euo pipefail\n"
+        "export FOO=1\n"
+        "# iterate over ids\n"
+        "for id in a b c; do\n"
+        "  python scripts/analyze.py \"$id\"\n"
+        "done\n"
+    )
+    assert describe_job_label(loop_script) == "analyze.py"
+
+    array_script = (
+        "set -e\n"
+        "export DEEPSEEK_API_KEY=secret\n"
+        "TASKS=(\n"
+        "  --include-task-name alpha\n"
+        "  --include-task-name beta\n"
+        ")\n"
+        "harbor run --job-name tb2-meter-10 \"${TASKS[@]}\"\n"
+    )
+    assert describe_job_label(array_script) == "harbor: tb2-meter-10"
+
+    assert describe_job_label("for id in 1 2; do sleep 5; done") == "sleep 5"
+
+
+async def test_kernel_all_bash_jobs_includes_finished_and_output(tmp_path: Path) -> None:
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        res = await kernel.exec_cell("bg = bash('echo alpha; echo beta'); await bg")
+        assert res.ok
+        all_jobs = kernel.all_bash_jobs()
+        job = next(j for j in all_jobs if j.get("command") == "echo alpha; echo beta")
+        assert job["status"] == "done"
+        assert job["exit_code"] == 0
+        ok, output = kernel.bash_output(int(job["pid"]))
+        assert ok
+        assert "alpha" in output
+        assert "beta" in output
+    finally:
+        await kernel.aclose()
 
 
 async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:

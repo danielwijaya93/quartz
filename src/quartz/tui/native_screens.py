@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime
 import inspect
 import shlex
+import textwrap
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from rich.text import Text
 
 from quartz.core.background import (
+    all_bash_jobs,
     format_job_check_every,
     job_kind_tag,
     kill_bash_job,
+    read_bash_output,
     read_bash_tail,
     running_bash_jobs,
 )
@@ -249,8 +253,91 @@ class NativeSettingsScreen(NativeModal):
         return _modal_frame(self._title, body, hint, width, cursor_in_body=cursor_pos)
 
 
+def _job_status(job: dict[str, Any]) -> str:
+    raw = str(job.get("status") or "").strip().lower()
+    if raw in ("running", "done", "failed", "timed_out"):
+        return raw
+    if job.get("timed_out"):
+        return "timed_out"
+    exit_code = job.get("exit_code")
+    if exit_code is not None:
+        return "done" if int(exit_code) == 0 else "failed"
+    return "running"
+
+
+def _job_status_badge(job: dict[str, Any]) -> tuple[str, str]:
+    """Return ``(label, rich_style)`` for a job's status."""
+    status = _job_status(job)
+    if status == "running":
+        return "● running", "yellow"
+    if status == "done":
+        return "✓ exited (0)", "green"
+    if status == "timed_out":
+        return "⏱ timed out", "yellow"
+    code = job.get("exit_code")
+    suffix = f" ({code})" if code is not None else ""
+    return f"✗ exited{suffix}", "red"
+
+
+def _job_list_detail(job: dict[str, Any]) -> str:
+    elapsed = _fmt_stopwatch(float(job.get("elapsed_s", job.get("duration", 0.0)) or 0.0))
+    status = _job_status(job)
+    if status == "running":
+        return elapsed
+    if status == "timed_out":
+        return f"timeout · {elapsed}"
+    code = job.get("exit_code")
+    if code is not None:
+        return f"exit {code} · {elapsed}"
+    return f"{status} · {elapsed}"
+
+
+def _job_type_label(job: dict[str, Any]) -> str:
+    raw = str(job.get("kind") or "bash").strip() or "bash"
+    name = "detached" if raw == "bash-detached" else raw
+    check_every = format_job_check_every(job)
+    return f"{name} ({check_every})" if check_every else name
+
+
+def _format_started_at(raw: Any) -> str:
+    try:
+        ts = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _wrap_text_lines(text: str, width: int) -> list[str]:
+    """Wrap *text* into physical lines of at most *width* characters, preserving blanks."""
+    limit = max(12, width)
+    out: list[str] = []
+    for raw_line in text.splitlines() or [""]:
+        if not raw_line:
+            out.append("")
+            continue
+        wrapped = textwrap.wrap(
+            raw_line,
+            width=limit,
+            replace_whitespace=False,
+            drop_whitespace=False,
+            break_long_words=True,
+            break_on_hyphens=False,
+        )
+        out.extend(wrapped or [""])
+    return out
+
+
 class NativeActivityScreen(NativeModal):
-    """Live inline dashboard for background bash jobs + output tail."""
+    """Two-level inline Activity dashboard: job list + scrollable Task Details."""
+
+    _detail_pid: int | None = None
+    _detail_job: dict[str, Any] | None = None
+    _detail_output: str = ""
+    _scroll: int = 0
+    _follow: bool = True
+    _last_total_lines: int = 0
 
     def __init__(self, rt: AgentRuntime, *, interval: float = 0.5) -> None:
         super().__init__()
@@ -262,11 +349,42 @@ class NativeActivityScreen(NativeModal):
         self._cursor = 0
         self._tail_lines: list[str] = []
         self._status = ""
+        # Detail view state
+        self._detail_pid: int | None = None
+        self._detail_job: dict[str, Any] | None = None
+        self._detail_output: str = ""
+        self._scroll = 0
+        self._follow = True
+        self._last_total_lines = 0
         self._refresh()
+
+    def _viewport_height(self) -> int:
+        term_h = int(getattr(self._host, "terminal_height", 0) or 0)
+        if term_h > 0:
+            return max(8, min(28, term_h - 10))
+        return 18
+
+    def _find_job(self, pid: int, jobs: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        pool = self._jobs if jobs is None else jobs
+        for job in pool:
+            try:
+                if int(job.get("pid", 0)) == pid:
+                    return job
+            except (TypeError, ValueError):
+                continue
+        return None
 
     def _refresh(self) -> None:
         self._last_poll = time.monotonic()
         self._jobs = running_bash_jobs(self._rt)
+        if self._detail_pid is not None:
+            found = self._find_job(self._detail_pid)
+            if found is None:
+                found = self._find_job(self._detail_pid, all_bash_jobs(self._rt))
+            if found is not None:
+                self._detail_job = found
+            self._detail_output = read_bash_output(self._rt, self._detail_pid, 2000)
+            return
         if not self._jobs:
             self._cursor = 0
             self._tail_lines = []
@@ -274,7 +392,24 @@ class NativeActivityScreen(NativeModal):
         self._cursor = min(self._cursor, len(self._jobs) - 1)
         pid = int(self._jobs[self._cursor].get("pid", 0))
         body = read_bash_tail(self._rt, pid, 200)
-        self._tail_lines = body.splitlines()[-6:] if body else ["(no output yet)"]
+        self._tail_lines = body.splitlines()[-5:] if body else ["(no output yet)"]
+
+    def _open_detail(self, job: dict[str, Any]) -> None:
+        pid = int(job.get("pid", 0))
+        self._detail_pid = pid
+        self._detail_job = dict(job)
+        self._status = ""
+        self._follow = _job_status(job) == "running"
+        self._scroll = 0
+        self._refresh()
+
+    def _close_detail(self) -> None:
+        self._detail_pid = None
+        self._detail_job = None
+        self._detail_output = ""
+        self._scroll = 0
+        self._status = ""
+        self._refresh()
 
     def on_tick(self) -> bool:
         if time.monotonic() - self._last_poll >= self._interval:
@@ -282,8 +417,20 @@ class NativeActivityScreen(NativeModal):
             return True
         return False
 
+    def _kill_job(self, job: dict[str, Any]) -> None:
+        pid = int(job.get("pid", 0))
+        if _job_status(job) != "running":
+            self._status = f"Job pid {pid} is already finished."
+            return
+        killed = kill_bash_job(self._rt, pid)
+        self._status = f"Killed pid {pid}" if killed else f"Job pid {pid} is no longer running."
+        self._refresh()
+
     def handle_event(self, event: InputEvent) -> None:
         if not isinstance(event, KeyEvent):
+            return
+        if self._detail_pid is not None:
+            self._handle_detail_key(event.key)
             return
         if event.key in ("escape", "ctrl+c", "q"):
             self.dismiss(None)
@@ -292,40 +439,178 @@ class NativeActivityScreen(NativeModal):
             return
         if event.key in ("up", "ctrl+p"):
             self._cursor = (self._cursor - 1) % len(self._jobs)
+            self._status = ""
             self._refresh()
         elif event.key in ("down", "ctrl+n"):
             self._cursor = (self._cursor + 1) % len(self._jobs)
+            self._status = ""
             self._refresh()
+        elif event.key in ("enter", "right"):
+            self._open_detail(self._jobs[self._cursor])
         elif event.key == "k":
-            pid = int(self._jobs[self._cursor].get("pid", 0))
-            killed = kill_bash_job(self._rt, pid)
-            self._status = f"Killed pid {pid}" if killed else f"Job pid {pid} is no longer running."
-            self._refresh()
+            self._kill_job(self._jobs[self._cursor])
+
+    def _scroll_to(self, target: int, max_scroll: int, *, follow_at_bottom: bool) -> None:
+        self._scroll = max(0, min(max_scroll, target))
+        is_running = self._detail_job is not None and _job_status(self._detail_job) == "running"
+        self._follow = follow_at_bottom and self._scroll >= max_scroll and is_running
+
+    def _handle_detail_key(self, key: str) -> None:
+        if key == "ctrl+c":
+            self.dismiss(None)
+            return
+        if key in ("escape", "left", "backspace", "q"):
+            self._close_detail()
+            return
+        vh = self._viewport_height()
+        max_scroll = max(0, self._last_total_lines - vh)
+        page = max(1, vh - 2)
+        if key in ("up", "ctrl+p"):
+            self._scroll_to(self._scroll - 1, max_scroll, follow_at_bottom=False)
+            return
+        if key in ("down", "ctrl+n"):
+            self._scroll_to(self._scroll + 1, max_scroll, follow_at_bottom=True)
+            return
+        if key in ("pageup", "ctrl+u"):
+            self._scroll_to(self._scroll - page, max_scroll, follow_at_bottom=False)
+            return
+        if key in ("pagedown", "ctrl+d"):
+            self._scroll_to(self._scroll + page, max_scroll, follow_at_bottom=True)
+            return
+        if key in ("home", "ctrl+home", "g"):
+            self._scroll_to(0, max_scroll, follow_at_bottom=False)
+            return
+        if key in ("end", "ctrl+end", "G", "f"):
+            self._scroll = max_scroll
+            self._follow = True
+            return
+        if key == "k" and self._detail_job is not None:
+            self._kill_job(self._detail_job)
+
+    def _build_detail_lines(self, job: dict[str, Any], content_width: int) -> list[Text]:
+        lines: list[Text] = []
+        command = str(job.get("command") or "").strip() or "(unknown command)"
+        cmd_lines = command.splitlines()
+        first_wrapped = _wrap_text_lines(cmd_lines[0], max(12, content_width - 9))
+        t0 = Text("Command: ", style="cyan")
+        t0.append(first_wrapped[0])
+        lines.append(t0)
+        for cont in first_wrapped[1:]:
+            lines.append(Text(f"         {cont}"))
+        for extra in cmd_lines[1:]:
+            for wrapped in _wrap_text_lines(extra, content_width):
+                lines.append(Text(wrapped))
+
+        badge, badge_style = _job_status_badge(job)
+        status_line = Text("Status:  ", style="cyan")
+        status_line.append(badge, style=badge_style)
+        lines.append(status_line)
+
+        type_line = Text("Type:    ", style="cyan")
+        type_line.append(_job_type_label(job))
+        lines.append(type_line)
+
+        pid_line = Text("PID:     ", style="cyan")
+        pid_line.append(str(job.get("pid", "?")))
+        lines.append(pid_line)
+
+        started_str = _format_started_at(job.get("started_at"))
+        elapsed_str = _fmt_stopwatch(float(job.get("elapsed_s", job.get("duration", 0.0)) or 0.0))
+        if started_str:
+            started_line = Text("Started: ", style="cyan")
+            started_line.append(f"{started_str} ({elapsed_str})")
+            lines.append(started_line)
+        else:
+            elapsed_line = Text("Elapsed: ", style="cyan")
+            elapsed_line.append(elapsed_str)
+            lines.append(elapsed_line)
+
+        cwd = str(job.get("cwd") or "").strip()
+        if cwd:
+            for idx, part in enumerate(_wrap_text_lines(cwd, max(12, content_width - 9))):
+                if idx == 0:
+                    cwd_line = Text("Cwd:     ", style="cyan")
+                    cwd_line.append(part, style="dim")
+                else:
+                    cwd_line = Text(f"         {part}", style="dim")
+                lines.append(cwd_line)
+
+        lines.append(Text(""))
+        lines.append(Text("─" * max(1, min(content_width, 60)), style="dim"))
+        lines.append(Text("Output", style="bold"))
+        lines.append(Text(""))
+
+        if self._detail_output:
+            for out_line in _wrap_text_lines(self._detail_output, content_width):
+                lines.append(Text(out_line))
+        else:
+            lines.append(Text("(no output yet)", style="dim"))
+        return lines
+
+    def _render_detail(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
+        job = self._detail_job or {"pid": self._detail_pid, "command": ""}
+        content_width = max(20, width - 4)
+        all_lines = self._build_detail_lines(job, content_width)
+        total = len(all_lines)
+        self._last_total_lines = total
+        vh = self._viewport_height()
+        max_scroll = max(0, total - vh)
+        if self._follow:
+            self._scroll = max_scroll
+        else:
+            self._scroll = max(0, min(self._scroll, max_scroll))
+        end = min(total, self._scroll + vh)
+        visible = list(all_lines[self._scroll : end])
+
+        start_num = self._scroll + 1 if total else 0
+        pos_text = f"({start_num}-{end} of {total} lines"
+        if self._follow and _job_status(job) == "running" and total > vh:
+            pos_text += " · following"
+        pos_text += ")"
+        visible.append(Text(""))
+        visible.append(Text(pos_text, style="dim"))
+        if self._status:
+            visible.append(Text(self._status, style="dim"))
+
+        is_running = _job_status(job) == "running"
+        hint = (
+            "↑/↓ scroll · pgup/pgdn page · ctrl+home/end top/bottom · k kill · esc back"
+            if is_running
+            else "↑/↓ scroll · pgup/pgdn page · ctrl+home/end top/bottom · esc back"
+        )
+        return _modal_frame("Task Details", visible, hint, width)
 
     def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
-        rows = []
+        if self._detail_pid is not None:
+            return self._render_detail(width)
+
+        title = f"{self._title} ({len(self._jobs)} running)" if self._jobs else self._title
+
+        rows: list[tuple[str, str]] = []
         for job in self._jobs:
             check_every = format_job_check_every(job)
             suffix = f" · {check_every}" if check_every else ""
             rows.append(
                 (
-                    f"{job_kind_tag(job.get('kind')):<11}{job.get('pid', '?')!s:<7}"
+                    f"● {job_kind_tag(job.get('kind')):<11}{job.get('pid', '?')!s:<7}"
                     f"{describe_job_label(str(job.get('command', '')))}{suffix}",
-                    _fmt_stopwatch(float(job.get("elapsed_s", 0.0) or 0.0)),
+                    _job_list_detail(job),
                 )
             )
-        body = _chevron_rows(rows, self._cursor, empty_text="No running background jobs.", max_visible=6)
+        body = _chevron_rows(rows, self._cursor, empty_text="No running background jobs.", max_visible=8)
         if self._tail_lines:
             body.append(Text("─" * max(1, min(width - 4, 60)), style="dim"))
+            content_w = max(20, width - 4)
             for line in self._tail_lines:
-                body.append(Text(line, style="dim"))
+                trimmed = line[: content_w - 1] + "…" if len(line) > content_w else line
+                body.append(Text(trimmed, style="dim"))
         if self._status:
             body.append(Text(""))
             body.append(Text(self._status, style="dim"))
         return _modal_frame(
-            self._title,
+            title,
             body,
-            "Keyboard: ↑/↓ Navigate  k Kill  esc Close",
+            "Keyboard: ↑/↓ Navigate  enter Details  k Kill  esc Close",
             width,
         )
 

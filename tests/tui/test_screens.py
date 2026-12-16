@@ -35,16 +35,28 @@ from quartz.tui.palette import (
 
 
 class _Kernel:
-    def __init__(self, jobs: list[dict[str, Any]], tails: dict[int, str] | None = None) -> None:
+    def __init__(
+        self,
+        jobs: list[dict[str, Any]],
+        tails: dict[int, str] | None = None,
+        finished: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.jobs = [dict(job) for job in jobs]
+        self.finished = [dict(job) for job in (finished or [])]
         self.tails = tails or {}
         self.killed: list[int] = []
 
     def running_bash_jobs(self) -> list[dict[str, Any]]:
         return [dict(job) for job in self.jobs]
 
+    def all_bash_jobs(self, *, finished_limit: int = 20) -> list[dict[str, Any]]:
+        return [*self.running_bash_jobs(), *(dict(job) for job in self.finished[:finished_limit])]
+
     def bash_tail(self, pid: int, lines: int = 200) -> tuple[bool, str]:
         del lines
+        return True, self.tails.get(pid, "")
+
+    def bash_output(self, pid: int) -> tuple[bool, str]:
         return True, self.tails.get(pid, "")
 
     def kill_bash(self, pid: int) -> bool:
@@ -91,6 +103,93 @@ def test_activity_lists_jobs_tails_and_kills(tmp_path: Path) -> None:
     assert kernel.killed == [101]
     screen.handle_event(KeyEvent("escape"))
     assert screen._done
+
+
+def test_activity_detail_view_scrolls_follows_and_hides_finished_in_list(tmp_path: Path) -> None:
+    multiline_cmd = "set -e\nfor id in a b; do\n  python run_eval.py \"$id\"\ndone"
+    output = "\n".join(f"line-{i:02d}" for i in range(1, 45))
+    kernel = _Kernel(
+        [
+            {
+                "pid": 202,
+                "command": multiline_cmd,
+                "elapsed_s": 65.0,
+                "started_at": 1_765_840_000.0,
+                "kind": "bash",
+                "status": "running",
+                "cwd": "/tmp/work",
+            }
+        ],
+        tails={202: output, 199: "done ok"},
+        finished=[
+            {
+                "pid": 199,
+                "command": "pytest -q",
+                "elapsed_s": 3.2,
+                "duration": 3.2,
+                "started_at": 1_765_839_900.0,
+                "kind": "bash",
+                "status": "done",
+                "exit_code": 0,
+            }
+        ],
+    )
+    screen = NativeActivityScreen(_rt(tmp_path, kernel))
+
+    # List view shows only running jobs (not past finished ones).
+    list_text = "\n".join(screen.render(100)[0])
+    assert "1 running" in list_text
+    assert "run_eval.py" in list_text
+    assert "199" not in list_text
+
+    # Enter opens Task Details, pinned to bottom (following) for running jobs.
+    screen.handle_event(KeyEvent("enter"))
+    bottom_text = "\n".join(screen.render(100)[0])
+    assert "Task Details" in bottom_text
+    assert "line-44" in bottom_text
+    assert "following" in bottom_text
+
+    # ctrl+home jumps to top, showing full multiline Command + metadata and pausing follow.
+    screen.handle_event(KeyEvent("ctrl+home"))
+    top_text = "\n".join(screen.render(100)[0])
+    assert "Command:" in top_text
+    assert "python run_eval.py" in top_text
+    assert "● running" in top_text
+    assert "202" in top_text
+    assert "/tmp/work" in top_text
+    assert "following" not in top_text
+
+    # pagedown advances, ctrl+end returns to bottom and re-engages follow.
+    screen.handle_event(KeyEvent("pagedown"))
+    assert screen._scroll > 0
+    screen.handle_event(KeyEvent("ctrl+end"))
+    assert screen._follow is True
+    assert "line-44" in "\n".join(screen.render(100)[0])
+
+    # If the inspected job finishes mid-view, details update its status cleanly.
+    kernel.jobs = []
+    kernel.finished.insert(
+        0,
+        {
+            "pid": 202,
+            "command": multiline_cmd,
+            "elapsed_s": 70.0,
+            "duration": 70.0,
+            "started_at": 1_765_840_000.0,
+            "kind": "bash",
+            "status": "done",
+            "exit_code": 0,
+        },
+    )
+    screen._refresh()
+    screen.handle_event(KeyEvent("ctrl+home"))
+    assert "✓ exited (0)" in "\n".join(screen.render(100)[0])
+
+    # esc returns to list (does not close modal).
+    screen.handle_event(KeyEvent("escape"))
+    assert not screen._done
+    assert screen._detail_pid is None
+    assert "No running background jobs." in "\n".join(screen.render(100)[0])
 
 
 # --- MCP screen ----------------------------------------------------------

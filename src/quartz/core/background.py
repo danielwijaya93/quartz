@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "all_bash_jobs",
     "drain_runtime_bash_events",
     "format_bash_events",
     "format_job_check_every",
@@ -28,6 +29,7 @@ __all__ = [
     "kill_bash_job",
     "normalize_tail_body",
     "query_running_bash",
+    "read_bash_output",
     "read_bash_tail",
     "running_bash_count",
     "running_bash_jobs",
@@ -124,6 +126,17 @@ def running_bash_jobs(rt: AgentRuntime) -> list[dict[str, Any]]:
         return []
 
 
+def all_bash_jobs(rt: AgentRuntime, *, finished_limit: int = 20) -> list[dict[str, Any]]:
+    """Return running background jobs followed by recently finished jobs."""
+    try:
+        jobs_fn = getattr(rt.kernel, "all_bash_jobs", None)
+        if callable(jobs_fn):
+            return list(cast(Iterable[dict[str, Any]], jobs_fn(finished_limit=finished_limit)))
+    except Exception:
+        logger.debug("all_bash_jobs failed, falling back to running_bash_jobs", exc_info=True)
+    return running_bash_jobs(rt)
+
+
 def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
     """Return ``(count, jobs)`` for running background bash jobs."""
     return running_bash_count(rt), running_bash_jobs(rt)
@@ -138,6 +151,19 @@ def read_bash_tail(rt: AgentRuntime, pid: int, lines: int = 200) -> str:
         return normalize_tail_body(query(pid, lines))
     except Exception:
         return ""
+
+
+def read_bash_output(rt: AgentRuntime, pid: int, lines: int = 2000) -> str:
+    """Read full buffered output for a background bash job (falling back to tail)."""
+    query = getattr(rt.kernel, "bash_output", None)
+    if callable(query):
+        try:
+            text = normalize_tail_body(query(pid))
+            if text:
+                return text
+        except Exception:
+            logger.debug("bash_output failed, falling back to bash_tail", exc_info=True)
+    return read_bash_tail(rt, pid, lines)
 
 
 def kill_bash_job(rt: AgentRuntime, pid: int) -> bool:

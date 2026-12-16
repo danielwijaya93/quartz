@@ -230,19 +230,64 @@ def _cd_basename_from_tokens(tokens: list[str]) -> str | None:
     return (stripped.rsplit("/", 1)[-1] if stripped else dir_arg) or dir_arg
 
 
+_SHELL_BOILERPLATE_PROGS = frozenset(
+    {
+        "export",
+        "set",
+        "unset",
+        "local",
+        "declare",
+        "readonly",
+        "typeset",
+        "shopt",
+        "trap",
+        "for",
+        "while",
+        "until",
+        "select",
+        "if",
+        "elif",
+        "fi",
+        "done",
+        "case",
+        "esac",
+        "in",
+        "true",
+        "false",
+        "test",
+        ":",
+        "{",
+        "}",
+        "(",
+        ")",
+        "[",
+        "[[",
+        "((",
+    }
+)
+_SHELL_LEADING_KEYWORDS = frozenset({"do", "then", "else", "time", "nohup", "nice", "command", "builtin", "exec"})
+
+
 def _select_effective_segment(cmd_str: str) -> tuple[list[str] | None, str | None]:
     """Pick the first non-setup segment; also return the last ``cd`` basename."""
     segments = [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(cmd_str.strip()) if seg.strip()]
     last_cd: str | None = None
     for segment in segments:
+        if segment.startswith("#"):
+            continue
         tokens = _strip_setup_tokens(_shell_tokens(segment))
+        while tokens and _clean_shell_token(tokens[0]) in _SHELL_LEADING_KEYWORDS:
+            tokens = _strip_setup_tokens(tokens[1:])
         if not tokens:
+            continue
+        first_raw = _clean_shell_token(tokens[0])
+        if not first_raw or first_raw.startswith(("-", "#", ")")):
             continue
         prog_base = _basename_token(tokens[0])
         if prog_base == "cd":
             last_cd = _cd_basename_from_tokens(tokens) or last_cd
             continue
-        if prog_base == "export":
+        if prog_base in _SHELL_BOILERPLATE_PROGS:
             continue
         return tokens, last_cd
     return None, last_cd

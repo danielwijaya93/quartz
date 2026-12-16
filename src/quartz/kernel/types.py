@@ -28,9 +28,14 @@ class BashJobInfo(TypedDict, total=False):
     pid: int | str
     command: str
     elapsed_s: float
+    duration: float
     started_at: float
     status: str
     kind: str
+    exit_code: int | None
+    timed_out: bool
+    cwd: str
+    check_every: float | None
 
 
 class HelperListResult(TypedDict):

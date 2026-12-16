@@ -162,13 +162,20 @@ def _build_left_groups(
     return groups
 
 
-def _build_right_groups(state: BannerState, palette: Palette = ANSI_PALETTE) -> list[Text]:
+def _build_right_groups(
+    state: BannerState,
+    palette: Palette = ANSI_PALETTE,
+    *,
+    include_jobs_hint: bool = True,
+) -> list[Text]:
     # ctx / CH / cost intentionally absent from the pinned banner: /usage
     # reports them on demand. Only the live background-job count stays,
     # since no command surfaces it at a glance while idle.
     groups = [Text(_model_label(state), style=palette.accent)]
     if state.bg_count > 0:
         groups.append(Text(f"bg x{state.bg_count}", style=palette.warning))
+        if include_jobs_hint:
+            groups.append(Text("/jobs", style="dim"))
     return groups
 
 
@@ -200,11 +207,17 @@ def _banner_lines(state: BannerState, width: int, palette: Palette = ANSI_PALETT
     branch = _sanitize_branch(state.branch) if state.branch is not None else _git_branch(state.cwd)
 
     left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
-    right = _join_groups(_build_right_groups(state, palette), palette)
+    right = _join_groups(_build_right_groups(state, palette, include_jobs_hint=True), palette)
     if not right.plain:
         return [_truncate_line(left, clamped_width)]
     if left.cell_len + right.cell_len + 1 <= clamped_width:
         return [_pad_between(left, right, clamped_width)]
+
+    # Narrow terminal: drop the /jobs hint first before dropping branch or cwd.
+    if state.bg_count > 0:
+        right = _join_groups(_build_right_groups(state, palette, include_jobs_hint=False), palette)
+        if left.cell_len + right.cell_len + 1 <= clamped_width:
+            return [_pad_between(left, right, clamped_width)]
 
     # Narrow terminal: still one line. Drop the branch first, then the
     # cwd gives up its head, before anything else is cut.

@@ -590,7 +590,7 @@ def test_narrow_stays_one_line():
 
     assert len(lines) == 1
     assert lines[0].startswith("~/workspace/quartz")
-    assert lines[0].rstrip().endswith("· bg x2")
+    assert lines[0].rstrip().endswith("· bg x2 · /jobs")
     assert len(lines[0]) <= 55
 
 
@@ -629,7 +629,7 @@ def test_banner_hides_total_cost():
     assert len(lines) == 1
     assert "$" not in lines[0]
     assert "CH " not in lines[0]
-    assert lines[0].rstrip().endswith("· bg x2")
+    assert lines[0].rstrip().endswith("· bg x2 · /jobs")
 
 
 def test_bg_count_shown_when_positive_on_both_layouts():
@@ -637,11 +637,11 @@ def test_bg_count_shown_when_positive_on_both_layouts():
 
     wide = format_banner_plain(state, width=140)
     assert len(wide) == 1
-    assert wide[0].rstrip().endswith("· bg x3")
+    assert wide[0].rstrip().endswith("· bg x3 · /jobs")
 
     narrow = format_banner_plain(state, width=55)
     assert len(narrow) == 1
-    assert narrow[0].rstrip().endswith("· bg x3")
+    assert narrow[0].rstrip().endswith("· bg x3 · /jobs")
 
 
 def test_home_path_collapse():
@@ -751,7 +751,7 @@ def test_bg_count_only_even_when_bg_jobs_present():
     )
     lines = format_banner_plain(state, width=140)
     assert len(lines) == 1
-    assert lines[0].rstrip().endswith("· bg x4")
+    assert lines[0].rstrip().endswith("· bg x4 · /jobs")
     assert "Run pytest" not in lines[0]
     assert "git log" not in lines[0]
 

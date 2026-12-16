@@ -95,6 +95,7 @@ class BashHandle:
         max_output_bytes: int | None = MAX_OUTPUT_LOG_BYTES,
     ) -> None:
         self.command = command
+        self.cwd = str(cwd) if cwd is not None else ""
         self.is_worker = is_worker
         self._timeout = timeout
         self._started_cell_id = started_cell_id
