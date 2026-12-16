@@ -6,7 +6,7 @@
 
 ## Workflow
 - Work on `main`. Make one coherent commit per change and push when the checks pass.
-- `main` is expected to be green: run `verify(gen_index=True)` (ruff over `src tests scripts`, ty, pytest, symbol-index check) before every push. It only reports index drift; regenerate with `uv run python scripts/gen_index.py`.
+- `main` is expected to be green: before every push run `uv run ruff check src tests scripts && uv run python scripts/gen_index.py --check && uv run ty check src/quartz && uv run pytest -q --tb=short`. The index step only reports drift; regenerate with `uv run python scripts/gen_index.py`.
 - CI repeats those checks on a clean machine for every push to `main`.
 - Tag releases from `main` after `scripts/bump_version.py`.
 - Parallel workers: use one git worktree per worker branch off `main`.
