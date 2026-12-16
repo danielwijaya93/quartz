@@ -333,6 +333,7 @@ class NativeDock(DockInputFlowMixin):
         with self._lock:
             command_output = list(self._command_output) if self._command_output else None
             scroll_offset = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
+            bg_jobs = list(self._bg_jobs)
         window_holder: list[CommandOutputWindow] = []
         frame = render_dock_frame(
             width=width,
@@ -341,6 +342,7 @@ class NativeDock(DockInputFlowMixin):
             editor=self._editor,
             completions=self._completions_slot.content,
             banner=self._banner_text(width),
+            bg_jobs=bg_jobs,
             command_output=command_output,
             max_height=self.terminal_height,
             command_output_scroll_offset=scroll_offset,
@@ -411,7 +413,7 @@ class NativeDock(DockInputFlowMixin):
                 replay_queued=len(self._replay_buffer),
                 live=self._live_renderable,
                 status=self._transient_status,
-                jobs=list(self._bg_jobs),
+                jobs=[],
             )
 
     def _divider_text(self, width: int) -> Text:

@@ -311,3 +311,62 @@ def test_dock_progress_and_activity_screen_and_slash_commands(tmp_path: Path) ->
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
+
+
+def test_dock_bg_jobs_panel_layout_matches_screenshot_style() -> None:
+    import io
+    import re
+
+    from rich.console import Console
+    from rich.text import Text
+
+    from quartz.tui.native_editor import TextBuffer
+    from quartz.tui.native_renderer import build_bg_jobs_renderable, format_divider_text, render_dock_frame
+
+    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+    t1 = datetime.datetime(2026, 12, 16, 12, 6, 46).astimezone().timestamp()
+    t2 = datetime.datetime(2026, 12, 16, 12, 6, 51).astimezone().timestamp()
+    t3 = datetime.datetime(2026, 12, 16, 12, 10, 34).astimezone().timestamp()
+    jobs = [
+        {"pid": 101, "kind": "bash", "command": "rm -rf ~/harbor-jobs/bench-tb2-baseline-10 && echo ok", "started_at": t1},
+        {"pid": 102, "kind": "bash", "command": "rm -rf ~/harbor-jobs/bench-tb2-nohelpers-10 && echo ok", "started_at": t2},
+        {"pid": "cron-1", "kind": "cron", "description": "every 10 minutes", "schedule": "*/10 * * * *", "started_at": t3},
+    ]
+
+    # Direct panel render: newest-first, timestamped, single-line truncated
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=False, width=72, color_system=None).print(
+        build_bg_jobs_renderable(jobs, width=72)
+    )
+    panel_lines = [line.rstrip() for line in buf.getvalue().splitlines() if line.strip()]
+    assert len(panel_lines) == 3
+    assert panel_lines[0] == "  ● [12:10:34] cron (every 10 minutes) running"
+    assert panel_lines[1].startswith("  ● [12:06:51] rm -rf ~/harbor-jobs/")
+    assert panel_lines[1].endswith(" running")
+    assert panel_lines[2].startswith("  ● [12:06:46] rm -rf ~/harbor-jobs/")
+    assert panel_lines[2].endswith(" running")
+
+    # Full dock frame: bg jobs appear below prompt box and above banner even when progress is active
+    frame_lines, _ = render_dock_frame(
+        width=80,
+        progress=Text("Thinking..."),
+        divider_top=format_divider_text(width=80),
+        editor=TextBuffer("", multiline=True),
+        completions=None,
+        banner=Text("~/repo · main   model · bg x3 · /jobs"),
+        bg_jobs=jobs,
+    )
+    plain = [ansi_re.sub("", ln) for ln in frame_lines]
+    thinking_idx = next(i for i, ln in enumerate(plain) if "Thinking..." in ln)
+    prompt_idx = next(i for i, ln in enumerate(plain) if "❯" in ln)
+    cron_idx = next(i for i, ln in enumerate(plain) if "cron (every 10 minutes) running" in ln)
+    banner_idx = next(i for i, ln in enumerate(plain) if "bg x3 · /jobs" in ln)
+    assert thinking_idx < prompt_idx < cron_idx < banner_idx
+
+    # Overflow indicator when > max_rows
+    many = [{"pid": i, "kind": "bash", "command": f"echo {i}", "started_at": t1 + i} for i in range(7)]
+    buf2 = io.StringIO()
+    Console(file=buf2, force_terminal=False, width=80, color_system=None).print(
+        build_bg_jobs_renderable(many, width=80, max_rows=3)
+    )
+    assert "+4 more · /jobs" in buf2.getvalue()
