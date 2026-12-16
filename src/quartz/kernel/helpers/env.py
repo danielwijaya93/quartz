@@ -109,7 +109,7 @@ def format_python_env_hint(base_cwd: Path) -> str | None:
             suffix = " or uv run" if label == ".venv" else ""
             return (
                 f"[hint] Project {label} detected at {rel}; "
-                f"run project scripts/tests via run('{rel} ...'){suffix}.\n"
+                f"run project scripts/tests via bash('{rel} ...'){suffix}.\n"
             )
     envs = detect_external_python_envs(base_cwd)
     if envs:

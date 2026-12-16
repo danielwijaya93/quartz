@@ -15,7 +15,6 @@ from .env import env_info, now
 from .fs import edit, find, ls, outline, read, write
 from .media import attach_file, view_image
 from .search import rg
-from .shell import run
 from .skills import find_skills
 from .todo import update_todo
 
@@ -53,7 +52,6 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
     "find_skills": find_skills,
     "env_info": env_info,
     "now": now,
-    "run": run,
     "update_todo": update_todo,
 }
 
@@ -222,8 +220,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `bash(command, timeout=120, detach=False, check_every=None) -> BashHandle`: "
         "`BashResult(.exit_code, .output, .duration)`; `.pid`, `.running`, `.tail(n=50)`, "
         "`.output()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
-        "`kill_job(pid, sig=15, grace=5.0)` (never `run('kill ...')`/`pgrep`). `run()` <10s; "
-        "`await bash(cmd)` if needed now; "
+        "`kill_job(pid, sig=15, grace=5.0)`. `await bash(cmd)` if needed now; "
     )
     if headless:
         bash_line += (
@@ -237,7 +234,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "long waits: un-awaited `bash(cmd)`, end turn—`[bash-done]` wakes you "
             "(never poll, never `sleep`). `detach=True` survives exit (`check_every=<s>` "
             "emits `[bash-tick]`). Never await daemons: keep `h.pid`. Workers: "
-            "`bash('... quartz -p ...')` (never `Popen`/`run()`)."
+            "`bash('... quartz -p ...')` (never `Popen`)."
         )
     lines = [
         "## REPL Functions",
@@ -247,7 +244,6 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
         "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, "
-        "`run(cmd, cwd=None, timeout=30, check=False)` (<10s sync shell), "
         "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
         "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
         bash_line,
