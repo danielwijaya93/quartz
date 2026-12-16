@@ -190,7 +190,7 @@ def build_progress_renderable(
     if jobs:
         from rich.console import Group
 
-        from quartz.core.background import format_job_check_every, job_kind_tag
+        from quartz.core.background import job_kind_tag
         from quartz.core.cell_summary import describe_job_label
         from quartz.tui.render import _fmt_stopwatch, _spinner_frame
 
@@ -212,11 +212,9 @@ def build_progress_renderable(
                 )
             else:
                 label = describe_job_label(str(job.get("command", "")))
-                check_every = format_job_check_every(job)
-                suffix = f" · {check_every}" if check_every else ""
                 spin = (
                     f"{_spinner_frame(elapsed_s)} {job_kind_tag(job.get('kind'))} {label}... "
-                    f"{_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')}){suffix}"
+                    f"{_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')})"
                 )
             rows.append(Text(spin, style="dim"))
         return Group(*rows)
@@ -343,8 +341,6 @@ def build_bg_jobs_renderable(
         return None
     from rich.console import Group
 
-    from quartz.core.background import format_job_check_every
-
     pal = active_palette()
     ordered = sorted(
         enumerate(jobs),
@@ -367,9 +363,6 @@ def build_bg_jobs_renderable(
         else:
             raw_cmd = " ".join(str(job.get("command") or "").split())
             body = raw_cmd or f"pid {job.get('pid', '?')}"
-            check_every = format_job_check_every(job)
-            if check_every:
-                body = f"{body} · {check_every}"
 
         fixed_cells = cell_len(prefix_lead) + cell_len(clock_part) + cell_len(status_part)
         body_budget = max(8, safe_width - fixed_cells)

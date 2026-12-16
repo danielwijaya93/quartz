@@ -226,7 +226,6 @@ class HostBashManager:
         is_worker: bool = False,
         extra_env: dict[str, str] | None = None,
         detach: bool = False,
-        check_every: float | None = None,
     ) -> dict[str, Any]:
         run_cwd = self._resolve_bash_cwd(cwd)
         if detach:
@@ -235,11 +234,10 @@ class HostBashManager:
                 timeout=timeout,
                 cwd=run_cwd,
                 extra_env=extra_env,
-                check_every=check_every,
             )
             det = self._detached.find(int(info["pid"]))
             if det is not None:
-                self._detached_watchers.watch(det[0], det[1], check_every=check_every)
+                self._detached_watchers.watch(det[0], det[1])
             # Refresh the pushed cache now: detached starts emit no tracked
             # start/done callback, so without this the cache stays empty
             # until some unrelated tracked job starts or finishes.

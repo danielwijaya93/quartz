@@ -251,8 +251,6 @@ def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
             "elapsed_s": float(job.get("elapsed_s", 0.0) or 0.0),
             "kind": str(job.get("kind") or "bash"),
         }
-        if job.get("check_every") is not None:
-            item["check_every"] = job.get("check_every")
         if job.get("schedule") is not None:
             item["schedule"] = job.get("schedule")
         if job.get("description") is not None:

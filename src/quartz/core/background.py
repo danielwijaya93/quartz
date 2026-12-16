@@ -21,7 +21,6 @@ __all__ = [
     "all_bash_jobs",
     "drain_runtime_bash_events",
     "format_bash_events",
-    "format_job_check_every",
     "has_pending_kernel_events",
     "interrupt_kernel",
     "is_bash_notice_text",
@@ -62,21 +61,6 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
             prompt = str(ev.get("prompt", "")).strip()
             notices.append(f"{header}\n{prompt}" if prompt else header)
             continue
-        if ev.get("event") == "bash_tick":
-            if ev.get("kind"):
-                kind_tag = job_kind_tag(ev.get("kind"))
-            elif ev.get("detached") is False:
-                kind_tag = ""
-            else:
-                kind_tag = job_kind_tag("bash-detached")
-            header = f"[bash-tick pid:{ev.get('pid')}]"
-            if kind_tag:
-                header += f" {kind_tag}"
-            header += f" elapsed:{ev.get('elapsed')}s"
-            if interval := format_job_check_every(ev):
-                header += f" {interval}"
-            notices.append(_notice(header, ev.get("command", ""), ev.get("tail") or ""))
-            continue
         if ev.get("event") != "bash_done":
             continue
         header = (
@@ -116,18 +100,6 @@ def job_kind_tag(kind: object) -> str:
     raw = str(kind or "bash").strip() or "bash"
     tag = "detached" if raw == "bash-detached" else raw
     return f"[{tag}]"
-
-
-def format_job_check_every(job: dict[str, Any]) -> str:
-    """Return ``"every 5s"`` for a detached tick interval, or ``""`` when unset."""
-    raw = job.get("check_every")
-    if raw is None or isinstance(raw, bool):
-        return ""
-    try:
-        seconds = float(raw)
-    except (TypeError, ValueError):
-        return ""
-    return f"every {seconds:g}s" if seconds > 0 else ""
 
 
 def running_bash_jobs(rt: AgentRuntime) -> list[dict[str, Any]]:

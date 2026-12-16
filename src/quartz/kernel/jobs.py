@@ -25,7 +25,6 @@ class JobOps:
         command: str,
         timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
         detach: bool = False,
-        check_every: float | None = None,
     ) -> RemoteBashHandle:
         params: dict[str, Any] = {
             "command": command,
@@ -35,8 +34,6 @@ class JobOps:
         }
         if detach:
             params["detach"] = True
-        if check_every is not None:
-            params["check_every"] = check_every
         info = self._channel.rpc_sync("bash.start", params, 30.0)
         return RemoteBashHandle(
             pid=int(info["pid"]),

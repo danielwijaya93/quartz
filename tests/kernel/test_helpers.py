@@ -952,7 +952,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "repo index" in formatted
     assert "await bash(" in formatted
     assert "never `sleep`" in formatted
-    assert "[bash-tick]" in formatted and "[bash-done]" in formatted
+    assert "[cron]" in formatted and "[bash-done]" in formatted
+    assert "[bash-tick]" not in formatted
     assert "[bash-status]" not in formatted
     assert "now(tz=None)" in formatted
     assert "run(cmd," not in formatted

@@ -422,7 +422,7 @@ async def test_jobs_without_a_dock_prints_the_snapshot(
     assert "No background jobs running." in captured_output.getvalue()
 
 
-def test_render_jobs_labels_each_kind_and_detached_interval(
+def test_render_jobs_labels_each_kind(
     captured_output: io.StringIO,
 ) -> None:
     from quartz.core.commands import CommandResult
@@ -432,20 +432,14 @@ def test_render_jobs_labels_each_kind_and_detached_interval(
         CommandResult.listing(
             [
                 {"pid": 42, "command": "pytest -q", "elapsed_s": 3.5, "kind": "bash"},
-                {
-                    "pid": 43,
-                    "command": "sleep 9",
-                    "elapsed_s": 1.0,
-                    "kind": "bash-detached",
-                    "check_every": 5,
-                },
+                {"pid": 43, "command": "sleep 9", "elapsed_s": 1.0, "kind": "bash-detached"},
                 {"pid": 44, "command": "quartz -p hi", "elapsed_s": 2.0, "kind": "subagent"},
                 {"pid": 45, "command": "git log", "elapsed_s": 0.5},
             ]
         ),
     )
     out = captured_output.getvalue()
-    for header in ("KIND", "PID", "JOB", "ELAPSED", "EVERY"):
+    for header in ("KIND", "PID", "JOB", "ELAPSED", "SCHEDULE"):
         assert header in out
     assert "[bash]" in out
     assert "[detached]" in out
@@ -453,8 +447,6 @@ def test_render_jobs_labels_each_kind_and_detached_interval(
     assert out.count("[bash]") == 2  # legacy jobs default to bash
     for pid in ("42", "43", "44", "45"):
         assert pid in out
-    assert "every 5s" in out
-    assert out.count("every 5s") == 1
     assert "\u2014" in out
     assert "pytest -q" in out
     assert "sleep 9" in out
@@ -462,18 +454,12 @@ def test_render_jobs_labels_each_kind_and_detached_interval(
     assert "git log" in out
 
 
-def test_native_job_surfaces_label_kind_and_detached_interval() -> None:
+def test_native_job_surfaces_label_kind() -> None:
     from quartz.tui.native_renderer import build_progress_renderable
     from quartz.tui.native_screens import NativeActivityScreen
 
     jobs = [
-        {
-            "pid": 43,
-            "command": "sleep 9",
-            "elapsed_s": 1.0,
-            "kind": "bash-detached",
-            "check_every": 5,
-        },
+        {"pid": 43, "command": "sleep 9", "elapsed_s": 1.0, "kind": "bash-detached"},
         {"pid": 44, "command": "pytest -q", "elapsed_s": 2.0},
     ]
 
@@ -490,7 +476,6 @@ def test_native_job_surfaces_label_kind_and_detached_interval() -> None:
     )
     progress = progress_buf.getvalue()
     assert "[detached]" in progress
-    assert "every 5s" in progress
     assert "[bash]" in progress
 
     screen = object.__new__(NativeActivityScreen)
@@ -502,7 +487,6 @@ def test_native_job_surfaces_label_kind_and_detached_interval() -> None:
     lines, _cursor = screen.render(100)
     drawn = "\n".join(str(line) for line in lines)
     assert "[detached]" in drawn
-    assert "every 5s" in drawn
     assert "[bash]" in drawn
 
 
