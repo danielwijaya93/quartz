@@ -220,23 +220,22 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     bash_line = (
-        "- `bash(command, timeout=120, detach=False, check_every=None) -> BashHandle`: "
+        "- `bash(command, timeout=120, detach=False) -> BashHandle`: "
         "`BashResult(.exit_code, .output, .duration)`; `.pid`, `.running`, `.tail(n=50)`, "
         "`.output()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
         "`kill_job(pid, sig=15, grace=5.0)`. `await bash(cmd)` if needed now; "
     )
     if headless:
         bash_line += (
-            "never `sleep`. `detach=True` survives exit (`check_every=<s>` emits `[bash-tick]`, "
-            "completion `[bash-done]`). Never await daemons: keep `h.pid`. Un-awaited jobs drain "
+            "never `sleep`. `detach=True` survives exit (completion emits `[bash-done]`). "
+            "Never await daemons: keep `h.pid`. Un-awaited jobs drain "
             "at cell end (up to 120s, then stay running for `await wait_job(pid)`); for >120s "
             "waits, raise both `ipython` and `bash` `timeout`."
         )
     else:
         bash_line += (
             "long waits: un-awaited `bash(cmd)`, end turn—`[bash-done]` wakes you "
-            "(never poll, never `sleep`). `detach=True` survives exit (`check_every=<s>` "
-            "emits `[bash-tick]`). Never await daemons: keep `h.pid`. Workers: "
+            "(never poll, never `sleep`). `detach=True` survives exit. Never await daemons: keep `h.pid`. Workers: "
             "`bash('... quartz -p ...')` (never `Popen`)."
         )
     lines = [

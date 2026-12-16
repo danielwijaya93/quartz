@@ -8,11 +8,6 @@ reports through the same ``on_event`` callback tracked jobs use:
 - ``bash_done``: same shape as tracked completion (``type``/``event``/
   ``pid``/``command``/``exit_code``/``duration``/``timed_out``/``tail``),
   plus ``detached: True``. ``pid`` is the supervisor pid from ``meta.json``.
-- ``bash_tick``: while running, every ``check_every`` seconds (when set):
-  ``type``/``event``/``pid``/``command``/``elapsed``/``elapsed_s``/``kind``/
-  ``tail`` (small: last 3 lines, 1000 chars)/``detached``/``check_every``.
-  A tick whose tail is identical to the last emitted tick tail is suppressed,
-  so unchanged output does not wake the agent again on every interval.
 
 Already-finished choice: watchers are only started for jobs observed
 running (no ``result.json`` and alive). A job that finishes after its
@@ -33,7 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from quartz.kernel.detached_jobs import DetachedJobRegistry, normalize_check_every
+from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.helpers import _truncate
 
 logger = logging.getLogger(__name__)
@@ -41,11 +36,8 @@ logger = logging.getLogger(__name__)
 __all__ = ["DetachedJobWatchers", "watch_detached_job"]
 
 _MAX_POLL_S = 1.0
-_MIN_POLL_S = 0.05
 _DONE_TAIL_LINES = 30
 _DONE_TAIL_CHARS = 4000
-_TICK_TAIL_LINES = 3
-_TICK_TAIL_CHARS = 1000
 
 
 def _tail_lines(output: str, lines: int) -> str:
@@ -77,46 +69,16 @@ def _done_event(
     }
 
 
-def _tick_event(
-    *,
-    pid: int,
-    command: str,
-    elapsed_s: float,
-    tail: str,
-    check_every: float,
-) -> dict[str, Any]:
-    elapsed = round(float(elapsed_s), 3)
-    return {
-        "type": "event",
-        "event": "bash_tick",
-        "pid": pid,
-        "command": command,
-        "elapsed": elapsed,
-        "elapsed_s": elapsed,
-        "tail": _truncate(tail, _TICK_TAIL_CHARS),
-        "detached": True,
-        "kind": "bash-detached",
-        "check_every": float(check_every),
-    }
-
-
 async def watch_detached_job(
     job_dir: Path,
     meta: dict[str, Any],
     *,
     on_event: Callable[[dict[str, Any]], None],
-    check_every: float | None = None,
 ) -> None:
-    """Poll one detached job until it finishes; emit done once, ticks per changed tail."""
+    """Poll one detached job until it finishes; emit ``bash_done`` once."""
     pid = int(meta["pid"])
     command = str(meta.get("command", ""))
     started_at = float(meta.get("started_at") or time.time())
-    interval = normalize_check_every(
-        check_every if check_every is not None else meta.get("check_every")
-    )
-    poll_s = max(_MIN_POLL_S, min(_MAX_POLL_S, interval)) if interval else _MAX_POLL_S
-    next_tick_at = time.monotonic() + interval if interval else None
-    last_tick_tail: str | None = None
 
     def _emit(event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
@@ -154,26 +116,11 @@ async def watch_detached_job(
                     )
                 )
                 return
-            now = time.monotonic()
-            if interval is not None and next_tick_at is not None and now >= next_tick_at:
-                tick_tail = DetachedJobRegistry.tail(job_dir, _TICK_TAIL_LINES)
-                if tick_tail != last_tick_tail:
-                    last_tick_tail = tick_tail
-                    _emit(
-                        _tick_event(
-                            pid=pid,
-                            command=command,
-                            elapsed_s=max(0.0, time.time() - started_at),
-                            tail=tick_tail,
-                            check_every=interval,
-                        )
-                    )
-                next_tick_at = now + interval
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.debug("Detached watcher poll failed for pid %s", pid, exc_info=True)
-        await asyncio.sleep(poll_s)
+        await asyncio.sleep(_MAX_POLL_S)
 
 
 class DetachedJobWatchers:
@@ -227,8 +174,6 @@ class DetachedJobWatchers:
         self,
         job_dir: Path,
         meta: dict[str, Any],
-        *,
-        check_every: float | None = None,
     ) -> bool:
         """Schedule a watcher for one job unless one already exists. Return True if new."""
         try:
@@ -244,9 +189,6 @@ class DetachedJobWatchers:
             with self._lock:
                 self._reserved.discard(pid)
             return False
-        interval = normalize_check_every(
-            check_every if check_every is not None else meta.get("check_every")
-        )
 
         def _create() -> None:
             with self._lock:
@@ -254,7 +196,7 @@ class DetachedJobWatchers:
                     return
             try:
                 task = loop.create_task(
-                    watch_detached_job(job_dir, meta, on_event=self._emit, check_every=interval)
+                    watch_detached_job(job_dir, meta, on_event=self._emit)
                 )
             except Exception:
                 logger.debug("Detached watcher task create failed", exc_info=True)

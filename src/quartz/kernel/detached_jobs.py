@@ -21,23 +21,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-__all__ = ["DetachedJobRegistry", "normalize_check_every"]
+__all__ = ["DetachedJobRegistry"]
 
 type _Detached = tuple[Path, dict[str, Any]]
 type _SpawnSpec = Callable[[str], "tuple[list[str] | None, dict[str, str]]"]
 
 MAX_OUTPUT_READ_BYTES = 2 * 1024 * 1024
-
-
-def normalize_check_every(value: Any) -> float | None:
-    """Return a positive tick interval in seconds, or None for completion-only watching."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError):
-        return None
-    return seconds if seconds > 0 else None
 
 
 class DetachedJobRegistry:
@@ -277,7 +266,6 @@ class DetachedJobRegistry:
                     "kind": "bash-detached",
                     "status": "running",
                     "cwd": str(meta.get("cwd", "")),
-                    "check_every": normalize_check_every(meta.get("check_every")),
                 }
             )
         return out
@@ -306,7 +294,6 @@ class DetachedJobRegistry:
                     "exit_code": exit_code,
                     "timed_out": timed_out,
                     "cwd": str(meta.get("cwd", "")),
-                    "check_every": normalize_check_every(meta.get("check_every")),
                 }
             )
         out.sort(key=lambda item: float(item.get("started_at") or 0.0), reverse=True)
@@ -319,7 +306,6 @@ class DetachedJobRegistry:
         timeout: float | None,
         cwd: Path,
         extra_env: dict[str, str] | None = None,
-        check_every: float | None = None,
     ) -> dict[str, Any]:
         self._prune_old_finished()
         _, env = self._spawn_spec(command)
@@ -336,7 +322,6 @@ class DetachedJobRegistry:
             "started_at": time.time(),
             "timeout": timeout,
             "detached": True,
-            "check_every": normalize_check_every(check_every),
         }
         meta_path = job_dir / "meta.json"
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
@@ -364,5 +349,4 @@ class DetachedJobRegistry:
             "command": command,
             "detached": True,
             "job_id": job_dir.name,
-            "check_every": meta["check_every"],
         }

@@ -44,7 +44,6 @@ class BashJobInfo(TypedDict, total=False):
     exit_code: int | None
     timed_out: bool
     cwd: str
-    check_every: float | None
 
 
 class HelperListResult(TypedDict):
@@ -65,7 +64,6 @@ class HostRpcParams(TypedDict, total=False):
     timeout: float | None
     cell_id: str | None
     detach: bool
-    check_every: float | None
     pid: int
     n: int
     sig: int

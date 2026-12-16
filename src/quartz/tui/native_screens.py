@@ -15,7 +15,6 @@ from rich.text import Text
 
 from quartz.core.background import (
     all_bash_jobs,
-    format_job_check_every,
     job_kind_tag,
     kill_bash_job,
     read_bash_output,
@@ -308,9 +307,7 @@ def _job_type_label(job: dict[str, Any]) -> str:
     if raw == "cron":
         desc = str(job.get("description") or job.get("schedule") or "").strip()
         return f"cron ({desc})" if desc else "cron"
-    name = "detached" if raw == "bash-detached" else raw
-    check_every = format_job_check_every(job)
-    return f"{name} ({check_every})" if check_every else name
+    return "detached" if raw == "bash-detached" else raw
 
 
 def _format_started_at(raw: Any) -> str:
@@ -626,12 +623,10 @@ class NativeActivityScreen(NativeModal):
                     )
                 )
                 continue
-            check_every = format_job_check_every(job)
-            suffix = f" · {check_every}" if check_every else ""
             rows.append(
                 (
                     f"● {job_kind_tag(job.get('kind')):<11}{job.get('pid', '?')!s:<7}"
-                    f"{describe_job_label(str(job.get('command', '')))}{suffix}",
+                    f"{describe_job_label(str(job.get('command', '')))}",
                     _job_list_detail(job),
                 )
             )

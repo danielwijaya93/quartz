@@ -84,7 +84,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     if not result.items:
         _active_printer().block(Text(result.body, style="dim"))
         return
-    from quartz.core.background import format_job_check_every, job_kind_tag
+    from quartz.core.background import job_kind_tag
     from quartz.core.cell_summary import describe_job_label
     from quartz.tui.render import _fmt_stopwatch
 
@@ -93,14 +93,14 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     table.add_column("PID")
     table.add_column("JOB")
     table.add_column("ELAPSED")
-    table.add_column("EVERY")
+    table.add_column("SCHEDULE")
     for job in result.items:
         command = str(job.get("command", ""))
         elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
         kind_raw = str(job.get("kind") or "bash")
         if kind_raw == "cron":
             desc = str(job.get("description") or job.get("schedule") or "cron")
-            check_every = str(job.get("schedule") or desc)
+            schedule_col = str(job.get("schedule") or desc)
             kind_style = "yellow"
             job_cell = Text(desc)
             if command:
@@ -108,7 +108,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
                 job_cell.append(command, style="dim")
         else:
             label = describe_job_label(command)
-            check_every = format_job_check_every(job) or "\u2014"
+            schedule_col = "\u2014"
             kind_style = (
                 "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
             )
@@ -121,7 +121,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
             str(job.get("pid", "?")),
             job_cell,
             _fmt_stopwatch(elapsed_s),
-            check_every,
+            schedule_col,
         )
     _active_printer().block(table)
 
