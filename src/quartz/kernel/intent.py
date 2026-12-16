@@ -433,6 +433,18 @@ def _describe_call_intent(node: ast.Call) -> str | None:
         return f"MCP {server}.{tool}"
     if name == "call_mcp_tool":
         return "MCP call"
+    if name == "cron":
+        sched = _arg_str(node, 0, "schedule")
+        prompt = _arg_str(node, 1, "prompt")
+        if sched and prompt:
+            short_p = " ".join(prompt.split())
+            return _truncate_intent(f"Schedule cron ({sched}: {short_p})")
+        return f"Schedule cron ({sched})" if sched else "Schedule cron"
+    if name == "cron_list":
+        return "List crons"
+    if name == "cron_cancel":
+        job_id = _arg_str(node, 0, "job_id")
+        return f"Cancel cron {job_id}" if job_id else "Cancel cron"
     if name in ("sh", "bash"):
         cmd = _intent_const(node.args[0]) if node.args else None
         return _describe_shell_command(cmd) if cmd is not None else None

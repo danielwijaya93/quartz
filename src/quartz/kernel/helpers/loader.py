@@ -24,6 +24,9 @@ PROTECTED_NAMES: frozenset[str] = frozenset({
     "bash",
     "BashHandle",
     "BashResult",
+    "cron",
+    "cron_list",
+    "cron_cancel",
     "mcp",
     "gather",
     "Path",
@@ -245,11 +248,18 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
         "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, "
         "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
+    ]
+    if not headless:
+        lines.append(
+            "- `cron(schedule, prompt, max_runs=None, once=False)` (5-field cron `'*/10 * * * *'`, interval `'30s'`/`'10m'`/`'1h'`, "
+            "or one-shot `'in 10m'`; wakes you on schedule with `[cron]`—never `sleep` or poll), `cron_list()`, `cron_cancel(job_id)`"
+        )
+    lines.extend([
         "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
         bash_line,
         "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
         "- Stdlib auto-imports in `<ipython>`; use explicit imports in `.py` files.",
-    ]
+    ])
 
     custom_helpers = [
         info for info in loaded.infos.values() if info.source in ("global", "project")

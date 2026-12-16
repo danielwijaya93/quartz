@@ -252,7 +252,7 @@ class NativeSettingsScreen(NativeModal):
 
 def _job_status(job: dict[str, Any]) -> str:
     raw = str(job.get("status") or "").strip().lower()
-    if raw in ("running", "done", "failed", "timed_out"):
+    if raw in ("running", "done", "failed", "timed_out", "cancelled"):
         return raw
     if job.get("timed_out"):
         return "timed_out"
@@ -268,7 +268,11 @@ def _job_status_badge(job: dict[str, Any]) -> tuple[str, str]:
     if status == "running":
         return "● running", "yellow"
     if status == "done":
+        if job.get("kind") == "cron":
+            return "✓ completed", "green"
         return "✓ exited (0)", "green"
+    if status == "cancelled":
+        return "✗ cancelled", "yellow"
     if status == "timed_out":
         return "⏱ timed out", "yellow"
     code = job.get("exit_code")
@@ -277,6 +281,16 @@ def _job_status_badge(job: dict[str, Any]) -> tuple[str, str]:
 
 
 def _job_list_detail(job: dict[str, Any]) -> str:
+    if job.get("kind") == "cron":
+        status = _job_status(job)
+        if status == "running":
+            next_ts = job.get("next_run_at")
+            if isinstance(next_ts, (int, float)) and not isinstance(next_ts, bool):
+                fmt = "%H:%M:%S" if (next_ts - time.time()) < 60 else "%H:%M"
+                return f"next {datetime.datetime.fromtimestamp(next_ts).astimezone().strftime(fmt)}"
+            return "running"
+        runs = int(job.get("runs", 0) or 0)
+        return f"{status} · {runs} run{'s' if runs != 1 else ''}"
     elapsed = _fmt_stopwatch(float(job.get("elapsed_s", job.get("duration", 0.0)) or 0.0))
     status = _job_status(job)
     if status == "running":
@@ -291,6 +305,9 @@ def _job_list_detail(job: dict[str, Any]) -> str:
 
 def _job_type_label(job: dict[str, Any]) -> str:
     raw = str(job.get("kind") or "bash").strip() or "bash"
+    if raw == "cron":
+        desc = str(job.get("description") or job.get("schedule") or "").strip()
+        return f"cron ({desc})" if desc else "cron"
     name = "detached" if raw == "bash-detached" else raw
     check_every = format_job_check_every(job)
     return f"{name} ({check_every})" if check_every else name
@@ -329,7 +346,7 @@ def _wrap_text_lines(text: str, width: int) -> list[str]:
 class NativeActivityScreen(NativeModal):
     """Two-level inline Activity dashboard: job list + scrollable Task Details."""
 
-    _detail_pid: int | None = None
+    _detail_pid: int | str | None = None
     _detail_job: dict[str, Any] | None = None
     _detail_output: str = ""
     _scroll: int = 0
@@ -347,7 +364,7 @@ class NativeActivityScreen(NativeModal):
         self._tail_lines: list[str] = []
         self._status = ""
         # Detail view state
-        self._detail_pid: int | None = None
+        self._detail_pid: int | str | None = None
         self._detail_job: dict[str, Any] | None = None
         self._detail_output: str = ""
         self._scroll = 0
@@ -361,14 +378,20 @@ class NativeActivityScreen(NativeModal):
             return max(8, min(28, term_h - 10))
         return 18
 
-    def _find_job(self, pid: int, jobs: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    @staticmethod
+    def _job_id(job: dict[str, Any]) -> int | str:
+        raw = job.get("pid", 0)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        text = str(raw)
+        return int(text) if text.isdigit() else text
+
+    def _find_job(self, pid: int | str, jobs: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         pool = self._jobs if jobs is None else jobs
+        target = str(pid)
         for job in pool:
-            try:
-                if int(job.get("pid", 0)) == pid:
-                    return job
-            except (TypeError, ValueError):
-                continue
+            if str(job.get("pid", "")) == target:
+                return job
         return None
 
     def _refresh(self) -> None:
@@ -387,13 +410,13 @@ class NativeActivityScreen(NativeModal):
             self._tail_lines = []
             return
         self._cursor = min(self._cursor, len(self._jobs) - 1)
-        pid = int(self._jobs[self._cursor].get("pid", 0))
-        body = read_bash_tail(self._rt, pid, 200)
+        job_id = self._job_id(self._jobs[self._cursor])
+        body = read_bash_tail(self._rt, job_id, 200)
         self._tail_lines = body.splitlines()[-5:] if body else ["(no output yet)"]
 
     def _open_detail(self, job: dict[str, Any]) -> None:
-        pid = int(job.get("pid", 0))
-        self._detail_pid = pid
+        job_id = self._job_id(job)
+        self._detail_pid = job_id
         self._detail_job = dict(job)
         self._status = ""
         self._follow = _job_status(job) == "running"
@@ -415,12 +438,16 @@ class NativeActivityScreen(NativeModal):
         return False
 
     def _kill_job(self, job: dict[str, Any]) -> None:
-        pid = int(job.get("pid", 0))
+        job_id = self._job_id(job)
+        is_cron = job.get("kind") == "cron"
         if _job_status(job) != "running":
-            self._status = f"Job pid {pid} is already finished."
+            self._status = f"Cron {job_id} is already finished." if is_cron else f"Job pid {job_id} is already finished."
             return
-        killed = kill_bash_job(self._rt, pid)
-        self._status = f"Killed pid {pid}" if killed else f"Job pid {pid} is no longer running."
+        killed = kill_bash_job(self._rt, job_id)
+        if is_cron:
+            self._status = f"Cancelled {job_id}" if killed else f"Cron {job_id} is no longer active."
+        else:
+            self._status = f"Killed pid {job_id}" if killed else f"Job pid {job_id} is no longer running."
         self._refresh()
 
     def handle_event(self, event: InputEvent) -> None:
@@ -486,10 +513,11 @@ class NativeActivityScreen(NativeModal):
 
     def _build_detail_lines(self, job: dict[str, Any], content_width: int) -> list[Text]:
         lines: list[Text] = []
-        command = str(job.get("command") or "").strip() or "(unknown command)"
+        is_cron = job.get("kind") == "cron"
+        command = str(job.get("command") or "").strip() or ("(no prompt)" if is_cron else "(unknown command)")
         cmd_lines = command.splitlines()
         first_wrapped = _wrap_text_lines(cmd_lines[0], max(12, content_width - 9))
-        t0 = Text("Command: ", style="cyan")
+        t0 = Text("Prompt:  " if is_cron else "Command: ", style="cyan")
         t0.append(first_wrapped[0])
         lines.append(t0)
         for cont in first_wrapped[1:]:
@@ -507,7 +535,7 @@ class NativeActivityScreen(NativeModal):
         type_line.append(_job_type_label(job))
         lines.append(type_line)
 
-        pid_line = Text("PID:     ", style="cyan")
+        pid_line = Text("ID:      " if is_cron else "PID:     ", style="cyan")
         pid_line.append(str(job.get("pid", "?")))
         lines.append(pid_line)
 
@@ -585,6 +613,19 @@ class NativeActivityScreen(NativeModal):
 
         rows: list[tuple[str, str]] = []
         for job in self._jobs:
+            if job.get("kind") == "cron":
+                desc = str(job.get("description") or job.get("schedule") or "cron")
+                prompt_preview = " ".join(str(job.get("command", "")).split())
+                if len(prompt_preview) > 36:
+                    prompt_preview = prompt_preview[:35].rstrip() + "…"
+                label = f"{desc} — {prompt_preview}" if prompt_preview else desc
+                rows.append(
+                    (
+                        f"● {job_kind_tag('cron'):<11}{job.get('pid', '?')!s:<7}{label}",
+                        _job_list_detail(job),
+                    )
+                )
+                continue
             check_every = format_job_check_every(job)
             suffix = f" · {check_every}" if check_every else ""
             rows.append(

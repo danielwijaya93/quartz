@@ -49,6 +49,19 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
     """Format background ``bash_done`` events as harness notices."""
     notices: list[str] = []
     for ev in events:
+        if ev.get("event") == "cron_fire":
+            runs = ev.get("runs")
+            max_runs = ev.get("max_runs")
+            if max_runs is not None and runs is not None:
+                run_part = f" run:{runs}/{max_runs}"
+            elif runs is not None:
+                run_part = f" run:{runs}"
+            else:
+                run_part = ""
+            header = f'[cron id:{ev.get("id")} schedule:"{ev.get("schedule", "")}"{run_part}]'
+            prompt = str(ev.get("prompt", "")).strip()
+            notices.append(f"{header}\n{prompt}" if prompt else header)
+            continue
         if ev.get("event") == "bash_tick":
             if ev.get("kind"):
                 kind_tag = job_kind_tag(ev.get("kind"))
@@ -78,8 +91,8 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
 
 
 def is_bash_notice_text(text: str) -> bool:
-    """Return True when *text* is a harness bash notice (agent-only, not user chat)."""
-    return text.lstrip().startswith(("[bash-done", "[bash-tick", "[bash-status"))
+    """Return True when *text* is a harness background notice (agent-only, not user chat)."""
+    return text.lstrip().startswith(("[bash-done", "[bash-tick", "[bash-status", "[cron"))
 
 
 def normalize_tail_body(raw: Any) -> str:
@@ -142,8 +155,8 @@ def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
     return running_bash_count(rt), running_bash_jobs(rt)
 
 
-def read_bash_tail(rt: AgentRuntime, pid: int, lines: int = 200) -> str:
-    """Read and normalise the output tail for a background bash job."""
+def read_bash_tail(rt: AgentRuntime, pid: int | str, lines: int = 200) -> str:
+    """Read and normalise the output tail for a background job."""
     query = getattr(rt.kernel, "bash_tail", None)
     if not callable(query):
         return ""
@@ -153,8 +166,8 @@ def read_bash_tail(rt: AgentRuntime, pid: int, lines: int = 200) -> str:
         return ""
 
 
-def read_bash_output(rt: AgentRuntime, pid: int, lines: int = 2000) -> str:
-    """Read full buffered output for a background bash job (falling back to tail)."""
+def read_bash_output(rt: AgentRuntime, pid: int | str, lines: int = 2000) -> str:
+    """Read full buffered output for a background job (falling back to tail)."""
     query = getattr(rt.kernel, "bash_output", None)
     if callable(query):
         try:
@@ -166,8 +179,8 @@ def read_bash_output(rt: AgentRuntime, pid: int, lines: int = 2000) -> str:
     return read_bash_tail(rt, pid, lines)
 
 
-def kill_bash_job(rt: AgentRuntime, pid: int) -> bool:
-    """Terminate a running background bash job by PID."""
+def kill_bash_job(rt: AgentRuntime, pid: int | str) -> bool:
+    """Terminate a running background job (or cancel a cron job) by PID/ID."""
     kill = getattr(rt.kernel, "kill_bash", None)
     try:
         return bool(kill(pid)) if callable(kill) else False

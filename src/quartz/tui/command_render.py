@@ -27,6 +27,7 @@ __all__ = [
     "_render_jobs",
     "_render_mcp",
     "_render_reset",
+    "_render_schedule",
     "_render_settings",
     "render_command_result",
 ]
@@ -95,23 +96,62 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
     table.add_column("EVERY")
     for job in result.items:
         command = str(job.get("command", ""))
-        label = describe_job_label(command)
         elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-        check_every = format_job_check_every(job) or "\u2014"
         kind_raw = str(job.get("kind") or "bash")
-        kind_style = (
-            "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
-        )
-        job_cell = Text(label)
-        if command:
-            job_cell.append("\n")
-            job_cell.append(command, style="dim")
+        if kind_raw == "cron":
+            desc = str(job.get("description") or job.get("schedule") or "cron")
+            check_every = str(job.get("schedule") or desc)
+            kind_style = "yellow"
+            job_cell = Text(desc)
+            if command:
+                job_cell.append("\n")
+                job_cell.append(command, style="dim")
+        else:
+            label = describe_job_label(command)
+            check_every = format_job_check_every(job) or "\u2014"
+            kind_style = (
+                "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
+            )
+            job_cell = Text(label)
+            if command:
+                job_cell.append("\n")
+                job_cell.append(command, style="dim")
         table.add_row(
             Text(job_kind_tag(job.get("kind")), style=kind_style),
             str(job.get("pid", "?")),
             job_cell,
             _fmt_stopwatch(elapsed_s),
             check_every,
+        )
+    _active_printer().block(table)
+
+
+def _render_schedule(rt: AgentRuntime, result: CommandResult) -> None:
+    del rt
+    if result.kind != "list":
+        render_command_result(result)
+        return
+    table = Table(show_header=True)
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("SCHEDULE", style="yellow")
+    table.add_column("PROMPT")
+    table.add_column("RUNS", justify="right")
+    table.add_column("NEXT RUN", style="dim")
+    for item in result.items:
+        runs = item.get("runs", 0)
+        max_runs = item.get("max_runs")
+        runs_str = f"{runs}/{max_runs}" if max_runs is not None else str(runs)
+        sched = str(item.get("description") or item.get("schedule") or "")
+        raw_sched = str(item.get("schedule") or "")
+        sched_cell = Text(sched)
+        if raw_sched and raw_sched != sched:
+            sched_cell.append(f"\n{raw_sched}", style="dim")
+        table.add_row(
+            str(item.get("id", "?")),
+            sched_cell,
+            str(item.get("prompt", "")),
+            runs_str,
+            str(item.get("next_run", "") or "\u2014"),
         )
     _active_printer().block(table)
 
@@ -165,6 +205,7 @@ def _render_mcp(rt: AgentRuntime, result: CommandResult) -> None:
 _RENDERERS: dict[str, Callable[[AgentRuntime, CommandResult], None]] = {
     "/helpers": _render_helpers,
     "/jobs": _render_jobs,
+    "/schedule": _render_schedule,
     "/compact": _render_compact,
     "/settings": _render_settings,
     "/reset": _render_reset,
