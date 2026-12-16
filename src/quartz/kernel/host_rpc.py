@@ -307,6 +307,43 @@ class HostRpcHandler:
             with contextlib.suppress(Exception):
                 await mgr.close()
 
+    def reload_mcp(self) -> None:
+        """Drop the cached host MCP manager so the next call reloads config.
+
+        Unlike ``close_mcp()``, in-flight RPCs are left undisturbed: if any are
+        running when the config changes, closing the previous manager waits
+        until they finish so an active turn's MCP call is never torn down.
+        """
+        mgr, self._host_mcp = self._host_mcp, None
+        if mgr is None or self.shared_host_mcp:
+            return
+        with self._cancel_lock:
+            inflight_tasks = [
+                (loop, task)
+                for loop, task in self._inflight.values()
+                if not task.done()
+            ]
+
+        async def _close_after_inflight() -> None:
+            current_loop = asyncio.get_running_loop()
+            same_loop_tasks = [t for lp, t in inflight_tasks if lp is current_loop]
+            if same_loop_tasks:
+                await asyncio.gather(*same_loop_tasks, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                close_coro = mgr.close()
+                if asyncio.iscoroutine(close_coro):
+                    await close_coro
+
+        try:
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(_close_after_inflight())
+            task.add_done_callback(lambda _t: None)
+        except RuntimeError:
+            with contextlib.suppress(Exception):
+                close_coro = mgr.close()
+                if asyncio.iscoroutine(close_coro):
+                    asyncio.run(close_coro)
+
     def close_mcp(self) -> None:
         self.cancel_all()
         mgr, self._host_mcp = self._host_mcp, None

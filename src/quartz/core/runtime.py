@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from quartz.core.compact import (
 )
 from quartz.core.images import ImageAttachment
 from quartz.core.loop import TurnUsage
+from quartz.core.scratch import session_scratch_dir
 from quartz.core.session import Session
 from quartz.kernel.base import CellResult, Kernel
 from quartz.providers.base import LLMProvider
@@ -232,6 +234,39 @@ class AgentRuntime:
             pending_images=pending_images if pending_images is not None else [],
         )
         return runtime
+
+    @property
+    def scratch_dir(self) -> Path | None:
+        """Per-session scratch directory for the active session (not created on read)."""
+        session = getattr(self, "active_session", None)
+        session_id = getattr(session, "id", None)
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        return session_scratch_dir(session_id, create=False)
+
+    def rebuild_system_prompt(self) -> str:
+        """Rebuild and store ``system_prompt`` with current cwd, flags, MCP, and scratch."""
+        from quartz.core.prompt import build_system_prompt
+
+        prompt = build_system_prompt(
+            self.cwd,
+            headless=self.headless,
+            meter=self.meter,
+            scratch_dir=self.scratch_dir,
+        )
+        self.system_prompt = prompt
+        return prompt
+
+    def sync_session_scratch(self) -> Path | None:
+        """Bind the active session's scratch directory into the kernel and system prompt."""
+        sdir = self.scratch_dir
+        if sdir is not None and self.kernel is not None:
+            configure_fn = getattr(self.kernel, "configure", None)
+            if callable(configure_fn):
+                with contextlib.suppress(TypeError):
+                    configure_fn(scratch_dir=sdir)
+        self.rebuild_system_prompt()
+        return sdir
 
     def persist(self, *, compacted: bool = False) -> None:
         """Persist conversation messages and usage statistics."""

@@ -53,6 +53,7 @@ from .loader import (
     load_helpers,
 )
 from .media import attach_file, view_image
+from .scratch import scratch
 from .search import _RG_DEFAULT_EXCLUDES, _RG_MAX_COLUMNS, _RG_TIMEOUT, _rg_external, _rg_python, rg
 from .skills import _parse_skill_frontmatter, discover_skills, find_skills
 from .todo import _set_todo_rpc, update_todo
@@ -77,6 +78,7 @@ __all__ = [
     "outline",
     "read",
     "rg",
+    "scratch",
     "update_todo",
     "view_image",
     "write",

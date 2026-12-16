@@ -63,20 +63,17 @@ CommandHandler = Callable[
 class SlashCommand:
     """A registered slash command with metadata and its transport-neutral handler.
 
-    ``immediate`` means the command never waits on the kernel, so it is safe to run
-    while a turn is in flight. That covers commands that only touch local state (a
-    config file, an in-memory value) *and* commands that read a value the kernel
-    already pushed to the client: ``/jobs`` answers from the client's local
-    job list, which merges the pushed ``bg_jobs`` snapshot with a fresh read
-    of the host manager (tracked jobs plus the on-disk detached registry), so
-    it is immediate too -- waiting behind the turn to show background
-    work that is happening during that very turn is the opposite of useful.
-    The fresh read is local state only (no kernel round-trip), so it never
-    blocks behind a running cell.
+    ``immediate`` means the command never waits on a busy kernel or mutates the
+    live turn's model/history, so it is safe to run while a turn is in flight.
+    That covers commands that only touch local state (config files, session
+    metadata, in-memory stats, host-side helper discovery, scratch inspection)
+    *and* commands that read a value the kernel already pushed to the client
+    (``/jobs``).
 
-    Commands that ask the kernel a question (``/vars``, ``/helpers``) are not
-    immediate: the request would block on a busy kernel, so they queue behind the
-    turn instead.
+    Commands that mutate the live model client (``/model``, ``/effort``),
+    rewrite conversation history (``/compact``), restart the kernel
+    (``/reset``, ``/continue``), or tear down the transport (``/exit``) are not
+    immediate and queue behind the running turn.
 
     ``exits`` is separate from the handler's result because leaving is a transport
     action, not something a command has to say.
@@ -132,6 +129,7 @@ class CommandRegistry:
         description: str,
         usage: str = "",
         aliases: list[str] | None = None,
+        immediate: bool = False,
         exits: bool = False,
     ) -> SlashCommand:
         """Register a command the terminal front end executes itself (`/login`, `/image`)."""
@@ -141,6 +139,7 @@ class CommandRegistry:
             handler=None,
             usage=usage,
             aliases=aliases or [],
+            immediate=immediate,
             exits=exits,
         )
         self._add(cmd)

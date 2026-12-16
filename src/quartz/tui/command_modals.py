@@ -487,18 +487,24 @@ async def _terminal_image(rt: AgentRuntime, arg: str) -> None:
         f"([cyan]{escape(img.mime_type)}[/cyan]); "
         f"{len(rt.pending_images)} image(s) queued for next message.[/green]"
     )
-    with bypass_command_output_capture():
-        show_image_preview(img)
+    dock = get_active_dock()
+    if dock is None or not getattr(dock, "is_turn_running", False):
+        with bypass_command_output_capture():
+            show_image_preview(img)
 
 
 async def _terminal_session(rt: AgentRuntime, arg: str) -> None:
     del arg
+    from quartz.core.scratch import session_scratch_dir
+
     session_name = getattr(rt.active_session, "name", None)
     name_line = f"Name:       [bold]{escape(session_name)}[/bold]\n" if session_name else ""
+    sdir = getattr(rt, "scratch_dir", None) or session_scratch_dir(rt.active_session.id, create=False)
     console_print(
         f"Session ID: [bold]{escape(rt.active_session.id)}[/bold]\n"
         f"{name_line}"
-        f"Log:        {escape(_short_path(rt.active_session.jsonl_path))}"
+        f"Log:        {escape(_short_path(rt.active_session.jsonl_path))}\n"
+        f"Scratch:    {escape(_short_path(sdir))}"
     )
 
 

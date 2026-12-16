@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 import logging
 import shlex
@@ -47,23 +49,36 @@ def save_mcp_server(name: str, spec: dict[str, Any]) -> None:
 
 
 async def areload_runtime_mcp(rt: AgentRuntime) -> None:
-    """Close cached MCP sessions in the active kernel and refresh system_prompt."""
+    """Drop cached MCP sessions in the active kernel and refresh system_prompt."""
     try:
-        exec_fn = getattr(rt.kernel, "exec_cell", None)
-        if callable(exec_fn):
-            res = exec_fn("await mcp.close()", timeout=5.0)
-            if inspect.isawaitable(res):
-                await res
+        reload_fn = getattr(rt.kernel, "reload_mcp", None)
+        if callable(reload_fn):
+            reload_fn()
+        else:
+            exec_fn = getattr(rt.kernel, "exec_cell", None)
+            if callable(exec_fn):
+                res = exec_fn("await mcp.close()", timeout=5.0)
+                if inspect.isawaitable(res):
+                    async def _close_bg(awaitable: Any) -> None:
+                        with contextlib.suppress(Exception):
+                            await awaitable
+
+                    task = asyncio.create_task(_close_bg(res))
+                    task.add_done_callback(lambda _t: None)
     except Exception:
         logger.debug("Failed to close kernel MCP sessions", exc_info=True)
     try:
-        from quartz.core.prompt import build_system_prompt
+        rebuild_fn = getattr(rt, "rebuild_system_prompt", None)
+        if callable(rebuild_fn):
+            rebuild_fn()
+        else:
+            from quartz.core.prompt import build_system_prompt
 
-        rt.system_prompt = build_system_prompt(
-            rt.cwd,
-            headless=rt.headless,
-            meter=bool(getattr(rt, "meter", True)),
-        )
+            rt.system_prompt = build_system_prompt(
+                rt.cwd,
+                headless=rt.headless,
+                meter=bool(getattr(rt, "meter", True)),
+            )
     except Exception:
         logger.debug("Failed to rebuild system prompt", exc_info=True)
 
@@ -148,6 +163,7 @@ def _parse_mcp_add_tokens(tokens: list[str]) -> tuple[str, dict[str, Any]]:
     "/mcp",
     "List, add, remove, enable, or disable MCP servers",
     usage="[list|enable|disable|remove|add ...]",
+    immediate=True,
 )
 async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
     """List or modify configured MCP servers."""

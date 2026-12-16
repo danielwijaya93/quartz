@@ -11,6 +11,12 @@ from quartz.core.background import running_bash_jobs
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 from quartz.core.loop import TurnUsage
 from quartz.core.pricing import format_cost_usd
+from quartz.core.scratch import (
+    clear_scratch_dir,
+    format_scratch_size,
+    scratch_stats,
+    session_scratch_dir,
+)
 from quartz.core.session import Session
 from quartz.core.session_naming import emit_session_title
 from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
@@ -40,6 +46,9 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
     await asyncio.to_thread(rt.kernel.restart)
+    sync_fn = getattr(rt, "sync_session_scratch", None)
+    if callable(sync_fn):
+        sync_fn()
     rt.usage_stats = TurnUsage.from_dict(rt.active_session.last_usage)
     if new_session.provider is not None or new_session.model is not None or new_session.effort is not None:
         from quartz.core.commands.model_cmds import apply_model_switch
@@ -59,6 +68,7 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     "/rename",
     "Name or rename the current session (or /rename clear)",
     usage="<name | clear>",
+    immediate=True,
 )
 def _cmd_rename(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip()
@@ -89,12 +99,14 @@ COMMAND_REGISTRY.register_terminal_only(
     "/image",
     "Attach an image file (or /image clear)",
     usage="[path]",
+    immediate=True,
 )
 
 
 @COMMAND_REGISTRY.register(
     "/helpers",
     "List available REPL helper functions (built-in and custom)",
+    immediate=True,
 )
 def _cmd_helpers(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
@@ -138,12 +150,14 @@ def _cmd_helpers(rt: AgentRuntime, arg: str) -> CommandResult | None:
 COMMAND_REGISTRY.register_terminal_only(
     "/session",
     "Show active session ID and file paths",
+    immediate=True,
 )
 
 
 @COMMAND_REGISTRY.register(
     "/usage",
     "Show context window usage, cache hit rate, and session cost",
+    immediate=True,
 )
 def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
@@ -200,6 +214,7 @@ async def cmd_compact(rt: AgentRuntime, arg: str) -> CommandResult | None:
 @COMMAND_REGISTRY.register(
     "/prompt",
     "Show the assembled system prompt",
+    immediate=True,
 )
 def _cmd_prompt(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
@@ -228,8 +243,42 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
         effort=rt.effort,
     )
     herdr.session_changed(rt.active_session.id)
+    sync_fn = getattr(rt, "sync_session_scratch", None)
+    if callable(sync_fn):
+        sync_fn()
     emit_session_title(rt.active_session, rt.messages)
     return CommandResult.text("Conversation cleared, kernel restarted.")
+
+
+@COMMAND_REGISTRY.register(
+    "/scratch",
+    "Show or clear the active session's scratch folder (/scratch clear)",
+    usage="[clear]",
+    immediate=True,
+)
+def _cmd_scratch(rt: AgentRuntime, arg: str) -> CommandResult | None:
+    raw = arg.strip().lower()
+    sdir = getattr(rt, "scratch_dir", None)
+    if sdir is None:
+        session = getattr(rt, "active_session", None)
+        session_id = getattr(session, "id", None)
+        if not isinstance(session_id, str) or not session_id.strip():
+            return CommandResult.error("No active session.")
+        sdir = session_scratch_dir(session_id, create=False)
+    if raw == "clear":
+        removed = clear_scratch_dir(sdir)
+        if removed == 0:
+            return CommandResult.text(f"Scratch folder is already empty: {sdir}")
+        noun = "entry" if removed == 1 else "entries"
+        return CommandResult.text(f"Cleared {removed} {noun} from {sdir}.")
+    if raw:
+        return CommandResult.error("Usage: /scratch | /scratch clear")
+    file_count, total_bytes = scratch_stats(sdir)
+    noun = "file" if file_count == 1 else "files"
+    status = f"{file_count} {noun}, {format_scratch_size(total_bytes)}"
+    if not sdir.exists():
+        status += " (created on first use)"
+    return CommandResult.text(f"Scratch: {sdir}\nContents: {status}")
 
 
 @COMMAND_REGISTRY.register(
@@ -342,6 +391,7 @@ def cmd_schedule(rt: AgentRuntime, arg: str) -> CommandResult | None:
     "/todo",
     "Show or clear the active task checklist (/todo clear)",
     usage="[clear]",
+    immediate=True,
 )
 def _cmd_todo(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip().lower()
