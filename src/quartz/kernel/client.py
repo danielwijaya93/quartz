@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from quartz.asyncbridge import get_kernel_bridge, run_on_loop
 from quartz.kernel.base import BaseKernel, CellResult
+from quartz.kernel.cron import HostCronManager
 from quartz.kernel.helpers import load_helpers
 from quartz.kernel.host_bash import INLINE_WAIT_UNSET, HostBashManager
 from quartz.kernel.host_rpc import _HOST_IMAGE_SINK, HostRpcHandler
@@ -77,10 +78,15 @@ class KernelClient(BaseKernel):
             on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
         )
+        self._cron_manager = HostCronManager(
+            on_bg_update=self._on_cron_bg_update,
+            on_event=self._push_event,
+        )
         self._host_rpc = HostRpcHandler(
             cwd=self.cwd,
             shared_host_mcp=shared_host_mcp,
             bash_manager=self._bash_manager,
+            cron_manager=self._cron_manager,
         )
 
     def _is_wait_closed(self) -> bool:
@@ -352,8 +358,15 @@ class KernelClient(BaseKernel):
             await self._cleanup_oneshot_proc(cell_id, proc, rpc_tasks, stdout_task, stderr_task)
 
     def _on_host_bg_update(self, count: int, jobs: list[BashJobInfo]) -> None:
-        self._update_bg_jobs(jobs)
-        self._update_bg_count(count)
+        del count
+        cron_jobs = cast(list[BashJobInfo], self._cron_manager.running_jobs())
+        merged = [*cron_jobs, *jobs]
+        self._update_bg_jobs(merged)
+        self._update_bg_count(len(merged))
+
+    def _on_cron_bg_update(self) -> None:
+        bash_jobs = cast(list[BashJobInfo], self._bash_manager.running_jobs())
+        self._on_host_bg_update(len(bash_jobs), bash_jobs)
 
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
@@ -369,6 +382,7 @@ class KernelClient(BaseKernel):
         """Bind the I/O loop on the current event loop and pre-warm one spare worker."""
         del timeout
         self._closed = False
+        self._cron_manager.reopen()
         self._io_loop = asyncio.get_running_loop()
         self._register_atexit()
         self._warm_pool.schedule()
@@ -377,6 +391,7 @@ class KernelClient(BaseKernel):
         """Bind the I/O loop synchronously (spawns zero workers)."""
         del timeout
         self._closed = False
+        self._cron_manager.reopen()
         self._io_loop = get_kernel_bridge().loop
         self._register_atexit()
 
@@ -438,12 +453,24 @@ class KernelClient(BaseKernel):
             "warnings": list(loaded.warnings),
         }
 
+    def add_cron(self, schedule: str, prompt: str, *, max_runs: int | None = None) -> BashJobInfo:
+        return cast(BashJobInfo, self._cron_manager.add(schedule, prompt, max_runs=max_runs))
+
+    def list_crons(self) -> list[BashJobInfo]:
+        return cast(list[BashJobInfo], self._cron_manager.list_jobs())
+
+    def cancel_cron(self, job_id: str) -> bool:
+        return self._cron_manager.cancel(job_id)
+
+    def cancel_all_crons(self) -> int:
+        return self._cron_manager.cancel_all()
+
     def running_bash_count(self, timeout: float = 5.0) -> int:
         del timeout
-        return self._bash_manager.running_count()
+        return self._bash_manager.running_count() + self._cron_manager.running_count()
 
     def running_bash_jobs(self) -> list[BashJobInfo]:
-        """Return the live merged job list: manager jobs plus pushed extras.
+        """Return the live merged job list: cron jobs + bash manager jobs + pushed extras.
 
         The manager list is read fresh on every query because detached jobs
         cannot refresh this client's pushed cache: their supervisor is an
@@ -452,16 +479,15 @@ class KernelClient(BaseKernel):
         finish are all invisible to a cache-only read. The manager merges
         tracked jobs with the on-disk detached registry. Pushed entries the
         manager does not know (legacy ``bg_jobs`` frames) are kept, except
-        stale ``bash-detached`` copies, which the live list supersedes --
-        an already-finished detached job must not reappear from cache.
+        stale ``bash-detached`` or ``cron`` copies, which the live list supersedes.
         """
-        live = self._bash_manager.running_jobs()
+        live = [*self._cron_manager.running_jobs(), *self._bash_manager.running_jobs()]
         # Compare pids as strings: a pushed frame may carry a pid as text
         # while the manager carries it as an int (or the other way round).
         live_pids = {str(job.get("pid")) for job in live if job.get("pid") is not None}
         extra = []
         for job in self._live_bash_jobs():
-            if job.get("kind") == "bash-detached":
+            if job.get("kind") in ("bash-detached", "cron"):
                 continue
             pid = job.get("pid")
             if isinstance(pid, (int, str)) and not isinstance(pid, bool) and str(pid) in live_pids:
@@ -476,32 +502,51 @@ class KernelClient(BaseKernel):
         """Return running background jobs followed by recently finished jobs."""
         running = self.running_bash_jobs()
         running_pids = {str(job.get("pid")) for job in running if job.get("pid") is not None}
+        finished_pool = [
+            *self._cron_manager.finished_jobs(limit=finished_limit),
+            *self._bash_manager.finished_jobs(limit=finished_limit),
+        ]
+        finished_pool.sort(key=lambda item: float(item.get("started_at") or 0.0), reverse=True)
         finished = [
             job
-            for job in self._bash_manager.finished_jobs(limit=finished_limit)
+            for job in finished_pool
             if str(job.get("pid")) not in running_pids
-        ]
+        ][: max(0, finished_limit)]
         return cast(list[BashJobInfo], [*running, *finished])
 
-    async def abash_tail(self, pid: int, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
-        del timeout
-        return self._bash_manager.tail_job(pid, lines)
+    @staticmethod
+    def _is_cron_id(pid: int | str) -> bool:
+        return isinstance(pid, str) and not pid.isdigit()
 
-    def bash_tail(self, pid: int, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
+    async def abash_tail(self, pid: int | str, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
         del timeout
-        return self._bash_manager.tail_job(pid, lines)
+        if self._is_cron_id(pid):
+            return self._cron_manager.describe_job_output(str(pid))
+        return self._bash_manager.tail_job(int(pid), lines)
 
-    def bash_output(self, pid: int, timeout: float = 5.0) -> tuple[bool, str]:
+    def bash_tail(self, pid: int | str, lines: int = 20, timeout: float = 5.0) -> tuple[bool, str]:
         del timeout
-        return self._bash_manager.output_job(pid)
+        if self._is_cron_id(pid):
+            return self._cron_manager.describe_job_output(str(pid))
+        return self._bash_manager.tail_job(int(pid), lines)
 
-    async def akill_bash(self, pid: int, timeout: float = 5.0) -> bool:
+    def bash_output(self, pid: int | str, timeout: float = 5.0) -> tuple[bool, str]:
+        del timeout
+        if self._is_cron_id(pid):
+            return self._cron_manager.describe_job_output(str(pid))
+        return self._bash_manager.output_job(int(pid))
+
+    async def akill_bash(self, pid: int | str, timeout: float = 5.0) -> bool:
+        if self._is_cron_id(pid):
+            return self._cron_manager.cancel(str(pid))
         grace = min(1.5, max(0.2, timeout * 0.3))
-        return await self._bash_manager.akill_job(pid, grace=grace)
+        return await self._bash_manager.akill_job(int(pid), grace=grace)
 
-    def kill_bash(self, pid: int, timeout: float = 5.0) -> bool:
+    def kill_bash(self, pid: int | str, timeout: float = 5.0) -> bool:
         del timeout
-        return self._bash_manager.kill_job(pid)
+        if self._is_cron_id(pid):
+            return self._cron_manager.cancel(str(pid))
+        return self._bash_manager.kill_job(int(pid))
 
     def wait_for_events(self, timeout: float = 1.0) -> list[KernelRpcFrame]:
         deadline = time.monotonic() + timeout
@@ -538,6 +583,7 @@ class KernelClient(BaseKernel):
             if proc.returncode is None:
                 self._kill_proc_group(proc, signal.SIGKILL)
         self._bash_manager.close_all()
+        self._cron_manager.close_all()
         await self._host_rpc.aclose()
         self.wake_event_waiters(result=False)
 
@@ -548,6 +594,7 @@ class KernelClient(BaseKernel):
         for proc in list(self._active_procs.values()):
             if proc.returncode is None:
                 self._kill_proc_group(proc, signal.SIGKILL)
+        self._cron_manager.close_all()
         io_loop = self._io_loop
         mcp_closed = False
         if io_loop is not None and io_loop.is_running() and not io_loop.is_closed():

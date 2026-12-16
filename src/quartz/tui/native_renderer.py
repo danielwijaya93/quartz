@@ -196,14 +196,28 @@ def build_progress_renderable(
 
         rows: list[Text] = []
         for job in jobs[:3]:
-            label = describe_job_label(str(job.get("command", "")))
             elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-            check_every = format_job_check_every(job)
-            suffix = f" · {check_every}" if check_every else ""
-            spin = (
-                f"{_spinner_frame(elapsed_s)} {job_kind_tag(job.get('kind'))} {label}... "
-                f"{_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')}){suffix}"
-            )
+            if job.get("kind") == "cron":
+                import datetime
+
+                desc = str(job.get("description") or job.get("schedule") or "cron")
+                next_ts = job.get("next_run_at")
+                next_part = ""
+                if isinstance(next_ts, (int, float)) and not isinstance(next_ts, bool):
+                    next_str = datetime.datetime.fromtimestamp(next_ts).astimezone().strftime("%H:%M")
+                    next_part = f" · next {next_str}"
+                spin = (
+                    f"{_spinner_frame(elapsed_s)} {job_kind_tag('cron')} ({desc}) running"
+                    f"{next_part} ({job.get('pid', '?')})"
+                )
+            else:
+                label = describe_job_label(str(job.get("command", "")))
+                check_every = format_job_check_every(job)
+                suffix = f" · {check_every}" if check_every else ""
+                spin = (
+                    f"{_spinner_frame(elapsed_s)} {job_kind_tag(job.get('kind'))} {label}... "
+                    f"{_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')}){suffix}"
+                )
             rows.append(Text(spin, style="dim"))
         return Group(*rows)
     return None

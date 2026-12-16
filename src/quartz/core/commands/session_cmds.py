@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["cmd_compact", "cmd_jobs", "switch_session"]
+__all__ = ["cmd_compact", "cmd_jobs", "cmd_schedule", "switch_session"]
 
 
 async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
@@ -234,11 +234,11 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
 
 @COMMAND_REGISTRY.register(
     "/jobs",
-    "List running background bash() jobs with elapsed time and output tail",
+    "List running background jobs (bash and cron) with status and output",
     immediate=True,
 )
 def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    """List running background bash jobs from the active kernel."""
+    """List running background bash and cron jobs from the active kernel."""
     del arg
     jobs = running_bash_jobs(rt)
     if not jobs:
@@ -253,8 +253,91 @@ def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
         }
         if job.get("check_every") is not None:
             item["check_every"] = job.get("check_every")
+        if job.get("schedule") is not None:
+            item["schedule"] = job.get("schedule")
+        if job.get("description") is not None:
+            item["description"] = job.get("description")
+        if job.get("next_run") is not None:
+            item["next_run"] = job.get("next_run")
+        if job.get("runs") is not None:
+            item["runs"] = job.get("runs")
         items.append(item)
     return CommandResult.listing(items)
+
+
+@COMMAND_REGISTRY.register(
+    "/schedule",
+    "List, add, or cancel scheduled prompts (/schedule [<schedule> <prompt> | cancel <id|all>])",
+    usage="[<schedule> <prompt> | cancel <id|all>]",
+    aliases=["/cron"],
+    immediate=True,
+)
+def cmd_schedule(rt: AgentRuntime, arg: str) -> CommandResult | None:
+    """Manage session-scoped scheduled prompts directly from the slash command bar."""
+    raw = arg.strip()
+    list_fn = getattr(rt.kernel, "list_crons", None)
+    add_fn = getattr(rt.kernel, "add_cron", None)
+    cancel_fn = getattr(rt.kernel, "cancel_cron", None)
+    cancel_all_fn = getattr(rt.kernel, "cancel_all_crons", None)
+
+    if not raw:
+        jobs = list(list_fn()) if callable(list_fn) else []
+        if not jobs:
+            return CommandResult.text("No active schedules.")
+        items = [
+            {
+                "id": str(j.get("id") or j.get("pid", "?")),
+                "schedule": str(j.get("schedule", "")),
+                "description": str(j.get("description", "")),
+                "prompt": str(j.get("prompt") or j.get("command", "")),
+                "runs": int(j.get("runs", 0) or 0),
+                "max_runs": j.get("max_runs"),
+                "next_run": str(j.get("next_run", "")),
+            }
+            for j in jobs
+        ]
+        return CommandResult.listing(items)
+
+    parts = raw.split(maxsplit=1)
+    sub = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if sub == "clear" or (sub in ("cancel", "stop", "rm", "remove") and rest.lower() == "all"):
+        if not callable(cancel_all_fn):
+            return CommandResult.error("Scheduler is not available on this kernel.")
+        count = int(cancel_all_fn())
+        if count == 0:
+            return CommandResult.text("No active schedules to cancel.")
+        return CommandResult.text(f"Cancelled {count} schedule{'s' if count != 1 else ''}.")
+
+    if sub in ("cancel", "stop", "rm", "remove"):
+        if not rest:
+            return CommandResult.error("Usage: /schedule cancel <id | all>")
+        if not callable(cancel_fn):
+            return CommandResult.error("Scheduler is not available on this kernel.")
+        if cancel_fn(rest):
+            return CommandResult.text(f"Cancelled schedule {rest}.")
+        return CommandResult.error(f"No active schedule with id {rest!r}.")
+
+    if not callable(add_fn):
+        return CommandResult.error("Scheduler is not available on this kernel.")
+
+    from quartz.kernel.cron import parse_cron_command_arg
+
+    try:
+        schedule, prompt = parse_cron_command_arg(raw)
+        job = add_fn(schedule, prompt)
+    except ValueError as exc:
+        return CommandResult.error(
+            str(exc),
+            body=(
+                "Examples: /schedule */10 * * * * Check progress | "
+                "/schedule 10m Check progress | /schedule in 5m Remind me | /schedule cancel cron-1"
+            ),
+        )
+    desc = str(job.get("description") or schedule)
+    job_id = str(job.get("id") or job.get("pid", "?"))
+    return CommandResult.text(f"Scheduled {job_id} ({desc}): {prompt}")
 
 
 @COMMAND_REGISTRY.register(

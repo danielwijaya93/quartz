@@ -32,6 +32,7 @@ class HostRpcHandler:
         cwd: Path,
         shared_host_mcp: bool = False,
         bash_manager: Any | None = None,
+        cron_manager: Any | None = None,
         allowed_mcps: set[str] | None = None,
     ) -> None:
         self.cwd = cwd
@@ -40,6 +41,7 @@ class HostRpcHandler:
         self.shared_host_mcp = shared_host_mcp
         self._host_mcp: Any = None
         self.bash_manager: Any | None = bash_manager
+        self.cron_manager: Any | None = cron_manager
         self.allowed_mcps: set[str] | None = set(allowed_mcps) if allowed_mcps is not None else None
         self._todo_handler: Callable[[Any], Any] | None = None
 
@@ -160,6 +162,23 @@ class HostRpcHandler:
             return {"killed": killed}
         raise ValueError(f"Unknown bash host RPC method: {method!r}")
 
+    async def _handle_cron_rpc(self, method: str, params: Mapping[str, Any]) -> Any:
+        cm = self.cron_manager
+        if cm is None:
+            raise RuntimeError("Host cron manager is not configured")
+        if method == "cron.add":
+            return cm.add(
+                str(params.get("schedule", "")),
+                str(params.get("prompt", "")),
+                max_runs=params.get("max_runs"),
+                once=bool(params.get("once", False)),
+            )
+        if method == "cron.list":
+            return {"jobs": cm.list_jobs()}
+        if method == "cron.cancel":
+            return {"cancelled": cm.cancel(str(params.get("id", "")))}
+        raise ValueError(f"Unknown cron host RPC method: {method!r}")
+
     async def handle_request(
         self,
         msg: Mapping[str, Any],
@@ -186,10 +205,12 @@ class HostRpcHandler:
     ) -> None:
         method = str(msg.get("method") or "")
         params = msg.get("params") or {}
-        if method.startswith(("bash.", "history.", "todo.")):
+        if method.startswith(("bash.", "cron.", "history.", "todo.")):
             try:
                 if method.startswith("bash."):
                     result = await self._handle_bash_rpc(method, params)
+                elif method.startswith("cron."):
+                    result = await self._handle_cron_rpc(method, params)
                 elif method.startswith("history."):
                     result = await self._handle_history_rpc(method, params)
                 else:

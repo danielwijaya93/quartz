@@ -26,7 +26,16 @@ INLINE_WAIT_UNSET: Any = object()
 
 class BashJobInfo(TypedDict, total=False):
     pid: int | str
+    id: str
     command: str
+    prompt: str
+    schedule: str
+    description: str
+    runs: int
+    max_runs: int | None
+    next_run: str
+    next_run_at: float | None
+    last_run_at: float | None
     elapsed_s: float
     duration: float
     started_at: float

@@ -27,7 +27,7 @@ from quartz.core.commands.registry import (
     CommandResult,
     SlashCommand,
 )
-from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs, switch_session
+from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs, cmd_schedule, switch_session
 from quartz.core.commands.settings_cmds import apply_settings_default_model, cmd_settings
 
 # Keep submodules referenced so registration decorators are guaranteed to execute.
@@ -47,6 +47,7 @@ __all__ = [
     "cmd_compact",
     "cmd_jobs",
     "cmd_mcp",
+    "cmd_schedule",
     "cmd_settings",
     "format_mcp_detail",
     "list_mcp_servers",

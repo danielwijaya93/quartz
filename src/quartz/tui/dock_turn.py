@@ -255,7 +255,12 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
                 async with dock._worker_lock:
                     notice = drain_runtime_bash_events(dock.rt)
                     if notice:
-                        dock._notify("Quartz: Background job finished", _bash_notice_summary(notice))
+                        title = (
+                            "Quartz: Cron triggered"
+                            if notice.lstrip().startswith("[cron")
+                            else "Quartz: Background job finished"
+                        )
+                        dock._notify(title, _bash_notice_summary(notice))
                         await dock._execute_dock_turn()
                 continue
         with contextlib.suppress(asyncio.TimeoutError):

@@ -116,6 +116,9 @@ class KernelWorker:
             "job_output": self._jobs.job_output,
             "wait_job": self._jobs.wait_job,
             "kill_job": self._jobs.kill_job,
+            "cron": self._cron,
+            "cron_list": self._cron_list,
+            "cron_cancel": self._cron_cancel,
             "list_sessions": self._list_sessions,
             "search_history": self._search_history,
             "read_session": self._read_session,
@@ -177,6 +180,34 @@ class KernelWorker:
             15.0,
         )
         return dict(resp) if isinstance(resp, dict) else {}
+
+    def _cron(
+        self,
+        schedule: str,
+        prompt: str,
+        *,
+        max_runs: int | None = None,
+        once: bool = False,
+    ) -> dict[str, Any]:
+        """Schedule a recurring or one-shot prompt via 5-field cron ('*/10 * * * *'), interval ('10m'), or delay ('in 10m')."""
+        params: dict[str, Any] = {"schedule": str(schedule), "prompt": str(prompt)}
+        if max_runs is not None:
+            params["max_runs"] = int(max_runs)
+        if once:
+            params["once"] = True
+        resp = self._channel.rpc_sync("cron.add", params, 15.0)
+        return dict(resp) if isinstance(resp, dict) else {}
+
+    def _cron_list(self) -> list[dict[str, Any]]:
+        """List active cron jobs in this session."""
+        resp = self._channel.rpc_sync("cron.list", {}, 15.0)
+        jobs = resp.get("jobs") if isinstance(resp, dict) else None
+        return list(jobs) if isinstance(jobs, list) else []
+
+    def _cron_cancel(self, job_id: str) -> bool:
+        """Cancel an active cron job by ID (e.g. 'cron-1')."""
+        resp = self._channel.rpc_sync("cron.cancel", {"id": str(job_id)}, 15.0)
+        return bool(resp.get("cancelled", False)) if isinstance(resp, dict) else False
 
     def _update_todo(self, todos: list[dict[str, str]]) -> str:
         """Update the user-visible task checklist for multi-step plans (3+ steps)."""
