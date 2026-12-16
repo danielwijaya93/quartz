@@ -228,7 +228,9 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
     if headless:
         bash_line += (
             "never `sleep`. `detach=True` survives exit (`check_every=<s>` emits `[bash-tick]`, "
-            "completion `[bash-done]`). Never await daemons: keep `h.pid`. Sync in `-p`."
+            "completion `[bash-done]`). Never await daemons: keep `h.pid`. Un-awaited jobs drain "
+            "at cell end (up to 120s, then stay running for `await wait_job(pid)`); for >120s "
+            "waits, raise both `ipython` and `bash` `timeout`."
         )
     else:
         bash_line += (
