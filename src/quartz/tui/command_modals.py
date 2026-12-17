@@ -30,9 +30,10 @@ from quartz.core.commands import (
     resolve_model_arg,
     switch_session,
 )
-from quartz.core.images import load_image_file
+from quartz.core.images import load_media_file
 from quartz.core.providers_service import (
     PROVIDERS,
+    check_media_support,
     discover_models,
     is_provider_ready,
     load_model_config,
@@ -461,36 +462,45 @@ async def _terminal_logout(rt: AgentRuntime, arg: str) -> None:
     await _logout_provider(arg or None)
 
 
-async def _terminal_image(rt: AgentRuntime, arg: str) -> None:
+async def _terminal_attach(rt: AgentRuntime, arg: str) -> None:
     if not arg:
         if not rt.pending_images:
-            console_print("[dim]No images queued. Use /image <path> or @image_path.[/dim]")
+            console_print("[dim]No attachments queued. Use /attach <path> or @media_path.[/dim]")
             return
-        names = ", ".join(img.label for img in rt.pending_images)
+        names = ", ".join(att.label for att in rt.pending_images)
         console_print(f"[cyan]Queued ({len(rt.pending_images)}):[/cyan] {escape(names)}")
         return
     if arg == "clear":
         rt.pending_images.clear()
-        console_print("[dim]Cleared queued images.[/dim]")
+        console_print("[dim]Cleared queued attachments.[/dim]")
         return
-    img_path = Path(arg).expanduser()
-    if not img_path.is_absolute():
-        img_path = rt.cwd / img_path
+    media_path = Path(arg).expanduser()
+    if not media_path.is_absolute():
+        media_path = rt.cwd / media_path
     try:
-        img = load_image_file(img_path)
+        att = load_media_file(media_path)
     except (FileNotFoundError, ValueError) as exc:
         console_print(f"[red]Error: {escape(str(exc))}[/red]")
         return
-    rt.pending_images.append(img)
-    console_print(
-        f"[green]Attached [bold]{escape(img.label)}[/bold] "
-        f"([cyan]{escape(img.mime_type)}[/cyan]); "
-        f"{len(rt.pending_images)} image(s) queued for next message.[/green]"
+    warning = check_media_support(
+        getattr(rt, "provider_name", ""),
+        getattr(rt, "model", ""),
+        att.resolved_modality,
+        att.mime_type,
     )
-    dock = get_active_dock()
-    if dock is None or not getattr(dock, "is_turn_running", False):
-        with bypass_command_output_capture():
-            show_image_preview(img)
+    if warning:
+        console_print(f"[yellow]Warning: {escape(warning)}[/yellow]")
+    rt.pending_images.append(att)
+    console_print(
+        f"[green]Attached [bold]{escape(att.label)}[/bold] "
+        f"([cyan]{escape(att.mime_type)}[/cyan]); "
+        f"{len(rt.pending_images)} attachment(s) queued for next message.[/green]"
+    )
+    if att.resolved_modality == "image":
+        dock = get_active_dock()
+        if dock is None or not getattr(dock, "is_turn_running", False):
+            with bypass_command_output_capture():
+                show_image_preview(att)
 
 
 async def _terminal_session(rt: AgentRuntime, arg: str) -> None:
@@ -521,7 +531,7 @@ _TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
     "/mcp": _terminal_mcp,
     "/jobs": _terminal_jobs,
     "/continue": _terminal_continue,
-    "/image": _terminal_image,
+    "/attach": _terminal_attach,
     "/session": _terminal_session,
 }
 

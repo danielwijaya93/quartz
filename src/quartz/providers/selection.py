@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 
 from quartz.errors import CredentialError, EndpointConfigError
-from quartz.providers.base import LLMProvider
+from quartz.providers.base import LLMProvider, ProviderCapabilities
 from quartz.providers.registry import (
     PROVIDERS,
     list_logged_in_providers,
@@ -151,9 +151,12 @@ def build_provider(
         )
     from quartz.providers.openai import OpenAIProvider
 
+    spec = PROVIDERS.get(chosen_provider)
+    caps = ProviderCapabilities(video_as_file=bool(spec and spec.video_as_file))
     client = OpenAIProvider(
         api_key=api_key,
         base_url=base_url,
+        capabilities=caps,
         shared_http=shared_http,
         extra_headers=provider_request_headers(chosen_provider),
     )

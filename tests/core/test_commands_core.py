@@ -20,7 +20,7 @@ from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
 
 #: Commands with no core handler: the terminal front end owns their execution.
-TERMINAL_ONLY = {"/login", "/logout", "/session", "/continue", "/image"}
+TERMINAL_ONLY = {"/login", "/logout", "/session", "/continue", "/attach"}
 
 KINDS = {"text", "list", "error"}
 
@@ -101,7 +101,7 @@ def test_the_registry_lists_every_command_once() -> None:
         "/effort",
         "/rename",
         "/continue",
-        "/image",
+        "/attach",
         "/helpers",
         "/session",
         "/usage",
@@ -202,7 +202,7 @@ IMMEDIATE = {
     "/todo",
     "/scratch",
     "/session",
-    "/image",
+    "/attach",
     "/login",
     "/logout",
 }

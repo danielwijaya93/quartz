@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from quartz.providers.base import LLMProvider
 
-from quartz.core.images import content_to_text
+from quartz.core.images import content_to_text, media_part_modality
 from quartz.kernel.base import KernelIntrospector
 
 COMPACT_SYSTEM_PROMPT = (
@@ -150,6 +150,14 @@ def estimate_text_tokens(text: str) -> int:
     return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
 
 
+_MEDIA_TOKEN_ESTIMATES: dict[str, int] = {
+    "image": IMAGE_TOKEN_ESTIMATE,
+    "audio": 2000,
+    "video": 4000,
+    "file": 3000,
+}
+
+
 def _content_tokens(content: Any) -> int:
     if content is None:
         return 0
@@ -161,9 +169,9 @@ def _content_tokens(content: Any) -> int:
             if not isinstance(part, dict):
                 total += estimate_text_tokens(str(part))
                 continue
-            part_type = part.get("type")
-            if part_type == "image_url" or "image_url" in part or part_type == "image" or "inlineData" in part:
-                total += IMAGE_TOKEN_ESTIMATE
+            mod = media_part_modality(part)
+            if mod is not None:
+                total += _MEDIA_TOKEN_ESTIMATES.get(mod, IMAGE_TOKEN_ESTIMATE)
             else:
                 total += estimate_text_tokens(str(part.get("text", "")))
         return total

@@ -22,7 +22,7 @@ from quartz.core.compact import (
     estimate_context_tokens,
 )
 from quartz.core.events import NO_OBSERVER, TurnObserver
-from quartz.core.images import prune_old_images
+from quartz.core.images import MediaAttachment, prune_old_media
 from quartz.core.meter import meter_message
 from quartz.core.pricing import TurnUsage, lookup_pricing
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
@@ -702,18 +702,26 @@ def _append_tool_results(
             {"role": "tool", "tool_call_id": tc_id, "content": cell_res.format_for_model()}
         )
     if step_images:
+        media_parts = [
+            MediaAttachment(
+                mime_type=img["mime_type"],
+                data_b64=img["data"],
+                label=img.get("label") or "attachment",
+            ).to_openai_part()
+            for img in step_images
+        ]
+        all_images = all(p.get("type") == "image_url" for p in media_parts)
+        header = (
+            "[tool-images] Attached image(s) from tool output:"
+            if all_images
+            else "[tool-media] Attached media from tool output:"
+        )
         messages.append(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "[tool-images] Attached image(s) from tool output:"},
-                    *[
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{img['mime_type']};base64,{img['data']}"},
-                        }
-                        for img in step_images
-                    ],
+                    {"type": "text", "text": header},
+                    *media_parts,
                 ],
             }
         )
@@ -892,7 +900,7 @@ async def agent_loop(
             if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
                 messages.append(update_request)
 
-            full_messages = [{"role": "system", "content": system_prompt}, *prune_old_images(messages)]
+            full_messages = [{"role": "system", "content": system_prompt}, *prune_old_media(messages)]
             try:
                 assistant_dict, usage = await _call_model(
                     client, model, full_messages, tools=TOOLS, stream=stream, observer=observer,

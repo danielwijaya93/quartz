@@ -214,3 +214,346 @@ def test_inline_mentions_quoted_and_delimited(tmp_path: Path) -> None:
     found = extract_inline_image_mentions("see @'my shot.png'", tmp_path)
     assert [f.label for f in found] == ["my shot.png"]
     assert extract_inline_image_mentions("mail me@b.png", tmp_path) == []
+
+
+_TINY_PDF = b"%PDF-1.4\n%%EOF\n"
+_TINY_WAV = b"RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00"
+_TINY_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+
+def test_load_media_file_all_modalities_and_wire_parts(tmp_path: Path) -> None:
+    from quartz.core.compact import _content_tokens
+    from quartz.media import load_media_file
+
+    pdf_path = tmp_path / "report.pdf"
+    pdf_path.write_bytes(_TINY_PDF)
+    wav_path = tmp_path / "clip.wav"
+    wav_path.write_bytes(_TINY_WAV)
+    mp4_path = tmp_path / "demo.mp4"
+    mp4_path.write_bytes(_TINY_MP4)
+    img_path = tmp_path / "shot.png"
+    img_path.write_bytes(_TINY_PNG)
+
+    pdf_att = load_media_file(pdf_path)
+    assert pdf_att.resolved_modality == "file"
+    pdf_part = pdf_att.to_openai_part()
+    assert pdf_part["type"] == "file"
+    assert pdf_part["file"]["filename"] == "report.pdf"
+    assert pdf_part["file"]["file_data"].startswith("data:application/pdf;base64,")
+
+    wav_att = load_media_file(wav_path)
+    assert wav_att.resolved_modality == "audio"
+    wav_part = wav_att.to_openai_part()
+    assert wav_part["type"] == "input_audio"
+    assert wav_part["input_audio"]["format"] == "wav"
+    assert base64.b64decode(wav_part["input_audio"]["data"]) == _TINY_WAV
+
+    mp4_att = load_media_file(mp4_path)
+    assert mp4_att.resolved_modality == "video"
+    mp4_part = mp4_att.to_openai_part()
+    assert mp4_part["type"] == "video_url"
+    assert mp4_part["video_url"]["url"].startswith("data:video/mp4;base64,")
+
+    img_att = load_media_file(img_path, detail="high")
+    img_part = img_att.to_openai_part()
+    assert img_part["image_url"]["detail"] == "high"
+
+    content = build_user_content("analyze all", [img_att, wav_att, mp4_att, pdf_att])
+    assert content_to_text(content) == "analyze all\n[image]\n[audio]\n[video]\n[file: report.pdf]"
+    assert _content_tokens(content) >= 1000 + 2000 + 4000 + 3000
+
+
+def test_load_media_file_rejects_bad_magic_and_unknown_ext(tmp_path: Path) -> None:
+    from quartz.media import load_media_file
+
+    bad_pdf = tmp_path / "fake.pdf"
+    bad_pdf.write_bytes(b"not a pdf")
+    with pytest.raises(ValueError, match="not a valid application/pdf"):
+        load_media_file(bad_pdf)
+
+    bad_wav = tmp_path / "fake.wav"
+    bad_wav.write_bytes(b"not a wav")
+    with pytest.raises(ValueError, match="not a valid audio/wav"):
+        load_media_file(bad_wav)
+
+    txt = tmp_path / "readme.txt"
+    txt.write_text("plain text")
+    with pytest.raises(ValueError, match="Unsupported media format"):
+        load_media_file(txt)
+
+
+def test_extract_inline_media_mentions_respects_allowed_modalities(tmp_path: Path) -> None:
+    from quartz.core.images import extract_inline_media_mentions
+
+    (tmp_path / "shot.png").write_bytes(_TINY_PNG)
+    (tmp_path / "doc.pdf").write_bytes(_TINY_PDF)
+    (tmp_path / "clip.wav").write_bytes(_TINY_WAV)
+    (tmp_path / "demo.mp4").write_bytes(_TINY_MP4)
+    (tmp_path / "main.py").write_text("x = 1\n")
+
+    prompt = "Inspect @shot.png @doc.pdf @clip.wav @demo.mp4 @main.py"
+
+    # Unknown model capabilities (None) -> conservative image-only default
+    default_found = extract_inline_media_mentions(prompt, tmp_path, allowed_modalities=None)
+    assert [a.label for a in default_found] == ["shot.png"]
+
+    # Full 5-modality model (e.g. muse-ember-1.1 on OpenRouter) -> attaches all 4 media, leaves .py as text
+    all_found = extract_inline_media_mentions(
+        prompt,
+        tmp_path,
+        allowed_modalities=frozenset({"text", "image", "audio", "video", "file"}),
+    )
+    assert [a.label for a in all_found] == ["shot.png", "doc.pdf", "clip.wav", "demo.mp4"]
+
+
+def test_prune_old_media_prunes_all_modalities() -> None:
+    from quartz.core.images import prune_old_media
+
+    msgs = [
+        {"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAA"}}]},
+        {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "BBB", "format": "wav"}}]},
+        {"role": "user", "content": [{"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,CCC"}}]},
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,DDD"}}]},
+    ]
+    pruned = prune_old_media(msgs, keep_recent=2)
+    assert pruned[0]["content"][0] == {"type": "text", "text": "[omitted older video]"}
+    assert pruned[1]["content"][0] == {"type": "text", "text": "[omitted older audio]"}
+    assert pruned[2]["content"][0]["type"] == "file"
+    assert pruned[3]["content"][0]["type"] == "image_url"
+
+
+def test_parse_model_detail_modalities_openrouter_and_opencode_go() -> None:
+    from quartz.providers.openai import parse_model_detail
+
+    or_detail = parse_model_detail(
+        {
+            "id": "meta/muse-ember-1.1",
+            "context_length": 1048576,
+            "architecture": {
+                "input_modalities": ["text", "image", "video", "file", "audio"],
+                "output_modalities": ["text"],
+            },
+        }
+    )
+    assert or_detail is not None
+    assert or_detail.input_modalities == frozenset({"text", "image", "video", "file", "audio"})
+    assert or_detail.input_mime_types is None
+
+    oc_detail = parse_model_detail(
+        {
+            "id": "muse-ember-1.1",
+            "type": "chat",
+            "modalities": {
+                "input": ["text", "image/jpeg", "image/png", "video/mp4", "application/pdf"],
+                "output": ["text"],
+            },
+        }
+    )
+    assert oc_detail is not None
+    assert oc_detail.input_modalities == frozenset({"text", "image", "video", "file"})
+    assert oc_detail.input_mime_types == frozenset({"image/jpeg", "image/png", "video/mp4", "application/pdf"})
+
+
+def test_openai_provider_video_as_file_rewriting_and_downgrade() -> None:
+    from quartz.providers.base import ProviderCapabilities
+    from quartz.providers.openai import OpenAIProvider
+
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},
+            ],
+        }
+    ]
+    or_client = OpenAIProvider(api_key="k", capabilities=ProviderCapabilities(video_as_file=False))
+    assert or_client._prepare_messages(msgs)[0]["content"][1]["type"] == "video_url"
+
+    oc_client = OpenAIProvider(api_key="k", capabilities=ProviderCapabilities(video_as_file=True))
+    rewritten = oc_client._prepare_messages(msgs)
+    assert rewritten[0]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "video.mp4", "file_data": "data:video/mp4;base64,AAAA"},
+    }
+    # Original messages untouched
+    assert msgs[0]["content"][1]["type"] == "video_url"
+
+    # Auto-downgrade on 400 mentioning video_url
+    assert or_client._maybe_downgrade_capabilities(
+        400, "messages[0].content[1].type: content type video_url is not portable", {"messages": msgs}
+    )
+    assert or_client.capabilities.video_as_file is True
+
+
+def test_check_media_support_warns_on_unsupported_modality_and_mime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.providers.openai import ModelDetails
+    from quartz.providers.registry import _MODEL_DETAILS_CACHE, check_media_support, clear_effort_cache
+
+    clear_effort_cache()
+    monkeypatch.setattr(
+        "quartz.providers.registry.resolve_provider_credentials",
+        lambda prov: ("key", "https://opencode.ai/inference/go/openai/v1", "auth.json"),
+    )
+    _MODEL_DETAILS_CACHE[("opencode-go", "https://opencode.ai/inference/go/openai/v1")] = [
+        ModelDetails(
+            id="muse-ember-1.1",
+            input_modalities=frozenset({"text", "image", "video", "file"}),
+            input_mime_types=frozenset({"image/png", "video/mp4", "application/pdf"}),
+        )
+    ]
+    try:
+        assert check_media_support("opencode-go", "muse-ember-1.1", "video", "video/mp4") is None
+        assert check_media_support("opencode-go", "muse-ember-1.1", "file", "application/pdf") is None
+        warn_audio = check_media_support("opencode-go", "muse-ember-1.1", "audio", "audio/wav")
+        assert warn_audio is not None and "audio" in warn_audio
+        warn_mkv = check_media_support("opencode-go", "muse-ember-1.1", "video", "video/x-matroska")
+        assert warn_mkv is not None and "video/x-matroska" in warn_mkv
+        # Unknown model -> never warns
+        assert check_media_support("opencode-go", "unknown-model", "audio", "audio/wav") is None
+    finally:
+        clear_effort_cache()
+
+
+async def test_kernel_view_media_forwards_pdf_mid_turn(tmp_path: Path) -> None:
+    from quartz.core.loop import agent_loop
+    from quartz.kernel.client import KernelClient
+    from quartz.providers.base import CompletionResult, ToolCall, Usage
+
+    pdf_path = tmp_path / "doc.pdf"
+    pdf_path.write_bytes(_TINY_PDF)
+
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        res = await kernel.exec_cell("view_media('doc.pdf')")
+        assert res.ok
+        assert len(res.images) == 1
+        assert res.images[0]["mime_type"] == "application/pdf"
+        assert res.images[0]["modality"] == "file"
+
+        calls = [0]
+        seen_messages: list[list[dict[str, object]]] = []
+
+        class _DummyClient:
+            async def complete(
+                self,
+                model: str,
+                messages: list[dict[str, object]],
+                tools: object = None,
+                *,
+                effort: str | None = None,
+            ) -> CompletionResult:
+                del model, tools, effort
+                calls[0] += 1
+                seen_messages.append(list(messages))
+                if calls[0] == 1:
+                    return CompletionResult(
+                        text="",
+                        tool_calls=[
+                            ToolCall(
+                                id="call_1",
+                                name="ipython",
+                                arguments='{"code": "view_media(\'doc.pdf\')"}',
+                            )
+                        ],
+                        usage=Usage(input_tokens=10, output_tokens=5),
+                    )
+                return CompletionResult(
+                    text="Read the PDF.",
+                    tool_calls=[],
+                    usage=Usage(input_tokens=10, output_tokens=5),
+                )
+
+        answer, _, _ = await agent_loop(
+            _DummyClient(),  # type: ignore[arg-type]
+            "m",
+            "sys",
+            [{"role": "user", "content": "check doc.pdf"}],
+            kernel,
+            stream=False,
+        )
+        assert answer == "Read the PDF."
+        media_msgs = [m for m in seen_messages[1] if m["role"] == "user" and isinstance(m["content"], list)]
+        assert len(media_msgs) == 1
+        part = media_msgs[0]["content"][1]
+        assert part["type"] == "file"
+        assert part["file"]["filename"] == "doc.pdf"
+    finally:
+        kernel.close()
+
+
+def test_rewrite_pasted_media_paths_drag_drop_and_file_manager_copy(tmp_path: Path) -> None:
+    from quartz.core.images import rewrite_pasted_media_paths
+
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(_TINY_PNG)
+    spaced = tmp_path / "My Video 1.mp4"
+    spaced.write_bytes(_TINY_MP4)
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(_TINY_PDF)
+    code = tmp_path / "main.py"
+    code.write_text("print(1)\n")
+
+    # 1. Single shell-quoted drag-and-drop path with spaces
+    res = rewrite_pasted_media_paths(f"'{spaced}'", tmp_path)
+    assert res is not None
+    assert res[0] == '@"My Video 1.mp4" '
+
+    # 2. Multiple shell-quoted drag-and-drop paths
+    res = rewrite_pasted_media_paths(f"'{shot}' '{pdf}'", tmp_path)
+    assert res is not None
+    assert res[0] == "@shot.png @report.pdf "
+
+    # 3. file:// URI with percent-encoded spaces (file manager Ctrl+C -> Ctrl+Shift+V)
+    uri = f"file://{spaced.as_posix().replace(' ', '%20')}\nfile://{pdf.as_posix()}"
+    res = rewrite_pasted_media_paths(uri, tmp_path)
+    assert res is not None
+    assert res[0] == '@"My Video 1.mp4" @report.pdf '
+
+    # 4. Backslash-escaped spaces (terminal drag-and-drop)
+    escaped = str(spaced).replace(" ", "\\ ")
+    res = rewrite_pasted_media_paths(escaped, tmp_path)
+    assert res is not None
+    assert res[0] == '@"My Video 1.mp4" '
+
+    # 5. Normal prose / code / non-media file paths are NOT rewritten
+    assert rewrite_pasted_media_paths("hello world", tmp_path) is None
+    assert rewrite_pasted_media_paths(str(code), tmp_path) is None
+    assert rewrite_pasted_media_paths(f"{shot} and some text", tmp_path) is None
+
+
+def test_native_dock_paste_rewrites_media_and_clipboard_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.media import MediaAttachment
+    from quartz.tui.native_dock import NativeDock
+    from quartz.tui.native_keys import KeyEvent, PasteEvent
+
+    video = tmp_path / "demo clip.mp4"
+    video.write_bytes(_TINY_MP4)
+
+    rt = SimpleNamespace(
+        cwd=tmp_path,
+        provider_name="openrouter",
+        model="meta/muse-ember-1.1",
+        pending_images=[],
+        kernel=None,
+    )
+    dock = NativeDock(rt)  # type: ignore[arg-type]
+
+    # Drag-and-drop / Ctrl+Shift+V paste rewrites to @"demo clip.mp4"
+    dock.dispatch_event(PasteEvent(f"'{video}'"))
+    assert dock._editor.text == '@"demo clip.mp4" '
+
+    # Ctrl+V with a clipboard image queues it into rt.pending_images
+    fake_img = MediaAttachment(
+        mime_type="image/png",
+        data_b64=base64.b64encode(_TINY_PNG).decode("ascii"),
+        label="clipboard.png",
+        modality="image",
+    )
+    monkeypatch.setattr("quartz.tui.clipboard.read_clipboard_image", lambda: fake_img)
+    dock.dispatch_event(KeyEvent("ctrl+v"))
+    assert len(rt.pending_images) == 1
+    assert rt.pending_images[0].label == "clipboard.png"

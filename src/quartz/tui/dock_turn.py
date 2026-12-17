@@ -22,7 +22,8 @@ from quartz.core.background import (
 from quartz.core.background import (
     query_running_bash as query_running_bash,
 )
-from quartz.core.images import build_user_content, extract_inline_image_mentions
+from quartz.core.images import build_user_content, extract_inline_media_mentions
+from quartz.core.providers_service import discovered_input_modalities
 from quartz.tui.palette import active_palette
 from quartz.tui.render import (
     TurnProgressTracker,
@@ -106,7 +107,12 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
     active_printer.block(render_user_prompt(text, width=dock.terminal_width))
 
     try:
-        inline_images = extract_inline_image_mentions(text, dock.rt.cwd)
+        allowed_mods = discovered_input_modalities(
+            getattr(dock.rt, "provider_name", ""), getattr(dock.rt, "model", "")
+        )
+        inline_images = extract_inline_media_mentions(
+            text, dock.rt.cwd, allowed_modalities=allowed_mods
+        )
     except (OSError, ValueError) as exc:
         active_printer.block(Text(f"Error: {exc}", style=active_palette().error))
         dock._invalidate()

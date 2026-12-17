@@ -9,8 +9,10 @@ from __future__ import annotations
 from quartz.auth.store import auth_file_path, load_provider_auth
 from quartz.providers.registry import (
     PROVIDERS,
+    check_media_support,
     delete_provider_auth,
     discover_models,
+    discovered_input_modalities,
     list_logged_in_providers,
     load_model_config,
     policy_efforts,
@@ -22,8 +24,10 @@ from quartz.providers.selection import _provider_ready, _provider_status_label
 __all__ = [
     "PROVIDERS",
     "auth_file_path",
+    "check_media_support",
     "delete_provider_auth",
     "discover_models",
+    "discovered_input_modalities",
     "is_provider_ready",
     "list_logged_in_providers",
     "load_model_config",

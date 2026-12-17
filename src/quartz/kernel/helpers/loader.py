@@ -13,7 +13,7 @@ from typing import Any
 
 from .env import env_info, now
 from .fs import edit, find, ls, outline, read, write
-from .media import attach_file, view_image
+from .media import attach_file, view_image, view_media
 from .scratch import scratch
 from .search import rg
 from .skills import find_skills
@@ -52,6 +52,7 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
     "edit": edit,
     "write": write,
     "view_image": view_image,
+    "view_media": view_media,
     "attach_file": attach_file,
     "find_skills": find_skills,
     "env_info": env_info,
@@ -246,7 +247,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
         "(r'...' regex, fixed=True for literal search, context=3; keep outputs lean, check `docs/` or repo index first)",
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
-        "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, "
+        "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `view_media(path)` (image/audio/video/PDF), `attach_file(path, label=None)`, "
         "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, `scratch()`, "
         "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
     ]

@@ -915,23 +915,80 @@ els.browseOpenHere.addEventListener('click', async () => {
   try { await openOrCreateTerminalIn(state.browsePath, { forceNew: true }); } catch (err) { showToast(err.message); }
 });
 
+function uploadFilesWithProgress(files) {
+  if (!state.termId || !files?.length) return Promise.resolve();
+  const fd = new FormData();
+  let totalBytes = 0;
+  for (const f of files) {
+    fd.append('files', f, f.name || 'upload.bin');
+    totalBytes += f.size || 0;
+  }
+  const url = `/api/terminals/${encodeURIComponent(state.termId)}/upload?inject=1`;
+  showToast('uploading…');
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && totalBytes > 1024 * 1024) {
+        const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+        showToast(`uploading ${pct}%…`);
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) {
+          showToast(`inserted ${(data.files || []).length} @file mention(s)`);
+        } else {
+          showToast(data.error || `upload failed (${xhr.status})`);
+        }
+      } catch {
+        showToast(xhr.status >= 200 && xhr.status < 300 ? 'uploaded' : `upload failed (${xhr.status})`);
+      }
+      resolve();
+    };
+    xhr.onerror = () => {
+      showToast('upload failed (network error)');
+      resolve();
+    };
+    xhr.send(fd);
+  });
+}
+
 els.btnAttach.addEventListener('click', () => els.fileInput.click());
 els.fileInput.addEventListener('change', async () => {
-  if (!state.termId || !els.fileInput.files?.length) return;
-  const fd = new FormData();
-  for (const f of els.fileInput.files) fd.append('files', f, f.name || 'upload.bin');
   try {
-    showToast('uploading…');
-    const data = await api(`/api/terminals/${encodeURIComponent(state.termId)}/upload?inject=1`, {
-      method: 'POST',
-      body: fd,
-    });
-    showToast(`inserted ${(data.files || []).length} @file mention(s)`);
-  } catch (err) {
-    showToast(err.message);
+    await uploadFilesWithProgress(els.fileInput.files);
   } finally {
     els.fileInput.value = '';
   }
+});
+
+// Drag-and-drop file upload onto the terminal workspace.
+let dropDepth = 0;
+const dropTarget = document.getElementById('terminal-stage') || document.body;
+dropTarget.addEventListener('dragenter', (ev) => {
+  if (!ev.dataTransfer?.types?.includes('Files')) return;
+  ev.preventDefault();
+  dropDepth += 1;
+  dropTarget.classList.add('drop-active');
+});
+dropTarget.addEventListener('dragover', (ev) => {
+  if (!ev.dataTransfer?.types?.includes('Files')) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'copy';
+});
+dropTarget.addEventListener('dragleave', () => {
+  dropDepth = Math.max(0, dropDepth - 1);
+  if (dropDepth === 0) dropTarget.classList.remove('drop-active');
+});
+dropTarget.addEventListener('drop', async (ev) => {
+  if (!ev.dataTransfer?.files?.length) return;
+  ev.preventDefault();
+  dropDepth = 0;
+  dropTarget.classList.remove('drop-active');
+  await uploadFilesWithProgress(ev.dataTransfer.files);
 });
 
 els.btnFiles.addEventListener('click', async () => {

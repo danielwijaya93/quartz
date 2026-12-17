@@ -110,7 +110,7 @@ def test_completion_engine_reflects_registry(tmp_path: Path) -> None:
     engine = CompletionEngine(tmp_path)
     offered = [c.value for c in engine.complete("/")]
 
-    for expected in ["/login", "/logout", "/model", "/continue", "/image", "/helpers", "/help", "/exit"]:
+    for expected in ["/login", "/logout", "/model", "/continue", "/attach", "/helpers", "/help", "/exit"]:
         assert expected in offered
 
 
@@ -285,11 +285,11 @@ def test_real_runtime_cmd_image_and_clear(tmp_path: Path, monkeypatch: pytest.Mo
     )
     img_path.write_bytes(png_bytes)
 
-    assert _handle_slash_command(rt, "/image sample.png") is False
+    assert _handle_slash_command(rt, "/attach sample.png") is False
     assert len(rt.pending_images) == 1
     assert rt.pending_images[0].label == "sample.png"
 
-    assert _handle_slash_command(rt, "/image clear") is False
+    assert _handle_slash_command(rt, "/attach clear") is False
     assert rt.pending_images == []
 
 

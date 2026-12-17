@@ -145,32 +145,36 @@ async def _run_headless_async(
     from pathlib import Path
 
     from quartz.core.images import (
-        ImageAttachment,
+        MediaAttachment,
         build_user_content,
-        extract_inline_image_mentions,
-        load_image_file,
+        extract_inline_media_mentions,
+        load_media_file,
     )
+    from quartz.core.providers_service import discovered_input_modalities
     from quartz.core.turn import run_turn
 
-    cli_images: list[ImageAttachment] = []
-    for raw_img in image_args:
-        img_path = Path(raw_img).expanduser()
-        if not img_path.is_absolute():
-            img_path = rt.cwd / img_path
+    cli_media: list[MediaAttachment] = []
+    for raw_media in image_args:
+        media_path = Path(raw_media).expanduser()
+        if not media_path.is_absolute():
+            media_path = rt.cwd / media_path
         try:
-            cli_images.append(load_image_file(img_path))
+            cli_media.append(load_media_file(media_path))
         except (FileNotFoundError, ValueError) as exc:
             _print_error(str(exc))
             return 1
     try:
-        cli_images.extend(extract_inline_image_mentions(prompt, rt.cwd))
+        allowed_mods = discovered_input_modalities(getattr(rt, "provider_name", ""), getattr(rt, "model", ""))
+        cli_media.extend(
+            extract_inline_media_mentions(prompt, rt.cwd, allowed_modalities=allowed_mods)
+        )
     except (OSError, ValueError) as exc:
         _print_error(str(exc))
         return 1
     from quartz.core.prompt import expand_skill_prompt
 
     expanded_prompt, _ = expand_skill_prompt(prompt, cwd=rt.cwd)
-    rt.messages.append({"role": "user", "content": build_user_content(expanded_prompt, cli_images)})
+    rt.messages.append({"role": "user", "content": build_user_content(expanded_prompt, cli_media)})
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr = _get_attr("herdr")
     herdr.working()
@@ -206,8 +210,9 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
     from rich.text import Text
 
     from quartz import __version__
-    from quartz.core.images import build_user_content, extract_inline_image_mentions
+    from quartz.core.images import build_user_content, extract_inline_media_mentions
     from quartz.core.loop import drain_bash_events
+    from quartz.core.providers_service import discovered_input_modalities
     from quartz.core.turn import TurnStatus, run_interactive_turn
 
     console = _get_attr("console")
@@ -276,7 +281,10 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
                 continue
 
             try:
-                inline_images = extract_inline_image_mentions(user_input, rt.cwd)
+                allowed_mods = discovered_input_modalities(getattr(rt, "provider_name", ""), getattr(rt, "model", ""))
+                inline_images = extract_inline_media_mentions(
+                    user_input, rt.cwd, allowed_modalities=allowed_mods
+                )
             except (OSError, ValueError) as exc:
                 console.print(f"[red]Error: {escape(str(exc))}[/red]")
                 continue
@@ -373,10 +381,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("-p", "--prompt", help="Run a single prompt in headless mode and exit.")
     parser.add_argument(
         "--image",
+        "--attach",
+        dest="image",
         action="append",
         default=[],
         metavar="PATH",
-        help="Attach an image file to the -p prompt (repeatable).",
+        help="Attach an image, audio, video, or PDF file to the -p prompt (repeatable).",
     )
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="Working directory for the agent.")
     parser.add_argument("-c", "--continue", dest="cont", action="store_true", help="Resume the most recent session.")

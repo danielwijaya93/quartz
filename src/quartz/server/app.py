@@ -300,7 +300,14 @@ class _ServerRoutes:
         if not uploaded:
             return JSONResponse({"error": "No files provided"}, status_code=400)
         if request.query_params.get("inject", "1") != "0" and term.alive:
-            mentions = " ".join(f"@{f['rel_path']}" for f in uploaded) + " "
+            parts: list[str] = []
+            for f in uploaded:
+                rel = str(f["rel_path"])
+                if any(ch.isspace() for ch in rel) or any(ch in rel for ch in "()[]\"'"):
+                    parts.append(f'@"{rel.replace(chr(34), chr(92) + chr(34))}"')
+                else:
+                    parts.append(f"@{rel}")
+            mentions = " ".join(parts) + " "
             with contextlib.suppress(OSError, ValueError):
                 self.terminals.write_input(term_id, mentions)
         return JSONResponse({"files": uploaded}, status_code=201)
