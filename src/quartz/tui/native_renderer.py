@@ -349,7 +349,7 @@ def build_bg_jobs_renderable(
     )
     visible_jobs = [job for _, job in ordered[: max(1, max_rows)]]
     rows: list[Text] = []
-    safe_width = max(24, width)
+    safe_width = max(1, int(width))
 
     for job in visible_jobs:
         clock = _format_job_clock(job.get("started_at"))
@@ -365,7 +365,10 @@ def build_bg_jobs_renderable(
             body = raw_cmd or f"pid {job.get('pid', '?')}"
 
         fixed_cells = cell_len(prefix_lead) + cell_len(clock_part) + cell_len(status_part)
-        body_budget = max(8, safe_width - fixed_cells)
+        if clock_part and fixed_cells + 8 > safe_width:
+            clock_part = ""
+            fixed_cells = cell_len(prefix_lead) + cell_len(status_part)
+        body_budget = max(0, safe_width - fixed_cells)
         if cell_len(body) > body_budget:
             if body_budget > 4:
                 body = _clip_cells(body, body_budget - 4).rstrip() + " ..."
@@ -376,13 +379,17 @@ def build_bg_jobs_renderable(
         row.append(prefix_lead, style=pal.warning)
         if clock_part:
             row.append(clock_part, style="dim")
-        row.append(body)
+        if body:
+            row.append(body)
         row.append(status_part, style=pal.warning)
         rows.append(row)
 
     overflow = len(jobs) - len(visible_jobs)
     if overflow > 0:
-        rows.append(Text(f"  +{overflow} more · /jobs", style="dim"))
+        more_text = f"  +{overflow} more · /jobs"
+        if cell_len(more_text) > safe_width:
+            more_text = _clip_cells(more_text, safe_width)
+        rows.append(Text(more_text, style="dim"))
     return Group(*rows)
 
 
@@ -450,6 +457,8 @@ class InlineRenderer:
         self._cursor_row = 0
         self._cursor_visible = True
         self._painted_width: int | None = None
+        self._painted_height: int | None = None
+        self._scrollback_width: int | None = None
         self._history: deque[_ScrollbackEntry] = deque(maxlen=_MAX_SCROLLBACK_ENTRIES)
         self._pending_scrollback: list[str] = []
 
@@ -460,6 +469,10 @@ class InlineRenderer:
     @property
     def painted_width(self) -> int | None:
         return self._painted_width
+
+    @property
+    def cursor_row(self) -> int:
+        return self._cursor_row
 
     def queue_renderable(self, *objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> None:
         text = render_to_ansi(*objects, width=width, leading_newline=leading_newline, **kwargs)
@@ -482,13 +495,35 @@ class InlineRenderer:
             seq += f"\x1b[{self._cursor_row}A"
         return seq
 
-    def paint(self, lines: list[str], cursor: tuple[int, int] | None, *, width: int) -> None:
+    def paint(
+        self,
+        lines: list[str],
+        cursor: tuple[int, int] | None,
+        *,
+        width: int,
+        height: int | None = None,
+        force: bool = False,
+    ) -> None:
         """Flush any queued scrollback above the region, then paint ``lines``."""
         with self._lock:
             pending = "".join(self._pending_scrollback)
             self._pending_scrollback.clear()
 
-        if not pending and lines == self._painted_lines and self._painted_width == width:
+        height_changed = (
+            height is not None
+            and self._painted_height is not None
+            and self._painted_height != height
+        )
+
+        if (
+            not pending
+            and not force
+            and not height_changed
+            and lines == self._painted_lines
+            and self._painted_width == width
+        ):
+            if height is not None:
+                self._painted_height = height
             # Only move cursor if needed
             self._park_cursor(cursor)
             return
@@ -511,7 +546,9 @@ class InlineRenderer:
         prev_len = len(self._painted_lines)
         new_len = len(lines)
         full_redraw = (
-            not self._painted_lines
+            force
+            or height_changed
+            or not self._painted_lines
             or self._painted_width != width
             or new_len != prev_len
         )
@@ -522,8 +559,7 @@ class InlineRenderer:
                     out.append("\r\n")
                 out.append("\r\x1b[2K")
                 out.append(line)
-            if prev_len > new_len:
-                out.append("\x1b[J")
+            out.append("\x1b[J")
             final_row = max(0, new_len - 1)
         else:
             # Same height and width: line-diff only changed rows
@@ -540,6 +576,10 @@ class InlineRenderer:
 
         self._painted_lines = list(lines)
         self._painted_width = width
+        if height is not None:
+            self._painted_height = height
+        if self._scrollback_width is None:
+            self._scrollback_width = width
         self._cursor_row = final_row
 
         out.extend(self._cursor_move_seq(cursor, new_len))
@@ -571,9 +611,11 @@ class InlineRenderer:
         if seq:
             self._write("".join(seq))
 
-    def rebuild_scrollback(self, columns: int) -> bool:
+    def rebuild_scrollback(self, columns: int, *, force: bool = False) -> bool:
         """Clear viewport+scrollback and re-render buffered entries at ``columns``."""
-        if self._painted_width is None or columns <= 0 or self._painted_width == columns:
+        if columns <= 0:
+            return False
+        if not force and (self._scrollback_width is None or self._scrollback_width == columns):
             return False
         with self._lock:
             entries = list(self._history)
@@ -600,6 +642,7 @@ class InlineRenderer:
         self._painted_lines = []
         self._cursor_row = 0
         self._painted_width = columns
+        self._scrollback_width = columns
         return True
 
     def clear_region(self) -> None:

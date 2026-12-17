@@ -380,9 +380,19 @@ class NativeDock(DockInputFlowMixin):
 
     # -- Frame composition & painting -------------------------------------
 
-    def render_frame(self) -> tuple[list[str], tuple[int, int] | None]:
+    def render_frame(
+        self,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> tuple[list[str], tuple[int, int] | None]:
         """Build the ANSI lines and optional cursor position for the current frame."""
-        width = self.terminal_width
+        if width is None or height is None:
+            dims_w, dims_h = self._terminal_dims()
+            if width is None:
+                width = dims_w
+            if height is None:
+                height = dims_h
         if self._modal_stack:
             return self._modal_stack[-1].render(width)
         with self._lock:
@@ -399,7 +409,7 @@ class NativeDock(DockInputFlowMixin):
             banner=self._banner_text(width),
             bg_jobs=bg_jobs,
             command_output=command_output,
-            max_height=self.terminal_height,
+            max_height=height,
             command_output_scroll_offset=scroll_offset,
             command_output_window=window_holder,
         )
@@ -414,12 +424,13 @@ class NativeDock(DockInputFlowMixin):
                 self._command_output_scroll_offset = window.scroll_offset
         return frame
 
-    def _paint_now(self) -> None:
+    def _paint_now(self, *, force: bool = False) -> None:
         self._paint_scheduled = False
         if self._exiting:
             return
-        lines, cursor = self.render_frame()
-        self._renderer.paint(lines, cursor, width=self.terminal_width)
+        width, height = self._terminal_dims()
+        lines, cursor = self.render_frame(width=width, height=height)
+        self._renderer.paint(lines, cursor, width=width, height=height, force=force)
 
     def _schedule_paint(self) -> None:
         if self._exiting:
@@ -594,5 +605,8 @@ class NativeDock(DockInputFlowMixin):
     def _printer(self) -> Any:
         return _active_printer()
     def _on_resize(self) -> None:
-        self._renderer.rebuild_scrollback(self.terminal_width)
-        self._paint_now()
+        width, height = self._terminal_dims()
+        rebuilt = self._renderer.rebuild_scrollback(width)
+        if not rebuilt and self._renderer.cursor_row >= height:
+            rebuilt = self._renderer.rebuild_scrollback(width, force=True)
+        self._paint_now(force=not rebuilt)

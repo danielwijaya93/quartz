@@ -402,17 +402,32 @@ async function sendInput(data) {
   }
 }
 
-async function syncResize() {
+let lastSyncedResize = { termId: null, cols: 0, rows: 0 };
+
+async function syncResize({ force = false } = {}) {
   if (!state.term || !state.fitAddon) return;
   state.fitAddon.fit();
   if (!state.termId) return;
+  const cols = state.term.cols;
+  const rows = state.term.rows;
+  if (
+    !force
+    && lastSyncedResize.termId === state.termId
+    && lastSyncedResize.cols === cols
+    && lastSyncedResize.rows === rows
+  ) {
+    return;
+  }
+  lastSyncedResize = { termId: state.termId, cols, rows };
   try {
     await api(`/api/terminals/${encodeURIComponent(state.termId)}/resize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cols: state.term.cols, rows: state.term.rows }),
+      body: JSON.stringify({ cols, rows }),
     });
-  } catch {}
+  } catch {
+    lastSyncedResize = { termId: null, cols: 0, rows: 0 };
+  }
 }
 
 function updateJumpBottomVisibility() {
@@ -456,6 +471,9 @@ function initXterm() {
   state.fitAddon = fitAddon;
   setTimeout(() => syncResize(), 150);
   window.addEventListener('resize', scheduleResize);
+  if (typeof ResizeObserver === 'function' && els.mount) {
+    new ResizeObserver(() => scheduleResize()).observe(els.mount);
+  }
 }
 
 function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) {
