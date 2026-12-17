@@ -31,7 +31,7 @@ from quartz.tui.images import (
 from quartz.tui.native_dock import NativeDock
 from quartz.tui.native_keys import KeyEvent
 from quartz.tui.native_modals import NativeOptionPicker
-from quartz.tui.native_renderer import InlineRenderer
+from quartz.tui.native_renderer import InlineRenderer, build_bg_jobs_renderable, render_rich_lines
 
 
 def _make_runtime(tmp_path: Path, *, plain_output: bool = False) -> _CLIRuntime:
@@ -242,6 +242,80 @@ def test_rebuild_scrollback_clears_and_rerenders_at_new_width() -> None:
     assert "alpha beta" in out
     assert "raw line" in out
     assert renderer.rebuild_scrollback(30) is False
+
+
+def test_paint_width_change_erases_below_even_when_line_count_unchanged() -> None:
+    stream = io.StringIO()
+    renderer = InlineRenderer(stream)
+    renderer.paint(["─" * 140, "❯ ", "banner wide"], (1, 2), width=140, height=30)
+    stream.seek(0)
+    stream.truncate(0)
+
+    renderer.paint(["─" * 70, "❯ ", "banner narrow"], (1, 2), width=70, height=30)
+    out = stream.getvalue()
+    assert "\x1b[J" in out
+    assert "banner narrow" in out
+
+
+def test_rebuild_scrollback_still_runs_after_intermediate_paint_at_new_width() -> None:
+    stream = io.StringIO()
+    renderer = InlineRenderer(stream)
+    renderer.paint(["dock"], (0, 0), width=140, height=40)
+    renderer.queue_renderable(Text("alpha beta gamma delta epsilon"), width=140)
+    # Simulate a tick painting at the new width during the 80ms SIGWINCH debounce.
+    renderer.paint(["dock"], (0, 0), width=73, height=40)
+    stream.seek(0)
+    stream.truncate(0)
+
+    assert renderer.rebuild_scrollback(73) is True
+    assert "\x1b[3J\x1b[2J\x1b[H" in stream.getvalue()
+    assert renderer.rebuild_scrollback(73) is False
+
+
+def test_height_only_resize_repaints_bg_jobs_and_banner_below_prompt(tmp_path: Path) -> None:
+    dims = [48, 40]
+    rt = _make_runtime(tmp_path)
+    stream = io.StringIO()
+    dock = NativeDock(rt, history_path=tmp_path / "history", stream=stream, size_fn=lambda: (dims[0], dims[1]))
+    dock._bg_count = 2
+    dock._bg_jobs = [
+        {"kind": "cron", "description": "every 10 minutes", "started_at": 1_700_000_000.0},
+        {"kind": "bash", "command": "uv run python bench_runner_final.py", "started_at": 1_700_000_100.0},
+    ]
+    dock._paint_now()
+    stream.seek(0)
+    stream.truncate(0)
+
+    # Soft keyboard opens: height shrinks, width unchanged.
+    dims[1] = 20
+    dock._on_resize()
+    out = stream.getvalue()
+    assert "\x1b[3J" not in out
+    assert "cron (every 10 minutes)" in out
+    assert "uv run python bench" in out
+    assert "gpt-5" in out
+    assert "\x1b[J" in out
+
+    # Soft keyboard closes: height grows back, even a plain _paint_now() repaints.
+    stream.seek(0)
+    stream.truncate(0)
+    dims[1] = 40
+    dock._paint_now()
+    out2 = stream.getvalue()
+    assert "cron (every 10 minutes)" in out2
+    assert "gpt-5" in out2
+
+
+def test_build_bg_jobs_renderable_fits_narrow_mobile_width() -> None:
+    jobs = [
+        {"kind": "cron", "description": "every 10 minutes", "started_at": 1_700_000_000.0},
+        {"kind": "bash", "command": "uv run python /home/user/.quartz/scratch/bench.py", "started_at": 1_700_000_100.0},
+    ]
+    for width in (20, 28, 40):
+        renderable = build_bg_jobs_renderable(jobs, width)
+        assert renderable is not None
+        lines = [line for line in render_rich_lines(renderable, width) if line]
+        assert len(lines) == 2
 
 
 def test_history_file_is_prompt_toolkit_compatible(tmp_path: Path) -> None:
