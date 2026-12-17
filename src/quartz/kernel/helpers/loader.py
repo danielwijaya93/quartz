@@ -247,7 +247,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
         "(r'...' regex, fixed=True for literal search, context=3; keep outputs lean, check `docs/` or repo index first)",
         "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
-        "`edit(path, old, new)`, `write(path, content)`, `view_image(path)`, `view_media(path)` (image/audio/video/PDF), `attach_file(path, label=None)`, "
+        "`edit(path, edits=[(old, new), ...])` (batch one file's disjoint changes in a single call; short non-overlapping matches), `write(path, content)`, `view_image(path)`, `view_media(path)` (image/audio/video/PDF), `attach_file(path, label=None)`, "
         "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, `scratch()`, "
         "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
     ]

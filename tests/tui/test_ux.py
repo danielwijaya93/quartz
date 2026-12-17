@@ -384,7 +384,7 @@ def test_grouped_cell_summary_single_and_multi() -> None:
         [
             (1, "read('a.py')", CellResult(True, "", "", None), 0.10),
             (2, "read('b.py')", CellResult(True, "", "", None), 0.10),
-            (3, "edit('c.py', 'x', 'y')", CellResult(True, "", "", None), 0.10),
+            (3, "edit('c.py', [('x', 'y')])", CellResult(True, "", "", None), 0.10),
         ]
     )
     from rich.style import Style
@@ -565,7 +565,7 @@ def test_cell_intent_read_edit_write_helpers() -> None:
     assert describe_cell_intent("read('agent/ui.py')") == "Read agent/ui.py"
     assert describe_cell_intent("read('agent/ui.py', 1, 50)") == "Read agent/ui.py"
     assert describe_cell_intent("print(read('agent/ui.py', 200, 400))") == "Read agent/ui.py (200-400)"
-    assert describe_cell_intent("edit('agent/ui.py', 'a', 'b')") == "Edit agent/ui.py"
+    assert describe_cell_intent("edit('agent/ui.py', [('a', 'b')])") == "Edit agent/ui.py"
     assert describe_cell_intent("write('/tmp/x.py', 'hi')") == "Write /tmp/x.py"
     assert describe_cell_intent("view_image('/tmp/a.png')") == "View /tmp/a.png"
     assert describe_cell_intent("ls('.')") == "List"
@@ -804,7 +804,7 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert "Thinking... " in grp4.renderables[2].plain
     assert grp4.renderables[2].plain[0] in ui._SPINNER_FRAMES
 
-    tracker.start_tool("edit('agent/cli.py', 'a', 'b')")
+    tracker.start_tool("edit('agent/cli.py', [('a', 'b')])")
     grp5 = tracker._render_group()
     # Live view: the completed cell shows as its compact chip under the
     # thought lines, then the active-tool spinner. (Aggregation kicks in
@@ -815,7 +815,7 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert "Edit agent/cli.py... " in grp5.renderables[2].plain
     assert grp5.renderables[2].plain[0] in ui._SPINNER_FRAMES
 
-    tracker.add_tool_result(2, "edit('agent/cli.py', 'a', 'b')", CellResult(ok=True, stdout="ok\n", stderr="", result=None), 0.04)
+    tracker.add_tool_result(2, "edit('agent/cli.py', [('a', 'b')])", CellResult(ok=True, stdout="ok\n", stderr="", result=None), 0.04)
     grp6 = tracker._render_group()
     # Consecutive thought intervals now consolidate into a single total line,
     # and the two unprinted cells aggregate into one nested group.

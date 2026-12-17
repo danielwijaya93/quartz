@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import stat
 from pathlib import Path
@@ -193,8 +194,8 @@ def _atomic_write(path: Path, content: str, newline: str | None = None) -> None:
         raise
 
 
-def _find_unique_rstrip_span(text: str, old: str) -> str | None:
-    """Return the exact slice in `text` matching `old` after rstrip() per line, if unique."""
+def _find_unique_rstrip_span(text: str, old: str) -> tuple[int, int] | None:
+    """Return (start, end) offsets in `text` matching `old` after rstrip() per line, if unique."""
     if not old:
         return None
     old_lines = [line.rstrip() for line in old.splitlines()]
@@ -211,11 +212,12 @@ def _find_unique_rstrip_span(text: str, old: str) -> str | None:
     if len(matches) != 1:
         return None
     start_idx = matches[0]
+    start = sum(len(line) for line in raw_lines[:start_idx])
     span = "".join(raw_lines[start_idx : start_idx + n])
     # Preserve whether `old` ended with a newline so surrounding line breaks stay intact.
     if not old.endswith(("\n", "\r")) and span.endswith(("\r\n", "\n")):
         span = span.rstrip("\r\n")
-    return span
+    return start, start + len(span)
 
 
 def _match_line_numbers(text: str, old: str, limit: int = 8) -> list[int]:
@@ -259,43 +261,83 @@ def _closest_match_hint(text: str, old: str) -> str:
     return f". Closest match around line {best_idx + 1}:\n{snippet}"
 
 
-def edit(path: str, old: str, new: str) -> str:
-    """Replace an exact unique occurrence of `old` with `new` in `path` and return a unified diff. Read the target section first (read with raw=True for exact text) — blind edits fail on mismatch."""
+
+def edit(path: str, edits: list[tuple[str, str]]) -> str:
+    """Make precise file edits: one or more targeted replacements in a single call.
+
+    Each old text must uniquely match the original file (matched against the
+    original, not incrementally) and edits must not overlap. Batch changes to
+    one file in a single call; keep matches short and non-overlapping; merge
+    nearby changes into one edit instead of spanning large unchanged regions.
+    Read the target section first (read with raw=True for exact text) — blind
+    edits fail on mismatch. All edits apply atomically or not at all.
+    """
+    if isinstance(edits, tuple) and len(edits) == 2 and all(isinstance(e, str) for e in edits):
+        raise TypeError("edit() requires edits as a list of (old, new) pairs, e.g. edit(path, [(old, new)])")
+    if not isinstance(edits, (list, tuple)):
+        raise TypeError("edit() requires edits as a list of (old, new) pairs, e.g. edit(path, [(old, new)])")
+    if not edits:
+        raise ValueError("edit() requires at least one (old, new) pair in edits")
+    pairs: list[tuple[str, str]] = []
+    for i, item in enumerate(edits):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise TypeError(f"edits[{i}] must be an (old, new) pair, got {item!r}")
+        old_i, new_i = item
+        if not isinstance(old_i, str) or not isinstance(new_i, str):
+            raise TypeError(f"edits[{i}] old and new must both be str")
+        if not old_i:
+            raise ValueError(f"edits[{i}] old text must be non-empty")
+        pairs.append((old_i, new_i))
+
     p = Path(path).expanduser()
     raw_bytes = p.read_bytes()
     has_crlf = b"\r\n" in raw_bytes
     text = raw_bytes.decode("utf-8")
 
-    # If the file has CRLF but old was provided with LF, or vice versa, adapt old
-    if old not in text:
-        if has_crlf and "\r\n" not in old and "\n" in old:
-            adapted_old = old.replace("\n", "\r\n")
-            if adapted_old in text:
-                old = adapted_old
-        elif not has_crlf and "\r\n" in old:
-            adapted_old = old.replace("\r\n", "\n")
-            if adapted_old in text:
-                old = adapted_old
+    spans: list[tuple[int, int, str]] = []
+    for idx, (old, new) in enumerate(pairs):
+        # Adapt line endings to the file's convention.
+        if old not in text:
+            if has_crlf and "\r\n" not in old and "\n" in old:
+                adapted_old = old.replace("\n", "\r\n")
+                if adapted_old in text:
+                    old = adapted_old
+            elif not has_crlf and "\r\n" in old:
+                adapted_old = old.replace("\r\n", "\n")
+                if adapted_old in text:
+                    old = adapted_old
+        if has_crlf and "\r\n" not in new and "\n" in new:
+            new = new.replace("\n", "\r\n")
 
-    # If the file uses CRLF, ensure replacement new maintains CRLF consistency
-    if has_crlf and "\r\n" not in new and "\n" in new:
-        new = new.replace("\n", "\r\n")
-
-    count = text.count(old)
-    if count == 0:
-        # Fallback: match ignoring trailing whitespace per line only when unique.
-        matched_span = _find_unique_rstrip_span(text, old)
-        if matched_span is not None:
-            old = matched_span
-            count = 1
+        count = text.count(old)
+        if count == 1:
+            start = text.find(old)
+            spans.append((start, start + len(old), new))
+        elif count > 1:
+            lines = _match_line_numbers(text, old)
+            line_info = f" (lines {', '.join(map(str, lines))})" if lines else ""
+            raise ValueError(f"Edit {idx + 1}: target text matched {count} times in {path}{line_info}; provide more context")
         else:
-            hint = _closest_match_hint(text, old)
-            raise ValueError(f"Target text not found in {path}{hint}")
-    if count > 1:
-        lines = _match_line_numbers(text, old)
-        line_info = f" (lines {', '.join(map(str, lines))})" if lines else ""
-        raise ValueError(f"Target text matched {count} times in {path}{line_info}; provide more context")
-    updated = text.replace(old, new, 1)
+            # Fallback: match ignoring trailing whitespace per line only when unique.
+            matched = _find_unique_rstrip_span(text, old)
+            if matched is None:
+                hint = _closest_match_hint(text, old)
+                raise ValueError(f"Edit {idx + 1}: target text not found in {path}{hint}")
+            spans.append((matched[0], matched[1], new))
+
+    spans.sort(key=lambda s: s[0])
+    for prev, cur in itertools.pairwise(spans):
+        if cur[0] < prev[1]:
+            raise ValueError("Edits overlap in the same file region; merge nearby changes into one edit instead of emitting overlapping edits")
+
+    parts: list[str] = []
+    pos = 0
+    for start, end, new in spans:
+        parts.append(text[pos:start])
+        parts.append(new)
+        pos = end
+    parts.append(text[pos:])
+    updated = "".join(parts)
     _atomic_write(p, updated, newline="")
     import difflib
 
@@ -318,7 +360,6 @@ def edit(path: str, old: str, new: str) -> str:
         if warnings:
             msg += "\n[python check]\n" + "\n".join(warnings)
     return msg
-
 
 def write(path: str, content: str) -> str:
     """Write `content` to `path`, creating parent directories as needed."""
