@@ -438,11 +438,13 @@ def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
     from quartz.core.loop import TOOLS
     from quartz.core.prompt import PROMPT_CORE
 
-    # No chaining guidance in PROMPT_CORE (A/B-tested: instructing aggressive
-    # chaining or explicit checkpointing both underperformed saying nothing).
+    # Phase-based batching guidance (A/B-tested: aggressive chaining and
+    # explicit checkpointing both underperformed; no-guidance was safe).
     assert "Chain aggressively in ONE cell" not in PROMPT_CORE
     assert "prefer 1 big cell over 5 small ones" not in PROMPT_CORE
     assert "Helpers are synchronous" not in PROMPT_CORE
+    assert "errors buried in long unobserved sequences are expensive" in PROMPT_CORE
+    assert "helpers below support both modes" in PROMPT_CORE
     assert "Change files surgically" not in PROMPT_CORE
     assert "do not resend the whole cell" not in PROMPT_CORE
     assert "Prefer the built-in helpers below" in PROMPT_CORE
@@ -1011,8 +1013,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     # Fresh install (no custom helpers.py) must not reference personal/project-only helpers.
     assert "verify" not in prompt
     assert "wait(" not in prompt
-    # budget: grows only when AGENTS.md/skills demand it
-    assert estimate_text_tokens(prompt) < 1000
+    # budget: grows only when AGENTS.md/skills demand it (phase-batching paragraph)
+    assert estimate_text_tokens(prompt) < 1050
     assert "Chain aggressively in ONE cell" not in prompt
     assert "Change files surgically" not in prompt
 
