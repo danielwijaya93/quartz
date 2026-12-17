@@ -273,5 +273,11 @@ def classify_cell_actions(code: str) -> list[str]:
     return [cat for cat in _CATEGORY_ORDER if cat in found]
 
 
-_PATH_HELPER_VERBS = {"edit": "Edit", "write": "Write", "view_image": "View", "attach_file": "Attach"}
+_PATH_HELPER_VERBS = {
+    "edit": "Edit",
+    "write": "Write",
+    "view_image": "View",
+    "view_media": "View",
+    "attach_file": "Attach",
+}
 

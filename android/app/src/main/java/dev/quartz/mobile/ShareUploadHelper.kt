@@ -12,13 +12,18 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okio.Buffer
 import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import okio.source
+import java.io.File
 import java.io.IOException
 
 /**
- * Handles incoming Android ACTION_SEND / ACTION_SEND_MULTIPLE share intents by
- * streaming the shared files to the active Quartz terminal with `@mention` injection.
+ * Streams shared or in-app captured files (images, audio, video, PDFs, docs) to the
+ * active Quartz terminal's `/upload?inject=1` endpoint with optional determinate progress.
  */
 object ShareUploadHelper {
 
@@ -28,6 +33,7 @@ object ShareUploadHelper {
         machine: MachineProfile?,
         activeTermId: String?,
         httpClient: OkHttpClient,
+        onProgress: ((Int?) -> Unit)? = null,
     ) {
         if (intent == null) return
         val uris = mutableListOf<Uri>()
@@ -44,8 +50,18 @@ object ShareUploadHelper {
             }
             else -> return
         }
-        if (uris.isEmpty()) return
+        uploadUris(activity, uris, machine, activeTermId, httpClient, onProgress)
+    }
 
+    fun uploadUris(
+        activity: Activity,
+        uris: List<Uri>,
+        machine: MachineProfile?,
+        activeTermId: String?,
+        httpClient: OkHttpClient,
+        onProgress: ((Int?) -> Unit)? = null,
+    ) {
+        if (uris.isEmpty()) return
         val targetMachine = machine ?: Prefs.getActiveMachine(activity) ?: return
         val baseUrl = targetMachine.url
         val token = targetMachine.token
@@ -53,6 +69,7 @@ object ShareUploadHelper {
         val resolver = appCtx.contentResolver
 
         Toast.makeText(activity, "Uploading ${uris.size} file(s) to ${targetMachine.name}…", Toast.LENGTH_SHORT).show()
+        reportProgress(activity, onProgress, 0)
         QuartzHttp.ioExecutor.execute {
             try {
                 val termId = activeTermId ?: QuartzApiClient.resolveFirstAliveTerminalId(httpClient, baseUrl, token)
@@ -75,18 +92,82 @@ object ShareUploadHelper {
                     partCount++
                 }
                 if (partCount == 0) return@execute
-                val encodedTermId = QuartzApiClient.encodePathSegment(termId)
-                val reqBuilder = Request.Builder()
-                    .url("$baseUrl/api/terminals/$encodedTermId/upload?inject=1")
-                    .post(multipart.build())
-                if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    val msg = if (resp.isSuccessful) "Attached to Quartz prompt" else "Upload failed (${resp.code})"
-                    showToastSafe(activity, msg, Toast.LENGTH_SHORT)
-                }
+                executeUpload(activity, httpClient, baseUrl, token, termId, multipart.build(), onProgress)
             } catch (exc: Exception) {
-                showToastSafe(activity, "Share upload failed: ${exc.message}", Toast.LENGTH_LONG)
+                showToastSafe(activity, "Upload failed: ${exc.message}", Toast.LENGTH_LONG)
+            } finally {
+                reportProgress(activity, onProgress, null)
             }
+        }
+    }
+
+    fun uploadFile(
+        activity: Activity,
+        file: File,
+        mimeType: String,
+        machine: MachineProfile?,
+        activeTermId: String?,
+        httpClient: OkHttpClient,
+        onProgress: ((Int?) -> Unit)? = null,
+        deleteAfter: Boolean = false,
+    ) {
+        if (!file.isFile) return
+        val targetMachine = machine ?: Prefs.getActiveMachine(activity) ?: return
+        val baseUrl = targetMachine.url
+        val token = targetMachine.token
+
+        Toast.makeText(activity, "Uploading ${file.name}…", Toast.LENGTH_SHORT).show()
+        reportProgress(activity, onProgress, 0)
+        QuartzHttp.ioExecutor.execute {
+            try {
+                val termId = activeTermId ?: QuartzApiClient.resolveFirstAliveTerminalId(httpClient, baseUrl, token)
+                if (termId == null) {
+                    showToastSafe(activity, "No active Quartz terminal yet", Toast.LENGTH_SHORT)
+                    return@execute
+                }
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("files", file.name, file.asRequestBody(mimeType.toMediaTypeOrNull()))
+                    .build()
+                executeUpload(activity, httpClient, baseUrl, token, termId, body, onProgress)
+            } catch (exc: Exception) {
+                showToastSafe(activity, "Upload failed: ${exc.message}", Toast.LENGTH_LONG)
+            } finally {
+                if (deleteAfter) runCatching { file.delete() }
+                reportProgress(activity, onProgress, null)
+            }
+        }
+    }
+
+    private fun executeUpload(
+        activity: Activity,
+        httpClient: OkHttpClient,
+        baseUrl: String,
+        token: String,
+        termId: String,
+        body: RequestBody,
+        onProgress: ((Int?) -> Unit)?,
+    ) {
+        val trackedBody = if (onProgress != null) {
+            ProgressRequestBody(body) { pct -> reportProgress(activity, onProgress, pct) }
+        } else {
+            body
+        }
+        val encodedTermId = QuartzApiClient.encodePathSegment(termId)
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl/api/terminals/$encodedTermId/upload?inject=1")
+            .post(trackedBody)
+        if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val msg = if (resp.isSuccessful) "Attached to Quartz prompt" else "Upload failed (${resp.code})"
+            showToastSafe(activity, msg, Toast.LENGTH_SHORT)
+        }
+    }
+
+    private fun reportProgress(activity: Activity, onProgress: ((Int?) -> Unit)?, pct: Int?) {
+        if (onProgress == null || activity.isFinishing || activity.isDestroyed) return
+        activity.runOnUiThread {
+            if (!activity.isFinishing && !activity.isDestroyed) onProgress(pct)
         }
     }
 
@@ -118,12 +199,41 @@ object ShareUploadHelper {
         private val knownLength: Long,
     ) : RequestBody() {
         override fun contentType(): MediaType? = mediaType
-        override fun contentLength(): Long = knownLength
+        override fun contentLength(): Long = if (knownLength >= 0L) knownLength else -1L
         override fun writeTo(sink: BufferedSink) {
             val stream = resolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
             stream.source().use { source ->
                 sink.writeAll(source)
             }
+        }
+    }
+
+    private class ProgressRequestBody(
+        private val delegate: RequestBody,
+        private val onProgress: (Int) -> Unit,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = delegate.contentType()
+        override fun contentLength(): Long = delegate.contentLength()
+        override fun writeTo(sink: BufferedSink) {
+            val total = contentLength()
+            var written = 0L
+            var lastPct = -1
+            val counting = object : ForwardingSink(sink) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    written += byteCount
+                    if (total > 0L) {
+                        val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
+            }
+            val buffered = counting.buffer()
+            delegate.writeTo(buffered)
+            buffered.flush()
         }
     }
 }

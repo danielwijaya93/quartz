@@ -12,6 +12,7 @@ from typing import Any, cast
 import httpx2
 
 from quartz.errors import ProviderError, parse_retry_after, provider_error
+from quartz.media import video_part_to_file_part
 from quartz.providers.base import (
     CompletionResult,
     ProviderCapabilities,
@@ -47,6 +48,11 @@ class ModelDetails:
     reasoning_param_supported: bool | None = None
     reasoning_effort_param_supported: bool | None = None
     context_length: int | None = None
+    # Normalized input modalities (e.g. {"text", "image", "audio", "video", "file"}),
+    # or None when the provider's /models response does not advertise them.
+    input_modalities: frozenset[str] | None = None
+    # Exact input MIME types when advertised (e.g. OpenCode Go: {"image/png", "video/mp4", "application/pdf"}).
+    input_mime_types: frozenset[str] | None = None
 
 
 def _string_list(value: Any) -> list[str] | None:
@@ -63,6 +69,45 @@ def _string_list(value: Any) -> list[str] | None:
             seen.add(text)
             out.append(text)
     return out or None
+
+
+def _parse_input_modalities(raw: dict[str, Any]) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Extract normalized ``(input_modalities, input_mime_types)`` from a /models entry.
+
+    Shapes handled:
+      * OpenRouter: ``architecture.input_modalities`` (coarse names:
+        ``"text"``, ``"image"``, ``"audio"``, ``"video"``, ``"file"``).
+      * OpenCode Go: ``modalities.input`` (mix of ``"text"`` and MIME types like
+        ``"image/png"``, ``"video/mp4"``, ``"audio/wav"``, ``"application/pdf"``).
+    """
+    raw_items: list[str] | None = None
+    arch = raw.get("architecture")
+    if isinstance(arch, dict):
+        raw_items = _string_list(arch.get("input_modalities"))
+    if raw_items is None:
+        modalities = raw.get("modalities")
+        if isinstance(modalities, dict):
+            raw_items = _string_list(modalities.get("input"))
+    if not raw_items:
+        return None, None
+
+    coarse: set[str] = set()
+    mimes: set[str] = set()
+    for item in raw_items:
+        lowered = item.lower()
+        if "/" in lowered:
+            mimes.add(lowered)
+            if lowered.startswith("image/"):
+                coarse.add("image")
+            elif lowered.startswith("audio/"):
+                coarse.add("audio")
+            elif lowered.startswith("video/"):
+                coarse.add("video")
+            else:
+                coarse.add("file")
+        elif lowered in ("text", "image", "audio", "video", "file"):
+            coarse.add(lowered)
+    return (frozenset(coarse) if coarse else None), (frozenset(mimes) if mimes else None)
 
 
 def parse_model_detail(raw: Any) -> ModelDetails | None:
@@ -138,6 +183,8 @@ def parse_model_detail(raw: Any) -> ModelDetails | None:
     if params is not None:
         details.reasoning_param_supported = "reasoning" in params
         details.reasoning_effort_param_supported = "reasoning_effort" in params
+
+    details.input_modalities, details.input_mime_types = _parse_input_modalities(raw)
 
     return details
 
@@ -326,6 +373,31 @@ class OpenAIProvider:
             **self._extra_headers,
         }
 
+    def _prepare_messages(
+        self, messages: Sequence[Mapping[str, Any]]
+    ) -> Sequence[Mapping[str, Any]]:
+        if not self.capabilities.video_as_file:
+            return messages
+        rewritten: list[Mapping[str, Any]] | None = None
+        for idx, msg in enumerate(messages):
+            content = msg.get("content")
+            if not isinstance(content, list) or not any(
+                isinstance(p, Mapping) and p.get("type") == "video_url" for p in content
+            ):
+                if rewritten is not None:
+                    rewritten.append(msg)
+                continue
+            if rewritten is None:
+                rewritten = list(messages[:idx])
+            new_parts = [
+                video_part_to_file_part(p)
+                if isinstance(p, Mapping) and p.get("type") == "video_url"
+                else p
+                for p in content
+            ]
+            rewritten.append({**msg, "content": new_parts})
+        return rewritten if rewritten is not None else messages
+
     def _build_body(
         self,
         *,
@@ -337,7 +409,7 @@ class OpenAIProvider:
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": self._prepare_messages(messages),
             "stream": stream,
         }
         if tools is not None:
@@ -358,6 +430,9 @@ class OpenAIProvider:
             changed = True
         if "reasoning_effort" in lowered and "reasoning_effort" in body:
             self.capabilities = dataclasses.replace(self.capabilities, reasoning_effort=False)
+            changed = True
+        if "video_url" in lowered and not self.capabilities.video_as_file:
+            self.capabilities = dataclasses.replace(self.capabilities, video_as_file=True)
             changed = True
         return changed
 

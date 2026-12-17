@@ -252,16 +252,62 @@ class NativeDock(DockInputFlowMixin):
             self._schedule_paint()
             return
         if isinstance(event, PasteEvent):
-            self._editor.insert(event.text)
-            self._refresh_completions()
-            self._schedule_paint()
+            self._handle_paste(event.text)
             return
         self._handle_composer_key(event)
+
+    def _handle_paste(self, text: str) -> None:
+        from quartz.core.images import MEDIA_MIME_TYPES, modality_for_mime, rewrite_pasted_media_paths
+        from quartz.core.providers_service import check_media_support
+
+        cwd = getattr(self.rt, "cwd", None)
+        rewritten = rewrite_pasted_media_paths(text, cwd) if cwd is not None else None
+        if rewritten is not None:
+            mentions, paths = rewritten
+            self._editor.insert(mentions)
+            warnings: list[str] = []
+            provider_name = getattr(self.rt, "provider_name", "")
+            model_name = getattr(self.rt, "model", "")
+            for p in paths:
+                mime = MEDIA_MIME_TYPES.get(p.suffix.lower())
+                if mime:
+                    warn = check_media_support(provider_name, model_name, modality_for_mime(mime), mime)
+                    if warn and warn not in warnings:
+                        warnings.append(warn)
+            if warnings:
+                self.set_command_output([Text("\n".join(f"Warning: {w}" for w in warnings), style="yellow")])
+        else:
+            self._editor.insert(text)
+        self._refresh_completions()
+        self._schedule_paint()
+
+    def _handle_clipboard_image_paste(self) -> None:
+        from quartz.core.providers_service import check_media_support
+        from quartz.tui.clipboard import read_clipboard_image
+
+        att = read_clipboard_image()
+        if att is None:
+            return
+        pending = getattr(self.rt, "pending_images", None)
+        if pending is None:
+            return
+        pending.append(att)
+        provider_name = getattr(self.rt, "provider_name", "")
+        model_name = getattr(self.rt, "model", "")
+        warn = check_media_support(provider_name, model_name, att.resolved_modality, att.mime_type)
+        msg = f"Attached {att.label} ({att.mime_type}); {len(pending)} attachment(s) queued for next message."
+        if warn:
+            msg = f"Warning: {warn}\n{msg}"
+        self.set_command_output([Text(msg, style="yellow" if warn else "green")])
+        self._schedule_paint()
 
     def _handle_composer_key(self, event: KeyEvent) -> None:
         key = event.key
         if key == "ctrl+shift+p":
             self._launch_immediate(self._open_command_palette)
+            return
+        if key in ("ctrl+v", "alt+v"):
+            self._handle_clipboard_image_paste()
             return
         if key in ("ctrl+j", "shift+enter", "alt+enter"):
             self._editor.insert("\n")

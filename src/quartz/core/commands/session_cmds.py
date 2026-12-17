@@ -96,8 +96,8 @@ COMMAND_REGISTRY.register_terminal_only(
     usage="[id | name]",
 )
 COMMAND_REGISTRY.register_terminal_only(
-    "/image",
-    "Attach an image file (or /image clear)",
+    "/attach",
+    "Attach an image, audio, video, or PDF file (or /attach clear)",
     usage="[path]",
     immediate=True,
 )

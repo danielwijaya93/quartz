@@ -52,7 +52,7 @@ from .loader import (
     format_helpers_for_prompt,
     load_helpers,
 )
-from .media import attach_file, view_image
+from .media import attach_file, view_image, view_media
 from .scratch import scratch
 from .search import _RG_DEFAULT_EXCLUDES, _RG_MAX_COLUMNS, _RG_TIMEOUT, _rg_external, _rg_python, rg
 from .skills import (
@@ -93,6 +93,7 @@ __all__ = [
     "strip_skill_injection",
     "update_todo",
     "view_image",
+    "view_media",
     "write",
 ]
 

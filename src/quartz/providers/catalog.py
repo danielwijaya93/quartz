@@ -26,6 +26,9 @@ class ProviderSpec:
     # Some catalogues mix chat with decision/embedding models that cannot serve
     # a chat completion; only offer the ones a conversation can actually use.
     chat_models_only: bool = False
+    # OpenCode Go rejects OpenRouter's `type: "video_url"` as "not portable"
+    # and expects video data URLs wrapped in `type: "file"` instead.
+    video_as_file: bool = False
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -57,6 +60,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         identify_client=True,
         session_header="x-opencode-session",
         chat_models_only=True,
+        video_as_file=True,
     ),
     "openai": ProviderSpec(
         label="OpenAI (API Key)",

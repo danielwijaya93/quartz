@@ -132,7 +132,7 @@ class CommandRegistry:
         immediate: bool = False,
         exits: bool = False,
     ) -> SlashCommand:
-        """Register a command the terminal front end executes itself (`/login`, `/image`)."""
+        """Register a command the terminal front end executes itself (`/login`, `/attach`)."""
         cmd = SlashCommand(
             name=name,
             description=description,

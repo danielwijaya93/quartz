@@ -8,10 +8,13 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -31,18 +34,23 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -50,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: LinearLayout
     private lateinit var termHeader: LinearLayout
     private lateinit var termHeaderDivider: View
+    private lateinit var uploadProgressBar: ProgressBar
     private lateinit var inboxBtn: ImageView
     private lateinit var inboxBadge: TextView
     private lateinit var termTitle: TextView
@@ -70,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var overlayMode: String = "none" // "none" | "offline"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraFile: File? = null
 
     private val settingsLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -112,6 +122,76 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) MachineStatusMonitor.refresh(this)
+    }
+
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showVoiceNoteDialog()
+        } else {
+            Toast.makeText(this, "Microphone permission is required for voice notes", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            ShareUploadHelper.uploadUris(
+                activity = this,
+                uris = uris,
+                machine = activeMachine,
+                activeTermId = activeTermId,
+                httpClient = QuartzHttp.apiClient,
+                onProgress = ::updateUploadProgress,
+            )
+        }
+    }
+
+    private val cameraLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (ok && file != null && file.isFile) {
+            ShareUploadHelper.uploadFile(
+                activity = this,
+                file = file,
+                mimeType = "image/jpeg",
+                machine = activeMachine,
+                activeTermId = activeTermId,
+                httpClient = QuartzHttp.apiClient,
+                onProgress = ::updateUploadProgress,
+                deleteAfter = true,
+            )
+        } else if (file != null) {
+            runCatching { file.delete() }
+        }
+    }
+
+    private val directFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK || result.data == null) return@registerForActivityResult
+        val data = result.data!!
+        val uris = mutableListOf<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        if (uris.isNotEmpty()) {
+            ShareUploadHelper.uploadUris(
+                activity = this,
+                uris = uris,
+                machine = activeMachine,
+                activeTermId = activeTermId,
+                httpClient = QuartzHttp.apiClient,
+                onProgress = ::updateUploadProgress,
+            )
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -260,13 +340,8 @@ class MainActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_rail_attach)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Attach file"
-            setOnClickListener {
-                webView.evaluateJavascript(
-                    "(function(){var b=document.getElementById('btn-term-attach');if(b)b.click();})();",
-                    null
-                )
-            }
+            contentDescription = "Attach media or file"
+            setOnClickListener { showAttachMenu(it) }
         }
         filesBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_rail_files)
@@ -295,6 +370,11 @@ class MainActivity : AppCompatActivity() {
         termHeader.addView(moreBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
 
         termHeaderDivider = View(this)
+        uploadProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+        }
 
         webView.onModifiedSequence = { seq -> sendToTerminal(seq) }
         webView.onModifiersCleared = { accessoryBar.setModifiers(false, false) }
@@ -323,6 +403,7 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.addView(termHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         rootLayout.addView(termHeaderDivider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+        rootLayout.addView(uploadProgressBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3)))
         rootLayout.addView(webView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         rootLayout.addView(accessoryBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
@@ -448,6 +529,155 @@ class MainActivity : AppCompatActivity() {
             MachineStatusMonitor.refresh(this)
             loadMachine(targetMachine, intent?.getStringExtra("term_id"))
             handleIncomingShareIntent(intent)
+        }
+    }
+
+    private fun showAttachMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "Photos & videos")
+        menu.menu.add(0, 2, 1, "Camera")
+        menu.menu.add(0, 3, 2, "Voice note")
+        menu.menu.add(0, 4, 3, "Files (PDF, docs)")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                    true
+                }
+                2 -> {
+                    launchCameraCapture()
+                    true
+                }
+                3 -> {
+                    launchVoiceNote()
+                    true
+                }
+                4 -> {
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    directFilesLauncher.launch(Intent.createChooser(pick, "Attach files"))
+                    true
+                }
+                else -> false
+            }
+        }
+        menu.show()
+    }
+
+    private fun launchCameraCapture() {
+        val dir = File(cacheDir, "captures").apply { mkdirs() }
+        val photoFile = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+        pendingCameraFile = photoFile
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
+        cameraLauncher.launch(uri)
+    }
+
+    private fun launchVoiceNote() {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showVoiceNoteDialog()
+        } else {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun showVoiceNoteDialog() {
+        val dir = File(cacheDir, "captures").apply { mkdirs() }
+        val audioFile = File(dir, "voice_${System.currentTimeMillis()}.m4a")
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(this)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioEncodingBitRate(96000)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setOutputFile(audioFile.absolutePath)
+            recorder.prepare()
+            recorder.start()
+        } catch (exc: Exception) {
+            runCatching { recorder.release() }
+            runCatching { audioFile.delete() }
+            Toast.makeText(this, "Could not start recording: ${exc.message}", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val handler = Handler(Looper.getMainLooper())
+        val startedAt = System.currentTimeMillis()
+        val timerView = TextView(this).apply {
+            text = "Recording  0:00"
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val ticker = object : Runnable {
+            override fun run() {
+                val secs = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
+                timerView.text = String.format("Recording  %d:%02d", secs / 60L, secs % 60L)
+                handler.postDelayed(this, 500L)
+            }
+        }
+        handler.postDelayed(ticker, 500L)
+
+        fun stopRecorder(): Boolean {
+            handler.removeCallbacks(ticker)
+            return try {
+                recorder.stop()
+                recorder.release()
+                true
+            } catch (_: Exception) {
+                runCatching { recorder.release() }
+                false
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Voice note")
+            .setView(timerView)
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ ->
+                stopRecorder()
+                runCatching { audioFile.delete() }
+            }
+            .setPositiveButton("Stop & Attach") { _, _ ->
+                if (stopRecorder() && audioFile.isFile && audioFile.length() > 0L) {
+                    ShareUploadHelper.uploadFile(
+                        activity = this,
+                        file = audioFile,
+                        mimeType = "audio/m4a",
+                        machine = activeMachine,
+                        activeTermId = activeTermId,
+                        httpClient = QuartzHttp.apiClient,
+                        onProgress = ::updateUploadProgress,
+                        deleteAfter = true,
+                    )
+                } else {
+                    runCatching { audioFile.delete() }
+                    Toast.makeText(this, "Recording was too short", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun updateUploadProgress(pct: Int?) {
+        if (pct == null) {
+            uploadProgressBar.visibility = View.GONE
+            uploadProgressBar.progress = 0
+        } else {
+            uploadProgressBar.visibility = View.VISIBLE
+            uploadProgressBar.progress = pct.coerceIn(0, 100)
         }
     }
 
@@ -722,6 +952,7 @@ class MainActivity : AppCompatActivity() {
             machine = activeMachine,
             activeTermId = activeTermId,
             httpClient = QuartzHttp.apiClient,
+            onProgress = ::updateUploadProgress,
         )
     }
 
@@ -787,6 +1018,8 @@ class MainActivity : AppCompatActivity() {
         rootLayout.setBackgroundColor(p.bg)
         termHeader.setBackgroundColor(p.bg)
         termHeaderDivider.setBackgroundColor(p.border)
+        uploadProgressBar.progressTintList = ColorStateList.valueOf(p.accent)
+        uploadProgressBar.progressBackgroundTintList = ColorStateList.valueOf(p.border)
         termTitle.setTextColor(p.fg)
         termSub.setTextColor(p.muted)
         inboxBtn.imageTintList = ColorStateList.valueOf(p.fg)

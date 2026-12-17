@@ -18,8 +18,24 @@ def view_image(path: str) -> str:
     from quartz.media import load_image_file
 
     att = load_image_file(Path(path))
-    _record_cell_image({"mime_type": att.mime_type, "data": att.data_b64})
+    _record_cell_image({"mime_type": att.mime_type, "data": att.data_b64, "modality": "image", "label": att.label})
     return f"Attached {att.label} ({att.mime_type}) for viewing"
+
+
+def view_media(path: str) -> str:
+    """Attach an image, audio, video, or PDF file from disk so a multimodal model can inspect it."""
+    from quartz.media import load_media_file
+
+    att = load_media_file(Path(path))
+    _record_cell_image(
+        {
+            "mime_type": att.mime_type,
+            "data": att.data_b64,
+            "modality": att.resolved_modality,
+            "label": att.label,
+        }
+    )
+    return f"Attached {att.label} ({att.resolved_modality}, {att.mime_type}) for inspection"
 
 
 def attach_file(path: str, label: str | None = None) -> str:

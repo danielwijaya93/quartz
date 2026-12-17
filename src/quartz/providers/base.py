@@ -17,6 +17,7 @@ class ProviderCapabilities:
     reasoning_effort: bool = True
     stream_options: bool = True
     vision: bool = True
+    video_as_file: bool = False
 
 
 @dataclasses.dataclass

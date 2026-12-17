@@ -394,6 +394,98 @@ def discovered_efforts(provider: str, model: str) -> list[str] | None:
     return levels
 
 
+def _find_cached_model_details(provider: str, model: str) -> Any | None:
+    """Return cached ``ModelDetails`` for ``(provider, model)`` without triggering network I/O."""
+    if not provider or not model:
+        return None
+    spec = PROVIDERS.get(provider)
+    _, base_url, _ = resolve_provider_credentials(provider)
+    cache_keys = [
+        (provider, (base_url or "").rstrip("/")),
+        (provider, (spec.base_url or "").rstrip("/") if spec is not None else ""),
+    ]
+    with _EFFORT_CACHE_LOCK:
+        for key in cache_keys:
+            cached = _MODEL_DETAILS_CACHE.get(key)
+            if not cached:
+                continue
+            for item in cached:
+                if getattr(item, "id", None) == model:
+                    return item
+    return None
+
+
+def discovered_input_modalities(
+    provider: str,
+    model: str,
+    *,
+    allow_network: bool = False,
+) -> frozenset[str] | None:
+    """Return discovered input modalities (e.g. ``{"text", "image", "video", "file"}``), or None."""
+    details = _find_cached_model_details(provider, model)
+    if details is None and allow_network:
+        discover_model_efforts(provider, model)
+        details = _find_cached_model_details(provider, model)
+    if details is None:
+        return None
+    mods = getattr(details, "input_modalities", None)
+    return mods if isinstance(mods, frozenset) else None
+
+
+def discovered_input_mime_types(
+    provider: str,
+    model: str,
+    *,
+    allow_network: bool = False,
+) -> frozenset[str] | None:
+    """Return discovered exact input MIME types (e.g. OpenCode Go), or None when unadvertised."""
+    details = _find_cached_model_details(provider, model)
+    if details is None and allow_network:
+        discover_model_efforts(provider, model)
+        details = _find_cached_model_details(provider, model)
+    if details is None:
+        return None
+    mimes = getattr(details, "input_mime_types", None)
+    return mimes if isinstance(mimes, frozenset) else None
+
+
+def check_media_support(
+    provider: str,
+    model: str,
+    modality: str,
+    mime_type: str | None = None,
+) -> str | None:
+    """Return a warning message if ``(provider, model)`` is known not to accept this media, else None.
+
+    Returns None when metadata has not been discovered so unknown/custom models are never blocked.
+    """
+    modalities = discovered_input_modalities(provider, model)
+    if modalities is None:
+        return None
+    if modality not in modalities:
+        supported = ", ".join(sorted(modalities))
+        return (
+            f"Model {provider}/{model} does not advertise '{modality}' input "
+            f"(supported: {supported})."
+        )
+    mimes = discovered_input_mime_types(provider, model)
+    if mimes is not None and mime_type:
+        norm = mime_type.strip().lower()
+        # Treat image/jpg and image/jpeg, audio/mp3 and audio/mpeg as equivalents.
+        aliases = {norm}
+        if norm == "audio/mpeg":
+            aliases.add("audio/mp3")
+        elif norm == "audio/mp3":
+            aliases.add("audio/mpeg")
+        elif norm == "video/quicktime":
+            aliases.add("video/mov")
+        if not (aliases & mimes):
+            matching = sorted(m for m in mimes if m.startswith(f"{modality}/") or (modality == "file" and "/" in m and not m.startswith(("image/", "audio/", "video/"))))
+            detail = f" (accepted {modality} types: {', '.join(matching)})" if matching else ""
+            return f"Model {provider}/{model} may not accept '{norm}'{detail}."
+    return None
+
+
 def policy_efforts(provider: str, model: str) -> list[str]:
     """Effort choices to present in pickers: discovered levels, else static preset."""
     levels = discovered_efforts(provider, model)
