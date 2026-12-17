@@ -91,10 +91,18 @@ async def _prompt_input(
     default: str = "",
     title: str | None = None,
     placeholder: str = "",
+    strip: bool = True,
 ) -> str | None:
     """Prompt for a single line of text (optionally masked); returns None on cancel."""
     return await _ask(
-        NativeTextPrompt(label, secret=secret, default=default, title=title, placeholder=placeholder)
+        NativeTextPrompt(
+            label,
+            secret=secret,
+            default=default,
+            title=title,
+            placeholder=placeholder,
+            strip=strip,
+        )
     )
 
 
