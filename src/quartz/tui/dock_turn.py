@@ -114,9 +114,11 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
 
     attached_images = [*dock.rt.pending_images, *inline_images]
     dock.rt.pending_images.clear()
+    from quartz.core.prompt import expand_skill_prompt
     from quartz.core.session_naming import emit_session_title
 
-    dock.rt.messages.append({"role": "user", "content": build_user_content(text, attached_images)})
+    expanded_text, _ = expand_skill_prompt(text, cwd=dock.rt.cwd)
+    dock.rt.messages.append({"role": "user", "content": build_user_content(expanded_text, attached_images)})
     emit_session_title(dock.rt.active_session, dock.rt.messages)
     await dock._execute_dock_turn()
 
@@ -342,10 +344,12 @@ async def replay_and_drain(dock: DockHost) -> None:
         with dock._lock:
             dock._replaying = False
             buffered, dock._replay_buffer = dock._replay_buffer, []
+        from quartz.core.commands import COMMAND_REGISTRY
+
         for text in buffered:
             if dock._stop_event is not None and dock._stop_event.is_set():
                 break
-            if text.strip().startswith("/"):
+            if COMMAND_REGISTRY.lookup(text) is not None:
                 await dock._run_slash_command_async(text)
             else:
                 await dock._handle_submitted_idle(text)

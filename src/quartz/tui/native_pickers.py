@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from rich.style import Style
 from rich.text import Text
@@ -216,14 +217,22 @@ class NativeModelPicker(NativeModal):
 
 
 class NativeCommandPalette(NativeModal):
-    """Fuzzy command palette (Ctrl+Shift+P) over COMMAND_REGISTRY."""
+    """Fuzzy command palette (Ctrl+Shift+P) over COMMAND_REGISTRY and discovered skills."""
 
-    def __init__(self) -> None:
+    def __init__(self, cwd: Path | None = None) -> None:
         super().__init__()
         self._title = "Commands"
         from quartz.core.commands import COMMAND_REGISTRY
+        from quartz.core.prompt import skill_slash_commands
 
-        self._all = [(cmd.name, cmd.description) for cmd in COMMAND_REGISTRY.list_commands()]
+        builtins = [(cmd.name, cmd.description) for cmd in COMMAND_REGISTRY.list_commands()]
+        builtin_lower = {name.lower() for name, _ in builtins}
+        skills = [
+            (name, desc)
+            for name, desc in skill_slash_commands(cwd=cwd).items()
+            if name.lower() not in builtin_lower
+        ]
+        self._all = [*builtins, *skills]
         self._filter = TextBuffer("", multiline=False)
         self._matches = list(self._all)
         self._cursor = 0

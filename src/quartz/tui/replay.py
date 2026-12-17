@@ -12,6 +12,7 @@ from quartz.core.background import is_bash_notice_text
 from quartz.core.events import CellResult
 from quartz.core.images import content_to_text
 from quartz.core.meter import is_meter_text
+from quartz.core.prompt import strip_skill_injection
 from quartz.tui.render import (
     CellGroupBuffer,
     _active_printer,
@@ -66,7 +67,7 @@ def _replay_chunks(
                 elif (text.startswith("[") and text.endswith("]")) or text.startswith(("[progress]", "[todo]", "[compaction-summary]", "[python-state")):
                     _render_gutter_block("notice", text)
                 else:
-                    p.block(render_user_prompt(text))
+                    p.block(render_user_prompt(strip_skill_injection(text)))
             elif role == "assistant":
                 if content:
                     # Do NOT flush buffered cells here: a user turn with

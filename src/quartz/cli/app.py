@@ -167,7 +167,10 @@ async def _run_headless_async(
     except (OSError, ValueError) as exc:
         _print_error(str(exc))
         return 1
-    rt.messages.append({"role": "user", "content": build_user_content(prompt, cli_images)})
+    from quartz.core.prompt import expand_skill_prompt
+
+    expanded_prompt, _ = expand_skill_prompt(prompt, cwd=rt.cwd)
+    rt.messages.append({"role": "user", "content": build_user_content(expanded_prompt, cli_images)})
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr = _get_attr("herdr")
     herdr.working()
@@ -279,7 +282,10 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
                 continue
             attached_images = [*rt.pending_images, *inline_images]
             rt.pending_images.clear()
-            rt.messages.append({"role": "user", "content": build_user_content(user_input, attached_images)})
+            from quartz.core.prompt import expand_skill_prompt
+
+            expanded_input, _ = expand_skill_prompt(user_input, cwd=rt.cwd)
+            rt.messages.append({"role": "user", "content": build_user_content(expanded_input, attached_images)})
             emit_session_title(rt.active_session, rt.messages)
             await _run_one_turn()
             from quartz.core.session_naming import schedule_auto_name

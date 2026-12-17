@@ -748,3 +748,84 @@ def test_settings_list_shows_stored_values(tmp_path: Path, monkeypatch: pytest.M
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings reserve 12345") is False
     assert _handle_slash_command(rt, "/settings list") is False
+
+
+def test_completion_and_palette_include_project_skills_without_overriding_builtins(tmp_path: Path) -> None:
+    from quartz.tui.native_keys import KeyEvent
+    from quartz.tui.native_pickers import NativeCommandPalette
+
+    skills_root = tmp_path / ".agents" / "skills"
+    (skills_root / "my-custom-skill").mkdir(parents=True)
+    (skills_root / "my-custom-skill" / "SKILL.md").write_text(
+        "---\nname: my-custom-skill\ndescription: Automate custom workflow\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    # Colliding with a built-in command must not override /help.
+    (skills_root / "help").mkdir(parents=True)
+    (skills_root / "help" / "SKILL.md").write_text(
+        "---\nname: help\ndescription: Shadowed skill\n---\n",
+        encoding="utf-8",
+    )
+
+    engine = CompletionEngine(tmp_path)
+    matches = engine.complete("/my-cus")
+    assert [c.value for c in matches] == ["/my-custom-skill"]
+    assert matches[0].meta == "[skill] Automate custom workflow"
+
+    help_matches = [c for c in engine.complete("/help") if c.value == "/help"]
+    assert len(help_matches) == 1
+    assert "Shadowed skill" not in help_matches[0].meta
+
+    pal = NativeCommandPalette(cwd=tmp_path)
+    for ch in "my-custom":
+        pal.handle_event(KeyEvent(ch, text=ch))
+    assert any(name == "/my-custom-skill" and "[skill]" in desc for name, desc in pal._matches)
+
+
+@pytest.mark.asyncio
+async def test_handle_submitted_idle_expands_skill_slash_command(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from quartz.tui.dock_turn import handle_submitted_idle
+
+    skill_dir = tmp_path / ".agents" / "skills" / "quick-skill"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: quick-skill\ndescription: Fast helper\n---\n\nFollow these exact instructions.\n",
+        encoding="utf-8",
+    )
+
+    rt = SimpleNamespace(
+        cwd=tmp_path,
+        pending_images=[],
+        messages=[],
+        active_session=SimpleNamespace(id="s1", name=None, set_title=lambda _t: None),
+    )
+    turns: list[bool] = []
+    printed: list[object] = []
+
+    async def _run_turn() -> None:
+        turns.append(True)
+
+    dock = SimpleNamespace(
+        rt=rt,
+        terminal_width=80,
+        set_command_output=lambda _items: None,
+        _refresh_bg_count=lambda: None,
+        _invalidate=lambda: None,
+        exit=lambda: None,
+        _execute_dock_turn=_run_turn,
+    )
+    printer = SimpleNamespace(block=lambda item: printed.append(item))
+
+    await handle_submitted_idle(dock, "/quick-skill do the task", active_printer=printer)  # type: ignore[arg-type]
+
+    assert turns == [True]
+    assert len(rt.messages) == 1
+    content = rt.messages[0]["content"]
+    assert content.startswith("/quick-skill do the task\n\n<skill name=\"quick-skill\"")
+    assert str(skill_md) in content
+    assert "Follow these exact instructions." in content
+    # The printed user prompt stays clean without dumping SKILL.md.
+    assert printed and "Follow these exact instructions." not in str(printed[0])

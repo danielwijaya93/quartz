@@ -50,6 +50,8 @@ class CompletionEngine:
         self._cache_ttl_s = cache_ttl_s
         self._files_cache: list[str] | None = None
         self._files_cache_ts: float = 0.0
+        self._skills_cache: dict[str, str] | None = None
+        self._skills_cache_ts: float = 0.0
         # The workspace walk runs on the caller's thread on first use. The dock
         # calls complete() from Textual event handlers, so that first walk (an
         # os.walk over the repo) would block the event loop. prewarm() moves it
@@ -107,19 +109,36 @@ class CompletionEngine:
             self._cache_lock.notify_all()
             return self._files_cache
 
+    def _skill_commands(self) -> dict[str, str]:
+        now = time.monotonic()
+        if self._skills_cache is not None and (now - self._skills_cache_ts) < self._cache_ttl_s:
+            return self._skills_cache
+        from quartz.core.prompt import skill_slash_commands
+
+        skills = skill_slash_commands(cwd=self.cwd)
+        self._skills_cache = skills
+        self._skills_cache_ts = now
+        return skills
+
     def complete(self, text_before_cursor: str) -> list[Completion]:
         """Return completions for the text left of the cursor, in display order."""
         commands = self.commands
         if commands is None:
             from quartz.core.commands import COMMAND_REGISTRY
 
-            commands = COMMAND_REGISTRY.to_completion_dict()
+            builtins = COMMAND_REGISTRY.to_completion_dict()
+            builtin_lower = {k.lower() for k in builtins}
+            skills = self._skill_commands()
+            commands = {
+                **builtins,
+                **{k: v for k, v in skills.items() if k.lower() not in builtin_lower},
+            }
         if text_before_cursor.startswith("/") and " " not in text_before_cursor:
             prefix = text_before_cursor.lower()
             return [
                 Completion(value=cmd, start=0, display=cmd, meta=desc)
                 for cmd, desc in commands.items()
-                if cmd.startswith(prefix)
+                if cmd.lower().startswith(prefix)
             ]
 
         stripped = text_before_cursor.rstrip()

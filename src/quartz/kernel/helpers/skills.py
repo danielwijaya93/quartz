@@ -105,3 +105,76 @@ def find_skills(
         if limit > 0 and len(matches) >= limit:
             break
     return matches
+
+
+_SKILL_INJECTION_RE = re.compile(
+    r'\n\n<skill name="[^"]+" path="[^"]+">\n.*?\n</skill>\Z',
+    re.DOTALL,
+)
+
+
+def skill_slash_commands(
+    *,
+    cwd: str | Path | None = None,
+    skills_dir: Path | None = None,
+) -> dict[str, str]:
+    """Return ``{"/<name>": "[skill] <description>"}`` for every discovered skill, sorted by name."""
+    result: dict[str, str] = {}
+    for name, desc, _ in sorted(discover_skills(skills_dir=skills_dir, cwd=cwd), key=lambda item: item[0].lower()):
+        if not name or any(ch.isspace() for ch in name):
+            continue
+        clean_desc = " ".join(desc.split())
+        result[f"/{name}"] = f"[skill] {clean_desc}" if clean_desc else "[skill]"
+    return result
+
+
+def resolve_skill_command(
+    text: str,
+    *,
+    cwd: str | Path | None = None,
+    skills_dir: Path | None = None,
+) -> tuple[str, str, Path, str] | None:
+    """Resolve a leading ``/<skill-name> [args]`` invocation to ``(name, desc, path, args)``."""
+    trimmed = text.strip()
+    if not trimmed.startswith("/"):
+        return None
+    parts = trimmed.split(maxsplit=1)
+    skill_token = parts[0][1:].lower()
+    if not skill_token:
+        return None
+    args = parts[1].strip() if len(parts) > 1 else ""
+    for name, desc, path in discover_skills(skills_dir=skills_dir, cwd=cwd):
+        if name.lower() == skill_token:
+            return (name, desc, path, args)
+    return None
+
+
+def expand_skill_prompt(
+    text: str,
+    *,
+    cwd: str | Path | None = None,
+    skills_dir: Path | None = None,
+) -> tuple[str, str | None]:
+    """If *text* starts with ``/<skill-name>``, inline its ``SKILL.md`` so the model skips discovery turns.
+
+    Returns ``(expanded_text, matched_skill_name)``. When *text* does not match a skill
+    (or the ``SKILL.md`` cannot be read), returns ``(text, None)`` unchanged.
+    """
+    resolved = resolve_skill_command(text, cwd=cwd, skills_dir=skills_dir)
+    if resolved is None:
+        return (text, None)
+    name, _desc, path, _args = resolved
+    try:
+        content = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return (text, None)
+    if not content:
+        return (text, None)
+    header = text.strip()
+    expanded = f'{header}\n\n<skill name="{name}" path="{path}">\n{content}\n</skill>'
+    return (expanded, name)
+
+
+def strip_skill_injection(text: str) -> str:
+    """Remove an appended ``<skill ...>...</skill>`` block for clean transcript replay."""
+    return _SKILL_INJECTION_RE.sub("", text)

@@ -444,6 +444,50 @@ def test_discover_skills_includes_project_local_and_overrides_global(tmp_path: P
     assert [h["name"] for h in hits] == ["repo-only"]
 
 
+def test_skill_slash_commands_and_prompt_expansion(tmp_path: Path) -> None:
+    from quartz.kernel.helpers import (
+        expand_skill_prompt,
+        resolve_skill_command,
+        skill_slash_commands,
+        strip_skill_injection,
+    )
+
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "demo-skill").mkdir(parents=True)
+    skill_md = skills_dir / "demo-skill" / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: demo-skill\ndescription: Run demo workflow\n---\n\nStep 1: Do the thing.\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "bad-name").mkdir(parents=True)
+    (skills_dir / "bad-name" / "SKILL.md").write_text(
+        "---\nname: has space\ndescription: Invalid slash token\n---\n",
+        encoding="utf-8",
+    )
+
+    cmds = skill_slash_commands(skills_dir=skills_dir)
+    assert cmds == {"/demo-skill": "[skill] Run demo workflow"}
+
+    resolved = resolve_skill_command("/DEMO-SKILL fix the bug", skills_dir=skills_dir)
+    assert resolved is not None
+    assert resolved[0] == "demo-skill"
+    assert resolved[2] == skill_md
+    assert resolved[3] == "fix the bug"
+    assert resolve_skill_command("not a slash command", skills_dir=skills_dir) is None
+    assert resolve_skill_command("/unknown-skill", skills_dir=skills_dir) is None
+
+    expanded, matched = expand_skill_prompt("/demo-skill fix the bug", skills_dir=skills_dir)
+    assert matched == "demo-skill"
+    assert expanded.startswith("/demo-skill fix the bug\n\n<skill name=\"demo-skill\"")
+    assert str(skill_md) in expanded
+    assert "Step 1: Do the thing." in expanded
+    assert strip_skill_injection(expanded) == "/demo-skill fix the bug"
+
+    plain, plain_matched = expand_skill_prompt("hello world", skills_dir=skills_dir)
+    assert plain == "hello world"
+    assert plain_matched is None
+
+
 async def test_compact_messages_summarizes_and_keeps_kernel(tmp_path: Path) -> None:
     from quartz.core.compact import CompactionReason, compact_messages
     from quartz.providers.base import CompletionResult, Usage
