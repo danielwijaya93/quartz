@@ -376,14 +376,14 @@ def test_edit_and_write_atomic_and_crlf_safe(tmp_path: Path) -> None:
     assert f.read_bytes() == b"hello\r\nworld\r\n"
 
     # Test edit with LF old/new string adapting to CRLF file
-    edit(str(f), "world", "quartz")
+    edit(str(f), [("world", "quartz")])
     raw = f.read_bytes()
     assert raw == b"hello\r\nquartz\r\n"
     assert b"\r\n" in raw
     assert raw.count(b"\r\n") == 2
 
     # Test multiline edit with LF in arguments preserves CRLF in file
-    edit(str(f), "hello\nquartz", "greeting\ngalaxy")
+    edit(str(f), [("hello\nquartz", "greeting\ngalaxy")])
     raw2 = f.read_bytes()
     assert raw2 == b"greeting\r\ngalaxy\r\n"
     assert b"\n" not in raw2.replace(b"\r\n", b"")
@@ -498,7 +498,7 @@ def test_write_and_edit_py_check_missing_import(tmp_path: Path) -> None:
     assert "undefined name 'json'" in out_write
     assert py_file.exists()
 
-    out_edit = edit(str(py_file), "return json.dumps({'a': 1})", "return Path('.').name")
+    out_edit = edit(str(py_file), [("return json.dumps({'a': 1})", "return Path('.').name")])
     assert "[python check]" in out_edit
     assert "undefined name 'Path'" in out_edit
     assert "Path('.').name" in py_file.read_text(encoding="utf-8")
@@ -566,7 +566,7 @@ def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
     script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     os.chmod(script, 0o755)
 
-    edit(str(script), "echo hi", "echo bye")
+    edit(str(script), [("echo hi", "echo bye")])
     assert stat.S_IMODE(script.stat().st_mode) == 0o755
 
     prev_umask = os.umask(0o022)
@@ -802,7 +802,7 @@ def test_read_and_edit_output_caps(tmp_path: Path) -> None:
     new_block = "\n".join(f"new line {i} {'c' * 60}" for i in range(60))
     edit_file.write_text(old_block, encoding="utf-8")
 
-    edit_out = edit(str(edit_file), old_block, new_block)
+    edit_out = edit(str(edit_file), [(old_block, new_block)])
     assert "chars truncated" in edit_out
     assert len(edit_out) <= MAX_EDIT_DIFF_CHARS + 200
 
@@ -825,19 +825,55 @@ def test_edit_trailing_whitespace_fallback_and_diagnostics(tmp_path: Path) -> No
     f.write_text("def alpha():  \n    return 1\n\ndef beta():\n    return 2\n", encoding="utf-8")
 
     # Trailing-whitespace-only mismatch succeeds when unique
-    out = edit(str(f), "def alpha():\n    return 1", "def alpha():\n    return 10")
+    out = edit(str(f), [("def alpha():\n    return 1", "def alpha():\n    return 10")])
     assert "return 10" in f.read_text(encoding="utf-8")
     assert "Updated" in out
 
     # Missing target includes closest line-numbered snippet
     with pytest.raises(ValueError, match=r"Closest match around line"):
-        edit(str(f), "def beta():\n    return 999", "def beta():\n    return 3")
+        edit(str(f), [("def beta():\n    return 999", "def beta():\n    return 3")])
 
     # Ambiguous target includes matching line numbers
     f2 = tmp_path / "dup.py"
     f2.write_text("x = 1\ny = 2\nx = 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"lines 1, 3"):
-        edit(str(f2), "x = 1", "x = 2")
+        edit(str(f2), [("x = 1", "x = 2")])
+
+
+def test_edit_multi_edits_atomic_overlap_and_validation(tmp_path: Path) -> None:
+    from quartz.kernel.helpers import edit
+
+    f = tmp_path / "multi.py"
+    f.write_text("alpha = 1\nbeta = 2\ngamma = 3\ndelta = 4\n", encoding="utf-8")
+
+    # Multiple disjoint replacements in one atomic call + combined diff.
+    out = edit(str(f), [("alpha = 1", "alpha = 10"), ("gamma = 3", "gamma = 30")])
+    assert f.read_text(encoding="utf-8") == "alpha = 10\nbeta = 2\ngamma = 30\ndelta = 4\n"
+    assert "Updated" in out and "@@" in out
+
+    # Atomicity: a failing later edit leaves the file untouched.
+    before = f.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="not found"):
+        edit(str(f), [("alpha = 10", "alpha = 99"), ("missing = 0", "missing = 1")])
+    assert f.read_text(encoding="utf-8") == before
+
+    # Overlapping edits are rejected (merge nearby changes into one edit).
+    with pytest.raises(ValueError, match="overlap"):
+        edit(str(f), [("alpha = 10\nbeta = 2", "x"), ("beta = 2\ngamma = 30", "y")])
+    assert f.read_text(encoding="utf-8") == before
+
+    # Validation: empty list, bare (old, new) tuple misuse, empty old text.
+    with pytest.raises(ValueError, match="at least one"):
+        edit(str(f), [])
+    with pytest.raises(TypeError, match=r"list of \(old, new\) pairs"):
+        edit(str(f), ("alpha = 10", "alpha = 11"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-empty"):
+        edit(str(f), [("", "x")])
+
+    # Tuple of pairs is accepted; deletion (new="") works.
+    edit(str(f), (("alpha = 10", "alpha = 1"),))
+    edit(str(f), [("gamma = 30\n", "")])
+    assert f.read_text(encoding="utf-8") == "alpha = 1\nbeta = 2\ndelta = 4\n"
 
 
 def test_ls_find_rg_accept_cwd(tmp_path: Path) -> None:
@@ -901,7 +937,7 @@ def test_unified_read_raw_and_end_none(tmp_path: Path) -> None:
 
     # Output of raw=True feeds directly into edit()
     exact_block = read(f, start=2, end=3, raw=True).splitlines()[0:2]
-    edit_res = edit(str(f), "\n".join(exact_block), "line_2 = 20\nline_3 = 30")
+    edit_res = edit(str(f), [("\n".join(exact_block), "line_2 = 20\nline_3 = 30")])
     assert "Updated" in edit_res
 
     # end=None reads to EOF without truncation marker
@@ -1217,7 +1253,7 @@ async def test_kernel_helpers_ls_find_rg_read_edit_write(tmp_path: Path) -> None
         assert "1: alpha = 1" in (res_read.result or "")
         assert "2: beta = 2" in (res_read.result or "")
 
-        res_edit = await kernel.exec_cell("edit('sub/hello.py', 'beta = 2', 'beta = 42')")
+        res_edit = await kernel.exec_cell("edit('sub/hello.py', [('beta = 2', 'beta = 42')])")
         assert res_edit.ok
         assert "beta = 42" in (tmp_path / "sub" / "hello.py").read_text(encoding="utf-8")
 
@@ -1251,7 +1287,7 @@ def test_action_classifier_recognizes_kernel_helpers() -> None:
     assert describe_cell_actions("find('*.py')") == "Find files"
     assert describe_cell_actions("rg('foo', 'agent')") == "Find files"
     assert describe_cell_actions("read('agent/cli.py', 1, 50)") == "Read files"
-    assert describe_cell_actions("edit('a.py', 'x', 'y')") == "Edit files"
+    assert describe_cell_actions("edit('a.py', [('x', 'y')])") == "Edit files"
     assert describe_cell_actions("write('a.py', 'x')") == "Edit files"
 
 

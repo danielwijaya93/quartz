@@ -624,7 +624,7 @@ async def test_kernel_edit_returns_unified_diff(tmp_path: Path) -> None:
     kernel.start()
     try:
         res = await kernel.exec_cell(
-            f"edit({str(target)!r}, \"return 'hi'\", \"return 'hello'\")"
+            f"edit({str(target)!r}, [(\"return 'hi'\", \"return 'hello'\")])"
         )
         assert res.ok
         assert res.result is not None

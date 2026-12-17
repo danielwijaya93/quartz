@@ -409,7 +409,7 @@ async def test_tool_chaining_auto_import_and_top_level_await(tmp_path: Path) -> 
     try:
         res = await kernel.exec_cell(
             "write('a.txt', 'alpha\\nbeta\\ngamma\\n')\n"
-            "edit('a.txt', 'beta', 'BETA')\n"
+            "edit('a.txt', [('beta', 'BETA')])\n"
             "txt = read('a.txt', raw=True)\n"
             "hits = rg('BETA', '.')\n"
             "await asyncio.sleep(0.01)\n"
