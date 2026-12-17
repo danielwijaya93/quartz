@@ -176,7 +176,9 @@ def build_system_prompt(
             "Explore and Analyze > Plan > Wait for Approval > Work\n"
             "- **Explore**: Read/inspect only—no edits, installs, or mutating commands.\n"
             "- **Plan & Wait for Approval**: Present your plan, then **STOP—end your turn with no `ipython` calls** and wait for the user's reply. Never implement in the same turn.\n"
-            "- **Work**: After approval, execute the plan. **ALWAYS** use `update_todo` as you work, even for simple multi-step tasks."
+            "- **Work**: After approval, execute the plan.\n"
+            "- **ALWAYS** use `update_todo` as you work, even for simple multi-step tasks. Items may be detailed steps or, for larger projects, high-level stages/phases (e.g. `Phase 1: …`, `Phase 2: …`) — match the granularity to the task.\n"
+            "- For a new unrelated task, clear the old list first with `update_todo([])`, then create a fresh list."
         )
         sections.append(workflow_block)
 
