@@ -104,6 +104,7 @@ class NativeDock(DockInputFlowMixin):
         self._command_output_content_budget = 0
         self._active_tracker: Any | None = None
         self._turn_task: asyncio.Task[None] | None = None
+        self._shell_task: asyncio.Task[Any] | None = None
 
         self._editor = TextBuffer("", multiline=True)
         self._completions = CompletionPopup()

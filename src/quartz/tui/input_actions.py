@@ -90,9 +90,9 @@ def decide_submit(text: str, *, turn_running: bool, submit_mode: str = "steer") 
         return SubmitAction.IGNORE
     if not turn_running:
         return SubmitAction.RUN
-    # Slash commands are local inspection (e.g. /jobs, /help) and must not be
+    # Slash commands and !shell commands run locally and must not be
     # steered or queued as a model message.
-    if text.strip().startswith("/"):
+    if text.strip().startswith(("/", "!")):
         return SubmitAction.RUN_LOCAL_COMMAND
     if submit_mode == "queue":
         return SubmitAction.QUEUE

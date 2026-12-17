@@ -55,6 +55,7 @@ class DockHost(Protocol):
     _transient_status: Any | None
     _active_tracker: Any | None
     _turn_task: asyncio.Task[None] | None
+    _shell_task: asyncio.Task[Any] | None
     _replaying: bool
     _replay_buffer: list[str]
 
@@ -91,7 +92,7 @@ async def _execute_slash_command(dock: DockHost, text: str) -> bool | None:
 
 
 async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: Any) -> None:
-    """Handle idle user input: run a slash command or append user message and start a turn."""
+    """Handle idle user input: run a slash/shell command or append user message and start a turn."""
     cmd_res = await _execute_slash_command(dock, text)
     if cmd_res is True:
         dock.exit()
@@ -99,6 +100,15 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
     if cmd_res is False:
         dock._refresh_bg_count()
         dock._invalidate()
+        return
+
+    from quartz.core.shell_command import parse_shell_command
+
+    if parse_shell_command(text) is not None:
+        setter = getattr(dock, "set_command_output", None)
+        if callable(setter):
+            setter(None)
+        await run_shell_command_async(dock, text, active_printer=active_printer)
         return
 
     setter = getattr(dock, "set_command_output", None)
@@ -326,6 +336,25 @@ async def run_slash_command_async(dock: DockHost, text: str) -> None:
     if await _execute_slash_command(dock, text) is True:
         dock.exit()
         return
+    dock._refresh_bg_count()
+    dock._invalidate()
+
+
+async def run_shell_command_async(
+    dock: DockHost, text: str, *, active_printer: Any | None = None
+) -> None:
+    """Run one local `!command` natively on the event loop."""
+    from quartz.tui.shell_runner import handle_shell_command_async
+
+    task = asyncio.current_task()
+    with dock._lock:
+        dock._shell_task = task
+    try:
+        await handle_shell_command_async(dock.rt, text, active_printer=active_printer)
+    finally:
+        with dock._lock:
+            if getattr(dock, "_shell_task", None) is task:
+                dock._shell_task = None
     dock._refresh_bg_count()
     dock._invalidate()
 

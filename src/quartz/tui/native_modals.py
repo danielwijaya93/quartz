@@ -410,20 +410,28 @@ class NativeTextPrompt(NativeModal):
         default: str = "",
         title: str | None = None,
         placeholder: str = "",
+        strip: bool = True,
     ) -> None:
         super().__init__()
         self._label = label.rstrip()
         self._title = (title or "").strip() or self._label
         self._has_separate_title = bool((title or "").strip())
+        self._secret = secret
+        self._strip = strip
         self._buf = TextBuffer(default, multiline=False, password=secret, placeholder=placeholder)
 
     def handle_event(self, event: InputEvent) -> None:
         if isinstance(event, KeyEvent):
             if event.key in ("escape", "ctrl+c"):
+                if self._secret:
+                    self._buf.clear()
                 self.dismiss(None)
                 return
             if event.key == "enter":
-                self.dismiss(self._buf.text.strip())
+                value = self._buf.text.strip() if self._strip else self._buf.text
+                if self._secret:
+                    self._buf.clear()
+                self.dismiss(value)
                 return
         self._buf.handle_edit_event(event)
 

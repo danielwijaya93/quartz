@@ -13,7 +13,7 @@ from rich.text import Text
 from quartz.tui.completion import CompletionEngine
 from quartz.tui.dock_completions import CompletionPopup
 from quartz.tui.dock_history import HistoryNavigator
-from quartz.tui.dock_turn import run_slash_command_async
+from quartz.tui.dock_turn import run_shell_command_async, run_slash_command_async
 from quartz.tui.input_actions import (
     CtrlCAction,
     CtrlDAction,
@@ -221,6 +221,14 @@ class DockInputFlowMixin:
             draft=self.input.text,
         )
 
+    def _cancel_shell_command(self) -> bool:
+        with self._lock:
+            task = getattr(self, "_shell_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            return True
+        return False
+
     def handle_escape(self) -> None:
         action = decide_escape(self._input_context())
         if action is EscapeAction.CANCEL_COMPLETION:
@@ -229,6 +237,8 @@ class DockInputFlowMixin:
             self.clear_command_output()
         elif action is EscapeAction.ABORT_TURN:
             self.abort_turn()
+        else:
+            self._cancel_shell_command()
 
     def handle_ctrl_c(self) -> None:
         action = decide_ctrl_c(self._input_context())
@@ -239,7 +249,7 @@ class DockInputFlowMixin:
             self._close_completions()
             self._history.reset()
             self._invalidate()
-        else:
+        elif not self._cancel_shell_command():
             self.exit()
 
     def handle_ctrl_d(self) -> None:
@@ -312,7 +322,10 @@ class DockInputFlowMixin:
             self._launch_worker(lambda: self._handle_submitted_idle(text))
 
     def _handle_local_command(self, text: str) -> None:
-        """Handle a slash command typed while a turn is running."""
+        """Handle a slash command or `!shell` command typed while a turn is running."""
+        if text.strip().startswith("!"):
+            self._launch_immediate(lambda: self._run_shell_command_async(text))
+            return
         from quartz.core.commands import COMMAND_REGISTRY
 
         cmd = COMMAND_REGISTRY.lookup(text)
@@ -324,6 +337,9 @@ class DockInputFlowMixin:
 
     async def _run_slash_command_async(self, text: str) -> None:
         await run_slash_command_async(cast("DockHost", self), text)
+
+    async def _run_shell_command_async(self, text: str) -> None:
+        await run_shell_command_async(cast("DockHost", self), text)
 
     def run_command_text(self, text: str) -> None:
         """Run a slash command chosen from the command palette."""

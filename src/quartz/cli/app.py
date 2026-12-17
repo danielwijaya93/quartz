@@ -280,6 +280,12 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
             if cmd_res is False:
                 continue
 
+            if sys.stdin.isatty():
+                from quartz.tui.shell_runner import handle_shell_command_async
+
+                if await handle_shell_command_async(rt, user_input):
+                    continue
+
             try:
                 allowed_mods = discovered_input_modalities(getattr(rt, "provider_name", ""), getattr(rt, "model", ""))
                 inline_images = extract_inline_media_mentions(
