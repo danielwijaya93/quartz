@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import shutil
 import socket
 import subprocess
@@ -17,25 +18,50 @@ from quartz.server.auth import ServerAuth, load_or_create_token
 from quartz.server.events import EventBroker
 from quartz.server.terminal import TerminalManager
 
+_TAILSCALE_SOCKET_CANDIDATES: tuple[Path, ...] = (
+    Path("/var/run/tailscaled.socket"),
+    Path("/run/tailscale/tailscaled.sock"),
+)
 
-def _detect_tailscale_ip() -> str | None:
-    if not shutil.which("tailscale"):
-        return None
+
+def _run_tailscale_ip(cmd: list[str], *, timeout: float = 2.0) -> str | None:
     try:
         proc = subprocess.run(
-            ["tailscale", "ip", "-4"],
+            cmd,
             capture_output=True,
             text=True,
-            timeout=2.0,
+            timeout=timeout,
             check=False,
         )
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 ip = line.strip()
-                if ip:
-                    return ip
+                if not ip:
+                    continue
+                try:
+                    ipaddress.IPv4Address(ip)
+                except ValueError:
+                    continue
+                return ip
     except Exception:
         return None
+    return None
+
+
+def _detect_tailscale_ip() -> str | None:
+    if not shutil.which("tailscale"):
+        return None
+    commands: list[list[str]] = []
+    for sock in _TAILSCALE_SOCKET_CANDIDATES:
+        try:
+            if sock.is_socket():
+                commands.append(["tailscale", f"--socket={sock}", "ip", "-4"])
+        except OSError:
+            continue
+    commands.append(["tailscale", "ip", "-4"])
+    for cmd in commands:
+        if ip := _run_tailscale_ip(cmd):
+            return ip
     return None
 
 

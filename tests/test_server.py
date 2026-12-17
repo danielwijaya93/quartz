@@ -260,6 +260,68 @@ def test_serve_bind_host_defaults_and_tailscale(monkeypatch: pytest.MonkeyPatch)
         cli._resolve_bind_host(None, tailscale=True)
 
 
+def test_detect_tailscale_ip_prefers_unix_socket(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import socket as stdlib_socket
+    import subprocess
+    from types import SimpleNamespace
+
+    from quartz.server import cli
+
+    sock_path = tmp_path / "tailscaled.socket"
+    srv = stdlib_socket.socket(stdlib_socket.AF_UNIX, stdlib_socket.SOCK_STREAM)
+    try:
+        srv.bind(str(sock_path))
+        monkeypatch.setattr(cli.shutil, "which", lambda _name: "/opt/homebrew/bin/tailscale")
+        monkeypatch.setattr(cli, "_TAILSCALE_SOCKET_CANDIDATES", (sock_path,))
+
+        seen_cmds: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+            seen_cmds.append(cmd)
+            if f"--socket={sock_path}" in cmd:
+                return SimpleNamespace(returncode=0, stdout="100.88.215.30\n")
+            raise subprocess.TimeoutExpired(cmd, 2.0)
+
+        monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+        assert cli._detect_tailscale_ip() == "100.88.215.30"
+        assert seen_cmds == [["tailscale", f"--socket={sock_path}", "ip", "-4"]]
+    finally:
+        srv.close()
+
+
+def test_detect_tailscale_ip_falls_back_to_default_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import socket as stdlib_socket
+    from types import SimpleNamespace
+
+    from quartz.server import cli
+
+    sock_path = tmp_path / "stale.socket"
+    srv = stdlib_socket.socket(stdlib_socket.AF_UNIX, stdlib_socket.SOCK_STREAM)
+    try:
+        srv.bind(str(sock_path))
+        monkeypatch.setattr(cli.shutil, "which", lambda _name: "/usr/bin/tailscale")
+        monkeypatch.setattr(cli, "_TAILSCALE_SOCKET_CANDIDATES", (sock_path,))
+
+        seen_cmds: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+            seen_cmds.append(cmd)
+            if f"--socket={sock_path}" in cmd:
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(returncode=0, stdout="warning: ignore me\n100.64.1.2\n")
+
+        monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+        assert cli._detect_tailscale_ip() == "100.64.1.2"
+        assert seen_cmds == [
+            ["tailscale", f"--socket={sock_path}", "ip", "-4"],
+            ["tailscale", "ip", "-4"],
+        ]
+    finally:
+        srv.close()
+
+
 def test_serve_pairing_uri() -> None:
     from urllib.parse import parse_qs, urlparse
 
