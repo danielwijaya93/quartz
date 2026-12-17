@@ -319,9 +319,17 @@ class NativeDock(DockInputFlowMixin):
             self._refresh_completions()
 
     async def _open_command_palette(self) -> None:
-        chosen = await self.ask(NativeCommandPalette())
+        chosen = await self.ask(NativeCommandPalette(cwd=self.rt.cwd))
         if isinstance(chosen, str) and chosen:
-            self.run_command_text(chosen)
+            from quartz.core.commands import COMMAND_REGISTRY
+
+            if COMMAND_REGISTRY.lookup(chosen) is not None:
+                self.run_command_text(chosen)
+            else:
+                self._editor.load_text(f"{chosen} ")
+                self._editor.move_cursor(self._editor.document.end)
+                self._close_completions()
+                self._invalidate()
 
     # -- Frame composition & painting -------------------------------------
 

@@ -8,7 +8,23 @@ import sys
 from pathlib import Path
 
 from quartz.core.meter import METER_PROMPT_NOTE
-from quartz.kernel.helpers import discover_skills, format_helpers_for_prompt, load_helpers
+from quartz.kernel.helpers import (
+    discover_skills,
+    format_helpers_for_prompt,
+    load_helpers,
+)
+from quartz.kernel.helpers import (
+    expand_skill_prompt as expand_skill_prompt,
+)
+from quartz.kernel.helpers import (
+    resolve_skill_command as resolve_skill_command,
+)
+from quartz.kernel.helpers import (
+    skill_slash_commands as skill_slash_commands,
+)
+from quartz.kernel.helpers import (
+    strip_skill_injection as strip_skill_injection,
+)
 from quartz.mcp.config import load_mcp_servers, load_mcp_tool_cache
 from quartz.settings import DEFAULT_AGENTS_PROFILE, load_settings
 
