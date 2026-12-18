@@ -64,10 +64,6 @@ __all__ = [
     "TurnAborted",
     "TurnUsage",
     "_completion_to_dict",
-    "_is_transient_provider_error",
-    "_retry_delay_seconds",
-    "_sleep_interruptible",
-    "_wait_preempt",
     "agent_loop",
     "drain_bash_events",
 ]
