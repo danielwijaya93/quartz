@@ -1,0 +1,43 @@
+# Git & CI metadata
+.git/
+.github/
+.agents/
+.worktrees/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+wheels/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets, editor files, scratch artifacts
+.env
+.env.*
+!.env.example
+*.swp
+*.swo
+.commit-msg.txt
+Screenshot_*.png
+Screenshot_*.jpg
+
+# Non-runtime directories
+android/
+benchmarks/
+docs/
+scripts/
+tests/
+
+# Android artifacts
+*.apk
+*.jks
+*.keystore
+keystore.properties
+
+# Docker files
+Dockerfile
+.dockerignore
