@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import threading
 import time
 
 from quartz.storage.db import QuartzDB, get_shared_db
@@ -11,15 +12,33 @@ from quartz.storage.errors import StorageError
 
 logger = logging.getLogger(__name__)
 
+_FAILURE_LOCK = threading.Lock()
+_USAGE_RECORD_FAILURES = 0
+
 __all__ = [
     "ModelUsageSummary",
     "UsageRecord",
     "UsageSummary",
     "get_session_usage_summary",
     "get_usage_by_model",
+    "get_usage_record_failure_count",
     "get_usage_summary",
     "record_usage_event",
+    "reset_usage_record_failure_count",
 ]
+
+
+def get_usage_record_failure_count() -> int:
+    """Return the number of failed ``record_usage_event`` attempts since process start or last reset."""
+    with _FAILURE_LOCK:
+        return _USAGE_RECORD_FAILURES
+
+
+def reset_usage_record_failure_count() -> None:
+    """Reset the ``record_usage_event`` failure counter (primarily for tests)."""
+    global _USAGE_RECORD_FAILURES
+    with _FAILURE_LOCK:
+        _USAGE_RECORD_FAILURES = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,7 +109,23 @@ def record_usage_event(record: UsageRecord, *, db: QuartzDB | None = None) -> bo
             )
         return True
     except (StorageError, Exception):
-        logger.debug("Failed to record usage_event for model=%s", record.model, exc_info=True)
+        with _FAILURE_LOCK:
+            global _USAGE_RECORD_FAILURES
+            _USAGE_RECORD_FAILURES += 1
+            failure_count = _USAGE_RECORD_FAILURES
+        if failure_count == 1:
+            logger.warning(
+                "Failed to record usage_event for model=%s (subsequent failures logged at DEBUG)",
+                record.model,
+                exc_info=True,
+            )
+        else:
+            logger.debug(
+                "Failed to record usage_event for model=%s (failure #%d)",
+                record.model,
+                failure_count,
+                exc_info=True,
+            )
         return False
 
 
