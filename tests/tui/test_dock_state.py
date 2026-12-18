@@ -137,7 +137,9 @@ def test_history_navigator_append_resets_the_cursor(tmp_path: Path) -> None:
 def test_is_completion_trigger() -> None:
     assert is_completion_trigger("/") is True
     assert is_completion_trigger("/help") is True
-    assert is_completion_trigger("/help arg") is False
+    assert is_completion_trigger("/usage ") is True
+    assert is_completion_trigger("/usage 7") is True
+    assert is_completion_trigger("/help arg1 arg2") is False
     assert is_completion_trigger("@") is True
     assert is_completion_trigger("look at @src/a") is True
     assert is_completion_trigger("") is False
@@ -328,3 +330,46 @@ def test_inline_renderer_separates_painted_rows_from_viewport_height() -> None:
     renderer.clear_region()
     assert renderer.painted_height == 0
     assert renderer.viewport_height == 30
+
+
+def test_slash_command_completion_includes_usage_hints_and_arg_completions(tmp_path: Path) -> None:
+    engine = CompletionEngine(tmp_path)
+
+    usage_hits = engine.complete("/us")
+    assert len(usage_hits) == 1
+    assert usage_hits[0].value == "/usage"
+    assert "[7d | 30d | <N>d | all]" in usage_hits[0].display
+
+    usage_args = engine.complete("/usage ")
+    assert [c.value for c in usage_args] == ["7d", "30d", "all"]
+    assert all(c.start == len("/usage ") for c in usage_args)
+
+    assert [c.value for c in engine.complete("/usage 7")] == ["7d"]
+    assert [c.value for c in engine.complete("/trace er")] == ["errors"]
+    assert "list" in [c.value for c in engine.complete("/mcp ")]
+
+
+def test_command_palette_shows_usage_and_returns_canonical_name(tmp_path: Path) -> None:
+    from quartz.tui.native_keys import KeyEvent
+    from quartz.tui.native_pickers import NativeCommandPalette
+
+    palette = NativeCommandPalette(cwd=tmp_path)
+    palette._filter = TextBuffer("/usage", multiline=False)
+    palette._refilter()
+
+    assert palette._matches
+    name, _desc = palette._matches[0]
+    assert name == "/usage"
+    rendered, _ = palette.render(100)
+    assert any("[7d | 30d | <N>d | all]" in line for line in rendered)
+
+    palette.handle_event(KeyEvent("enter"))
+    assert palette._result == "/usage"
+
+
+def test_format_help_separates_long_usage_from_description() -> None:
+    from quartz.core.commands import COMMAND_REGISTRY
+
+    help_text = COMMAND_REGISTRY.format_help()
+    assert "/usage [7d | 30d | <N>d | all]  Show" in help_text
+    assert "/trace [N | errors | slow [ms] | all]  Inspect" in help_text

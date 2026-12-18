@@ -201,6 +201,15 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
     "Show or update user preferences (stored in ~/.quartz/config.json)",
     usage="[reserve|keep|progress|notifications|model|reset|list]",
     immediate=True,
+    arg_completions=(
+        ("list", "Show current settings"),
+        ("reserve", "Compact reserve tokens"),
+        ("keep", "Recent tokens to keep"),
+        ("progress", "Progress update interval"),
+        ("notifications", "Toggle desktop notifications"),
+        ("model", "Set default provider/model"),
+        ("reset", "Reset settings to defaults"),
+    ),
 )
 def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
     """Show or update persisted user preferences."""

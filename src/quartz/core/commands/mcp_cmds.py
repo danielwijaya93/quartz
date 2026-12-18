@@ -161,6 +161,13 @@ def _parse_mcp_add_tokens(tokens: list[str]) -> tuple[str, dict[str, Any]]:
     "List, add, remove, enable, or disable MCP servers",
     usage="[list|enable|disable|remove|add ...]",
     immediate=True,
+    arg_completions=(
+        ("list", "List configured MCP servers"),
+        ("enable", "Enable an MCP server"),
+        ("disable", "Disable an MCP server"),
+        ("remove", "Remove an MCP server"),
+        ("add", "Add an MCP server"),
+    ),
 )
 async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
     """List or modify configured MCP servers."""

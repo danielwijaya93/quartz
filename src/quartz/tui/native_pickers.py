@@ -227,6 +227,9 @@ class NativeCommandPalette(NativeModal):
         from quartz.core.prompt import skill_slash_commands
 
         builtins = [(cmd.name, cmd.description) for cmd in COMMAND_REGISTRY.list_commands()]
+        self._display_by_name: dict[str, str] = {
+            cmd.name: f"{cmd.name} {cmd.usage}".strip() for cmd in COMMAND_REGISTRY.list_commands()
+        }
         builtin_lower = {name.lower() for name, _ in builtins}
         skills = [
             (name, desc) for name, desc in skill_slash_commands(cwd=cwd).items() if name.lower() not in builtin_lower
@@ -242,7 +245,9 @@ class NativeCommandPalette(NativeModal):
             self._matches = list(self._all)
         else:
             self._matches = [
-                (name, desc) for name, desc in self._all if needle in name.lower() or needle in desc.lower()
+                (name, desc)
+                for name, desc in self._all
+                if needle in self._display_by_name.get(name, name).lower() or needle in desc.lower()
             ]
         self._cursor = 0
 
@@ -271,7 +276,8 @@ class NativeCommandPalette(NativeModal):
         search_line.append(prefix, style="dim")
         search_line.append_text(ed.lines[0])
         body: list[Text] = [search_line, Text("")]
-        body.extend(_chevron_rows(self._matches, self._cursor, empty_text="No matching commands.", max_visible=12))
+        rows = [(self._display_by_name.get(name, name), desc) for name, desc in self._matches]
+        body.extend(_chevron_rows(rows, self._cursor, empty_text="No matching commands.", max_visible=12))
         return _modal_frame(
             self._title,
             body,

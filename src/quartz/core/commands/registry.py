@@ -92,6 +92,7 @@ class SlashCommand:
     aliases: list[str] = dataclasses.field(default_factory=list)
     immediate: bool = False
     exits: bool = False
+    arg_completions: tuple[tuple[str, str], ...] = ()
 
 
 class CommandRegistry:
@@ -109,6 +110,7 @@ class CommandRegistry:
         aliases: list[str] | None = None,
         immediate: bool = False,
         exits: bool = False,
+        arg_completions: tuple[tuple[str, str], ...] = (),
     ) -> Callable[[CommandHandler], CommandHandler]:
         def decorator(fn: CommandHandler) -> CommandHandler:
             cmd = SlashCommand(
@@ -119,6 +121,7 @@ class CommandRegistry:
                 aliases=aliases or [],
                 immediate=immediate,
                 exits=exits,
+                arg_completions=arg_completions,
             )
             self._add(cmd)
             return fn
@@ -133,6 +136,7 @@ class CommandRegistry:
         aliases: list[str] | None = None,
         immediate: bool = False,
         exits: bool = False,
+        arg_completions: tuple[tuple[str, str], ...] = (),
     ) -> SlashCommand:
         """Register a command the terminal front end executes itself (`/login`, `/attach`)."""
         cmd = SlashCommand(
@@ -143,6 +147,7 @@ class CommandRegistry:
             aliases=aliases or [],
             immediate=immediate,
             exits=exits,
+            arg_completions=arg_completions,
         )
         self._add(cmd)
         return cmd
@@ -173,6 +178,18 @@ class CommandRegistry:
     def to_completion_dict(self) -> dict[str, str]:
         return {cmd.name: cmd.description for cmd in self._commands.values()}
 
+    def to_completion_entries(self) -> list[tuple[str, str, str]]:
+        """Return ``(value, display, description)`` tuples including argument usage hints."""
+        return [(cmd.name, f"{cmd.name} {cmd.usage}".strip(), cmd.description) for cmd in self._commands.values()]
+
+    def complete_args(self, cmd_name: str, arg_prefix: str = "") -> list[tuple[str, str]]:
+        """Return ``(arg, description)`` candidates for *cmd_name* matching *arg_prefix*."""
+        cmd = self.get(cmd_name.lower())
+        if cmd is None or not cmd.arg_completions:
+            return []
+        needle = arg_prefix.lower()
+        return [(arg, desc) for arg, desc in cmd.arg_completions if arg.lower().startswith(needle)]
+
     def format_help(self) -> str:
         """The help text. Keybindings live here rather than in the TUI so that
         "what can I type" has a single answer.
@@ -182,7 +199,8 @@ class CommandRegistry:
             if cmd.name == "/help":
                 continue
             cmd_str = f"{cmd.name} {cmd.usage}".strip()
-            lines.append(f"{cmd_str:<17}{cmd.description}")
+            col = f"{cmd_str:<17}" if len(cmd_str) < 16 else f"{cmd_str}  "
+            lines.append(f"{col}{cmd.description}")
         lines.extend(["", "Keybindings:", *_CLI_KEYBINDINGS])
         return "\n".join(lines)
 

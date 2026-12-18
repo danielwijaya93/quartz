@@ -33,9 +33,13 @@ __all__ = [
 
 
 def is_completion_trigger(text_before_cursor: str) -> bool:
-    """Fast check for whether *text_before_cursor* can trigger `/cmd` or `@file` completions."""
-    if text_before_cursor.startswith("/") and " " not in text_before_cursor:
-        return True
+    """Fast check for whether *text_before_cursor* can trigger `/cmd`, `/cmd arg`, or `@file` completions."""
+    if text_before_cursor.startswith("/"):
+        if " " not in text_before_cursor:
+            return True
+        _cmd, rest = text_before_cursor.split(" ", 1)
+        if " " not in rest and not rest.startswith("@"):
+            return True
     stripped = text_before_cursor.rstrip()
     if not stripped:
         return False

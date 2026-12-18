@@ -307,31 +307,35 @@ def test_trace_command_modes_and_empty_state(tmp_path: Path, monkeypatch: pytest
     # /trace <N>
     res_n = cmd.handler(rt, "1")
     assert isinstance(res_n, CommandResult) and res_n.kind == "text"
-    assert len(res_n.body.splitlines()) == 1
+    assert len([line for line in res_n.body.splitlines() if not line.startswith("Tip: ")]) == 1
     assert "TimeoutError" in res_n.body
+    assert "Tip: /trace errors" in res_n.body
 
     # /trace errors
     res_err = cmd.handler(rt, "errors")
     assert isinstance(res_err, CommandResult) and res_err.kind == "text"
-    assert len(res_err.body.splitlines()) == 1
+    assert len([line for line in res_err.body.splitlines() if not line.startswith("Tip: ")]) == 1
     assert "ERR" in res_err.body
     assert "found 3 hits" not in res_err.body
+
+    def _entry_lines(body: str) -> list[str]:
+        return [line for line in body.splitlines() if not line.startswith("Tip: ")]
 
     # /trace slow (default >= 1000ms)
     res_slow = cmd.handler(rt, "slow")
     assert isinstance(res_slow, CommandResult) and res_slow.kind == "text"
-    assert len(res_slow.body.splitlines()) == 1
+    assert len(_entry_lines(res_slow.body)) == 1
     assert "1450ms" in res_slow.body
 
     # /trace slow <ms>
     res_slow_custom = cmd.handler(rt, "slow 40")
     assert isinstance(res_slow_custom, CommandResult) and res_slow_custom.kind == "text"
-    assert len(res_slow_custom.body.splitlines()) == 2
+    assert len(_entry_lines(res_slow_custom.body)) == 2
 
     # /trace all
     res_all = cmd.handler(rt, "all")
     assert isinstance(res_all, CommandResult) and res_all.kind == "text"
-    assert len(res_all.body.splitlines()) == 3
+    assert len(_entry_lines(res_all.body)) == 3
     assert "other session output" in res_all.body
 
     # Fallback to global when current session has no traces
@@ -339,7 +343,7 @@ def test_trace_command_modes_and_empty_state(tmp_path: Path, monkeypatch: pytest
     res_fallback = cmd.handler(rt_fresh, "")
     assert isinstance(res_fallback, CommandResult) and res_fallback.kind == "text"
     assert "global" in res_fallback.title
-    assert len(res_fallback.body.splitlines()) == 3
+    assert len(_entry_lines(res_fallback.body)) == 3
 
     # Invalid argument
     res_bad = cmd.handler(rt, "bogus")
