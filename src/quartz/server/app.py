@@ -72,6 +72,14 @@ def _escape_disposition_filename(name: str) -> str:
     return name.replace("\r", "").replace("\n", "").replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme.lower() == "https":
+        return True
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    first_proto = forwarded.split(",", 1)[0].strip().lower()
+    return first_proto == "https"
+
+
 def _is_same_origin(origin_or_referer: str, request: Request) -> bool:
     parsed = urlsplit(origin_or_referer)
     if not parsed.scheme or not parsed.netloc:
@@ -172,15 +180,16 @@ class _ServerRoutes:
             token,
             httponly=True,
             samesite="lax",
+            secure=_is_https_request(request),
             path="/",
             max_age=60 * 60 * 24 * 365,
         )
         return resp
 
-    async def auth_logout(self, _request: Request) -> JSONResponse:
+    async def auth_logout(self, request: Request) -> JSONResponse:
         payload: OkPayload = {"ok": True}
         resp = JSONResponse(payload)
-        resp.delete_cookie(COOKIE_NAME, path="/")
+        resp.delete_cookie(COOKIE_NAME, path="/", secure=_is_https_request(request))
         return resp
 
     async def info(self, _request: Request) -> JSONResponse:

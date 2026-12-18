@@ -239,3 +239,74 @@ export function createResizeScheduler({
 
   return { schedule, flush, cancel, reset };
 }
+
+export function formatSyncAge(ageMs) {
+  if (ageMs === null || ageMs === undefined) return '';
+  const n = Number(ageMs);
+  if (!Number.isFinite(n)) return '';
+  const secs = Math.max(0, Math.floor(n / 1000));
+  if (secs < 5) return 'just now';
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
+export function describeConnectionState(
+  status,
+  lastSyncMs = null,
+  nowMs = Date.now(),
+  { staleAfterMs = 15000 } = {},
+) {
+  const normalized = status === 'live' || status === 'reconnecting' || status === 'disconnected'
+    ? status
+    : 'connecting';
+  const hasSync = typeof lastSyncMs === 'number' && Number.isFinite(lastSyncMs) && lastSyncMs > 0;
+  const ageMs = hasSync ? Math.max(0, nowMs - lastSyncMs) : null;
+  const ageText = hasSync ? formatSyncAge(ageMs) : '';
+
+  if (normalized === 'live') {
+    const stale = hasSync && ageMs >= staleAfterMs;
+    return {
+      state: 'live',
+      label: stale && ageText ? `Live · Last synced ${ageText}` : 'Live',
+      stale,
+      canRetry: false,
+    };
+  }
+
+  if (normalized === 'reconnecting') {
+    return {
+      state: 'reconnecting',
+      label: ageText ? `Reconnecting · Last synced ${ageText}` : 'Reconnecting',
+      stale: true,
+      canRetry: true,
+    };
+  }
+
+  if (normalized === 'disconnected') {
+    return {
+      state: 'disconnected',
+      label: ageText ? `Offline · Last synced ${ageText}` : 'Offline',
+      stale: true,
+      canRetry: true,
+    };
+  }
+
+  return {
+    state: 'connecting',
+    label: 'Connecting',
+    stale: false,
+    canRetry: false,
+  };
+}
+
+export function resolveListViewState({ loading = false, error = null, count = 0 } = {}) {
+  if (loading) return 'loading';
+  if (error) return 'error';
+  if (!count || count <= 0) return 'empty';
+  return 'ready';
+}

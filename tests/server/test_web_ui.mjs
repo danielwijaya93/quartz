@@ -69,3 +69,34 @@ test('terminal.js wires responsive resize listeners through debounced scheduler'
   assert.match(terminalJs, /window\.visualViewport\.addEventListener\('resize',\s*scheduleResize\)/);
   assert.match(terminalJs, /new ResizeObserver\(\(\)\s*=>\s*scheduleResize\(\)\)/);
 });
+
+test('index.html, app.css, and terminal.js wire SSE connection indicator and 4-state UI with retry hooks', () => {
+  // SSE connection indicator markup & retry trigger
+  assert.match(html, /<div\s+id="conn-status"[^>]*class="ConnStatus[^"]*"[^>]*data-conn-state="connecting"/);
+  assert.match(html, /<span\s+id="conn-status-label"[^>]*>Connecting<\/span>/);
+  assert.match(html, /<button\s+id="btn-conn-retry"[^>]*class="ConnStatus-retry[^"]*"[^>]*hidden>/);
+
+  // Explicit 4-state view hooks on drawer & file browser lists
+  assert.match(html, /<ul\s+id="active-terminals"[^>]*data-view-state="loading"/);
+  assert.match(html, /<ul\s+id="recent-workspaces"[^>]*data-view-state="loading"/);
+  assert.match(html, /<ul\s+id="browse-dirs"[^>]*data-view-state="loading"/);
+  assert.match(html, /<ul\s+id="files-list"[^>]*data-view-state="loading"/);
+
+  // CSS hooks for connection states and 4-state list rows + retry button
+  assert.match(css, /\.ConnStatus\[data-conn-state="live"\]/);
+  assert.match(css, /\.ConnStatus\[data-conn-state="reconnecting"\]/);
+  assert.match(css, /\.ConnStatus\[data-conn-state="disconnected"\]/);
+  assert.match(css, /\.ConnStatus-retry\s*\{/);
+  assert.match(css, /\.StateRow\.is-loading\s*\{/);
+  assert.match(css, /\.StateRow\.is-empty\s*\{/);
+  assert.match(css, /\.StateRow\.is-error\s*\{/);
+  assert.match(css, /\.RetryBtn\s*\{/);
+
+  // terminal.js wires describeConnectionState, resolveListViewState, retry, and offline/online events
+  assert.match(terminalJs, /describeConnectionState\(/);
+  assert.match(terminalJs, /resolveListViewState\(/);
+  assert.match(terminalJs, /els\.btnConnRetry\?\.addEventListener\('click',\s*reconnectActiveTerminal\)/);
+  assert.match(terminalJs, /window\.addEventListener\('offline'/);
+  assert.match(terminalJs, /window\.addEventListener\('online'/);
+  assert.match(terminalJs, /className\s*=\s*'ChipBtn RetryBtn Mono'/);
+});

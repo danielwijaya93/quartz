@@ -703,3 +703,46 @@ async def test_sse_last_event_id_and_after_seq_idempotent_reconnect(tmp_path: Pa
     out_data = json.loads(next(line[6:] for line in out_frame.splitlines() if line.startswith("data: ")))
     assert out_data["seq"] == 3
     assert base64.b64decode(out_data["b64"]) == b"c\n"
+
+
+def test_auth_cookie_secure_flag_for_https_and_forwarded_proto(tmp_path: Path) -> None:
+    broker = EventBroker()
+    terminals = TerminalManager(default_cwd=tmp_path, broker=broker)
+    app = create_app(terminals=terminals, broker=broker, auth=ServerAuth("secret-token"))
+
+    # Plain HTTP localhost: Secure flag must be absent on login and logout.
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        login_http = client.post("/api/auth/login", json={"token": "secret-token"})
+        assert login_http.status_code == 200
+        cookie_http = login_http.headers.get("set-cookie", "")
+        assert "quartz_token=secret-token" in cookie_http
+        assert "; secure" not in cookie_http.lower()
+
+        logout_http = client.post("/api/auth/logout")
+        assert logout_http.status_code == 200
+        assert "; secure" not in logout_http.headers.get("set-cookie", "").lower()
+
+        # Behind Tailscale Serve / reverse proxy (X-Forwarded-Proto: https): Secure flag must be set.
+        login_fwd = client.post(
+            "/api/auth/login",
+            json={"token": "secret-token"},
+            headers={"X-Forwarded-Proto": "HTTPS, http"},
+        )
+        assert login_fwd.status_code == 200
+        cookie_fwd = login_fwd.headers.get("set-cookie", "")
+        assert "quartz_token=secret-token" in cookie_fwd
+        assert "; secure" in cookie_fwd.lower()
+
+        logout_fwd = client.post("/api/auth/logout", headers={"X-Forwarded-Proto": "https"})
+        assert logout_fwd.status_code == 200
+        assert "; secure" in logout_fwd.headers.get("set-cookie", "").lower()
+
+    # Direct HTTPS scheme: Secure flag must be set on login and logout.
+    with TestClient(app, base_url="https://quartz.tailnet.ts.net") as https_client:
+        login_https = https_client.post("/api/auth/login", json={"token": "secret-token"})
+        assert login_https.status_code == 200
+        assert "; secure" in login_https.headers.get("set-cookie", "").lower()
+
+        logout_https = https_client.post("/api/auth/logout")
+        assert logout_https.status_code == 200
+        assert "; secure" in logout_https.headers.get("set-cookie", "").lower()
