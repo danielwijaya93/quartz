@@ -49,7 +49,10 @@ class ReporterFactory:
 
     def make(self, **kwargs: object) -> herdr.HerdrReporter:
         reporter = herdr.HerdrReporter(
-            pane_id="p1", binary="/opt/herdr", runner=self.runner, **kwargs  # type: ignore[arg-type]
+            pane_id="p1",
+            binary="/opt/herdr",
+            runner=self.runner,
+            **kwargs,  # type: ignore[arg-type]
         )
         self.made.append(reporter)
         return reporter
@@ -305,9 +308,7 @@ async def test_ask_reports_blocked_when_opted_in(factory: RecordingRunner) -> No
     assert reporter is not None
     set_active_dock(Dock())
     try:
-        task = asyncio.create_task(
-            modals._ask(NativeOptionPicker("Pick a model", [("a", "A")]), report_blocked=True)
-        )
+        task = asyncio.create_task(modals._ask(NativeOptionPicker("Pick a model", [("a", "A")]), report_blocked=True))
         await started.wait()
         reporter.flush(2.0)
         assert factory.states() == ["blocked"]

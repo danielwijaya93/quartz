@@ -56,7 +56,7 @@ def _short_path(path: str | Path) -> str:
     text = str(path)
     try:
         home = str(Path.home())
-    except (RuntimeError, OSError):
+    except RuntimeError, OSError:
         return text
     if text == home:
         return "~"
@@ -96,7 +96,7 @@ def _git_branch(cwd: str | Path) -> str | None:
     """
     try:
         start = Path(cwd)
-    except (OSError, RuntimeError, ValueError):
+    except OSError, RuntimeError, ValueError:
         return None
     for directory in (start, *start.parents):
         dot_git = directory / ".git"
@@ -114,7 +114,7 @@ def _git_branch(cwd: str | Path) -> str | None:
             else:
                 continue
             head = head_path.read_text(encoding="utf-8").strip()
-        except (OSError, RuntimeError, UnicodeDecodeError, ValueError):
+        except OSError, RuntimeError, UnicodeDecodeError, ValueError:
             return None
         if head.startswith("ref:"):
             ref = head[len("ref:") :].strip()
@@ -153,9 +153,7 @@ def _model_label(state: BannerState) -> str:
     return f"{state.model} · {state.effort}" if show_effort else state.model
 
 
-def _build_left_groups(
-    cwd_text: str, branch: str | None, palette: Palette = ANSI_PALETTE
-) -> list[Text]:
+def _build_left_groups(cwd_text: str, branch: str | None, palette: Palette = ANSI_PALETTE) -> list[Text]:
     groups = [Text(cwd_text)]
     if branch:
         groups.append(Text(branch, style=palette.brand))

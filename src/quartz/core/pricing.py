@@ -136,9 +136,7 @@ class TurnUsage:
     total_cached_tokens: int = 0
     last_cost_usd: float = 0.0
     total_cost_usd: float = 0.0
-    recorder: Callable[[Any, float], None] | None = dataclasses.field(
-        default=None, repr=False, compare=False
-    )
+    recorder: Callable[[Any, float], None] | None = dataclasses.field(default=None, repr=False, compare=False)
 
     def update(self, usage: Any, *, model: str = "") -> float:
         if usage is None:
@@ -158,9 +156,7 @@ class TurnUsage:
         pt, ct, cached = int(pt or 0), int(ct or 0), int(cached or 0)
         raw_cost = getattr(usage, "cost_usd", None)
         provider_cost = (
-            float(raw_cost)
-            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool)
-            else None
+            float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) else None
         )
         step_cost = calculate_cost_usd(
             model,

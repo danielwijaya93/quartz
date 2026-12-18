@@ -147,7 +147,7 @@ def _read_raw_checked(cfg: Path) -> tuple[dict[str, Any], bool]:
         return {}, True
     try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return {}, False
     return (data, True) if isinstance(data, dict) else ({}, False)
 
@@ -215,10 +215,16 @@ def load_settings(path: Path | None = None) -> Settings:
             raw = pruned
             fp = _stat_fingerprint(cfg)
     loaded = Settings(
-        compact_reserve_tokens=_coerce_int_range(raw.get("compact_reserve_tokens"), DEFAULT_COMPACT_RESERVE_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
-        keep_recent_tokens=_coerce_int_range(raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS),
+        compact_reserve_tokens=_coerce_int_range(
+            raw.get("compact_reserve_tokens"), DEFAULT_COMPACT_RESERVE_TOKENS, _MIN_TOKENS, _MAX_TOKENS
+        ),
+        keep_recent_tokens=_coerce_int_range(
+            raw.get("keep_recent_tokens"), DEFAULT_KEEP_RECENT_TOKENS, _MIN_TOKENS, _MAX_TOKENS
+        ),
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
-        headless_inline_wait_s=_coerce_optional_int_range(raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S),
+        headless_inline_wait_s=_coerce_optional_int_range(
+            raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S
+        ),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
         theme=_coerce_text(raw.get("theme"), DEFAULT_THEME),
         agents_profile=_coerce_text(raw.get("agents_profile"), DEFAULT_AGENTS_PROFILE),
@@ -260,7 +266,7 @@ def update_config_json(
             import fcntl
 
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
+        except ImportError, OSError:
             pass
         try:
             data, valid = _read_raw_checked(cfg)
@@ -277,7 +283,7 @@ def update_config_json(
                 import fcntl
 
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-            except (ImportError, OSError):
+            except ImportError, OSError:
                 pass
     clear_settings_cache(cfg)
     return cfg

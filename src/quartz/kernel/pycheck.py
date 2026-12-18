@@ -70,14 +70,11 @@ def _first_load_lines(tree: ast.AST, names: set[str]) -> dict[str, int]:
 
 def _has_star_import(tree: ast.AST) -> bool:
     return any(
-        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
-        for node in ast.walk(tree)
+        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names) for node in ast.walk(tree)
     )
 
 
-def check_python_source(
-    path: Path, content: str, *, allowed: frozenset[str] = frozenset()
-) -> list[str]:
+def check_python_source(path: Path, content: str, *, allowed: frozenset[str] = frozenset()) -> list[str]:
     """Return up to 10 warnings (syntax errors / undefined names) for `.py` source.
 
     `allowed` names are treated as bound: the caller knows what it injects into the
@@ -96,10 +93,7 @@ def check_python_source(
     lines = _first_load_lines(tree, missing)
     # Names without a source-level load are compiler-synthesized (e.g. __conditional_annotations__).
     ordered = sorted((lines[n], n) for n in missing if n in lines)
-    return [
-        f"line {lineno}: undefined name '{name}' (missing import?)"
-        for lineno, name in ordered[:MAX_WARNINGS]
-    ]
+    return [f"line {lineno}: undefined name '{name}' (missing import?)" for lineno, name in ordered[:MAX_WARNINGS]]
 
 
 AUTO_IMPORT_BLOCKLIST: frozenset[str] = frozenset(

@@ -165,9 +165,7 @@ async def _run_headless_async(
             return 1
     try:
         allowed_mods = discovered_input_modalities(getattr(rt, "provider_name", ""), getattr(rt, "model", ""))
-        cli_media.extend(
-            extract_inline_media_mentions(prompt, rt.cwd, allowed_modalities=allowed_mods)
-        )
+        cli_media.extend(extract_inline_media_mentions(prompt, rt.cwd, allowed_modalities=allowed_mods))
     except (OSError, ValueError) as exc:
         _print_error(str(exc))
         return 1
@@ -220,9 +218,7 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
     _format_turn_timing = _get_attr("_format_turn_timing")
     make_turn_view = _get_attr("make_turn_view")
 
-    console.print(
-        Text.assemble(("quartz", "bold"), (f" v{__version__} · Run /help for commands", "dim"))
-    )
+    console.print(Text.assemble(("quartz", "bold"), (f" v{__version__} · Run /help for commands", "dim")))
     if resumed:
         from quartz.tui.replay import _replay_session
 
@@ -288,9 +284,7 @@ def _run_plain_repl(rt: AgentRuntime, resumed: bool) -> None:
 
             try:
                 allowed_mods = discovered_input_modalities(getattr(rt, "provider_name", ""), getattr(rt, "model", ""))
-                inline_images = extract_inline_media_mentions(
-                    user_input, rt.cwd, allowed_modalities=allowed_mods
-                )
+                inline_images = extract_inline_media_mentions(user_input, rt.cwd, allowed_modalities=allowed_mods)
             except (OSError, ValueError) as exc:
                 console.print(f"[red]Error: {escape(str(exc))}[/red]")
                 continue

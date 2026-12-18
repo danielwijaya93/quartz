@@ -145,9 +145,7 @@ class KernelClient(BaseKernel):
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.kill()
 
-    async def _drain_stderr(
-        self, stream: asyncio.StreamReader, tail: deque[str]
-    ) -> None:
+    async def _drain_stderr(self, stream: asyncio.StreamReader, tail: deque[str]) -> None:
         try:
             while raw := await stream.readline():
                 text = raw.decode("utf-8", errors="replace").rstrip()
@@ -265,11 +263,7 @@ class KernelClient(BaseKernel):
         if proc.returncode is None:
             self._kill_proc_group(proc, signal.SIGKILL)
             secs = f"{timeout:g}" if isinstance(timeout, (int, float)) else "?"
-            nxt = (
-                min(max(float(timeout) * 3, 60.0), MAX_TIMEOUT_S)
-                if isinstance(timeout, (int, float))
-                else 600.0
-            )
+            nxt = min(max(float(timeout) * 3, 60.0), MAX_TIMEOUT_S) if isinstance(timeout, (int, float)) else 600.0
             hint = (
                 f"[hint] Cell timed out after {secs}s and was killed. Decide: re-call with a larger "
                 f"timeout (timeout={nxt:g}) if the work just needs longer, split it into smaller cells, "
@@ -319,9 +313,7 @@ class KernelClient(BaseKernel):
             tuple(sorted(env.items())),
         )
 
-    async def _run_oneshot_cell_on_loop(
-        self, cell_id: str, code: str, timeout: float | None
-    ) -> KernelRpcFrame:
+    async def _run_oneshot_cell_on_loop(self, cell_id: str, code: str, timeout: float | None) -> KernelRpcFrame:
         self._closed = False
         self._interrupted_cells.discard(cell_id)
         proc = await self._warm_pool.acquire()
@@ -332,14 +324,10 @@ class KernelClient(BaseKernel):
         self._stderr_tail = stderr_tail
         result_fut: asyncio.Future[KernelRpcFrame] = io_loop.create_future()
         rpc_tasks: set[asyncio.Task[None]] = set()
-        stdout_task = asyncio.create_task(
-            self._read_cell_stdout(proc, proc.stdout, result_fut, rpc_tasks)
-        )
+        stdout_task = asyncio.create_task(self._read_cell_stdout(proc, proc.stdout, result_fut, rpc_tasks))
         stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr, stderr_tail))
         try:
-            mcp_servers = (
-                self._host_rpc.list_allowed_mcp_servers() if self._host_mcp_enabled() else None
-            )
+            mcp_servers = self._host_rpc.list_allowed_mcp_servers() if self._host_mcp_enabled() else None
             self._write_stdin_frame(
                 proc,
                 {
@@ -411,9 +399,7 @@ class KernelClient(BaseKernel):
         self._apply_config_values(headless=headless, scratch_dir=scratch_dir)
         self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
 
-    async def _exec_cell_on_io_loop(
-        self, cell_id: str, code: str, timeout: float | None
-    ) -> CellResult:
+    async def _exec_cell_on_io_loop(self, cell_id: str, code: str, timeout: float | None) -> CellResult:
         self._bash_manager.begin_cell(cell_id)
         try:
             resp = await self._run_oneshot_cell_on_loop(cell_id, code, timeout)
@@ -433,9 +419,7 @@ class KernelClient(BaseKernel):
         caller_loop = asyncio.get_running_loop()
         if caller_loop is io_loop:
             return await self._exec_cell_on_io_loop(cell_id, code, timeout)
-        cfut = asyncio.run_coroutine_threadsafe(
-            self._exec_cell_on_io_loop(cell_id, code, timeout), io_loop
-        )
+        cfut = asyncio.run_coroutine_threadsafe(self._exec_cell_on_io_loop(cell_id, code, timeout), io_loop)
         return await asyncio.wrap_future(cfut)
 
     async def alist_helpers(self, timeout: float = 5.0) -> HelperListResult:
@@ -514,11 +498,7 @@ class KernelClient(BaseKernel):
             *self._bash_manager.finished_jobs(limit=finished_limit),
         ]
         finished_pool.sort(key=lambda item: float(item.get("started_at") or 0.0), reverse=True)
-        finished = [
-            job
-            for job in finished_pool
-            if str(job.get("pid")) not in running_pids
-        ][: max(0, finished_limit)]
+        finished = [job for job in finished_pool if str(job.get("pid")) not in running_pids][: max(0, finished_limit)]
         return cast(list[BashJobInfo], [*running, *finished])
 
     @staticmethod
@@ -578,7 +558,7 @@ class KernelClient(BaseKernel):
                 except ProcessLookupError:
                     with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                         os.kill(proc.pid, signal.SIGINT)
-                except (PermissionError, OSError):
+                except PermissionError, OSError:
                     pass
 
     async def aclose(self) -> None:

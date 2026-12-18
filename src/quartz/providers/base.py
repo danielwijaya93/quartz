@@ -71,12 +71,7 @@ class UsageEvent:
 
 
 type StreamEvent = (
-    TextDelta
-    | ThinkingDelta
-    | ReasoningContentDelta
-    | ReasoningDetailsDelta
-    | ToolCallDelta
-    | UsageEvent
+    TextDelta | ThinkingDelta | ReasoningContentDelta | ReasoningDetailsDelta | ToolCallDelta | UsageEvent
 )
 
 
@@ -233,9 +228,7 @@ async def aiter_sse_events(
     data_lines: list[str] = []
     lines_fn = getattr(resp, "aiter_lines", None)
     line_iter: AsyncIterator[str | bytes] = (
-        cast(AsyncIterator[str | bytes], cast(Any, lines_fn)())
-        if callable(lines_fn)
-        else resp
+        cast(AsyncIterator[str | bytes], cast(Any, lines_fn)()) if callable(lines_fn) else resp
     )
     async for raw_line in line_iter:
         if is_closed is not None and is_closed():
@@ -399,10 +392,7 @@ class ReasoningDetailsAccumulator:
         if not self._items:
             return None
         items = [copy.deepcopy(item) for item in self._items]
-        if all(
-            isinstance(item.get("index"), int) and not isinstance(item.get("index"), bool)
-            for item in items
-        ):
+        if all(isinstance(item.get("index"), int) and not isinstance(item.get("index"), bool) for item in items):
             items.sort(key=lambda item: int(item["index"]))
         return items
 

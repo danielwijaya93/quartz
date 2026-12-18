@@ -90,9 +90,7 @@ class QuartzDB:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise StorageError(
-                f"Failed to create database directory {self.path.parent}: {exc}"
-            ) from exc
+            raise StorageError(f"Failed to create database directory {self.path.parent}: {exc}") from exc
         _chmod_best_effort(self.path.parent, 0o700)
 
     def _apply_file_permissions(self) -> None:
@@ -218,7 +216,7 @@ class QuartzDB:
             conn = self.read_connection()
             row = conn.execute("SELECT 1").fetchone()
             return row is not None and int(row[0]) == 1 and current_schema_version(conn) >= 0
-        except (StorageError, sqlite3.Error):
+        except StorageError, sqlite3.Error:
             logger.debug("SQLite health check failed for %s", self.path, exc_info=True)
             return False
 

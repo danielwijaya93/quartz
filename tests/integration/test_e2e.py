@@ -95,7 +95,9 @@ def test_cells_execute_in_a_separate_process(tmp_path: Path) -> None:
 def test_plain_repl_starts_and_exits_cleanly(tmp_path: Path) -> None:
     """No terminal required: the line REPL must run, print its banner, and honour /quit."""
     with StubProvider([text_turn("unused")]) as stub:
-        result = _run(["--provider", "openai", "--model", "gpt-4.1"], tmp_path, stub, stdin="/quit\n", QUARTZ_TUI="plain")
+        result = _run(
+            ["--provider", "openai", "--model", "gpt-4.1"], tmp_path, stub, stdin="/quit\n", QUARTZ_TUI="plain"
+        )
 
     assert result.returncode == 0, result.stderr
     assert "Run /help for commands" in result.stdout
@@ -162,7 +164,9 @@ def test_dock_survives_a_terminal_resize(tmp_path: Path) -> None:
         subprocess.run([tmux, "kill-session", "-t", session], capture_output=True)
         subprocess.run(
             [tmux, "new-session", "-d", "-s", session, "-x", "100", "-y", "32", command],
-            check=True, capture_output=True, env=env,
+            check=True,
+            capture_output=True,
+            env=env,
         )
 
         def capture() -> str:

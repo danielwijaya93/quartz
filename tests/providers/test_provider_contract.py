@@ -42,6 +42,7 @@ from quartz.providers.openai import OpenAIProvider, _openai_events
 
 # --- from test_provider_contract.py ---
 
+
 class _FakeStreamResp:
     def __init__(
         self,
@@ -127,8 +128,7 @@ def _sse_lines_for() -> list[str]:
     ]
 
 
-async def test_contract_streaming_events_and_complete_parity(
-) -> None:
+async def test_contract_streaming_events_and_complete_parity() -> None:
     lines = _sse_lines_for()
     p1 = _make_provider([_FakeStreamResp(200, lines=lines)])
     async with await p1.stream("m", [{"role": "user", "content": "hi"}]) as stream:
@@ -161,8 +161,7 @@ async def test_contract_streaming_events_and_complete_parity(
     assert comp.usage.cached_tokens == 40
 
 
-async def test_contract_multiline_sse_and_midstream_errors(
-) -> None:
+async def test_contract_multiline_sse_and_midstream_errors() -> None:
     # Multi-line data: frame
     multiline = [
         'data: {"choices": [',
@@ -248,8 +247,7 @@ async def test_contract_http_error_mapping() -> None:
     assert not isinstance(exc_502.value, (ContextOverflowError, AuthenticationError, RateLimitError))
 
 
-async def test_contract_cross_thread_close_preempts_stream(
-) -> None:
+async def test_contract_cross_thread_close_preempts_stream() -> None:
     first_yielded = asyncio.Event()
     closed_event = asyncio.Event()
 
@@ -628,6 +626,7 @@ def test_auth_store_thread_safety(tmp_path: Path, monkeypatch: Any) -> None:
 
 # --- from test_async_providers.py ---
 
+
 class _FakeAsyncCtx:
     def __init__(self, resp: Any) -> None:
         self._resp = resp
@@ -920,9 +919,7 @@ def test_openai_provider_astream_error_downgrade_and_owned_aclose() -> None:
     provider = OpenAIProvider(api_key="sk-test", async_http_client=client)  # type: ignore[arg-type]
 
     async def _run() -> CompletionResult:
-        res = await collect_completion(
-            await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}])
-        )
+        res = await collect_completion(await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}]))
         with pytest.raises(ProviderError) as exc_info:
             await provider.stream("gpt-4o", [{"role": "user", "content": "hi"}])
         assert exc_info.value.status_code == 500

@@ -151,9 +151,7 @@ class KernelWorker:
             if self._mcp_impl is not None and hasattr(self._mcp_impl, "set_servers"):
                 self._mcp_impl.set_servers(mcp_servers)
 
-    def _list_sessions(
-        self, limit: int = 20, offset: int = 0, cwd: str | None = None
-    ) -> list[dict[str, Any]]:
+    def _list_sessions(self, limit: int = 20, offset: int = 0, cwd: str | None = None) -> list[dict[str, Any]]:
         resp = self._channel.rpc_sync(
             "history.list_sessions",
             {"limit": int(limit), "offset": int(offset), "cwd": cwd},
@@ -171,9 +169,7 @@ class KernelWorker:
         results = resp.get("results") if isinstance(resp, dict) else None
         return list(results) if isinstance(results, list) else []
 
-    def _read_session(
-        self, session_id: str, limit: int = 40, offset: int = 0
-    ) -> dict[str, Any]:
+    def _read_session(self, session_id: str, limit: int = 40, offset: int = 0) -> dict[str, Any]:
         resp = self._channel.rpc_sync(
             "history.read_session",
             {"session_id": str(session_id), "limit": int(limit), "offset": int(offset)},
@@ -228,9 +224,7 @@ class KernelWorker:
                     on_exit=self._active_cell_ids.discard,
                 )
         except asyncio.CancelledError:
-            return self._cell_result(
-                cell_id, False, "", "KeyboardInterrupt: cell execution cancelled\n", None, []
-            )
+            return self._cell_result(cell_id, False, "", "KeyboardInterrupt: cell execution cancelled\n", None, [])
 
     def _cell_result(
         self,
@@ -332,10 +326,8 @@ async def _main_oneshot() -> None:
     signal.signal(signal.SIGINT, _sigint_handler)
     try:
         result = await active_task
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        result = worker._cell_result(
-            cell_id, False, "", "KeyboardInterrupt: cell execution interrupted\n", None, []
-        )
+    except KeyboardInterrupt, asyncio.CancelledError:
+        result = worker._cell_result(cell_id, False, "", "KeyboardInterrupt: cell execution interrupted\n", None, [])
     worker._channel.send(result)
 
 

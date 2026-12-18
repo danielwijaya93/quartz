@@ -41,6 +41,7 @@ from quartz.settings import (
 
 # --- from test_background.py ---
 
+
 def test_format_done_notice_keeps_old_shape() -> None:
     notice = format_bash_events(
         [
@@ -55,10 +56,7 @@ def test_format_done_notice_keeps_old_shape() -> None:
             }
         ]
     )
-    assert notice == (
-        "[bash-done pid:7 exit:0 duration:1.25s timed_out:true]\n"
-        "command: make\ntail:\nok"
-    )
+    assert notice == ("[bash-done pid:7 exit:0 duration:1.25s timed_out:true]\ncommand: make\ntail:\nok")
 
 
 def test_format_ignores_junk_and_reports_each_done() -> None:
@@ -97,6 +95,8 @@ def test_format_detached_done_notice_keeps_old_shape() -> None:
     assert notice is not None
     assert notice.startswith("[bash-done pid:42 exit:0 duration:1.25s]\n")
     assert "[detached]" not in notice
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -116,6 +116,7 @@ def test_is_bash_notice_text_rejects_ordinary_text(text: str) -> None:
 
 
 # --- from test_background_notice.py ---
+
 
 async def test_drain_reports_done(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
@@ -140,9 +141,7 @@ async def test_drain_reports_done(tmp_path: Path) -> None:
         kernel.close()
 
 
-def test_replay_hides_historical_bash_notices(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_replay_hides_historical_bash_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bash notices are agent-only: replay renders nothing for them."""
     from quartz.tui import replay as replay_mod
 
@@ -155,23 +154,18 @@ def test_replay_hides_historical_bash_notices(
             for arg in args:
                 if arg is not None:
                     blocks.append(str(getattr(arg, "plain", arg)))
+
         def flush(self) -> None: ...
 
     monkeypatch.setattr(replay_mod, "_active_printer", lambda: _Printer())
-    monkeypatch.setattr(
-        replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text)
-    )
-    monkeypatch.setattr(
-        replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}")
-    )
+    monkeypatch.setattr(replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text))
+    monkeypatch.setattr(replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}"))
 
     replay_mod._replay_session(
         [
             {
                 "role": "user",
-                "content": (
-                    "[bash-status pid:42 elapsed:5m02s]\ncommand: make-status\ntail:\nbuilding-status\n"
-                ),
+                "content": ("[bash-status pid:42 elapsed:5m02s]\ncommand: make-status\ntail:\nbuilding-status\n"),
             },
             {
                 "role": "user",
@@ -193,9 +187,7 @@ def test_replay_hides_historical_bash_notices(
     assert "bash" not in captured
 
 
-def test_replay_hides_done_notice_but_keeps_progress_and_user(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_replay_hides_done_notice_but_keeps_progress_and_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.tui import replay as replay_mod
 
     rendered: list[str] = []
@@ -207,20 +199,20 @@ def test_replay_hides_done_notice_but_keeps_progress_and_user(
             for arg in args:
                 if arg is not None:
                     blocks.append(str(getattr(arg, "plain", arg)))
+
         def flush(self) -> None: ...
 
     monkeypatch.setattr(replay_mod, "_active_printer", lambda: _Printer())
-    monkeypatch.setattr(
-        replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text)
-    )
-    monkeypatch.setattr(
-        replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}")
-    )
+    monkeypatch.setattr(replay_mod, "_render_gutter_block", lambda title, text, **kw: rendered.append(text))
+    monkeypatch.setattr(replay_mod, "render_user_prompt", lambda text: rendered.append(f"USER:{text}"))
 
     replay_mod._replay_session(
         [
             {"role": "user", "content": "[bash-done pid:1 exit:0 duration:2s]\ncommand: make\ntail:\nsecret-tail\n"},
-            {"role": "user", "content": "[progress] Update the user now on the progress, then continue working, do not stop unless you are done or need user feedback."},
+            {
+                "role": "user",
+                "content": "[progress] Update the user now on the progress, then continue working, do not stop unless you are done or need user feedback.",
+            },
             {"role": "user", "content": "a real message"},
         ],
         [],
@@ -236,6 +228,7 @@ def test_replay_hides_done_notice_but_keeps_progress_and_user(
 
 
 # --- from test_progress.py ---
+
 
 class _ToolLoopClient:
     """Streams ``calls`` ipython calls in a row, then a final answer.
@@ -345,9 +338,7 @@ async def test_asks_once_every_n_tool_calls() -> None:
 
 async def test_notice_lands_after_the_tool_results_it_was_raised_by() -> None:
     _, messages = await _run(5, progress_every=5)
-    notice_idx = next(
-        i for i, m in enumerate(messages) if str(m.get("content", "")).startswith("[progress]")
-    )
+    notice_idx = next(i for i, m in enumerate(messages) if str(m.get("content", "")).startswith("[progress]"))
     # The results it is reporting on are all behind it, so the model is not asked
     # to summarise work it has not done yet (the per-turn [harness] meter sits
     # between the tool result and the [progress] notice when meter is enabled).
@@ -431,9 +422,7 @@ def test_notice_is_one_line_and_names_no_call_count() -> None:
 async def test_tool_calls_are_refused_while_the_update_is_owed() -> None:
     # The observed failure: the notice is answered with another tool call, no words.
     client, messages = await _run(12, progress_every=5, comply=False)
-    refusals = [
-        m for m in messages if m.get("role") == "tool" and m.get("content") == REFUSAL
-    ]
+    refusals = [m for m in messages if m.get("role") == "tool" and m.get("content") == REFUSAL]
     assert refusals, "the gate never fired"
     assert client.kernel.executed  # the run still finished its cells
     # Every refusal replaces a result that would otherwise have run.
@@ -446,9 +435,7 @@ async def test_tool_calls_are_refused_while_the_update_is_owed() -> None:
 async def test_the_gate_stops_the_cell_the_checkpoint_was_raised_for() -> None:
     # 5 cells run, the notice goes out, and the 6th call is refused rather than run.
     _, messages = await _run(6, progress_every=5, comply=False)
-    notice_idx = next(
-        i for i, m in enumerate(messages) if str(m.get("content", "")).startswith("[progress]")
-    )
+    notice_idx = next(i for i, m in enumerate(messages) if str(m.get("content", "")).startswith("[progress]"))
     assert messages[notice_idx + 1]["role"] == "assistant"
     assert messages[notice_idx + 1].get("content") is None
     assert messages[notice_idx + 2] == {

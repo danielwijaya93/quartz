@@ -30,7 +30,7 @@ def load_or_create_token(config_path: Path | None = None) -> str:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 data = raw
-        except (OSError, json.JSONDecodeError):
+        except OSError, json.JSONDecodeError:
             data = {}
 
     token = str(data.get("token") or "").strip()

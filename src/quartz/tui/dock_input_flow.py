@@ -364,6 +364,4 @@ class DockInputFlowMixin:
 
     def _announce_queued(self, name: str) -> None:
         with contextlib.suppress(Exception):
-            self._printer().block(
-                Text(f"{name} queued — runs when this turn finishes.", style="dim")
-            )
+            self._printer().block(Text(f"{name} queued — runs when this turn finishes.", style="dim"))

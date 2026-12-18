@@ -130,9 +130,7 @@ def apply_model_switch(
     except Exception:
         logger.debug("Failed to resolve offline context tokens", exc_info=True)
 
-    if callable(getattr(rt.client, "list_model_details", None)) or callable(
-        getattr(rt.client, "list_models", None)
-    ):
+    if callable(getattr(rt.client, "list_model_details", None)) or callable(getattr(rt.client, "list_models", None)):
         import threading
 
         target_client = rt.client
@@ -176,8 +174,7 @@ def apply_effort_switch(rt: AgentRuntime, effort: str) -> tuple[bool, str]:
     levels = policy_efforts(rt.provider_name, rt.model)
     if levels and requested not in levels:
         return False, (
-            f"Effort '{requested}' is not supported by {rt.provider_name}/{rt.model}. "
-            f"Supported: {', '.join(levels)}."
+            f"Effort '{requested}' is not supported by {rt.provider_name}/{rt.model}. Supported: {', '.join(levels)}."
         )
     rt.effort = requested
     setter = getattr(getattr(rt, "active_session", None), "set_effort", None)
@@ -227,6 +224,4 @@ def _cmd_model(rt: AgentRuntime, arg: str) -> CommandResult | None:
             return CommandResult.error(f"Failed to switch model: {msg}")
         return CommandResult.text(msg, title="/model")
 
-    return CommandResult.text(
-        "Run /model in the terminal to pick provider, model, and reasoning effort."
-    )
+    return CommandResult.text("Run /model in the terminal to pick provider, model, and reasoning effort.")

@@ -30,20 +30,19 @@ from quartz.tui.render import BlockPrinter
 
 # --- from test_jobs.py ---
 
+
 def test_describe_job_label_known_shapes() -> None:
     assert describe_job_label("uv run pytest -q") == "Run pytest"
     assert describe_job_label("git log --oneline") == "git log"
     assert describe_job_label("gh pr view 22") == "gh pr view"
-    assert describe_job_label('cat ~/.quartz/log') == "Read ~/.quartz/log"
+    assert describe_job_label("cat ~/.quartz/log") == "Read ~/.quartz/log"
     assert describe_job_label("rg foo agent/") == 'Search "foo" in agent/'
     assert describe_job_label("ls .worktrees/") == "List .worktrees/"
 
 
 def test_describe_job_label_quartz_worker() -> None:
     assert (
-        describe_job_label(
-            'uv run quartz -p "fix the frozen spinner" -r abc --fork --cwd .worktrees/feat-spinner'
-        )
+        describe_job_label('uv run quartz -p "fix the frozen spinner" -r abc --fork --cwd .worktrees/feat-spinner')
         == "Quartz: fix the frozen spinner · feat-spinner"
     )
     # Bare quartz run and long prompt truncation
@@ -66,53 +65,35 @@ def test_describe_job_label_quartz_worker_launcher_plumbing() -> None:
     )
     # Launched-from-file variants: $(cat ...), backticks, and bare `cat ...`.
     assert (
-        describe_job_label(
-            'uv run quartz -p "$(cat /tmp/prompt.txt)" -r sid --fork --cwd .worktrees/foo'
-        )
+        describe_job_label('uv run quartz -p "$(cat /tmp/prompt.txt)" -r sid --fork --cwd .worktrees/foo')
         == "Quartz worker · foo"
     )
     assert (
-        describe_job_label(
-            'uv run quartz -p "`cat /tmp/prompt.txt`" -r sid --fork --cwd .worktrees/foo'
-        )
+        describe_job_label('uv run quartz -p "`cat /tmp/prompt.txt`" -r sid --fork --cwd .worktrees/foo')
         == "Quartz worker · foo"
     )
     assert (
-        describe_job_label(
-            'uv run quartz -p "cat prompt.txt" -r sid --fork --cwd .worktrees/foo'
-        )
+        describe_job_label('uv run quartz -p "cat prompt.txt" -r sid --fork --cwd .worktrees/foo')
         == "Quartz worker · foo"
     )
     # Long-form prompt flags carrying the same plumbing behave identically.
     assert (
-        describe_job_label(
-            'uv run quartz --prompt "$(cat /tmp/p.txt)" --cwd .worktrees/docs-readme'
-        )
+        describe_job_label('uv run quartz --prompt "$(cat /tmp/p.txt)" --cwd .worktrees/docs-readme')
         == "Quartz worker · docs-readme"
     )
     assert (
-        describe_job_label(
-            "uv run quartz --prompt=$(cat /tmp/p.txt) --cwd .worktrees/docs-readme"
-        )
+        describe_job_label("uv run quartz --prompt=$(cat /tmp/p.txt) --cwd .worktrees/docs-readme")
         == "Quartz worker · docs-readme"
     )
     assert (
-        describe_job_label(
-            'uv run quartz -p"$(cat /tmp/p.txt)" --cwd .worktrees/docs-readme'
-        )
+        describe_job_label('uv run quartz -p"$(cat /tmp/p.txt)" --cwd .worktrees/docs-readme')
         == "Quartz worker · docs-readme"
     )
     # Without a cwd the plumbing still collapses to a bare worker label.
-    assert (
-        describe_job_label('uv run quartz -p "$(cat /tmp/prompt.txt)" -r sid --fork')
-        == "Quartz worker"
-    )
+    assert describe_job_label('uv run quartz -p "$(cat /tmp/prompt.txt)" -r sid --fork') == "Quartz worker"
     # The readme-style variant resolves by its worktree.
     assert (
-        describe_job_label(
-            'uv run quartz -p "$(cat .worktrees/.worker-prompt-readme.md)" '
-            "--cwd .worktrees/docs-readme"
-        )
+        describe_job_label('uv run quartz -p "$(cat .worktrees/.worker-prompt-readme.md)" --cwd .worktrees/docs-readme')
         == "Quartz worker · docs-readme"
     )
 
@@ -148,7 +129,7 @@ def test_describe_job_label_strips_setup_prefixes() -> None:
     assert describe_job_label("python -m http.server 8000") == "http.server"
     assert describe_job_label("python scripts/run.py --x") == "run.py"
     assert describe_job_label("./scripts/deploy.sh") == "deploy.sh"
-    assert describe_job_label("cd /tmp && python -m quartz -p \"fix it\"") == "Quartz: fix it"
+    assert describe_job_label('cd /tmp && python -m quartz -p "fix it"') == "Quartz: fix it"
     assert describe_job_label("export A=1") == "Background job"
     for command in ("cd /tmp", "export A=1", "env FOO=1"):
         assert describe_job_label(command) not in {"Run cd", "Run export", "Run env"}
@@ -194,7 +175,7 @@ def test_describe_job_label_skips_shell_control_flow_and_boilerplate() -> None:
         "export FOO=1\n"
         "# iterate over ids\n"
         "for id in a b c; do\n"
-        "  python scripts/analyze.py \"$id\"\n"
+        '  python scripts/analyze.py "$id"\n'
         "done\n"
     )
     assert describe_job_label(loop_script) == "analyze.py"
@@ -206,7 +187,7 @@ def test_describe_job_label_skips_shell_control_flow_and_boilerplate() -> None:
         "  --include-task-name alpha\n"
         "  --include-task-name beta\n"
         ")\n"
-        "harbor run --job-name tb2-meter-10 \"${TASKS[@]}\"\n"
+        'harbor run --job-name tb2-meter-10 "${TASKS[@]}"\n'
     )
     assert describe_job_label(array_script) == "harbor: tb2-meter-10"
 
@@ -275,9 +256,7 @@ def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
     kernel.start()
     try:
         # Simulate a legacy worker push: no started_at, only frozen elapsed_s.
-        kernel._running_bash_jobs = [
-            {"pid": 12345, "command": "sleep 9", "elapsed_s": 1.5}
-        ]
+        kernel._running_bash_jobs = [{"pid": 12345, "command": "sleep 9", "elapsed_s": 1.5}]
         jobs = kernel.running_bash_jobs()
         assert len(jobs) == 1
         assert jobs[0]["pid"] == 12345
@@ -462,9 +441,7 @@ def test_jobs_answers_while_a_turn_is_running(tmp_path: Path, monkeypatch) -> No
     dock = _bare_dock(turn_running=True)
     dock.rt = SimpleNamespace(
         kernel=SimpleNamespace(
-            running_bash_jobs=lambda: [
-                {"pid": 4242, "command": "uv run pytest -q", "elapsed_s": 12.0}
-            ]
+            running_bash_jobs=lambda: [{"pid": 4242, "command": "uv run pytest -q", "elapsed_s": 12.0}]
         )
     )  # type: ignore[assignment]
 
@@ -588,6 +565,7 @@ async def test_bash_result_returncode_and_handle_exit_code() -> None:
 
 
 # --- from test_inline_wait.py ---
+
 
 def _manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
@@ -737,10 +715,11 @@ def test_default_budget_is_two_minutes() -> None:
 
 # --- from test_actions.py ---
 
+
 def test_invalid_escape_sequence_emits_no_syntax_warning() -> None:
-    code = r'rg("\(foo\)")'.replace('\\\\', '\\')
+    code = r'rg("\(foo\)")'.replace("\\\\", "\\")
     # Verify our test string actually has single backslashes like rg("\(foo\)")
-    code = 'rg("' + chr(92) + '(foo' + chr(92) + ')")'
+    code = 'rg("' + chr(92) + "(foo" + chr(92) + ')")'
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", SyntaxWarning)
         actions = classify_cell_actions(code)

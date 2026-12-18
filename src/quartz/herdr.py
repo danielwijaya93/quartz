@@ -68,7 +68,7 @@ def _run(argv: Sequence[str], timeout: float) -> str | None:
             timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         logger.debug("herdr %s exited %s: %s", argv[1:3], proc.returncode, proc.stderr.strip())
@@ -100,10 +100,7 @@ def _parse_version(text: str | None) -> tuple[int, int, int] | None:
 
 def _sanitize_osc_text(text: str, *, max_bytes: int) -> str:
     """Strip C0/C1 control characters and truncate to ``max_bytes`` UTF-8 bytes."""
-    cleaned = "".join(
-        " " if (ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F) else ch
-        for ch in text
-    )
+    cleaned = "".join(" " if (ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F) else ch for ch in text)
     collapsed = " ".join(cleaned.split())
     encoded = collapsed.encode("utf-8")
     if len(encoded) <= max_bytes:
@@ -164,7 +161,7 @@ def set_process_name(name: str = AGENT, *, platform: str | None = None) -> bool:
         libc = ctypes.CDLL(None)
         result = libc.prctl(_PR_SET_NAME, ctypes.c_char_p(encoded), 0, 0, 0)
         return result == 0
-    except (OSError, AttributeError, ValueError):
+    except OSError, AttributeError, ValueError:
         return False
 
 
@@ -250,7 +247,9 @@ class HerdrReporter:
 
     # -- reports -------------------------------------------------------
 
-    def _report_state(self, state: str, message: str | None = None, *, cli_state: str | None = None, kind: str | None = None) -> None:
+    def _report_state(
+        self, state: str, message: str | None = None, *, cli_state: str | None = None, kind: str | None = None
+    ) -> None:
         self._emit_osc_state(state, kind=kind, message=message)
         if self._has_cli:
             self._submit(_Report(kind="state", state=cli_state or state, message=message))
@@ -324,7 +323,9 @@ class HerdrReporter:
             return
         with self._osc_lock:
             if not self._closed:
-                _write_osc(format_osc7501(state, app=AGENT, kind=kind, title=AGENT, message=message), self._active_stream())
+                _write_osc(
+                    format_osc7501(state, app=AGENT, kind=kind, title=AGENT, message=message), self._active_stream()
+                )
 
     def _emit_osc_resume(self, session_id: str) -> None:
         if not self._osc or not self._resume_token:
@@ -400,7 +401,13 @@ class HerdrReporter:
             session_id = report.session_id or self._session_id
             if not session_id:
                 return None
-            return [*self._base("report-agent-session"), "--seq", str(self._next_seq()), "--agent-session-id", session_id]
+            return [
+                *self._base("report-agent-session"),
+                "--seq",
+                str(self._next_seq()),
+                "--agent-session-id",
+                session_id,
+            ]
         if report.kind != "state":
             return None
         argv = [*self._base("report-agent"), "--state", report.state or "idle", "--seq", str(self._next_seq())]

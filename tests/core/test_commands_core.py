@@ -145,9 +145,7 @@ def test_effort_command_changes_only_effort_and_only_for_this_session(
     assert load_model_config() == {}
 
 
-def test_effort_command_rejects_unsupported_level(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_effort_command_rejects_unsupported_level(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
 
     res = _run(rt, "/effort", "ultra")
@@ -156,9 +154,7 @@ def test_effort_command_rejects_unsupported_level(
     assert rt.effort == "high"
 
 
-def test_effort_command_without_arg_lists_levels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_effort_command_without_arg_lists_levels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
 
     res = _run(rt, "/effort", "")
@@ -168,9 +164,7 @@ def test_effort_command_without_arg_lists_levels(
     assert rt.effort == "high"
 
 
-async def test_every_command_returns_a_documented_kind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_every_command_returns_a_documented_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A handler either says something (`CommandResult`) or says nothing (`/exit`)."""
     rt = _make_rt(tmp_path, monkeypatch)
     for cmd in COMMAND_REGISTRY.list_commands():
@@ -247,9 +241,7 @@ def test_session_is_declared_terminal_only() -> None:
 _TERMINAL_KEYS = ("Ctrl+Q", "Ctrl+D", "Ctrl+C", "Ctrl+J", "@path", "\\+Enter")
 
 
-def test_help_lists_the_terminal_keybindings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_help_lists_the_terminal_keybindings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
 
     help_result = _run(rt, "/help")
@@ -263,9 +255,7 @@ def test_help_lists_the_terminal_keybindings(
             assert cmd.name in help_result.body
 
 
-def test_helpers_put_builtins_first_and_carry_warnings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_helpers_put_builtins_first_and_carry_warnings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     result = _run(rt, "/helpers")
     assert isinstance(result, CommandResult)
@@ -285,14 +275,10 @@ def test_jobs_returns_raw_rows_the_label_is_the_transport_s_job(
     busy = _run(rt, "/jobs")
     assert isinstance(busy, CommandResult)
     # Legacy jobs carry no kind; cmd_jobs defaults them to "bash".
-    assert busy.items == [
-        {"pid": 42, "command": "pytest -q", "elapsed_s": 3.5, "kind": "bash"}
-    ]
+    assert busy.items == [{"pid": 42, "command": "pytest -q", "elapsed_s": 3.5, "kind": "bash"}]
 
 
-def test_jobs_preserves_kind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_jobs_preserves_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     rt.kernel.jobs = [  # type: ignore[attr-defined]
         {"pid": 43, "command": "sleep 9", "elapsed_s": 1.0, "kind": "bash"},
@@ -332,9 +318,7 @@ async def test_compact_says_nothing_to_do_and_reports_the_new_size(
     assert untouched.items == []
 
 
-async def test_compact_carries_the_numbers_a_renderer_needs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_compact_carries_the_numbers_a_renderer_needs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The compaction line is drawing, but its numbers are data."""
     from quartz.core.compact import CompactionReason, CompactionResult
 
@@ -368,9 +352,7 @@ async def test_compact_carries_the_numbers_a_renderer_needs(
     assert "120" in result.body
 
 
-def test_settings_mutates_the_live_runtime_and_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_mutates_the_live_runtime_and_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The next turn -- terminal or web -- must see a /settings change immediately."""
     rt = _make_rt(tmp_path, monkeypatch)
     result = _run(rt, "/settings", "reserve 32768")
@@ -387,9 +369,7 @@ def test_settings_mutates_the_live_runtime_and_the_file(
     assert rt.progress_every == 0
 
 
-def test_settings_show_and_list_are_titled_cards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_show_and_list_are_titled_cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     shown = _run(rt, "/settings")
     assert isinstance(shown, CommandResult)
@@ -406,9 +386,7 @@ def test_settings_show_and_list_are_titled_cards(
     "arg",
     ["reserve abc", "reserve 100", "reserve", "progress abc", "progress 5000", "bogus 1"],
 )
-def test_settings_errors_are_errors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arg: str
-) -> None:
+def test_settings_errors_are_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arg: str) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     result = _run(rt, "/settings", arg)
     assert isinstance(result, CommandResult)
@@ -419,9 +397,7 @@ def test_settings_errors_are_errors(
     assert not (tmp_path / "config.json").exists()
 
 
-def test_reset_starts_a_new_session_on_the_same_runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_reset_starts_a_new_session_on_the_same_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     old_session_id = rt.active_session.id
     result = _run(rt, "/reset")

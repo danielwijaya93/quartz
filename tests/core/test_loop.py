@@ -45,6 +45,7 @@ from quartz.providers.registry import resolve_provider_credentials
 
 # --- from test_agent.py ---
 
+
 async def test_kernel_trailing_expr_and_stateless_isolation(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
@@ -64,9 +65,7 @@ async def test_kernel_top_level_await(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r = await kernel.exec_cell(
-            "import asyncio\nawait asyncio.sleep(0.01)\n'done_async'"
-        )
+        r = await kernel.exec_cell("import asyncio\nawait asyncio.sleep(0.01)\n'done_async'")
         assert r.ok
         assert r.result == "'done_async'"
     finally:
@@ -369,13 +368,7 @@ def test_multiline_skill_frontmatter_discovery(tmp_path: Path) -> None:
     sdir = skills_dir / "demo-skill"
     sdir.mkdir(parents=True)
     (sdir / "SKILL.md").write_text(
-        "---\n"
-        "name: demo-skill\n"
-        "description: >\n"
-        "  First line of description\n"
-        "  and second line.\n"
-        "---\n"
-        "\nBody\n",
+        "---\nname: demo-skill\ndescription: >\n  First line of description\n  and second line.\n---\n\nBody\n",
         encoding="utf-8",
     )
     found = discover_skills(skills_dir=skills_dir)
@@ -478,7 +471,7 @@ def test_skill_slash_commands_and_prompt_expansion(tmp_path: Path) -> None:
 
     expanded, matched = expand_skill_prompt("/demo-skill fix the bug", skills_dir=skills_dir)
     assert matched == "demo-skill"
-    assert expanded.startswith("/demo-skill fix the bug\n\n<skill name=\"demo-skill\"")
+    assert expanded.startswith('/demo-skill fix the bug\n\n<skill name="demo-skill"')
     assert str(skill_md) in expanded
     assert "Step 1: Do the thing." in expanded
     assert strip_skill_injection(expanded) == "/demo-skill fix the bug"
@@ -510,7 +503,11 @@ async def test_compact_messages_summarizes_and_keeps_kernel(tmp_path: Path) -> N
             {"role": "user", "content": "msg 3"},
         ]
         result = await compact_messages(
-            dummy_client, "m", msgs, kernel, keep_recent_tokens=16  # type: ignore[arg-type]
+            dummy_client,
+            "m",
+            msgs,
+            kernel,
+            keep_recent_tokens=16,  # type: ignore[arg-type]
         )
         assert result.summarized == 2
         assert result.kept == 3
@@ -526,7 +523,9 @@ async def test_bash_handle_pruned_and_output_preserved(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        res = await kernel.exec_cell("h = bash('echo hello_world')\nr = await h\n(r.output.strip(), h.output().strip(), h.tail(1).strip())")
+        res = await kernel.exec_cell(
+            "h = bash('echo hello_world')\nr = await h\n(r.output.strip(), h.output().strip(), h.tail(1).strip())"
+        )
         assert res.ok
         assert res.result == "('hello_world', 'hello_world', 'hello_world')"
         assert kernel.running_bash_count() == 0
@@ -574,9 +573,7 @@ def test_mcp_proxy_delegates_to_call_tool() -> None:
     mgr = MCPManager()
     calls: list[tuple[str, str, dict[str, object] | None]] = []
 
-    async def fake_call_tool(
-        server: str, tool: str, arguments: dict[str, object] | None = None
-    ) -> str:
+    async def fake_call_tool(server: str, tool: str, arguments: dict[str, object] | None = None) -> str:
         calls.append((server, tool, arguments))
         return "ok"
 
@@ -623,9 +620,7 @@ async def test_kernel_edit_returns_unified_diff(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        res = await kernel.exec_cell(
-            f"edit({str(target)!r}, [(\"return 'hi'\", \"return 'hello'\")])"
-        )
+        res = await kernel.exec_cell(f"edit({str(target)!r}, [(\"return 'hi'\", \"return 'hello'\")])")
         assert res.ok
         assert res.result is not None
         assert "Updated" in res.result
@@ -658,9 +653,7 @@ async def test_agent_loop_abort_during_parallel_ipython(tmp_path: Path) -> None:
     abort_event = asyncio.Event()
     messages: list[dict] = [{"role": "user", "content": "run two"}]
     try:
-        timer = asyncio.get_running_loop().call_later(
-            0.25, lambda: (abort_event.set(), kernel.interrupt())
-        )
+        timer = asyncio.get_running_loop().call_later(0.25, lambda: (abort_event.set(), kernel.interrupt()))
         try:
             with pytest.raises(TurnAborted):
                 await agent_loop(
@@ -692,7 +685,9 @@ async def test_agent_loop_records_explicit_abort_reason_on_tool_message(tmp_path
         async def complete(self, **kwargs):
             return CompletionResult(
                 text="",
-                tool_calls=[ToolCall(id="tc_shutdown", name="ipython", arguments='{"code": "import time; time.sleep(5)"}')],
+                tool_calls=[
+                    ToolCall(id="tc_shutdown", name="ipython", arguments='{"code": "import time; time.sleep(5)"}')
+                ],
                 usage=None,
             )
 
@@ -772,6 +767,7 @@ async def test_agent_loop_streaming_steering_preemption(tmp_path: Path) -> None:
             del kwargs
             calls[0] += 1
             if calls[0] == 1:
+
                 async def _gen():
                     for i in range(10):
                         chunks_yielded[0] += 1
@@ -779,10 +775,13 @@ async def test_agent_loop_streaming_steering_preemption(tmp_path: Path) -> None:
                             steering_q.put_nowait("Stop and do Y instead")
                         await asyncio.sleep(0)
                         yield TextDelta(text=f"Chunk {i} ")
+
                 return _DummyStream(_gen())
             else:
+
                 async def _gen2():
                     yield TextDelta(text="Handled Y instead")
+
                 return _DummyStream(_gen2())
 
     dummy_client = _DummyClient()
@@ -839,7 +838,9 @@ async def test_bash_handle_api_zero_threads_and_dropped_lines(tmp_path: Path) ->
         assert res.ok, res.stderr
         assert res.result == "(True, 0, 500, 20000, 'line20500', True)"
 
-        res = await kernel.exec_cell("h2 = bash('printf partial; sleep 5'); await asyncio.sleep(0.5); h2.kill(); r2 = await h2; (r2.output, h2.running)")
+        res = await kernel.exec_cell(
+            "h2 = bash('printf partial; sleep 5'); await asyncio.sleep(0.5); h2.kill(); r2 = await h2; (r2.output, h2.running)"
+        )
         assert res.ok, res.stderr
         assert res.result == "('partial', False)"
     finally:
@@ -847,6 +848,7 @@ async def test_bash_handle_api_zero_threads_and_dropped_lines(tmp_path: Path) ->
 
 
 # --- from test_async_loop.py ---
+
 
 class _FakeAsyncProvider:
     def __init__(
@@ -1130,6 +1132,7 @@ async def test_run_interactive_turn_outcomes(tmp_path: Path) -> None:
 
 # --- from test_loop_reliability.py ---
 
+
 def _make_events_test_p0_reliability(content: str | None = None, prompt_tokens: int = 0) -> FakeStream:
     events: list[Any] = []
     if content is not None:
@@ -1182,6 +1185,7 @@ async def test_steering_preemption_swallows_close_error_and_omits_empty_assistan
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
+
         async def _inject_steering() -> None:
             await asyncio.wait_for(stream_started.wait(), timeout=2.0)
             steering_q.put_nowait("please stop and do B")
@@ -1738,6 +1742,7 @@ async def test_agent_loop_retries_pre_token_network_error_and_stops_after_output
 
 
 # --- from test_p0_reliability.py ---
+
 
 def _make_events(text: str | None = None, prompt_tokens: int = 100) -> FakeStream:
     events = []

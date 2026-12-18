@@ -52,7 +52,7 @@ def read_auth_json(path: Path | None = None) -> dict[str, Any]:
             return {}
         try:
             data = json.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except OSError, json.JSONDecodeError:
             return {}
         if not isinstance(data, dict):
             return {}
@@ -90,6 +90,7 @@ class ApiKeyCredentials:
 
     api_key: str
     base_url: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "api_key": self.api_key,

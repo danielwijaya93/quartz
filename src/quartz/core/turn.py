@@ -106,6 +106,7 @@ async def run_turn(
         rt.effort = effort
 
     view.reset()
+
     def _record_usage(usage: Any, step_cost: float) -> None:
         record_usage_event(
             UsageRecord(

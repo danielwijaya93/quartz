@@ -80,7 +80,7 @@ def _safe_int_dict(mapping: dict[Any, Any]) -> dict[str, int]:
     for k, v in mapping.items():
         try:
             out[str(k)] = int(v)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
     return out
 
@@ -203,9 +203,7 @@ def repair_dangling_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str,
     return repaired
 
 
-def _absorb_load_record(
-    session: Session, messages: list[dict[str, Any]], record: dict[str, Any]
-) -> None:
+def _absorb_load_record(session: Session, messages: list[dict[str, Any]], record: dict[str, Any]) -> None:
     """Fold one record into a session being loaded, in log order."""
     rec_type = type_of(record)
     if rec_type == META:

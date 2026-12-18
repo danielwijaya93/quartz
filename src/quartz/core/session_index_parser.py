@@ -90,9 +90,7 @@ def _extract_searchable_text(msg: Any) -> str:
     return text
 
 
-def _normalize_meta(
-    fields: dict[str, Any], *, cwd: str | None, origin: str, name: str
-) -> tuple[str | None, str, str]:
+def _normalize_meta(fields: dict[str, Any], *, cwd: str | None, origin: str, name: str) -> tuple[str | None, str, str]:
     """Session fields after applying a `meta`/`meta_patch` payload.
 
     Blank strings read as "no value": `cwd` falls back to `None`, `name` to `""`,
@@ -151,9 +149,7 @@ class _Scanner:
         self.seen_meta = True
         fields = meta_fields(record)
         if fields is not None:
-            self.cwd, self.origin, self.name = _normalize_meta(
-                fields, cwd=self.cwd, origin=self.origin, name=self.name
-            )
+            self.cwd, self.origin, self.name = _normalize_meta(fields, cwd=self.cwd, origin=self.origin, name=self.name)
 
     def absorb_patch(self, record: dict[str, Any]) -> None:
         if self.tail:
@@ -161,9 +157,7 @@ class _Scanner:
             return
         fields = meta_fields(record)
         if fields is not None:
-            self.cwd, self.origin, self.name = _normalize_meta(
-                fields, cwd=self.cwd, origin=self.origin, name=self.name
-            )
+            self.cwd, self.origin, self.name = _normalize_meta(fields, cwd=self.cwd, origin=self.origin, name=self.name)
 
     def absorb_message(self, record: dict[str, Any]) -> None:
         self.message_count += 1

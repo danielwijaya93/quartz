@@ -224,25 +224,19 @@ def _is_tool_images_msg(msg: dict[str, Any]) -> bool:
     return False
 
 
-def _find_safe_split_index(
-    messages: list[dict[str, Any]], keep_recent_tokens: int
-) -> int:
+def _find_safe_split_index(messages: list[dict[str, Any]], keep_recent_tokens: int) -> int:
     """Split index that never orphans a tool result or `[tool-images]` from its tool call.
 
     Walking back from a token boundary to the owning assistant message keeps
     tool-call/tool-result pairs together. Returns 0 when nothing can be split.
     """
     index = _keep_boundary(messages, keep_recent_tokens)
-    while index > 0 and (
-        messages[index].get("role") == "tool" or _is_tool_images_msg(messages[index])
-    ):
+    while index > 0 and (messages[index].get("role") == "tool" or _is_tool_images_msg(messages[index])):
         index -= 1
     return index if index > 0 else 0
 
 
-def clear_old_tool_results(
-    messages: list[dict[str, Any]], keep_recent_tokens: int
-) -> tuple[list[dict[str, Any]], int]:
+def clear_old_tool_results(messages: list[dict[str, Any]], keep_recent_tokens: int) -> tuple[list[dict[str, Any]], int]:
     """Replace tool output older than the keep window with a short placeholder.
 
     Returns (messages, cleared_count). Message objects are never mutated in place.
@@ -386,10 +380,7 @@ def _build_summary_messages(
             f"{UPDATE_SUMMARIZATION_PROMPT}"
         )
     else:
-        user_prompt = (
-            f"<conversation>\n{conversation_text}\n</conversation>\n\n"
-            f"{SUMMARIZATION_PROMPT}"
-        )
+        user_prompt = f"<conversation>\n{conversation_text}\n</conversation>\n\n{SUMMARIZATION_PROMPT}"
     if focus:
         user_prompt += f"\n\nAdditional focus: {focus}"
     return [
@@ -428,17 +419,11 @@ async def compact_messages(
     """
     messages = strip_reasoning(messages)
     tokens_before = estimate_context_tokens(messages)
-    cleared_messages, cleared = clear_old_tool_results(
-        messages, keep_recent_tokens=keep_recent_tokens
-    )
+    cleared_messages, cleared = clear_old_tool_results(messages, keep_recent_tokens=keep_recent_tokens)
     tokens_after_clearing = estimate_context_tokens(cleared_messages)
 
     def _cleared_only() -> CompactionResult:
-        reason = (
-            CompactionReason.CLEARED_TOOL_RESULTS
-            if cleared
-            else CompactionReason.NOTHING_TO_DO
-        )
+        reason = CompactionReason.CLEARED_TOOL_RESULTS if cleared else CompactionReason.NOTHING_TO_DO
         return CompactionResult(
             messages=cleared_messages,
             summarized=0,
@@ -463,9 +448,7 @@ async def compact_messages(
     try:
         helpers_data = await asyncio.to_thread(kernel.list_helpers)
         custom_helpers = [
-            h["name"]
-            for h in helpers_data.get("helpers", [])
-            if h.get("source") in ("global", "project")
+            h["name"] for h in helpers_data.get("helpers", []) if h.get("source") in ("global", "project")
         ]
     except Exception:
         custom_helpers = []

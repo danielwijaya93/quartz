@@ -40,6 +40,7 @@ from quartz.mcp.oauth import (
 
 # --- from test_mcp_close_timeout.py ---
 
+
 class _HangingStack:
     async def aclose(self) -> None:
         await asyncio.Future()
@@ -73,6 +74,7 @@ def test_kernel_client_close_closes_mcp_on_io_loop(tmp_path: Path) -> None:
 
 
 # --- from test_mcp_connect_timeout.py ---
+
 
 @pytest.mark.asyncio
 async def test_mcp_connect_session_times_out_on_hung_initialize(
@@ -198,6 +200,7 @@ async def test_mcp_captures_stderr_on_timeout_and_closes_on_same_owner_task(
 
 
 # --- from test_mcp_oauth_reliability.py ---
+
 
 @pytest.mark.asyncio
 async def test_file_token_storage_roundtrip_and_permissions(tmp_path: Path) -> None:

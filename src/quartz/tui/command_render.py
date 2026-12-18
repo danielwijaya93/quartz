@@ -19,6 +19,7 @@ from quartz.tui.render import _active_printer, _render_compaction, console_print
 def _print(*args: object, **kwargs: object) -> None:
     console_print(*args, **kwargs)
 
+
 __all__ = [
     "_RENDERERS",
     "_render_compact",
@@ -109,9 +110,7 @@ def _render_jobs(rt: AgentRuntime, result: CommandResult) -> None:
         else:
             label = describe_job_label(command)
             schedule_col = "\u2014"
-            kind_style = (
-                "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
-            )
+            kind_style = "green" if kind_raw == "bash-detached" else "magenta" if kind_raw == "subagent" else "cyan"
             job_cell = Text(label)
             if command:
                 job_cell.append("\n")

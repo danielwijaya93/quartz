@@ -70,9 +70,7 @@ def _discover_conda_envs(roots: tuple[Path, ...] | None = None) -> list[tuple[st
     return found
 
 
-def detect_external_python_envs(
-    base_cwd: Path, *, skip_dirs: set[Path] | None = None
-) -> list[tuple[str, Path]]:
+def detect_external_python_envs(base_cwd: Path, *, skip_dirs: set[Path] | None = None) -> list[tuple[str, Path]]:
     """Detect ``VIRTUAL_ENV``, ``CONDA_PREFIX``, and container Conda Python envs != ``sys.executable``."""
     envs: list[tuple[str, Path]] = []
     seen_dirs: set[Path] = set(skip_dirs or ())
@@ -108,16 +106,12 @@ def format_python_env_hint(base_cwd: Path) -> str | None:
         if venv_py.exists() and not _same_python_env(venv_py):
             suffix = " or uv run" if label == ".venv" else ""
             return (
-                f"[hint] Project {label} detected at {rel}; "
-                f"run project scripts/tests via bash('{rel} ...'){suffix}.\n"
+                f"[hint] Project {label} detected at {rel}; run project scripts/tests via bash('{rel} ...'){suffix}.\n"
             )
     envs = detect_external_python_envs(base_cwd)
     if envs:
         label, py = envs[0]
-        return (
-            f"[hint] {label} Python detected at {py}; "
-            f"run project scripts/tests via bash('{py} ...').\n"
-        )
+        return f"[hint] {label} Python detected at {py}; run project scripts/tests via bash('{py} ...').\n"
     return None
 
 

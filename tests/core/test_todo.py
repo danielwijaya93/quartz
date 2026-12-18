@@ -167,17 +167,27 @@ def test_merge_todos_completed_is_sticky_when_omitted() -> None:
             {"text": "verify", "status": "pending"},
         ]
     )
-    step1 = merge_todos(existing, normalize_todos([
-        {"text": "reproduce", "status": "completed"},
-        {"text": "fix", "status": "active"},
-        {"text": "verify", "status": "pending"},
-    ]))
+    step1 = merge_todos(
+        existing,
+        normalize_todos(
+            [
+                {"text": "reproduce", "status": "completed"},
+                {"text": "fix", "status": "active"},
+                {"text": "verify", "status": "pending"},
+            ]
+        ),
+    )
     assert format_todo_progress_line(step1) == "1/3 steps"
     # The model stops resending finished work — completed steps stick.
-    step2 = merge_todos(step1, normalize_todos([
-        {"text": "fix", "status": "active"},
-        {"text": "verify", "status": "pending"},
-    ]))
+    step2 = merge_todos(
+        step1,
+        normalize_todos(
+            [
+                {"text": "fix", "status": "active"},
+                {"text": "verify", "status": "pending"},
+            ]
+        ),
+    )
     assert step2 == [
         {"text": "reproduce", "status": "completed"},
         {"text": "fix", "status": "active"},
@@ -187,12 +197,8 @@ def test_merge_todos_completed_is_sticky_when_omitted() -> None:
 
 def test_merge_todos_completed_cannot_regress() -> None:
     existing = [{"text": "a", "status": "completed"}]
-    assert merge_todos(existing, [{"text": "a", "status": "active"}]) == [
-        {"text": "a", "status": "completed"}
-    ]
-    assert merge_todos(existing, [{"text": "a", "status": "pending"}]) == [
-        {"text": "a", "status": "completed"}
-    ]
+    assert merge_todos(existing, [{"text": "a", "status": "active"}]) == [{"text": "a", "status": "completed"}]
+    assert merge_todos(existing, [{"text": "a", "status": "pending"}]) == [{"text": "a", "status": "completed"}]
 
 
 def test_merge_todos_empty_payload_is_explicit_clear() -> None:
@@ -200,14 +206,21 @@ def test_merge_todos_empty_payload_is_explicit_clear() -> None:
 
 
 def test_merge_todos_sheds_uncompleted_and_adds_new() -> None:
-    existing = normalize_todos([
-        {"text": "keep", "status": "active"},
-        {"text": "drop me", "status": "pending"},
-    ])
-    merged = merge_todos(existing, normalize_todos([
-        {"text": "keep", "status": "completed"},
-        {"text": "brand new", "status": "pending"},
-    ]))
+    existing = normalize_todos(
+        [
+            {"text": "keep", "status": "active"},
+            {"text": "drop me", "status": "pending"},
+        ]
+    )
+    merged = merge_todos(
+        existing,
+        normalize_todos(
+            [
+                {"text": "keep", "status": "completed"},
+                {"text": "brand new", "status": "pending"},
+            ]
+        ),
+    )
     assert merged == [
         {"text": "keep", "status": "completed"},
         {"text": "brand new", "status": "pending"},
@@ -215,10 +228,12 @@ def test_merge_todos_sheds_uncompleted_and_adds_new() -> None:
 
 
 def test_merge_todos_duplicate_text_matches_by_occurrence() -> None:
-    existing = normalize_todos([
-        {"text": "step", "status": "completed"},
-        {"text": "step", "status": "pending"},
-    ])
+    existing = normalize_todos(
+        [
+            {"text": "step", "status": "completed"},
+            {"text": "step", "status": "pending"},
+        ]
+    )
     merged = merge_todos(existing, normalize_todos([{"text": "step", "status": "active"}]))
     # First occurrence matched (sticky completed); second is an uncompleted
     # item the payload no longer sends, so it drops out.
@@ -227,14 +242,36 @@ def test_merge_todos_duplicate_text_matches_by_occurrence() -> None:
 
 async def test_agent_loop_completed_steps_survive_omission() -> None:
     store = _RecordingStore()
-    client = _ScriptedClient([
-        [_todo_call("tc-0", [{"text": "one", "status": "active"}, {"text": "two", "status": "pending"}, {"text": "three", "status": "pending"}])],
-        [_todo_call("tc-1", [{"text": "one", "status": "completed"}, {"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
-        [_todo_call("tc-2", [{"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
-        [TextDelta(text="Done.")],
-    ])
+    client = _ScriptedClient(
+        [
+            [
+                _todo_call(
+                    "tc-0",
+                    [
+                        {"text": "one", "status": "active"},
+                        {"text": "two", "status": "pending"},
+                        {"text": "three", "status": "pending"},
+                    ],
+                )
+            ],
+            [
+                _todo_call(
+                    "tc-1",
+                    [
+                        {"text": "one", "status": "completed"},
+                        {"text": "two", "status": "active"},
+                        {"text": "three", "status": "pending"},
+                    ],
+                )
+            ],
+            [_todo_call("tc-2", [{"text": "two", "status": "active"}, {"text": "three", "status": "pending"}])],
+            [TextDelta(text="Done.")],
+        ]
+    )
     _, updated, _ = await agent_loop(
-        client, "fake-model", "sys",  # type: ignore[arg-type]
+        client,
+        "fake-model",
+        "sys",  # type: ignore[arg-type]
         [{"role": "user", "content": "go"}],
         _StubKernel(),  # type: ignore[arg-type]
         todo_sink=store,
@@ -275,9 +312,7 @@ def test_todo_items_from_messages_folds_and_skips_garbage() -> None:
         {"role": "assistant", "tool_calls": [{"function": {"name": "ipython", "arguments": "{}"}}]},
         {
             "role": "assistant",
-            "tool_calls": [
-                {"function": {"name": "update_todo", "arguments": "not-json"}}
-            ],
+            "tool_calls": [{"function": {"name": "update_todo", "arguments": "not-json"}}],
         },
         {
             "role": "assistant",
@@ -296,7 +331,11 @@ async def test_agent_loop_executes_update_todo_and_persists_via_sink() -> None:
     store = _RecordingStore()
     client = _ScriptedClient(
         [
-            [_todo_call("tc-todo", [{"text": "step one", "status": "active"}, {"text": "step two", "status": "pending"}])],
+            [
+                _todo_call(
+                    "tc-todo", [{"text": "step one", "status": "active"}, {"text": "step two", "status": "pending"}]
+                )
+            ],
             [_cell_call("tc-cell")],
             [TextDelta(text="All done.")],
         ]
@@ -353,9 +392,19 @@ async def test_todo_helper_over_real_kernel_rpc(tmp_path: Path) -> None:
     try:
         client = _ScriptedClient(
             [
-                [_cell_call("tc-1", 'update_todo([{"text": "step 1", "status": "active"}, {"text": "step 2", "status": "pending"}])')],
-                [_cell_call("tc-2", 'update_todo([{"text": "step 1", "status": "completed"}, {"text": "step 2", "status": "active"}])')],
-                [_cell_call("tc-3", 'update_todo([])')],
+                [
+                    _cell_call(
+                        "tc-1",
+                        'update_todo([{"text": "step 1", "status": "active"}, {"text": "step 2", "status": "pending"}])',
+                    )
+                ],
+                [
+                    _cell_call(
+                        "tc-2",
+                        'update_todo([{"text": "step 1", "status": "completed"}, {"text": "step 2", "status": "active"}])',
+                    )
+                ],
+                [_cell_call("tc-3", "update_todo([])")],
                 [TextDelta(text="Done.")],
             ]
         )
@@ -402,10 +451,7 @@ async def test_todo_activity_delays_the_next_checkpoint() -> None:
         _StubKernel(),  # type: ignore[arg-type]
         progress_every=2,
     )
-    notices = [
-        m for m in updated
-        if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")
-    ]
+    notices = [m for m in updated if m.get("role") == "user" and str(m.get("content", "")).startswith("[progress]")]
     # 1 cell, reset by todo, then 2 cells -> exactly one checkpoint after tc-3.
     assert len(notices) == 1
 

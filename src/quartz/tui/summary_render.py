@@ -66,9 +66,7 @@ def _bucket_evidence(label: str, bucket: str) -> str:
     return label
 
 
-def _render_compact_cell_summary(
-    index: int, code: str, res: CellResult, duration: float
-) -> Text:
+def _render_compact_cell_summary(index: int, code: str, res: CellResult, duration: float) -> Text:
     """Render a styled 1-line summary chip for an executed ipython cell."""
     palette = active_palette()
     out_text = res.format_for_model().strip()
@@ -80,9 +78,7 @@ def _render_compact_cell_summary(
         categories = classify_cell_actions(code) or ["run"]
         bucket_name = _CATEGORY_TO_BUCKET.get(categories[0], "run")
         out_summary = (
-            f"{len(out_lines)} lines out"
-            if len(out_lines) > 1
-            else (out_lines[0][:50] if out_lines else "no output")
+            f"{len(out_lines)} lines out" if len(out_lines) > 1 else (out_lines[0][:50] if out_lines else "no output")
         )
         line.append("· ", style=palette.success)
         line.append(f"#{index} · ", style="dim")
@@ -99,9 +95,7 @@ def _render_compact_cell_summary(
     return line
 
 
-def format_compact_cell_summary(
-    index: int, code: str, res: CellResult, duration: float
-) -> str:
+def format_compact_cell_summary(index: int, code: str, res: CellResult, duration: float) -> str:
     """Format a 1-line collapsible summary chip for an executed ipython cell."""
     return _render_compact_cell_summary(index, code, res, duration).plain
 

@@ -323,7 +323,9 @@ class TerminalManager:
                         term.title = None
                     else:
                         with contextlib.suppress(Exception):
-                            decoded = base64.b64decode(raw_b64.encode("ascii")).decode("utf-8", errors="replace").strip()
+                            decoded = (
+                                base64.b64decode(raw_b64.encode("ascii")).decode("utf-8", errors="replace").strip()
+                            )
                             term.title = decoded or None
                 elif "title" in fields:
                     term.title = fields["title"] or None
@@ -405,7 +407,7 @@ class TerminalManager:
             return True, term.exit_code
         try:
             waited_pid, status = os.waitpid(term.pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
+        except ChildProcessError, OSError:
             return True, term.exit_code
         if waited_pid == 0:
             return False, None

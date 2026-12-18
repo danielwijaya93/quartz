@@ -88,9 +88,7 @@ async def _discover_models_for_provider(picked_provider: str) -> list[str]:
         with dock_status(f"[dim]Discovering models from {picked_provider}...[/dim]"):
             models, err = await asyncio.to_thread(discover_models, picked_provider)
         if err:
-            console_print(
-                f"[yellow]Model discovery warning ({escape(err)}); showing fallback/custom options.[/yellow]"
-            )
+            console_print(f"[yellow]Model discovery warning ({escape(err)}); showing fallback/custom options.[/yellow]")
     else:
         models, _ = await asyncio.to_thread(discover_models, picked_provider)
     return list(models)
@@ -134,9 +132,7 @@ async def _pick_model_for_provider(
     )
 
 
-def _apply_picked_model(
-    rt: AgentRuntime, picked_provider: str, picked_model: str, picked_effort: str
-) -> None:
+def _apply_picked_model(rt: AgentRuntime, picked_provider: str, picked_model: str, picked_effort: str) -> None:
     ok, msg = apply_model_switch(rt, picked_provider, picked_model, picked_effort)
     if not ok:
         console_print(f"[red]Error: {escape(msg)}[/red]")
@@ -159,10 +155,7 @@ async def _terminal_model(rt: AgentRuntime, arg: str) -> None:
     if len(ready_providers) == 1:
         picked_provider: str | None = ready_providers[0]
     else:
-        provider_opts = [
-            (pname, pspec.label, provider_status_label(pname))
-            for pname, pspec in PROVIDERS.items()
-        ]
+        provider_opts = [(pname, pspec.label, provider_status_label(pname)) for pname, pspec in PROVIDERS.items()]
         picked_provider = await _pick_option("Provider", provider_opts, current=rt.provider_name)
     if not picked_provider:
         console_print("[dim]Cancelled.[/dim]")
@@ -220,10 +213,7 @@ async def _terminal_theme(rt: AgentRuntime, arg: str) -> None:
         return
     if requested:
         if requested not in THEME_NAMES:
-            console_print(
-                f"[red]Unknown theme '{escape(requested)}'.[/red] "
-                f"Available: {escape(', '.join(available))}"
-            )
+            console_print(f"[red]Unknown theme '{escape(requested)}'.[/red] Available: {escape(', '.join(available))}")
             return
         if dock is not None and hasattr(dock, "apply_theme"):
             dock.apply_theme(requested)
@@ -296,9 +286,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     if arg:
         resolved = Session.resolve_resume_target(arg, rt.cwd)
         if not resolved:
-            console_print(
-                f"[red]No session found matching '{escape(arg)}' in {escape(_short_path(rt.cwd))}.[/red]"
-            )
+            console_print(f"[red]No session found matching '{escape(arg)}' in {escape(_short_path(rt.cwd))}.[/red]")
             return
         chosen_id = resolved
     else:
@@ -309,8 +297,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
         now_ts = time.time()
         current_id = rt.active_session.id
         session_opts = [
-            (item["id"], _session_row_label(item, current_id=current_id, now_ts=now_ts))
-            for item in sessions_list
+            (item["id"], _session_row_label(item, current_id=current_id, now_ts=now_ts)) for item in sessions_list
         ]
         # Row shows the first prompt and drops the id, so the id stays searchable
         # via the option value, and the last prompt via this haystack.
@@ -318,9 +305,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             item["id"]: _one_line(str(item.get("last_user_preview") or item.get("preview") or ""))
             for item in sessions_list
         }
-        details = {
-            item["id"]: _session_detail_line(item, current_id=current_id) for item in sessions_list
-        }
+        details = {item["id"]: _session_detail_line(item, current_id=current_id) for item in sessions_list}
         # Preselect the newest session we are not already on (the list is newest-first).
         preselect = next((i["id"] for i in sessions_list if i["id"] != current_id), current_id)
         chosen_id = await _pick_searchable_option(
@@ -386,9 +371,7 @@ async def _pick_default_model(rt: AgentRuntime) -> None:
     if not picked_provider:
         console_print("[dim]Cancelled.[/dim]")
         return
-    current = (
-        (current_provider, current_model, current_effort) if picked_provider == current_provider else None
-    )
+    current = (current_provider, current_model, current_effort) if picked_provider == current_provider else None
     picked = await _pick_model_for_provider(rt, picked_provider, current=current, allow_custom=False)
     if not picked:
         console_print("[dim]Cancelled.[/dim]")
@@ -438,7 +421,12 @@ async def _terminal_jobs(rt: AgentRuntime, arg: str) -> None:
 async def _terminal_mcp(rt: AgentRuntime, arg: str) -> None:
     """Open the MCP server screen, or print the list when there is no dock."""
     dock = get_active_dock()
-    if not arg.strip() and not getattr(rt, "headless", True) and dock is not None and getattr(dock, "is_running", False):
+    if (
+        not arg.strip()
+        and not getattr(rt, "headless", True)
+        and dock is not None
+        and getattr(dock, "is_running", False)
+    ):
         from quartz.tui.native_screens import NativeMcpScreen
 
         await _ask(NativeMcpScreen(rt))

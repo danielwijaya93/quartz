@@ -34,10 +34,23 @@ _READ_PROGS = frozenset({"cat", "head", "tail", "less", "more", "bat", "nl", "wc
 _EDIT_PROGS = frozenset({"touch", "mkdir", "rm", "rmdir", "mv", "cp", "chmod", "chown", "ln", "tee", "truncate"})
 
 
-_EDIT_CALLS = frozenset({
-    "write_text", "write_bytes", "writelines", "mkdir", "makedirs", "unlink",
-    "rmdir", "rename", "rmtree", "copy", "copy2", "copytree", "move",
-})
+_EDIT_CALLS = frozenset(
+    {
+        "write_text",
+        "write_bytes",
+        "writelines",
+        "mkdir",
+        "makedirs",
+        "unlink",
+        "rmdir",
+        "rename",
+        "rmtree",
+        "copy",
+        "copy2",
+        "copytree",
+        "move",
+    }
+)
 
 
 _SEARCH_VALUE_FLAGS = frozenset({"-e", "-m", "-A", "-B", "-C", "-g", "--glob", "--max-count"})
@@ -146,7 +159,11 @@ def _intent_const(node: ast.AST) -> str | None:
 
 
 def _intent_const_int(node: ast.AST) -> int | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool) else None
+    return (
+        node.value
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool)
+        else None
+    )
 
 
 def _kw_str(node: ast.Call, name: str) -> str | None:
@@ -280,4 +297,3 @@ _PATH_HELPER_VERBS = {
     "view_media": "View",
     "attach_file": "Attach",
 }
-

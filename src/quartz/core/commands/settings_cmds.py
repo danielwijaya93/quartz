@@ -29,13 +29,23 @@ if TYPE_CHECKING:
 __all__ = ["apply_settings_default_model", "cmd_settings", "cmd_theme"]
 
 _SETTING_ALIASES: dict[str, str] = {
-    "reserve": "reserve", "reserve_tokens": "reserve", "compact_reserve_tokens": "reserve",
-    "keep": "keep", "keep_recent": "keep", "keep_recent_tokens": "keep",
-    "progress": "progress", "progress_every": "progress",
-    "notifications": "notifications", "notify": "notifications", "notification": "notifications",
+    "reserve": "reserve",
+    "reserve_tokens": "reserve",
+    "compact_reserve_tokens": "reserve",
+    "keep": "keep",
+    "keep_recent": "keep",
+    "keep_recent_tokens": "keep",
+    "progress": "progress",
+    "progress_every": "progress",
+    "notifications": "notifications",
+    "notify": "notifications",
+    "notification": "notifications",
     "theme": "theme",
-    "agents": "agents", "agents_profile": "agents",
-    "model": "model", "default": "model", "default_model": "model",
+    "agents": "agents",
+    "agents_profile": "agents",
+    "model": "model",
+    "default": "model",
+    "default_model": "model",
 }
 
 _SETTINGS_USAGE = (
@@ -58,20 +68,31 @@ class _IntSettingSpec:
 
 _INT_SETTINGS: dict[str, _IntSettingSpec] = {
     "progress": _IntSettingSpec(
-        "progress_every", "progress_every", validate_progress_every,
-        "an integer call count", "between 0 and 1,000 calls",
+        "progress_every",
+        "progress_every",
+        validate_progress_every,
+        "an integer call count",
+        "between 0 and 1,000 calls",
         "Usage: /settings progress <n> (0 disables updates)",
-        lambda v: f"Saved. progress_every = {v} ({'off' if v == 0 else f'every {v} ipython calls'}). Applies from your next message.",
+        lambda v: (
+            f"Saved. progress_every = {v} ({'off' if v == 0 else f'every {v} ipython calls'}). Applies from your next message."
+        ),
     ),
     "reserve": _IntSettingSpec(
-        "compact_reserve_tokens", "compact_reserve_tokens", validate_tokens,
-        "an integer token count", "between 256 and 10,000,000 tokens",
+        "compact_reserve_tokens",
+        "compact_reserve_tokens",
+        validate_tokens,
+        "an integer token count",
+        "between 256 and 10,000,000 tokens",
         "Usage: /settings reserve <tokens> | /settings keep <tokens>",
         lambda v: f"Saved. reserve_tokens = {v:,}. Applies from your next message.",
     ),
     "keep": _IntSettingSpec(
-        "keep_recent_tokens", "keep_recent_tokens", validate_tokens,
-        "an integer token count", "between 256 and 10,000,000 tokens",
+        "keep_recent_tokens",
+        "keep_recent_tokens",
+        validate_tokens,
+        "an integer token count",
+        "between 256 and 10,000,000 tokens",
         "Usage: /settings reserve <tokens> | /settings keep <tokens>",
         lambda v: f"Saved. keep_recent_tokens = {v:,}. Applies from your next message.",
     ),
@@ -308,4 +329,3 @@ def cmd_theme(rt: AgentRuntime, arg: str) -> CommandResult:
         "Run /theme in the terminal to pick a theme with live preview. "
         "Headless runs read `theme` from ~/.quartz/config.json."
     )
-

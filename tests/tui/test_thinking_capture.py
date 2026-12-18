@@ -137,9 +137,7 @@ async def test_compact_messages_strips_reasoning() -> None:
     class _FakeCompactClient:
         async def complete(self, model, messages, tools=None, *, effort=None):
             del model, tools, effort
-            assert all(
-                "reasoning" not in m for m in messages
-            ), "reasoning must not be sent to summarizer"
+            assert all("reasoning" not in m for m in messages), "reasoning must not be sent to summarizer"
             from quartz.providers.base import CompletionResult
 
             return CompletionResult(text="summary")
@@ -206,14 +204,10 @@ async def test_streaming_loop_preserves_reasoning_details_and_resends_next_turn(
                         ReasoningContentDelta(text="Part 2."),
                         ThinkingDelta(text="Part 1. Part 2."),
                         ReasoningDetailsDelta(
-                            details=[
-                                {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "abc"}
-                            ]
+                            details=[{"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "abc"}]
                         ),
                         ReasoningDetailsDelta(
-                            details=[
-                                {"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "def"}
-                            ]
+                            details=[{"index": 0, "id": "rd_1", "type": "reasoning.encrypted", "data": "def"}]
                         ),
                         ToolCallDelta(index=0, id="tc1", name="ipython", arguments_delta='{"code": "6 * 7"}'),
                         UsageEvent(usage=usage),

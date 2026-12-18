@@ -30,15 +30,9 @@ __all__ = [
     "unbind_cell_output",
 ]
 
-_STDOUT_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar(
-    "quartz_stdout", default=None
-)
-_STDERR_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar(
-    "quartz_stderr", default=None
-)
-_CELL_ID_VAR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "quartz_cell_id", default=None
-)
+_STDOUT_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar("quartz_stdout", default=None)
+_STDERR_VAR: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar("quartz_stderr", default=None)
+_CELL_ID_VAR: contextvars.ContextVar[str | None] = contextvars.ContextVar("quartz_cell_id", default=None)
 
 
 class _ContextStreamProxy:
@@ -100,9 +94,7 @@ class HostChannel:
             self._proto_out.write(line + "\n")
             self._proto_out.flush()
 
-    async def rpc(
-        self, method: str, params: dict[str, Any], timeout: float | None = 65.0
-    ) -> dict[str, Any]:
+    async def rpc(self, method: str, params: dict[str, Any], timeout: float | None = 65.0) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         req_id = os.urandom(16).hex()
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
@@ -110,7 +102,7 @@ class HostChannel:
         try:
             self.send({"type": "host_request", "id": req_id, "method": method, "params": params})
             raw = await asyncio.wait_for(fut, timeout=timeout) if timeout is not None else await fut
-        except (asyncio.CancelledError, TimeoutError):
+        except asyncio.CancelledError, TimeoutError:
             self.send({"type": "host_cancel", "id": req_id})
             raise
         finally:
@@ -122,9 +114,7 @@ class HostChannel:
             return result if isinstance(result, dict) else {}
         return raw
 
-    def rpc_sync(
-        self, method: str, params: dict[str, Any], timeout: float | None = 30.0
-    ) -> dict[str, Any]:
+    def rpc_sync(self, method: str, params: dict[str, Any], timeout: float | None = 30.0) -> dict[str, Any]:
         req_id = os.urandom(16).hex()
         ev = threading.Event()
         box: list[dict[str, Any]] = []

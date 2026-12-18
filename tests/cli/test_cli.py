@@ -16,12 +16,11 @@ import quartz.cli.app as cli
 
 # --- from test_cli_env.py ---
 
+
 def _prepare_home(tmp_path: Path, monkeypatch: Any) -> Path:
     home = tmp_path / "home"
     (home / ".quartz").mkdir(parents=True)
-    (home / ".quartz" / ".env").write_text(
-        "QUARTZ_TEST_MARKER_FROM_HOME_ENV=loaded\n", encoding="utf-8"
-    )
+    (home / ".quartz" / ".env").write_text("QUARTZ_TEST_MARKER_FROM_HOME_ENV=loaded\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("QUARTZ_TEST_MARKER_FROM_HOME_ENV", raising=False)
     # Avoid picking up a real project .env while load_dotenv() searches upward.
@@ -30,9 +29,7 @@ def _prepare_home(tmp_path: Path, monkeypatch: Any) -> Path:
 
 
 @pytest.mark.parametrize("subcommand", ["auth", "mcp"])
-def test_subcommands_load_env_before_dispatch(
-    tmp_path: Path, monkeypatch: Any, subcommand: str
-) -> None:
+def test_subcommands_load_env_before_dispatch(tmp_path: Path, monkeypatch: Any, subcommand: str) -> None:
     import os
 
     _prepare_home(tmp_path, monkeypatch)
@@ -63,6 +60,7 @@ def test_real_environment_wins_over_env_file(tmp_path: Path, monkeypatch: Any) -
 
 
 # --- from test_lazy_imports.py ---
+
 
 def test_cli_app_import_stays_lazy_without_rich_or_tui() -> None:
     code = """

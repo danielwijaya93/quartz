@@ -37,11 +37,7 @@ class DetachedJobRegistry:
 
     def _root(self) -> Path:
         override = os.environ.get("QUARTZ_BG_JOBS_DIR", "").strip()
-        base = (
-            Path(override).expanduser()
-            if override
-            else Path.home() / ".quartz" / "background-jobs"
-        )
+        base = Path(override).expanduser() if override else Path.home() / ".quartz" / "background-jobs"
         base.mkdir(parents=True, exist_ok=True)
         return base
 
@@ -72,7 +68,7 @@ class DetachedJobRegistry:
                 continue
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             if isinstance(meta, dict) and meta.get("pid"):
                 out.append((child, meta))
@@ -91,7 +87,7 @@ class DetachedJobRegistry:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
         return data if isinstance(data, dict) else None
 
@@ -134,10 +130,7 @@ class DetachedJobRegistry:
                     fh.seek(size - max_bytes)
                     raw = fh.read(max_bytes)
                 tail_text = raw.decode("utf-8", errors="replace")
-                return (
-                    f"[output.log is {size:,} bytes; showing last {max_bytes:,} bytes]\n"
-                    f"{tail_text}"
-                )
+                return f"[output.log is {size:,} bytes; showing last {max_bytes:,} bytes]\n{tail_text}"
             return path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
@@ -159,7 +152,7 @@ class DetachedJobRegistry:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
             state = stat[stat.rindex(")") + 2 :].split(" ", 1)[0]
             return state != "Z"
-        except (OSError, ValueError, IndexError):
+        except OSError, ValueError, IndexError:
             return True
 
     @staticmethod
@@ -169,9 +162,7 @@ class DetachedJobRegistry:
         child_file = job_dir / "child.pid"
         if child_file.is_file():
             with contextlib.suppress(OSError, ValueError):
-                return DetachedJobRegistry._pid_alive(
-                    int(child_file.read_text(encoding="utf-8").strip())
-                )
+                return DetachedJobRegistry._pid_alive(int(child_file.read_text(encoding="utf-8").strip()))
         return False
 
     def _alive(self, job_dir: Path, meta: dict[str, Any]) -> bool:
@@ -190,7 +181,7 @@ class DetachedJobRegistry:
             try:
                 os.killpg(target, sig)
                 signaled = True
-            except (ProcessLookupError, PermissionError, OSError):
+            except ProcessLookupError, PermissionError, OSError:
                 continue
         return signaled
 

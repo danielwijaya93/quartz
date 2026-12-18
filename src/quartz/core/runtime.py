@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["AgentRuntime", "ModelConfig", "RuntimeOptions", "SessionState", "ViewConfig"]
 
+
 class _Delegate[T]:
     """Typed property descriptor forwarding attribute access to a sub-config dataclass."""
 
@@ -288,8 +289,8 @@ class AgentRuntime:
         )
         self.messages = result.messages
         if result.changed:
-            self.usage_stats.prompt_tokens = (
-                estimate_context_tokens(self.messages) + estimate_text_tokens(self.system_prompt)
+            self.usage_stats.prompt_tokens = estimate_context_tokens(self.messages) + estimate_text_tokens(
+                self.system_prompt
             )
             await asyncio.to_thread(self.persist, compacted=True)
         return result

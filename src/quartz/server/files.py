@@ -24,10 +24,18 @@ from quartz.server.types import (
     WorkspaceFilesListing,
 )
 
-_SKIP_DIRS = frozenset({
-    ".git", ".venv", "venv", "node_modules", "__pycache__",
-    ".mypy_cache", ".pytest_cache", ".ruff_cache",
-})
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+)
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
 
@@ -230,7 +238,7 @@ def list_workspace_files(
             continue
         try:
             entries.append(describe_workspace_file(root, child, term_id))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
 
     entries.sort(key=lambda item: (not item["is_dir"], -item["mtime"], item["name"].lower()))

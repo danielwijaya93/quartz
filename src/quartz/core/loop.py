@@ -98,15 +98,13 @@ TOOLS: list[ToolDef] = [
                             "Set higher upfront for known long work. On timeout the cell is killed; "
                             "the result says to re-call with a larger timeout or split the work."
                         ),
-                    }
+                    },
                 },
                 "required": ["code"],
             },
         },
     },
 ]
-
-
 
 
 # --- Model invocation, streaming accumulation, and transient retry (merged from loop_model.py) ---
@@ -229,9 +227,7 @@ def _httpx2_error_types(*names: str) -> tuple[type[BaseException], ...]:
     mod = sys.modules.get("httpx2")
     if mod is None:
         return ()
-    return tuple(
-        t for n in names if isinstance(t := getattr(mod, n, None), type) and issubclass(t, BaseException)
-    )
+    return tuple(t for n in names if isinstance(t := getattr(mod, n, None), type) and issubclass(t, BaseException))
 
 
 def _is_transient_provider_error(exc: BaseException) -> bool:
@@ -265,9 +261,7 @@ async def _sleep_interruptible(
     sleep_task = asyncio.create_task(asyncio.sleep(delay))
     preempt_task = asyncio.create_task(_wait_preempt(abort_event, steering_queue))
     try:
-        done, _ = await asyncio.wait(
-            {sleep_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED
-        )
+        done, _ = await asyncio.wait({sleep_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED)
         if preempt_task in done:
             if not sleep_task.done():
                 sleep_task.cancel()
@@ -392,9 +386,7 @@ async def _consume_stream_handle(
             )
         )
         try:
-            done, _ = await asyncio.wait(
-                {drain_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _ = await asyncio.wait({drain_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED)
             if preempt_task in done and drain_task not in done:
                 drain_task.cancel()
                 with contextlib.suppress(Exception):
@@ -433,9 +425,7 @@ async def _call_model_once(
     if not stream:
         observer.on_status("Thinking...")
         try:
-            result = await client.complete(
-                model=model, messages=full_messages, tools=tools, effort=effort
-            )
+            result = await client.complete(model=model, messages=full_messages, tools=tools, effort=effort)
         finally:
             observer.on_status(None)
         if abort_event is not None and abort_event.is_set():
@@ -448,9 +438,7 @@ async def _call_model_once(
     usage: Usage | None = None
     preempt_task: asyncio.Task[str] | None = None
     try:
-        stream_handle = await client.stream(
-            model=model, messages=full_messages, tools=tools, effort=effort
-        )
+        stream_handle = await client.stream(model=model, messages=full_messages, tools=tools, effort=effort)
         if abort_event is not None or steering_queue is not None:
             preempt_task = asyncio.create_task(_wait_preempt(abort_event, steering_queue))
         usage, preempted = await _consume_stream_handle(
@@ -526,7 +514,7 @@ async def _call_model(
                     else f"Provider error ({exc.status_code}); retrying in {delay:.1f}s..."
                 )
             else:
-                label = f"Network error ({exc.__class__.__name__}); retrying in {delay:.1f}s..." 
+                label = f"Network error ({exc.__class__.__name__}); retrying in {delay:.1f}s..."
             observer.on_status(label)
             try:
                 reason = await _sleep_interruptible(delay, abort_event, steering_queue)
@@ -537,6 +525,7 @@ async def _call_model(
             if reason == "steer":
                 return {"role": "assistant", "content": None}, None
     raise AssertionError("unreachable")
+
 
 type _MessageList = list[dict[str, Any]]
 
@@ -597,11 +586,7 @@ def _parse_tool_calls(
         raw_timeout = args.get("timeout")
         timeout = DEFAULT_CELL_TIMEOUT_S
         if raw_timeout is not None:
-            if (
-                isinstance(raw_timeout, bool)
-                or not isinstance(raw_timeout, (int, float))
-                or raw_timeout <= 0
-            ):
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or raw_timeout <= 0:
                 errors[idx] = (
                     "Invalid arguments for ipython: 'timeout' must be a positive number of seconds. "
                     "Omit it for the default."
@@ -635,10 +620,7 @@ async def _execute_ipython_calls(
     try:
         if len(ipython_indices) > 1:
             results = await asyncio.gather(
-                *(
-                    kernel.exec_cell(parsed_calls[i][2] or "", timeout=parsed_calls[i][3])
-                    for i in ipython_indices
-                )
+                *(kernel.exec_cell(parsed_calls[i][2] or "", timeout=parsed_calls[i][3]) for i in ipython_indices)
             )
             for i, cell_res in zip(ipython_indices, results, strict=True):
                 results_by_idx[i] = cell_res
@@ -650,11 +632,7 @@ async def _execute_ipython_calls(
         kernel.interrupt()
         marker = _abort_marker(exc, abort_event)
         for idx, rem_tc in enumerate(tool_calls):
-            content = (
-                parse_errors[idx]
-                if parse_errors is not None and idx in parse_errors
-                else marker
-            )
+            content = parse_errors[idx] if parse_errors is not None and idx in parse_errors else marker
             messages.append({"role": "tool", "tool_call_id": rem_tc["id"], "content": content})
         if isinstance(exc, asyncio.CancelledError) and abort_event is not None and abort_event.is_set():
             raise TurnAborted() from None
@@ -694,9 +672,7 @@ def _append_tool_results(
         if cell_res.images:
             step_images.extend(cell_res.images)
         observer.on_tool_result(tc_id, cell_res)
-        messages.append(
-            {"role": "tool", "tool_call_id": tc_id, "content": cell_res.format_for_model()}
-        )
+        messages.append({"role": "tool", "tool_call_id": tc_id, "content": cell_res.format_for_model()})
     if step_images:
         media_parts = [
             MediaAttachment(
@@ -833,13 +809,17 @@ async def _run_tool_step(
 ) -> None:
     """Execute one assistant tool-call step and append every tool result."""
     parsed_calls, parse_errors = _parse_tool_calls(tool_calls)
-    ipython_indices = [
-        i for i, (_, fn, _, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors
-    ]
+    ipython_indices = [i for i, (_, fn, _, _) in enumerate(parsed_calls) if fn == "ipython" and i not in parse_errors]
     step_todo_applied[0] = False
     results_by_idx = await _execute_ipython_calls(
-        kernel, parsed_calls, ipython_indices, tool_calls, assistant_dict, messages,
-        observer=observer, abort_event=abort_event,
+        kernel,
+        parsed_calls,
+        ipython_indices,
+        tool_calls,
+        assistant_dict,
+        messages,
+        observer=observer,
+        abort_event=abort_event,
         parse_errors=parse_errors,
     )
     _append_tool_results(parsed_calls, results_by_idx, messages, observer, parse_errors)
@@ -850,12 +830,23 @@ async def _run_tool_step(
 
 
 async def agent_loop(
-    client: LLMProvider, model: str, system_prompt: str, messages: _MessageList, kernel: Kernel, *,
-    observer: TurnObserver = NO_OBSERVER, max_context_tokens: int = 128_000,
-    compact_reserve_tokens: int = 16_384, keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS,
-    stream: bool = True, usage_stats: TurnUsage | None = None, initial_prompt_tokens: int = 0,
-    effort: str | None = None, abort_event: asyncio.Event | None = None,
-    steering_queue: asyncio.Queue[str] | None = None, progress_every: int = 0,
+    client: LLMProvider,
+    model: str,
+    system_prompt: str,
+    messages: _MessageList,
+    kernel: Kernel,
+    *,
+    observer: TurnObserver = NO_OBSERVER,
+    max_context_tokens: int = 128_000,
+    compact_reserve_tokens: int = 16_384,
+    keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS,
+    stream: bool = True,
+    usage_stats: TurnUsage | None = None,
+    initial_prompt_tokens: int = 0,
+    effort: str | None = None,
+    abort_event: asyncio.Event | None = None,
+    steering_queue: asyncio.Queue[str] | None = None,
+    progress_every: int = 0,
     todo_sink: TodoStore | None = None,
     initial_todos: Sequence[TodoItem] | None = None,
     meter: bool = True,
@@ -886,10 +877,19 @@ async def agent_loop(
                 raise TurnAborted()
             if notice := drain_bash_events(kernel, messages):
                 observer.on_bash_notice(notice)
-            if last_prompt_tokens + estimate_context_tokens(messages[measured_count:]) >= compact_threshold and len(messages) > 1:
+            if (
+                last_prompt_tokens + estimate_context_tokens(messages[measured_count:]) >= compact_threshold
+                and len(messages) > 1
+            ):
                 _, new_tokens = await _compact_and_update(
-                    client, model, messages, kernel, budget=compact_threshold,
-                    keep_tokens=keep_recent_tokens, system_tokens=system_tokens, observer=observer,
+                    client,
+                    model,
+                    messages,
+                    kernel,
+                    budget=compact_threshold,
+                    keep_tokens=keep_recent_tokens,
+                    system_tokens=system_tokens,
+                    observer=observer,
                 )
                 if new_tokens is not None:
                     last_prompt_tokens, measured_count = new_tokens, len(messages)
@@ -899,16 +899,29 @@ async def agent_loop(
             full_messages = [{"role": "system", "content": system_prompt}, *prune_old_media(messages)]
             try:
                 assistant_dict, usage = await _call_model(
-                    client, model, full_messages, tools=TOOLS, stream=stream, observer=observer,
-                    effort=effort, abort_event=abort_event, steering_queue=steering_queue,
+                    client,
+                    model,
+                    full_messages,
+                    tools=TOOLS,
+                    stream=stream,
+                    observer=observer,
+                    effort=effort,
+                    abort_event=abort_event,
+                    steering_queue=steering_queue,
                 )
             except ContextOverflowError:
                 if overflow_recoveries >= 1:
                     raise
                 overflow_recoveries += 1
                 forced, new_tokens = await _compact_and_update(
-                    client, model, messages, kernel, budget=None,
-                    keep_tokens=max(4_000, keep_recent_tokens // 2), system_tokens=system_tokens, observer=observer,
+                    client,
+                    model,
+                    messages,
+                    kernel,
+                    budget=None,
+                    keep_tokens=max(4_000, keep_recent_tokens // 2),
+                    system_tokens=system_tokens,
+                    observer=observer,
                 )
                 if new_tokens is not None:
                     last_prompt_tokens, measured_count = new_tokens, len(messages)
@@ -927,7 +940,11 @@ async def agent_loop(
             loop_step += 1
 
             tool_calls = assistant_dict.get("tool_calls") or []
-            if not tool_calls and assistant_dict.get("content") is None and _drain_steering(steering_queue, messages, observer):
+            if (
+                not tool_calls
+                and assistant_dict.get("content") is None
+                and _drain_steering(steering_queue, messages, observer)
+            ):
                 continue
             raw_content = assistant_dict.get("content")
             text_content = raw_content if isinstance(raw_content, str) else ""
@@ -941,8 +958,14 @@ async def agent_loop(
                 return text_content.strip(), messages, last_prompt_tokens
 
             await _run_tool_step(
-                kernel, tool_calls, assistant_dict, messages, progress,
-                observer=observer, abort_event=abort_event, steering_queue=steering_queue,
+                kernel,
+                tool_calls,
+                assistant_dict,
+                messages,
+                progress,
+                observer=observer,
+                abort_event=abort_event,
+                steering_queue=steering_queue,
                 step_todo_applied=step_todo_applied,
             )
             if meter:

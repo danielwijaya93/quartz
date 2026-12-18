@@ -33,6 +33,7 @@ from quartz.storage import QuartzDB
 
 # --- from test_session.py ---
 
+
 def test_session_jsonl_save_load_and_compaction(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     s = Session.create(tmp_path, sessions_dir=sessions_dir)
@@ -72,9 +73,7 @@ def test_session_fork_and_latest(tmp_path: Path) -> None:
 
 def test_session_model_config_round_trips(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
-    s = Session.create(
-        tmp_path, sessions_dir=sessions_dir, provider="deepseek", model="deepseek-pro", effort="max"
-    )
+    s = Session.create(tmp_path, sessions_dir=sessions_dir, provider="deepseek", model="deepseek-pro", effort="max")
     s.save_messages([{"role": "user", "content": "hello"}])
 
     loaded, _ = Session.load(s.id, sessions_dir=sessions_dir)
@@ -96,9 +95,7 @@ def test_session_without_model_config_loads_as_none(tmp_path: Path) -> None:
 
 def test_session_fork_copies_model_config(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
-    s = Session.create(
-        tmp_path, sessions_dir=sessions_dir, provider="openai", model="o4-mini", effort="high"
-    )
+    s = Session.create(tmp_path, sessions_dir=sessions_dir, provider="openai", model="o4-mini", effort="high")
     s.save_messages([{"role": "user", "content": "one"}])
 
     forked, _ = Session.fork(s.id, tmp_path, sessions_dir=sessions_dir)
@@ -183,7 +180,11 @@ def test_session_save_messages_detects_in_place_and_grown_compaction(tmp_path: P
 
     msgs = [
         {"role": "user", "content": "run"},
-        {"role": "assistant", "content": None, "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "ipython", "arguments": "{}"}}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "ipython", "arguments": "{}"}}],
+        },
         {"role": "tool", "tool_call_id": "tc1", "content": "huge output " * 50},
         {"role": "assistant", "content": "done"},
     ]
@@ -244,8 +245,10 @@ def test_session_without_origin_reads_as_cli(tmp_path: Path) -> None:
     sessions_dir.mkdir()
     legacy = sessions_dir / "20200101-000000-legacy.jsonl"
     legacy.write_text(
-        json.dumps({"type": "meta", "id": "legacy", "cwd": str(tmp_path)}) + "\n"
-        + json.dumps({"type": "message", "message": {"role": "user", "content": "old"}}) + "\n",
+        json.dumps({"type": "meta", "id": "legacy", "cwd": str(tmp_path)})
+        + "\n"
+        + json.dumps({"type": "message", "message": {"role": "user", "content": "old"}})
+        + "\n",
         encoding="utf-8",
     )
 
@@ -381,7 +384,9 @@ def test_load_repairs_dangling_tool_calls_and_heals_on_next_save(tmp_path: Path)
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [{"id": "tc_missing", "type": "function", "function": {"name": "ipython", "arguments": "{}"}}],
+                "tool_calls": [
+                    {"id": "tc_missing", "type": "function", "function": {"name": "ipython", "arguments": "{}"}}
+                ],
             },
             {"role": "user", "content": "Continue"},
         ]
@@ -399,6 +404,7 @@ def test_load_repairs_dangling_tool_calls_and_heals_on_next_save(tmp_path: Path)
 
 
 # --- from test_session_cadence.py ---
+
 
 def test_session_cadence_persists_loads_forks_and_clears(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
@@ -475,6 +481,7 @@ def test_bootstrap_resolves_session_cadence_with_global_fallback(
 
 
 # --- from test_session_concurrency.py ---
+
 
 def test_concurrent_save_messages_and_meta_updates_preserve_all_records(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
@@ -590,6 +597,7 @@ def test_meta_patch_appends_without_rewriting_jsonl_file(tmp_path: Path) -> None
 
 # --- from test_session_index.py ---
 
+
 def _write_session(
     sessions_dir: Path,
     session_id: str,
@@ -670,9 +678,7 @@ class TestSessionIndex:
             rows_after, _ = idx.list_all(sessions_dir, limit=None)
             assert [r["sessionId"] for r in rows_after] == ["20260401-110000-bbbbbb"]
 
-    def test_session_search_classmethod_and_http_route(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_session_search_classmethod_and_http_route(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sessions_dir = tmp_path / "sessions"
         ws = tmp_path / "workspace"
         ws.mkdir()
@@ -736,9 +742,11 @@ class TestSessionIndex:
         assert idx_a.list_all(sessions_dir, cursor="does-not-exist", limit=2) == ([], None)
 
         # Verify sessions_fts rowids match sessions_index rowids (O(log N) deletes).
-        pairs = idx_a._db.read_connection().execute(
-            "SELECT i.rowid, f.rowid FROM sessions_index i JOIN sessions_fts f ON i.session_id = f.session_id"
-        ).fetchall()
+        pairs = (
+            idx_a._db.read_connection()
+            .execute("SELECT i.rowid, f.rowid FROM sessions_index i JOIN sessions_fts f ON i.session_id = f.session_id")
+            .fetchall()
+        )
         assert len(pairs) == 3
         assert all(int(r[0]) == int(r[1]) for r in pairs)
 
@@ -775,6 +783,7 @@ class TestSessionIndex:
 
 
 # --- from test_session_naming.py ---
+
 
 def test_session_set_name_persists_before_and_after_first_message(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
@@ -892,7 +901,6 @@ def test_rename_slash_command(tmp_path: Path) -> None:
     res_clear = cmd.handler(rt, "clear")
     assert res_clear is not None
     assert s.name is None
-
 
 
 def test_decode_line_skips_blank_garbled_and_non_object_lines() -> None:

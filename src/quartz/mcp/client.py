@@ -128,7 +128,7 @@ class MCPManager:
         raw = spec.get("connect_timeout", DEFAULT_CONNECT_TIMEOUT)
         try:
             value = float(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return DEFAULT_CONNECT_TIMEOUT
         return value if value > 0 else DEFAULT_CONNECT_TIMEOUT
 
@@ -177,9 +177,7 @@ class MCPManager:
         if len(target_servers) == 1:
             batches: list[list[dict[str, Any]] | BaseException] = [await _fetch_one(target_servers[0])]
         else:
-            batches = list(
-                await asyncio.gather(*(_fetch_one(srv) for srv in target_servers), return_exceptions=True)
-            )
+            batches = list(await asyncio.gather(*(_fetch_one(srv) for srv in target_servers), return_exceptions=True))
         cache_updates: dict[str, list[dict[str, Any]]] = {}
         collected: list[dict[str, Any]] = []
         for srv, batch in zip(target_servers, batches, strict=False):
@@ -201,9 +199,7 @@ class MCPManager:
             save_mcp_tool_cache(cache_updates)
         return collected
 
-    async def list_tools(
-        self, server: str | None = None, *, refresh: bool = False
-    ) -> list[dict[str, Any]]:
+    async def list_tools(self, server: str | None = None, *, refresh: bool = False) -> list[dict[str, Any]]:
         """List tools from one MCP server or all configured servers."""
         target_servers = [server] if server is not None else self.list_servers()
         if not refresh:
@@ -292,7 +288,7 @@ class MCPManager:
         raw = self._servers().get(server, {}).get("timeout", DEFAULT_CALL_TIMEOUT)
         try:
             value = float(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return DEFAULT_CALL_TIMEOUT
         return value if value > 0 else DEFAULT_CALL_TIMEOUT
 
@@ -301,9 +297,7 @@ class MCPManager:
         tail_fn = getattr(handle, "stderr_tail", None)
         return str(tail_fn()) if callable(tail_fn) else ""
 
-    async def call_tool(
-        self, server: str, tool: str, arguments: dict[str, Any] | None = None
-    ) -> Any:
+    async def call_tool(self, server: str, tool: str, arguments: dict[str, Any] | None = None) -> Any:
         """Call a tool on an MCP server and return the unwrapped Python result."""
         session = await self._get_session(server)
         timeout = self._call_timeout(server)
@@ -382,9 +376,7 @@ class HostMCPProxy:
             raise ValueError(msg)
         raise RuntimeError(msg)
 
-    async def _call(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = 65.0
-    ) -> Any:
+    async def _call(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = 65.0) -> Any:
         resp = await self._rpc(method, params or {}, timeout)
         if isinstance(resp.get("servers"), list):
             self.set_servers(resp["servers"])
@@ -397,16 +389,12 @@ class HostMCPProxy:
                     self._on_image(img)
         return resp.get("result")
 
-    async def list_tools(
-        self, server: str | None = None, *, refresh: bool = False
-    ) -> list[dict[str, Any]]:
+    async def list_tools(self, server: str | None = None, *, refresh: bool = False) -> list[dict[str, Any]]:
         """List tools from one MCP server or all configured servers via the host."""
         res = await self._call("mcp.list_tools", {"server": server, "refresh": refresh})
         return list(res) if isinstance(res, list) else []
 
-    async def search_tools(
-        self, query: str = "", limit: int = 20, *, refresh: bool = False
-    ) -> list[dict[str, Any]]:
+    async def search_tools(self, query: str = "", limit: int = 20, *, refresh: bool = False) -> list[dict[str, Any]]:
         """Search MCP tools by keyword across configured servers via the host."""
         res = await self._call(
             "mcp.search_tools",
@@ -438,4 +426,3 @@ class HostMCPProxy:
     async def close(self) -> None:
         """No-op in the proxy; the host owns and closes MCP sessions."""
         return None
-

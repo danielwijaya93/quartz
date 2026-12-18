@@ -117,12 +117,8 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
     active_printer.block(render_user_prompt(text, width=dock.terminal_width))
 
     try:
-        allowed_mods = discovered_input_modalities(
-            getattr(dock.rt, "provider_name", ""), getattr(dock.rt, "model", "")
-        )
-        inline_images = extract_inline_media_mentions(
-            text, dock.rt.cwd, allowed_modalities=allowed_mods
-        )
+        allowed_mods = discovered_input_modalities(getattr(dock.rt, "provider_name", ""), getattr(dock.rt, "model", ""))
+        inline_images = extract_inline_media_mentions(text, dock.rt.cwd, allowed_modalities=allowed_mods)
     except (OSError, ValueError) as exc:
         active_printer.block(Text(f"Error: {exc}", style=active_palette().error))
         dock._invalidate()
@@ -340,9 +336,7 @@ async def run_slash_command_async(dock: DockHost, text: str) -> None:
     dock._invalidate()
 
 
-async def run_shell_command_async(
-    dock: DockHost, text: str, *, active_printer: Any | None = None
-) -> None:
+async def run_shell_command_async(dock: DockHost, text: str, *, active_printer: Any | None = None) -> None:
     """Run one local `!command` natively on the event loop."""
     from quartz.tui.shell_runner import handle_shell_command_async
 

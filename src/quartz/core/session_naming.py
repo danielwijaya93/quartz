@@ -98,9 +98,7 @@ def resolve_session_title(session: object, messages: Any = None, *, max_chars: i
         if isinstance(content, str):
             text = content
         elif isinstance(content, list):
-            text = " ".join(
-                str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"
-            )
+            text = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
         else:
             text = ""
         collapsed = " ".join(text.split())
@@ -110,6 +108,7 @@ def resolve_session_title(session: object, messages: Any = None, *, max_chars: i
                 return (cut or collapsed[:max_chars].strip()) + "…"
             return collapsed
     return None
+
 
 AUTO_NAME_SYSTEM_PROMPT = (
     "Generate a short, specific title (3–6 words, plain text, no quotes, "
@@ -142,9 +141,7 @@ def _extract_message_text(msg: Mapping[str, Any]) -> str:
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
-        text = " ".join(
-            str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"
-        )
+        text = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
     else:
         text = ""
     return " ".join(text.split())
@@ -288,7 +285,7 @@ async def _run_auto_name(
     except TimeoutError:
         logger.info("Auto-naming session on exit timed out after %.1fs", timeout_s)
         return None
-    except (asyncio.CancelledError, KeyboardInterrupt):
+    except asyncio.CancelledError, KeyboardInterrupt:
         return None
     except Exception:
         logger.info("Auto-naming session on exit failed", exc_info=True)
@@ -394,7 +391,7 @@ async def auto_name_session(
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await pending
                 return None
-            except (asyncio.CancelledError, KeyboardInterrupt):
+            except asyncio.CancelledError, KeyboardInterrupt:
                 pending.cancel()
                 return None
             except Exception:
@@ -413,7 +410,7 @@ def auto_name_session_sync(
         return None
     try:
         return asyncio.run(auto_name_session(rt, timeout_s=timeout_s))
-    except (KeyboardInterrupt, SystemExit):
+    except KeyboardInterrupt, SystemExit:
         return None
     except Exception:
         logger.info("Sync auto-naming session on exit failed", exc_info=True)

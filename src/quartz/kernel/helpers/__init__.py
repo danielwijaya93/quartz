@@ -97,6 +97,7 @@ __all__ = [
     "write",
 ]
 
+
 def __getattr__(name: str) -> Any:
     """Resolve `subprocess` lazily (tests monkeypatch `quartz.kernel.helpers.subprocess`)."""
     if name == "subprocess":

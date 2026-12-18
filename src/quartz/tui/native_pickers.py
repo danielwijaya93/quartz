@@ -22,8 +22,7 @@ class NativeFormPrompt(NativeModal):
         self._title = title
         self._fields = list(fields)
         self._buffers = [
-            TextBuffer(f.default, multiline=False, password=f.secret, placeholder=f.placeholder)
-            for f in self._fields
+            TextBuffer(f.default, multiline=False, password=f.secret, placeholder=f.placeholder) for f in self._fields
         ]
         self._active = 0
         self._error = ""
@@ -195,7 +194,9 @@ class NativeModelPicker(NativeModal):
         search_line.append_text(ed.lines[0])
         body: list[Text] = [search_line, Text("")]
         body.extend(
-            _chevron_rows([(m, "") for m in self._matches], self._cursor, empty_text="No matching models.", max_visible=12)
+            _chevron_rows(
+                [(m, "") for m in self._matches], self._cursor, empty_text="No matching models.", max_visible=12
+            )
         )
         if self._efforts:
             effort_line = Text("Effort: ", style="dim")
@@ -228,9 +229,7 @@ class NativeCommandPalette(NativeModal):
         builtins = [(cmd.name, cmd.description) for cmd in COMMAND_REGISTRY.list_commands()]
         builtin_lower = {name.lower() for name, _ in builtins}
         skills = [
-            (name, desc)
-            for name, desc in skill_slash_commands(cwd=cwd).items()
-            if name.lower() not in builtin_lower
+            (name, desc) for name, desc in skill_slash_commands(cwd=cwd).items() if name.lower() not in builtin_lower
         ]
         self._all = [*builtins, *skills]
         self._filter = TextBuffer("", multiline=False)
@@ -243,9 +242,7 @@ class NativeCommandPalette(NativeModal):
             self._matches = list(self._all)
         else:
             self._matches = [
-                (name, desc)
-                for name, desc in self._all
-                if needle in name.lower() or needle in desc.lower()
+                (name, desc) for name, desc in self._all if needle in name.lower() or needle in desc.lower()
             ]
         self._cursor = 0
 

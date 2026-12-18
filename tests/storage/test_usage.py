@@ -173,10 +173,7 @@ def test_usage_queries_use_covering_indexes(tmp_path: Path) -> None:
         conn = db.read_connection()
 
         def _plan(sql: str, params: tuple[object, ...] = ()) -> list[str]:
-            return [
-                str(r[3])
-                for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
-            ]
+            return [str(r[3]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
 
         session_plan = _plan(
             """
@@ -191,10 +188,7 @@ def test_usage_queries_use_covering_indexes(tmp_path: Path) -> None:
             """,
             ("sess-1",),
         )
-        assert any(
-            "USING COVERING INDEX idx_usage_events_session_cover" in line
-            for line in session_plan
-        ), session_plan
+        assert any("USING COVERING INDEX idx_usage_events_session_cover" in line for line in session_plan), session_plan
 
         global_all_plan = _plan(
             """
@@ -222,10 +216,9 @@ def test_usage_queries_use_covering_indexes(tmp_path: Path) -> None:
             """,
             (1000.0,),
         )
-        assert any(
-            "USING COVERING INDEX idx_usage_events_ts_cover" in line
-            for line in global_since_plan
-        ), global_since_plan
+        assert any("USING COVERING INDEX idx_usage_events_ts_cover" in line for line in global_since_plan), (
+            global_since_plan
+        )
 
         by_model_all_plan = _plan(
             """
@@ -243,12 +236,9 @@ def test_usage_queries_use_covering_indexes(tmp_path: Path) -> None:
             """
         )
         assert any(
-            "USING COVERING INDEX idx_usage_events_provider_model_cover" in line
-            for line in by_model_all_plan
+            "USING COVERING INDEX idx_usage_events_provider_model_cover" in line for line in by_model_all_plan
         ), by_model_all_plan
-        assert not any(
-            "TEMP B-TREE FOR GROUP BY" in line for line in by_model_all_plan
-        ), by_model_all_plan
+        assert not any("TEMP B-TREE FOR GROUP BY" in line for line in by_model_all_plan), by_model_all_plan
 
         by_model_since_plan = _plan(
             """
@@ -268,11 +258,8 @@ def test_usage_queries_use_covering_indexes(tmp_path: Path) -> None:
             (1000.0,),
         )
         assert any(
-            "USING COVERING INDEX idx_usage_events_provider_model_cover" in line
-            for line in by_model_since_plan
+            "USING COVERING INDEX idx_usage_events_provider_model_cover" in line for line in by_model_since_plan
         ), by_model_since_plan
-        assert not any(
-            "TEMP B-TREE FOR GROUP BY" in line for line in by_model_since_plan
-        ), by_model_since_plan
+        assert not any("TEMP B-TREE FOR GROUP BY" in line for line in by_model_since_plan), by_model_since_plan
     finally:
         db.close()

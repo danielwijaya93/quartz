@@ -339,6 +339,7 @@ def test_completion_engine_slash_and_at(tmp_path: Path) -> None:
     assert [c.value for c in files] == ["@src/app.py"]
     assert files[0].start == len("look at ")
 
+
 def test_completion_prewarm_fills_cache_off_caller_thread(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")
@@ -390,8 +391,8 @@ def test_completion_complete_waits_for_inflight_prewarm(tmp_path: Path) -> None:
     assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
 
 
-
 # --- from test_dock_status_wake.py ---
+
 
 def _dock(rt: AgentRuntime) -> NativeDock:
     """A dock with only the state the watcher loop touches, no Textual app."""
@@ -568,9 +569,7 @@ def test_renderable_emits_raw_sequence_on_terminal_only() -> None:
     assert seq not in plain.getvalue()
 
 
-def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(tmp_path: Path, monkeypatch) -> None:
     from types import SimpleNamespace
 
     import quartz.cli.app as cli_app
@@ -603,6 +602,7 @@ def test_corrupt_inline_image_mention_does_not_crash_cli_or_dock(
 
 
 # --- from test_banner.py ---
+
 
 def _make_state(
     *,
@@ -875,5 +875,3 @@ def test_git_branch_worktree_pointer(tmp_path: Path) -> None:
     linked.mkdir()
     (linked / ".git").write_text(f"gitdir: {real / 'worktrees' / 'wt1'}\n", encoding="utf-8")
     assert _git_branch(linked) == "wt1"
-
-

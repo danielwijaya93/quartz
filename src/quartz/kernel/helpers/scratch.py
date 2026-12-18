@@ -18,6 +18,10 @@ def scratch() -> Path:
     instead of polluting the project working directory.
     """
     env_path = os.environ.get(SCRATCH_DIR_ENV, "").strip()
-    path = Path(env_path).expanduser().resolve() if env_path else (Path(tempfile.gettempdir()) / "quartz-scratch").resolve()
+    path = (
+        Path(env_path).expanduser().resolve()
+        if env_path
+        else (Path(tempfile.gettempdir()) / "quartz-scratch").resolve()
+    )
     path.mkdir(parents=True, exist_ok=True)
     return path

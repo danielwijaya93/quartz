@@ -106,7 +106,7 @@ def test_activity_lists_jobs_tails_and_kills(tmp_path: Path) -> None:
 
 
 def test_activity_detail_view_scrolls_follows_and_hides_finished_in_list(tmp_path: Path) -> None:
-    multiline_cmd = "set -e\nfor id in a b; do\n  python run_eval.py \"$id\"\ndone"
+    multiline_cmd = 'set -e\nfor id in a b; do\n  python run_eval.py "$id"\ndone'
     output = "\n".join(f"line-{i:02d}" for i in range(1, 45))
     kernel = _Kernel(
         [
@@ -195,9 +195,7 @@ def test_activity_detail_view_scrolls_follows_and_hides_finished_in_list(tmp_pat
 # --- MCP screen ----------------------------------------------------------
 
 
-def test_mcp_screen_lists_toggles_removes_and_adds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mcp_screen_lists_toggles_removes_and_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = tmp_path / "mcp.json"
     monkeypatch.setenv("MCP_CONFIG", str(config))
     from quartz.core.commands.mcp_cmds import save_mcp_server
@@ -236,9 +234,7 @@ def test_mcp_screen_lists_toggles_removes_and_adds(
 # --- Settings screen -----------------------------------------------------
 
 
-def test_settings_screen_cycles_edits_and_escapes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_screen_cycles_edits_and_escapes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "settings.json"))
     rt = _rt(tmp_path)
     screen = NativeSettingsScreen(rt)
@@ -258,9 +254,7 @@ def test_settings_screen_cycles_edits_and_escapes(
     assert screen._done
 
 
-def test_settings_screen_default_model_is_one_picker_item(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_screen_default_model_is_one_picker_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.providers.registry import load_model_config, save_model_config
     from quartz.tui.native_screens import DEFAULT_MODEL_SENTINEL
 
@@ -284,9 +278,7 @@ def test_settings_screen_default_model_is_one_picker_item(
     assert load_model_config()["provider"] == "openai"
 
 
-def test_pick_default_model_writes_one_coherent_triple(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pick_default_model_writes_one_coherent_triple(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
     from quartz.providers.registry import load_model_config

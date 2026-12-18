@@ -60,7 +60,6 @@ _ESC_TIMEOUT_S = 0.03
 class NativeDock(DockInputFlowMixin):
     """Scrollback-native inline dock running directly on asyncio + Rich + VT100."""
 
-
     def __init__(
         self,
         rt: Any,
@@ -121,28 +120,35 @@ class NativeDock(DockInputFlowMixin):
     @property
     def input(self) -> Any:
         return self._editor
+
     @property
     def last_frame(self) -> DockFrame | None:
         return self._last_frame
+
     @property
     def is_turn_running(self) -> bool:
         with self._lock:
             return self._turn_running
+
     @property
     def modal_open(self) -> bool:
         return bool(getattr(self, "_modal_stack", None))
+
     @property
     def is_running(self) -> bool:
         return self._loop is not None and not self._exiting
+
     @property
     def theme(self) -> str:
         return self._theme_name
+
     def _terminal_dims(self) -> tuple[int, int]:
         try:
             cols, rows = self._size_fn()
             return max(20, int(cols)), max(10, int(rows))
         except Exception:
             return 80, 24
+
     terminal_width = property(lambda self: self._terminal_dims()[0])
     terminal_height = property(lambda self: self._terminal_dims()[1])
 
@@ -321,11 +327,7 @@ class NativeDock(DockInputFlowMixin):
         # draft is preserved; Esc dismisses the pane and restores the keys.
         if key in ("up", "ctrl+p", "down", "ctrl+n"):
             self._flush_completions()
-        if (
-            self.has_command_output
-            and not self.completions_visible()
-            and self.scroll_command_output(key)
-        ):
+        if self.has_command_output and not self.completions_visible() and self.scroll_command_output(key):
             return
         handlers: dict[str, Callable[[], Any]] = {
             "enter": self.input_submit,
@@ -568,8 +570,10 @@ class NativeDock(DockInputFlowMixin):
         if self._worker_lock is None:
             self._worker_lock = asyncio.Lock()
         return self._worker_lock
+
     def _launch_worker(self, fn: Callable[[], Awaitable[None] | None]) -> None:
         self._spawn(self._run_worker(fn, use_lock=True))
+
     def _launch_immediate(self, fn: Callable[[], Awaitable[None] | None]) -> None:
         self._spawn(self._run_worker(fn, use_lock=False))
 
@@ -600,12 +604,16 @@ class NativeDock(DockInputFlowMixin):
 
     async def _bg_watcher_loop(self) -> None:
         await run_bg_watcher_loop(cast("DockHost", self))
+
     async def _replay_and_drain(self) -> None:
         await replay_and_drain(cast("DockHost", self))
+
     async def _handle_submitted_idle(self, text: str) -> None:
         await handle_submitted_idle(cast("DockHost", self), text, active_printer=_active_printer())
+
     async def _execute_dock_turn(self) -> None:
         await execute_dock_turn(cast("DockHost", self), active_printer=_active_printer())
+
     def abort_turn(self) -> None:
         with self._lock:
             if not self._turn_running:
@@ -613,13 +621,17 @@ class NativeDock(DockInputFlowMixin):
             self._aborting = True
         signal_abort_turn(self.rt, self._abort_event, self._turn_task, self._loop)
         self._invalidate()
+
     def _notify(self, title: str, body: str = "") -> None:
         if getattr(self.rt, "plain_output", False) or not getattr(self.rt, "notifications", True):
             return
         from quartz.tui.notify import notify_desktop
+
         notify_desktop(title, body, enabled=True)
+
     def _printer(self) -> Any:
         return _active_printer()
+
     def _on_resize(self) -> None:
         width, height = self._terminal_dims()
         rebuilt = self._renderer.rebuild_scrollback(width)

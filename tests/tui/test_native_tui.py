@@ -515,9 +515,7 @@ def test_native_dock_compose_frame_tracks_last_frame_and_rewraps_completions(tmp
 
     rt = _fake_rt(tmp_path)
     dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (100, 24))
-    dock._engine = CompletionEngine(
-        tmp_path, {"/help": "Show comprehensive interactive keyboard shortcuts and help"}
-    )
+    dock._engine = CompletionEngine(tmp_path, {"/help": "Show comprehensive interactive keyboard shortcuts and help"})
     for ch in "/he":
         dock.dispatch_event(KeyEvent(ch, text=ch))
     assert dock.completions_visible()

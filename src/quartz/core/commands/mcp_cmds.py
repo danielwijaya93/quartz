@@ -36,11 +36,7 @@ __all__ = [
 def list_mcp_servers() -> dict[str, dict[str, Any]]:
     """Load configured MCP servers from the default config path, sorted by name."""
     cfg_path = default_mcp_config_path()
-    return {
-        name: spec
-        for name, spec in sorted(load_raw_mcp_config(cfg_path).items())
-        if isinstance(spec, dict)
-    }
+    return {name: spec for name, spec in sorted(load_raw_mcp_config(cfg_path).items()) if isinstance(spec, dict)}
 
 
 def save_mcp_server(name: str, spec: dict[str, Any]) -> None:
@@ -59,6 +55,7 @@ async def areload_runtime_mcp(rt: AgentRuntime) -> None:
             if callable(exec_fn):
                 res = exec_fn("await mcp.close()", timeout=5.0)
                 if inspect.isawaitable(res):
+
                     async def _close_bg(awaitable: Any) -> None:
                         with contextlib.suppress(Exception):
                             await awaitable
@@ -181,10 +178,7 @@ async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
         if not servers:
             return CommandResult.text(f"No MCP servers configured in {cfg_path}.")
         return CommandResult.listing(
-            [
-                {"label": name, "detail": format_mcp_detail(spec)}
-                for name, spec in sorted(servers.items())
-            ]
+            [{"label": name, "detail": format_mcp_detail(spec)} for name, spec in sorted(servers.items())]
         )
 
     if action in ("enable", "disable"):
@@ -255,6 +249,4 @@ async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
             return CommandResult.text(f"No stored OAuth credentials for '{name}'.")
         return CommandResult.text(f"Logged out of MCP server '{name}'.")
 
-    return CommandResult.error(
-        "Unknown /mcp action. Use: list, enable, disable, remove, add, login, or logout."
-    )
+    return CommandResult.error("Unknown /mcp action. Use: list, enable, disable, remove, add, login, or logout.")

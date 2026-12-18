@@ -27,9 +27,7 @@ _RG_MAX_COLUMNS = 200
 _RG_TIMEOUT = 15
 
 
-def _rg_external(
-    pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int
-) -> str:
+def _rg_external(pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int) -> str:
     cmd = [
         "rg",
         "-n",
@@ -66,9 +64,7 @@ def _rg_external(
     return proc.stderr.strip() or f"rg exited with code {proc.returncode}"
 
 
-def _rg_python(
-    pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int
-) -> str:
+def _rg_python(pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int) -> str:
     try:
         regex = re.compile(re.escape(pattern) if fixed else pattern)
     except re.error as exc:
@@ -93,7 +89,9 @@ def _rg_python(
                         continue
                     emitted.add(cur)
                     cur_line = file_lines[cur - 1]
-                    clipped = cur_line if len(cur_line) <= _RG_MAX_COLUMNS else f"{cur_line[:_RG_MAX_COLUMNS]}... [truncated]"
+                    clipped = (
+                        cur_line if len(cur_line) <= _RG_MAX_COLUMNS else f"{cur_line[:_RG_MAX_COLUMNS]}... [truncated]"
+                    )
                     sep = ":" if cur == idx else "-"
                     hits.append(f"{fpath}:{cur}{sep}{clipped}")
                 if match_count >= max_hits:

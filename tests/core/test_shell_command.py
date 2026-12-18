@@ -84,7 +84,7 @@ async def test_run_shell_command_truncates_large_output(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_run_shell_command_cancellation_terminates_process(tmp_path: Path) -> None:
-    task = asyncio.create_task(run_shell_command(f"{sys.executable} -c \"import time; time.sleep(30)\"", cwd=tmp_path))
+    task = asyncio.create_task(run_shell_command(f'{sys.executable} -c "import time; time.sleep(30)"', cwd=tmp_path))
     await asyncio.sleep(0.15)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -153,9 +153,7 @@ async def test_sudo_askpass_bridge_cancel_exits_nonzero() -> None:
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX required")
 @pytest.mark.asyncio
-async def test_run_shell_command_sudo_uses_askpass_end_to_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_run_shell_command_sudo_uses_askpass_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fake `sudo` binary verifies `-A` is injected and SUDO_ASKPASS delivers the password."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()

@@ -49,9 +49,7 @@ __all__ = ["MAX_OUTPUT_CHARS", "MAX_REPR_CHARS", "eval_cell", "result_frame"]
 def _auto_import_for_ast(tree: ast.AST, code: str, namespace: dict[str, Any]) -> None:
     allowed = frozenset(namespace) | frozenset(dir(builtins))
     try:
-        unbound = unresolved_global_names(
-            symtable.symtable(code, "<ipython>", "exec"), allowed
-        )
+        unbound = unresolved_global_names(symtable.symtable(code, "<ipython>", "exec"), allowed)
     except SyntaxError:
         return
     if not unbound:
@@ -93,9 +91,7 @@ def _compile_cell(code: str, cell_id: str) -> tuple[ast.Module, Any, bool, str]:
     if has_trailing_expr:
         last_expr = tree.body[-1]
         assert isinstance(last_expr, ast.Expr)
-        tree.body[-1] = ast.Assign(
-            targets=[ast.Name(id=key, ctx=ast.Store())], value=last_expr.value
-        )
+        tree.body[-1] = ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=last_expr.value)
         ast.fix_missing_locations(tree)
     compiled = compile(tree, "<ipython>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     return tree, compiled, has_trailing_expr, key

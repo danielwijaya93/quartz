@@ -59,15 +59,11 @@ class HostRpcHandler:
             if self.shared_host_mcp:
                 from quartz.mcp.pool import get_shared_host_mcp_pool
 
-                self._host_mcp = get_shared_host_mcp_pool().get_manager(
-                    self.cwd, on_image=self._dispatch_host_image
-                )
+                self._host_mcp = get_shared_host_mcp_pool().get_manager(self.cwd, on_image=self._dispatch_host_image)
             else:
                 from quartz.mcp.client import MCPManager
 
-                self._host_mcp = MCPManager(
-                    cwd=self.cwd, on_image=self._dispatch_host_image
-                )
+                self._host_mcp = MCPManager(cwd=self.cwd, on_image=self._dispatch_host_image)
         return self._host_mcp
 
     def cancel_request(self, req_id: str) -> None:
@@ -295,9 +291,7 @@ class HostRpcHandler:
         if self.allowed_mcps is None or not isinstance(result, list):
             return result
         return [
-            item
-            for item in result
-            if isinstance(item, Mapping) and str(item.get("server", "")) in self.allowed_mcps
+            item for item in result if isinstance(item, Mapping) and str(item.get("server", "")) in self.allowed_mcps
         ]
 
     async def aclose(self) -> None:
@@ -318,11 +312,7 @@ class HostRpcHandler:
         if mgr is None or self.shared_host_mcp:
             return
         with self._cancel_lock:
-            inflight_tasks = [
-                (loop, task)
-                for loop, task in self._inflight.values()
-                if not task.done()
-            ]
+            inflight_tasks = [(loop, task) for loop, task in self._inflight.values() if not task.done()]
 
         async def _close_after_inflight() -> None:
             current_loop = asyncio.get_running_loop()

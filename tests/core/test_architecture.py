@@ -93,11 +93,11 @@ def test_core_never_imports_a_front_end() -> None:
         for name, tree in _modules().items()
         if _belongs_to(name, "quartz.core")
         for imported in _imports(name, tree)
-        if imported == "rich"
-        or imported.startswith("rich.")
-        or _belongs_to(imported, "quartz.tui")
+        if imported == "rich" or imported.startswith("rich.") or _belongs_to(imported, "quartz.tui")
     )
     assert offenders == []
+
+
 _SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "server", "cli")
 
 
@@ -202,6 +202,8 @@ def test_server_layer_boundaries() -> None:
 
 # --- from test_module_modularity.py ---
 ROOT = Path(__file__).resolve().parents[2]
+
+
 def test_backward_compatible_reexports_preserved() -> None:
     import quartz.core.loop as loop_mod
     import quartz.kernel.client as client_mod
@@ -229,6 +231,7 @@ def test_backward_compatible_reexports_preserved() -> None:
 
 
 # --- from test_runtime_split.py ---
+
 
 def test_view_config_defaults_and_mutation() -> None:
     cfg = ViewConfig()
@@ -397,6 +400,7 @@ def test_agent_runtime_from_configs_defaults(tmp_path: Path) -> None:
 
 # --- from test_typed_boundaries.py ---
 
+
 def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
     from quartz.kernel.types import (
         BashJobInfo,
@@ -411,6 +415,7 @@ def test_typed_contract_modules_exist_and_expose_expected_types() -> None:
         ToolCallDict,
         ToolDef,
     )
+
     for td in (
         ChatMessage,
         ToolCallDict,
@@ -529,7 +534,5 @@ def test_no_function_nests_deeper_than_budget() -> None:
             depth = _nesting_depth(node)
             budget = _NESTING_ALLOWLIST.get((rel, node.name), _NESTING_BUDGET)
             if depth > budget:
-                offenders.append(
-                    f"{rel}:{node.lineno} {node.name}() (nesting {depth} > {budget} budget)"
-                )
+                offenders.append(f"{rel}:{node.lineno} {node.name}() (nesting {depth} > {budget} budget)")
     assert offenders == [], f"Functions past their nesting budget: {offenders}"

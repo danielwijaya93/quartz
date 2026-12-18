@@ -61,7 +61,6 @@ def _handle_auth_cli(argv: list[str]) -> None:
         asyncio.run(_logout_provider(args.provider))
 
 
-
 def _parse_kv_pairs(items: list[str], flag_name: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in items:

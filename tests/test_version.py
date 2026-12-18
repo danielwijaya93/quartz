@@ -15,6 +15,7 @@ from quartz.logging_config import configure_logging
 
 # --- from test_version.py ---
 
+
 def test_version_is_consistent() -> None:
     assert __version__ == get_version()
 
@@ -30,6 +31,7 @@ def test_cli_version_flag() -> None:
 
 
 # --- from test_logging_config.py ---
+
 
 def test_configure_logging_creates_file_and_is_idempotent(tmp_path: Path) -> None:
     log_file = tmp_path / "logs" / "quartz.log"
@@ -49,6 +51,9 @@ def test_configure_logging_creates_file_and_is_idempotent(tmp_path: Path) -> Non
         assert "hello rotating log" in text
     finally:
         for h in list(quartz_logger.handlers):
-            if getattr(h, "_quartz_rotating_handler", False) and Path(getattr(h, "baseFilename", "")) == log_file.resolve():
+            if (
+                getattr(h, "_quartz_rotating_handler", False)
+                and Path(getattr(h, "baseFilename", "")) == log_file.resolve()
+            ):
                 quartz_logger.removeHandler(h)
                 h.close()

@@ -35,6 +35,7 @@ from quartz.providers.registry import (
 
 # --- from test_openai_client.py ---
 
+
 class _FakeStreamResp:
     def __init__(
         self,
@@ -367,11 +368,14 @@ def test_parse_usage_openai_shape_still_preferred() -> None:
 
 # --- from test_effort_discovery.py ---
 
+
 @pytest.fixture(autouse=True)
 def _enable_effort_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     """Discovery tests must run enabled regardless of outer CI/env settings."""
     monkeypatch.setenv("QUARTZ_EFFORT_DISCOVERY", "1")
     models.clear_effort_cache()
+
+
 OPENROUTER_ITEM = {
     "id": "meta/muse-ember",
     "reasoning": {
@@ -561,16 +565,12 @@ def test_discovery_respects_env_kill_switch(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_policy_efforts_prefers_discovered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh"], "max")
-    )
+    monkeypatch.setattr(models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh"], "max"))
     assert models.policy_efforts("openrouter", "m") == ["max", "xhigh"]
     assert models.policy_efforts("openai", "gpt-4.1") == ["max", "xhigh"]
 
 
-def test_model_command_picker_uses_discovered_levels(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_model_command_picker_uses_discovered_levels(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """The /model picker offers discovered levels and preselects the model default."""
     import quartz.tui.command_modals as commands
     from quartz.core.loop import TurnUsage
@@ -646,9 +646,7 @@ def test_build_provider_uses_discovered_effort(monkeypatch: pytest.MonkeyPatch, 
     from quartz.auth.store import save_provider_auth
 
     save_provider_auth("openrouter", "sk-or-test", "https://openrouter.ai/api/v1")
-    monkeypatch.setattr(
-        models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh"], "max")
-    )
+    monkeypatch.setattr(models, "discover_model_efforts", lambda provider, model, **kw: (["max", "xhigh"], "max"))
     monkeypatch.setattr(selection, "resolve_effort", lambda p, m, **kw: models.resolve_effort(p, m, **kw))
 
     _client, provider, _model, effort = selection.build_provider(
@@ -665,6 +663,7 @@ def test_build_provider_uses_discovered_effort(monkeypatch: pytest.MonkeyPatch, 
 
 
 # --- from test_http_pool.py ---
+
 
 async def test_shared_http_pool_reuses_client_and_provider_close_keeps_pool_alive() -> None:
     await close_shared_async_http_clients()
@@ -796,9 +795,7 @@ def test_discovery_hides_models_that_cannot_serve_chat(monkeypatch: pytest.Monke
         {"id": "text-embedding-3-small", "type": "embedding"},
     ]
     original = OpenAIProvider.list_model_details
-    monkeypatch.setattr(
-        OpenAIProvider, "list_model_details", lambda self: original(self, raw=payload)
-    )
+    monkeypatch.setattr(OpenAIProvider, "list_model_details", lambda self: original(self, raw=payload))
     monkeypatch.setattr(registry, "resolve_provider_credentials", lambda *a, **k: ("k", SPEC.base_url, "auth.json"))
     registry.clear_models_cache()
 

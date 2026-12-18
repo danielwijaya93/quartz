@@ -27,6 +27,7 @@ from quartz.providers.base import TextDelta, ToolCallDelta, Usage, UsageEvent
 
 # --- from test_turn.py ---
 
+
 class _View(TurnView):
     """Records the turn-level hooks; `streamed` presets the "text arrived" flag."""
 
@@ -113,9 +114,7 @@ async def test_successful_turn_persists_once_and_advances_the_counters(
     assert interrupts == []
 
 
-async def test_progress_cadence_is_read_fresh_for_every_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_progress_cadence_is_read_fresh_for_every_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """/settings progress takes effect on the next turn, not only a new session.
 
     A session often changes pace partway through -- lots of back-and-forth first,
@@ -167,9 +166,7 @@ async def test_aborted_turn_interrupts_and_persists_before_reporting(
     assert view.calls == ["reset", "finish"]
 
 
-async def test_interrupted_turn_interrupts_without_persisting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_interrupted_turn_interrupts_without_persisting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     interrupts: list[str] = []
     rt = _runtime(tmp_path, interrupts)
     _script_loop(monkeypatch, raises=KeyboardInterrupt())
