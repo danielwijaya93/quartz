@@ -508,3 +508,76 @@ def test_key_decoder_double_esc_alt_utf8_and_empty_csi_params() -> None:
 
     # Empty leading CSI param preserves modifier position (ESC [ ; 5 A -> ctrl+up).
     assert dec.feed(b"\x1b[;5A") == [KeyEvent("ctrl+up")]
+
+
+def test_native_dock_compose_frame_tracks_last_frame_and_rewraps_completions(tmp_path: Path) -> None:
+    from quartz.tui.completion import CompletionEngine
+
+    rt = _fake_rt(tmp_path)
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (100, 24))
+    dock._engine = CompletionEngine(
+        tmp_path, {"/help": "Show comprehensive interactive keyboard shortcuts and help"}
+    )
+    for ch in "/he":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert dock.completions_visible()
+
+    wide_frame = dock.compose_frame(width=100, height=24)
+    assert dock.last_frame is wide_frame
+    assert wide_frame.total_rows == len(wide_frame.lines)
+    assert wide_frame.editor_rows == 1
+    assert any("interactive keyboard shortcuts" in line for line in wide_frame.lines)
+
+    # Rendering at a narrower width derives fresh completion rows without needing a re-query.
+    narrow_frame = dock.compose_frame(width=28, height=24)
+    assert dock.last_frame is narrow_frame
+    assert not any("interactive keyboard shortcuts" in line for line in narrow_frame.lines)
+
+    # Command output window is captured on last_frame and cleared on dismissal.
+    dock.set_command_output(["\n".join(f"row {i}" for i in range(40))])
+    assert dock.last_frame is None
+    out_frame = dock.compose_frame(width=80, height=20)
+    assert out_frame.command_output_window is not None
+    assert out_frame.command_output_window.total_lines == 40
+    assert out_frame.total_rows <= 20
+    dock.clear_command_output()
+    assert dock.last_frame is None
+
+
+@pytest.mark.asyncio
+async def test_native_dock_debounces_rapid_typing_and_flushes_on_tab(tmp_path: Path) -> None:
+    from quartz.tui.completion import CompletionEngine
+
+    rt = _fake_rt(tmp_path)
+    dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (80, 24))
+    dock._loop = asyncio.get_running_loop()
+
+    engine = CompletionEngine(tmp_path, {"/help": "Show help", "/helpers": "List helpers"})
+    queries: list[str] = []
+    orig_complete = engine.complete
+
+    def _spy_complete(text: str) -> list[Any]:
+        queries.append(text)
+        return orig_complete(text)
+
+    engine.complete = _spy_complete  # type: ignore[method-assign]
+    dock._engine = engine
+
+    # Plain prose never triggers completion filtering at all.
+    for ch in "hello":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert queries == []
+    dock.dispatch_event(KeyEvent("ctrl+c"))
+
+    # Rapid typing of a slash command coalesces into a pending debounce timer.
+    for ch in "/he":
+        dock.dispatch_event(KeyEvent(ch, text=ch))
+    assert queries == []
+    assert dock._completion_debouncer.has_pending
+
+    # Pressing Tab immediately flushes the pending query once and applies the completion.
+    dock.dispatch_event(KeyEvent("tab"))
+    assert queries == ["/he"]
+    assert dock.input.text == "/help"
+    assert not dock.completions_visible()
+    assert not dock._completion_debouncer.has_pending

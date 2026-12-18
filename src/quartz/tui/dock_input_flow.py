@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 from rich.text import Text
 
 from quartz.tui.completion import CompletionEngine
-from quartz.tui.dock_completions import CompletionPopup
+from quartz.tui.dock_completions import CompletionDebouncer, CompletionPopup, is_completion_trigger
 from quartz.tui.dock_history import HistoryNavigator
 from quartz.tui.dock_turn import run_shell_command_async, run_slash_command_async
 from quartz.tui.input_actions import (
@@ -27,12 +27,12 @@ from quartz.tui.input_actions import (
     decide_escape,
     decide_submit,
 )
-from quartz.tui.native_renderer import format_completion_rows
+from quartz.tui.native_renderer import CommandOutputWindow
 
 if TYPE_CHECKING:
     from quartz.tui.dock_turn import DockHost
     from quartz.tui.native_editor import TextBuffer
-    from quartz.tui.native_renderer import _CompletionsSlot
+    from quartz.tui.native_renderer import DockFrame
 
 
 class DockInputFlowMixin:
@@ -40,7 +40,9 @@ class DockInputFlowMixin:
 
     if TYPE_CHECKING:
         _lock: threading.RLock
+        _loop: asyncio.AbstractEventLoop | None
         _completions: CompletionPopup
+        _completion_debouncer: CompletionDebouncer
         _engine: CompletionEngine
         _history: HistoryNavigator
         _replaying: bool
@@ -51,8 +53,7 @@ class DockInputFlowMixin:
         _queued_prompts: list[str]
         _command_output: list[Any] | None
         _command_output_scroll_offset: int
-        _command_output_total_lines: int
-        _command_output_content_budget: int
+        _last_frame: DockFrame | None
 
         def render_frame(self) -> Any: ...
 
@@ -60,8 +61,6 @@ class DockInputFlowMixin:
         def terminal_width(self) -> int: ...
         @property
         def input(self) -> TextBuffer: ...
-        @property
-        def completions_pane(self) -> _CompletionsSlot: ...
         @property
         def is_turn_running(self) -> bool: ...
         @property
@@ -89,21 +88,42 @@ class DockInputFlowMixin:
             before += "\n" + lines[row][:col]
         return before
 
-    def _refresh_completions(self) -> None:
+    def _refresh_completions(self, *, immediate: bool = False) -> None:
         if self.modal_open or self._completions.is_suppressed():
             self._close_completions()
             return
         before = self._text_before_cursor()
+        if not is_completion_trigger(before):
+            self._close_completions()
+            return
+        debouncer = getattr(self, "_completion_debouncer", None)
+        if debouncer is None:
+            self._run_completion_query()
+            return
+        debouncer.schedule(
+            self._run_completion_query,
+            loop=getattr(self, "_loop", None),
+            immediate=immediate,
+        )
+
+    def _run_completion_query(self) -> None:
+        if self.modal_open or self._completions.is_suppressed():
+            self._close_completions()
+            return
+        before = self._text_before_cursor()
+        if not is_completion_trigger(before):
+            self._close_completions()
+            return
         self._completions.update(before, self._engine.complete(before))
         self._paint_completions()
 
+    def _flush_completions(self) -> None:
+        debouncer = getattr(self, "_completion_debouncer", None)
+        if debouncer is not None:
+            debouncer.flush()
+
     def _paint_completions(self) -> None:
-        if not self._completions.visible:
-            self.completions_pane.show(None)
-            return
-        self.completions_pane.show(
-            format_completion_rows(self._completions.items, self._completions.index, self.terminal_width)
-        )
+        self._invalidate()
 
     def completions_visible(self) -> bool:
         return self._completions.visible
@@ -113,10 +133,14 @@ class DockInputFlowMixin:
         self._paint_completions()
 
     def _close_completions(self) -> None:
+        debouncer = getattr(self, "_completion_debouncer", None)
+        if debouncer is not None:
+            debouncer.cancel()
         self._completions.close()
-        self.completions_pane.show(None)
+        self._invalidate()
 
     def apply_completion(self) -> None:
+        self._flush_completions()
         completion = self._completions.accepted
         if completion is None:
             return
@@ -163,11 +187,10 @@ class DockInputFlowMixin:
     def set_command_output(self, items: list[Any] | None) -> None:
         with self._lock:
             self._command_output = list(items) if items else None
-            # Every new pane starts at the top; the cached window totals are
-            # repopulated by the next render_frame (see scroll_command_output).
+            # Every new pane starts at the top; window geometry is derived by
+            # the next compose_frame/render_frame call.
             self._command_output_scroll_offset = 0
-            self._command_output_total_lines = 0
-            self._command_output_content_budget = 0
+            self._last_frame = None
         self._invalidate()
 
     def scroll_command_output(self, key: str) -> bool:
@@ -175,9 +198,9 @@ class DockInputFlowMixin:
 
         Returns ``True`` when *key* was consumed by the pane (even at a
         bound, so ``↑`` at the top does not fall through to history). The
-        cached totals are refreshed through ``render_frame`` first -- the
+        derived frame window is refreshed through ``render_frame`` first -- the
         output may be new, or the terminal may have resized/rewrapped since
-        the last paint -- and the offset is clamped against them.
+        the last paint -- and the offset is clamped against it.
         """
         if key not in ("up", "ctrl+p", "down", "ctrl+n", "pageup", "pagedown", "home", "end"):
             return False
@@ -189,23 +212,13 @@ class DockInputFlowMixin:
                 render_frame()
         with self._lock:
             current = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
-            total = int(getattr(self, "_command_output_total_lines", 0) or 0)
-            budget = int(getattr(self, "_command_output_content_budget", 0) or 0)
-            max_offset = max(0, total - budget)
-            page = budget or 10
-            if key in ("up", "ctrl+p"):
-                new_offset = current - 1
-            elif key in ("down", "ctrl+n"):
-                new_offset = current + 1
-            elif key == "pageup":
-                new_offset = current - page
-            elif key == "pagedown":
-                new_offset = current + page
-            elif key == "home":
-                new_offset = 0
-            else:  # "end"
-                new_offset = max_offset
-            self._command_output_scroll_offset = min(max(0, new_offset), max_offset)
+            frame = getattr(self, "_last_frame", None)
+            window = frame.command_output_window if frame is not None else None
+            if window is None:
+                window = CommandOutputWindow(total_lines=0, content_budget=0, scroll_offset=current)
+            next_offset = window.scrolled(key)
+            if next_offset is not None:
+                self._command_output_scroll_offset = next_offset
         self._invalidate()
         return True
 

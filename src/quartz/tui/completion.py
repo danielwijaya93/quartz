@@ -49,11 +49,15 @@ class CompletionEngine:
         self.commands = commands
         self._cache_ttl_s = cache_ttl_s
         self._files_cache: list[str] | None = None
+        self._files_lower: list[tuple[str, str]] = []
         self._files_cache_ts: float = 0.0
+        self._files_gen: int = 0
+        self._last_file_query: tuple[int, str, list[tuple[str, str]]] | None = None
         self._skills_cache: dict[str, str] | None = None
         self._skills_cache_ts: float = 0.0
+        self._skills_warming: bool = False
         # The workspace walk runs on the caller's thread on first use. The dock
-        # calls complete() from Textual event handlers, so that first walk (an
+        # calls complete() from event handlers, so that first walk (an
         # os.walk over the repo) would block the event loop. prewarm() moves it
         # to a daemon thread; the lock makes the scan single-flight and the
         # warm flag lets a completed prewarm skip duplicate threads.
@@ -73,19 +77,25 @@ class CompletionEngine:
             self._warming = True
         threading.Thread(target=self._scan_into_cache, daemon=True, name="quartz-completion-prewarm").start()
 
+    def _store_files_locked(self, files: list[str]) -> None:
+        self._files_cache = files
+        self._files_lower = [(rel, rel.lower()) for rel in files]
+        self._files_cache_ts = time.monotonic()
+        self._files_gen += 1
+        self._last_file_query = None
+        self._warming = False
+        self._cache_lock.notify_all()
+
     def _scan_into_cache(self) -> None:
         files = _iter_workspace_files(self.cwd)
         with self._cache_lock:
-            self._files_cache = files
-            self._files_cache_ts = time.monotonic()
-            self._warming = False
-            self._cache_lock.notify_all()
+            self._store_files_locked(files)
 
-    def _workspace_files(self) -> list[str]:
+    def _workspace_files_indexed(self) -> tuple[int, list[tuple[str, str]]]:
         with self._cache_lock:
             if self._files_cache is not None:
                 if (time.monotonic() - self._files_cache_ts) < self._cache_ttl_s:
-                    return self._files_cache
+                    return self._files_gen, self._files_lower
                 # Stale-while-revalidate: serve the old listing now and refresh
                 # in the background instead of stalling the caller on a rescan.
                 if not self._warming:
@@ -93,47 +103,90 @@ class CompletionEngine:
                     threading.Thread(
                         target=self._scan_into_cache, daemon=True, name="quartz-completion-refresh"
                     ).start()
-                return self._files_cache
+                return self._files_gen, self._files_lower
             if self._warming:
                 # A prewarm is already scanning; rather than pile on a second
                 # walk, wait for that one to land, then serve from the cache.
                 while self._files_cache is None and self._warming:
                     self._cache_lock.wait(timeout=0.05)
                 if self._files_cache is not None:
-                    return self._files_cache
+                    return self._files_gen, self._files_lower
             # Cold cache and nothing warming: scan inline (the pre-thread path).
             files = _iter_workspace_files(self.cwd)
-            self._files_cache = files
-            self._files_cache_ts = time.monotonic()
-            self._warming = False
-            self._cache_lock.notify_all()
-            return self._files_cache
+            self._store_files_locked(files)
+            return self._files_gen, self._files_lower
 
-    def _skill_commands(self) -> dict[str, str]:
-        now = time.monotonic()
-        if self._skills_cache is not None and (now - self._skills_cache_ts) < self._cache_ttl_s:
-            return self._skills_cache
+    def _workspace_files(self) -> list[str]:
+        self._workspace_files_indexed()
+        with self._cache_lock:
+            return self._files_cache or []
+
+    def _scan_skills_into_cache(self) -> None:
         from quartz.core.prompt import skill_slash_commands
 
         skills = skill_slash_commands(cwd=self.cwd)
-        self._skills_cache = skills
-        self._skills_cache_ts = now
+        with self._cache_lock:
+            self._skills_cache = skills
+            self._skills_cache_ts = time.monotonic()
+            self._skills_warming = False
+
+    def _skill_commands(self) -> dict[str, str]:
+        now = time.monotonic()
+        with self._cache_lock:
+            if self._skills_cache is not None:
+                if (now - self._skills_cache_ts) < self._cache_ttl_s:
+                    return self._skills_cache
+                # Stale-while-revalidate: serve cached skills and refresh off-thread.
+                if not self._skills_warming:
+                    self._skills_warming = True
+                    threading.Thread(
+                        target=self._scan_skills_into_cache,
+                        daemon=True,
+                        name="quartz-skill-completion-refresh",
+                    ).start()
+                return self._skills_cache
+        from quartz.core.prompt import skill_slash_commands
+
+        skills = skill_slash_commands(cwd=self.cwd)
+        with self._cache_lock:
+            self._skills_cache = skills
+            self._skills_cache_ts = time.monotonic()
+            self._skills_warming = False
         return skills
+
+    def _resolve_commands(self) -> Mapping[str, str]:
+        if self.commands is not None:
+            return self.commands
+        from quartz.core.commands import COMMAND_REGISTRY
+
+        builtins = COMMAND_REGISTRY.to_completion_dict()
+        builtin_lower = {k.lower() for k in builtins}
+        skills = self._skill_commands()
+        return {
+            **builtins,
+            **{k: v for k, v in skills.items() if k.lower() not in builtin_lower},
+        }
+
+    def _filter_files(self, needle: str) -> list[tuple[str, str]]:
+        gen, indexed = self._workspace_files_indexed()
+        last = self._last_file_query
+        if last is not None and last[0] == gen:
+            last_needle, last_matches = last[1], last[2]
+            if needle == last_needle:
+                return last_matches
+            if last_needle in needle:
+                # Every match for a longer substring must be in the previous matches.
+                narrowed = [(rel, low) for rel, low in last_matches if needle in low]
+                self._last_file_query = (gen, needle, narrowed)
+                return narrowed
+        matches = [(rel, low) for rel, low in indexed if needle in low] if needle else indexed
+        self._last_file_query = (gen, needle, matches)
+        return matches
 
     def complete(self, text_before_cursor: str) -> list[Completion]:
         """Return completions for the text left of the cursor, in display order."""
-        commands = self.commands
-        if commands is None:
-            from quartz.core.commands import COMMAND_REGISTRY
-
-            builtins = COMMAND_REGISTRY.to_completion_dict()
-            builtin_lower = {k.lower() for k in builtins}
-            skills = self._skill_commands()
-            commands = {
-                **builtins,
-                **{k: v for k, v in skills.items() if k.lower() not in builtin_lower},
-            }
         if text_before_cursor.startswith("/") and " " not in text_before_cursor:
+            commands = self._resolve_commands()
             prefix = text_before_cursor.lower()
             return [
                 Completion(value=cmd, start=0, display=cmd, meta=desc)
@@ -152,6 +205,5 @@ class CompletionEngine:
         start = len(text_before_cursor) - len(word)
         return [
             Completion(value=f"@{rel}", start=start, display=rel)
-            for rel in self._workspace_files()
-            if needle in rel.lower()
+            for rel, _low in self._filter_files(needle)
         ]
