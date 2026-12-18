@@ -36,12 +36,15 @@ from quartz.tui.render import BlockPrinter, MarkdownBlockStreamer, format_compac
 
 # --- from test_ux.py ---
 
+
 def test_compact_cell_summary() -> None:
     ok_res = CellResult(ok=True, stdout="line1\nline2\nline3\n", stderr="", result=None)
     s1 = format_compact_cell_summary(1, "x = 1\nprint('line1')\nprint('line2')", ok_res, 0.12)
     assert s1 == "· #1 · Run Python · 3 lines out · 0.12s"
 
-    err_res = CellResult(ok=False, stdout="", stderr="Traceback...\nNameError: name 'foo' is not defined\n", result=None)
+    err_res = CellResult(
+        ok=False, stdout="", stderr="Traceback...\nNameError: name 'foo' is not defined\n", result=None
+    )
     s2 = format_compact_cell_summary(2, "foo", err_res, 0.04)
     assert s2 == "× #2 · Run Python · NameError: name 'foo' is not defined · 0.04s"
 
@@ -344,9 +347,7 @@ def test_tool_result_panel_keeps_literal_brackets(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(ui, "printer", BlockPrinter(console))
 
     ui.printer.reset()
-    ui._render_tool_result(
-        CellResult(ok=False, stdout="", stderr="ValueError: bad [red]thing[/red] here", result=None)
-    )
+    ui._render_tool_result(CellResult(ok=False, stdout="", stderr="ValueError: bad [red]thing[/red] here", result=None))
 
     out = buf.getvalue()
     assert "[red]thing[/red]" in out
@@ -357,12 +358,8 @@ def test_grouped_cell_summary_single_and_multi() -> None:
     from quartz.tui.palette import active_palette
 
     palette = active_palette()
-    single = ui.format_grouped_cell_summary(
-        [(1, "x = 1", CellResult(True, "", "", None), 0.02)]
-    )
-    assert [r.plain for r in single.renderables] == [
-        "· #1 · Run Python · no output · 0.02s"
-    ]
+    single = ui.format_grouped_cell_summary([(1, "x = 1", CellResult(True, "", "", None), 0.02)])
+    assert [r.plain for r in single.renderables] == ["· #1 · Run Python · no output · 0.02s"]
     single_spans = [(single.renderables[0].plain[s.start : s.end], s.style) for s in single.renderables[0].spans]
     assert ("· ", palette.success) in single_spans
     assert ("Run Python", palette.primary) in single_spans
@@ -395,13 +392,9 @@ def test_grouped_cell_summary_single_and_multi() -> None:
         "  3 cells · 0.30s",
     ]
     explore_spans = [
-        (aggregated.renderables[0].plain[s.start : s.end], s.style)
-        for s in aggregated.renderables[0].spans
+        (aggregated.renderables[0].plain[s.start : s.end], s.style) for s in aggregated.renderables[0].spans
     ]
-    edit_spans = [
-        (aggregated.renderables[1].plain[s.start : s.end], s.style)
-        for s in aggregated.renderables[1].spans
-    ]
+    edit_spans = [(aggregated.renderables[1].plain[s.start : s.end], s.style) for s in aggregated.renderables[1].spans]
     assert ("● Explored 2 files", Style(color=palette.accent.color)) in explore_spans
     assert (" (a.py · b.py)", "dim") in explore_spans
     assert ("● Edited 1 file", palette.success) in edit_spans
@@ -531,10 +524,7 @@ def test_action_classifier_single_and_combined() -> None:
     )
 
     # Combined across grouped cells
-    assert (
-        describe_group_actions(["bash('rg foo')", "Path('a.py').read_text()"])
-        == "Find and Read files"
-    )
+    assert describe_group_actions(["bash('rg foo')", "Path('a.py').read_text()"]) == "Find and Read files"
 
 
 def test_cell_intent_sh_bash() -> None:
@@ -579,10 +569,7 @@ def test_cell_intent_read_edit_write_helpers() -> None:
 def test_cell_intent_mcp_and_now() -> None:
     from quartz.kernel.intent import describe_cell_intent
 
-    assert (
-        describe_cell_intent("await mcp.exa.web_search_exa(query='S&P 500 level')")
-        == "Web search: S&P 500 level"
-    )
+    assert describe_cell_intent("await mcp.exa.web_search_exa(query='S&P 500 level')") == "Web search: S&P 500 level"
     assert describe_cell_intent("mcp.exa.web_fetch_exa(url='https://example.com/page?x=1')") == (
         "Fetch example.com/page"
     )
@@ -726,9 +713,7 @@ async def test_run_turn_thought_line_separate_from_grouped_cells(
     assert lines[3].startswith("2 cells · ")
 
 
-async def test_run_turn_matches_out_of_order_tool_call_ids(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_run_turn_matches_out_of_order_tool_call_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     test_console, _ = _recording_console()
     test_printer = BlockPrinter(test_console)
     monkeypatch.setattr(ui, "console", test_console)
@@ -789,7 +774,9 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert "Read agent/loop.py... " in grp2.renderables[1].plain
     assert grp2.renderables[1].plain[0] in ui._SPINNER_FRAMES
 
-    tracker.add_tool_result(1, "read('agent/loop.py')", CellResult(ok=True, stdout="content\n", stderr="", result=None), 0.05)
+    tracker.add_tool_result(
+        1, "read('agent/loop.py')", CellResult(ok=True, stdout="content\n", stderr="", result=None), 0.05
+    )
     grp3 = tracker._render_group()
     assert len(grp3.renderables) == 2
     assert "Thought for " in grp3.renderables[0].plain
@@ -815,7 +802,9 @@ def test_turn_progress_tracker_in_progress_and_collapsing() -> None:
     assert "Edit agent/cli.py... " in grp5.renderables[2].plain
     assert grp5.renderables[2].plain[0] in ui._SPINNER_FRAMES
 
-    tracker.add_tool_result(2, "edit('agent/cli.py', [('a', 'b')])", CellResult(ok=True, stdout="ok\n", stderr="", result=None), 0.04)
+    tracker.add_tool_result(
+        2, "edit('agent/cli.py', [('a', 'b')])", CellResult(ok=True, stdout="ok\n", stderr="", result=None), 0.04
+    )
     grp6 = tracker._render_group()
     # Consecutive thought intervals now consolidate into a single total line,
     # and the two unprinted cells aggregate into one nested group.
@@ -1073,9 +1062,7 @@ def test_narration_never_commits_progress_blocks() -> None:
     for i in range(1, 6):
         view.on_status("Thinking...")
         view.on_tool_call(f"tc-{i}", f"x = {i}")
-        view.on_tool_result(
-            f"tc-{i}", CellResult(ok=True, stdout="", stderr="", result=None)
-        )
+        view.on_tool_result(f"tc-{i}", CellResult(ok=True, stdout="", stderr="", result=None))
         view.on_text_delta(f"narration {i} ")
         # No permanent progress block may appear before finish.
         assert "Thought for " not in buf.getvalue()
@@ -1160,7 +1147,9 @@ def test_wrap_safe_gutter_and_user_prompt_at_width_52(monkeypatch: pytest.Monkey
     assert rendered_prompt.spans
     assert all(span.style == accent for span in rendered_prompt.spans)
 
-    long_notice = "Background task finished with a very long diagnostic message that must wrap cleanly inside the gutter."
+    long_notice = (
+        "Background task finished with a very long diagnostic message that must wrap cleanly inside the gutter."
+    )
     _render_gutter_block("notice", long_notice, width=52)
     gutter_lines = buf.getvalue().rstrip("\n").splitlines()
     assert len(gutter_lines) >= 2
@@ -1270,6 +1259,7 @@ def test_turn_progress_tracker_spinner_animates(monkeypatch: pytest.MonkeyPatch)
 
 # --- from test_collapsed_view.py ---
 
+
 def _printer(buf: io.StringIO) -> BlockPrinter:
     test_console = Console(file=buf, force_terminal=False, width=120, color_system=None)
     test_printer = BlockPrinter(test_console)
@@ -1330,7 +1320,7 @@ def test_replay_skips_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
                 {
                     "id": "tc1",
                     "type": "function",
-                    "function": {"name": "ipython", "arguments": "{\"code\": \"print(1)\"}"},
+                    "function": {"name": "ipython", "arguments": '{"code": "print(1)"}'},
                 }
             ],
         },
@@ -1417,6 +1407,7 @@ def _make_view(tracker: ui.TurnProgressTracker):
 
 # --- from test_command_rendering.py ---
 
+
 @pytest.fixture()
 def output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
     buf = io.StringIO()
@@ -1465,9 +1456,7 @@ def test_text_without_a_title_is_bare_prose(output: io.StringIO) -> None:
 
 
 def test_list_draws_one_line_per_item(output: io.StringIO) -> None:
-    render_command_result(
-        CommandResult.listing([{"name": "total", "type": "int"}, {"name": "path", "type": "Path"}])
-    )
+    render_command_result(CommandResult.listing([{"name": "total", "type": "int"}, {"name": "path", "type": "Path"}]))
     drawn = output.getvalue()
     assert "name: total · type: int" in drawn
     assert "name: path · type: Path" in drawn
@@ -1481,9 +1470,7 @@ def test_list_keeps_its_trailing_prose(output: io.StringIO) -> None:
 
 
 def test_error_is_red_and_keeps_the_usage_hint(output: io.StringIO) -> None:
-    render_command_result(
-        CommandResult.error("Invalid value 'abc'.", body="Usage: /settings progress <n>")
-    )
+    render_command_result(CommandResult.error("Invalid value 'abc'.", body="Usage: /settings progress <n>"))
     drawn = output.getvalue()
     assert "Invalid value 'abc'." in drawn
     assert "Usage: /settings progress <n>" in drawn
@@ -1512,9 +1499,7 @@ def test_settings_renderer_frames_the_show_and_styles_the_save(output: io.String
 
 def test_settings_error_prints_the_usage_on_its_own_line(output: io.StringIO) -> None:
     rt = SimpleNamespace()
-    commands._render_settings(
-        rt, CommandResult.error("Invalid value 'abc'.", body="Usage: /settings reserve <tokens>")
-    )
+    commands._render_settings(rt, CommandResult.error("Invalid value 'abc'.", body="Usage: /settings reserve <tokens>"))
     drawn = output.getvalue()
     assert "Invalid value 'abc'." in drawn
     assert "Usage: /settings reserve <tokens>" in drawn
@@ -1577,6 +1562,7 @@ def test_help_renderer_prints_the_shared_help_text(output: io.StringIO) -> None:
 
 # --- from test_terminal_size.py ---
 
+
 def _tty_with_size(columns: int, lines: int) -> Any:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
@@ -1605,6 +1591,7 @@ def test_terminal_size_falls_back_to_env_without_a_tty(monkeypatch: pytest.Monke
 
 
 # --- from test_completion.py ---
+
 
 def test_slash_command_autocomplete(tmp_path: Path) -> None:
     engine = CompletionEngine(tmp_path)

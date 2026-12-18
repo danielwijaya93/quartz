@@ -26,6 +26,7 @@ def _check_python_source(path: Path, content: str) -> list[str]:
 MAX_READ_CHARS = 16_000
 MAX_EDIT_DIFF_CHARS = 1_500
 
+
 def ls(path: str = ".", *, cwd: str | Path | None = None) -> list[str]:
     """List sorted entries in a directory (trailing `/` for directories)."""
     target = _resolve_with_cwd(path, cwd)
@@ -38,9 +39,7 @@ def ls(path: str = ".", *, cwd: str | Path | None = None) -> list[str]:
     return [f"{item.name}/" if item.is_dir() else item.name for item in items]
 
 
-def find(
-    pattern: str = "*", path: str = ".", limit: int = 200, *, cwd: str | Path | None = None
-) -> list[str]:
+def find(pattern: str = "*", path: str = ".", limit: int = 200, *, cwd: str | Path | None = None) -> list[str]:
     """Find files matching a glob pattern, skipping .git/.venv/node_modules.
 
     Symlinked directories are not followed; unreadable directories are skipped.
@@ -121,9 +120,7 @@ def read(*paths: str | Path | int | None, start: int = 1, end: int | None = 200,
         p = Path(path).expanduser()
         if not p.exists():
             raise FileNotFoundError(f"No such file: {path}{_closest_path_hint(p)}")
-        body, s, last_read, total_lines, truncated_at = _read_single(
-            p, start, stop_end, raw, MAX_READ_CHARS
-        )
+        body, s, last_read, total_lines, truncated_at = _read_single(p, start, stop_end, raw, MAX_READ_CHARS)
         if s > total_lines:
             return f"(EOF: file has {total_lines} lines)"
         path_str = str(path)
@@ -154,9 +151,7 @@ def read(*paths: str | Path | int | None, start: int = 1, end: int | None = 200,
         if remaining_budget <= 0:
             blocks.append(f"=== {path_str} ===\n... [skipped: {MAX_READ_CHARS:,} char budget reached]")
             continue
-        body, s, last_read, total_lines, truncated_at = _read_single(
-            p, start, stop_end, raw, remaining_budget
-        )
+        body, s, last_read, total_lines, truncated_at = _read_single(p, start, stop_end, raw, remaining_budget)
         remaining_budget -= len(body)
         if s > total_lines:
             blocks.append(f"=== {path_str} ===\n(EOF: file has {total_lines} lines)")
@@ -261,7 +256,6 @@ def _closest_match_hint(text: str, old: str) -> str:
     return f". Closest match around line {best_idx + 1}:\n{snippet}"
 
 
-
 def edit(path: str, edits: list[tuple[str, str]]) -> str:
     """Make precise file edits: one or more targeted replacements in a single call.
 
@@ -316,7 +310,9 @@ def edit(path: str, edits: list[tuple[str, str]]) -> str:
         elif count > 1:
             lines = _match_line_numbers(text, old)
             line_info = f" (lines {', '.join(map(str, lines))})" if lines else ""
-            raise ValueError(f"Edit {idx + 1}: target text matched {count} times in {path}{line_info}; provide more context")
+            raise ValueError(
+                f"Edit {idx + 1}: target text matched {count} times in {path}{line_info}; provide more context"
+            )
         else:
             # Fallback: match ignoring trailing whitespace per line only when unique.
             matched = _find_unique_rstrip_span(text, old)
@@ -328,7 +324,9 @@ def edit(path: str, edits: list[tuple[str, str]]) -> str:
     spans.sort(key=lambda s: s[0])
     for prev, cur in itertools.pairwise(spans):
         if cur[0] < prev[1]:
-            raise ValueError("Edits overlap in the same file region; merge nearby changes into one edit instead of emitting overlapping edits")
+            raise ValueError(
+                "Edits overlap in the same file region; merge nearby changes into one edit instead of emitting overlapping edits"
+            )
 
     parts: list[str] = []
     pos = 0
@@ -360,6 +358,7 @@ def edit(path: str, edits: list[tuple[str, str]]) -> str:
         if warnings:
             msg += "\n[python check]\n" + "\n".join(warnings)
     return msg
+
 
 def write(path: str, content: str) -> str:
     """Write `content` to `path`, creating parent directories as needed."""

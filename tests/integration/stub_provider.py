@@ -40,7 +40,10 @@ def tool_turn(code: str, *, call_id: str = "call_1") -> list[dict[str, Any]]:
                 }
             ]
         },
-        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 11, "completion_tokens": 4}},
+        {
+            "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 4},
+        },
     ]
 
 

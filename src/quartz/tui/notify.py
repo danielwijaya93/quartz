@@ -23,9 +23,7 @@ _SSH_MARKERS = ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")
 
 def _sanitize(text: str, *, max_len: int = 200) -> str:
     """Strip control characters and collapse whitespace for safe OSC / CLI use."""
-    cleaned = "".join(
-        " " if (ch in "\r\n\t\x1b\x07;" or ord(ch) < 32) else ch for ch in (text or "")
-    )
+    cleaned = "".join(" " if (ch in "\r\n\t\x1b\x07;" or ord(ch) < 32) else ch for ch in (text or ""))
     collapsed = " ".join(cleaned.split())
     if len(collapsed) > max_len:
         return collapsed[: max_len - 1].rstrip() + "…"
@@ -117,9 +115,7 @@ def notify_desktop(
             msg = f"{clean_title}: {clean_body}" if clean_body else clean_title
             if _write_sequence(f"\x1b]9;{msg}\x07", active_stream):
                 return "osc9"
-        elif osc == "osc777" and _write_sequence(
-            f"\x1b]777;notify;{clean_title};{clean_body}\x07", active_stream
-        ):
+        elif osc == "osc777" and _write_sequence(f"\x1b]777;notify;{clean_title};{clean_body}\x07", active_stream):
             return "osc777"
 
     if not _is_ssh(active_env):

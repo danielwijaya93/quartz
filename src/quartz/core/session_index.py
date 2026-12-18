@@ -79,9 +79,7 @@ class SessionIndex:
         update_fts: bool = True,
     ) -> int:
         has_msgs_flag = 1 if item.has_messages and item.cwd else 0
-        content_chars = (
-            len(item.content) if update_fts else (_FTS_DIRTY if has_msgs_flag else 0)
-        )
+        content_chars = len(item.content) if update_fts else (_FTS_DIRTY if has_msgs_flag else 0)
         row = conn.execute(
             """
             INSERT INTO sessions_index
@@ -157,9 +155,7 @@ class SessionIndex:
         origin = str(row["origin"])
         name = str(row["name"] or "")
         if delta.meta_patches:
-            cwd, origin, name = _normalize_meta(
-                delta.meta_patches, cwd=cwd, origin=origin, name=name
-            )
+            cwd, origin, name = _normalize_meta(delta.meta_patches, cwd=cwd, origin=origin, name=name)
 
         prev_title = str(row["title"] or "")
         new_title = prev_title or delta.first_title
@@ -189,16 +185,12 @@ class SessionIndex:
             return None
         elif need_fts_update:
             if new_has_msgs:
-                existing_fts = conn.execute(
-                    "SELECT content FROM sessions_fts WHERE rowid = ?", (idx_rowid,)
-                ).fetchone()
+                existing_fts = conn.execute("SELECT content FROM sessions_fts WHERE rowid = ?", (idx_rowid,)).fetchone()
                 prev_content = str(existing_fts["content"]) if existing_fts is not None else ""
                 if added_text and len(prev_content) < _MAX_FTS_CONTENT_CHARS:
                     sep = "\n" if prev_content else ""
                     budget = _MAX_FTS_CONTENT_CHARS - len(prev_content) - len(sep)
-                    merged_content = (
-                        f"{prev_content}{sep}{added_text[:budget]}" if budget > 0 else prev_content
-                    )
+                    merged_content = f"{prev_content}{sep}{added_text[:budget]}" if budget > 0 else prev_content
                 else:
                     merged_content = prev_content
                 new_content_chars = len(merged_content)
@@ -257,9 +249,11 @@ class SessionIndex:
         return disk_files
 
     def _load_existing_meta(self, _root: Path) -> tuple[dict[str, _CachedFileMeta], set[str]]:
-        rows = self._db.read_connection().execute(
-            "SELECT rowid, session_id, mtime_ns, file_size, inode, content_chars FROM sessions_index"
-        ).fetchall()
+        rows = (
+            self._db.read_connection()
+            .execute("SELECT rowid, session_id, mtime_ns, file_size, inode, content_chars FROM sessions_index")
+            .fetchall()
+        )
         meta: dict[str, _CachedFileMeta] = {}
         dirty_fts: set[str] = set()
         for r in rows:
@@ -289,9 +283,7 @@ class SessionIndex:
                     if cached_meta is not None and cached_meta.rowid > 0:
                         delete_rowids.append((cached_meta.rowid,))
                     else:
-                        r = conn.execute(
-                            "SELECT rowid FROM sessions_index WHERE session_id = ?", (sid,)
-                        ).fetchone()
+                        r = conn.execute("SELECT rowid FROM sessions_index WHERE session_id = ?", (sid,)).fetchone()
                         if r is not None:
                             delete_rowids.append((int(r[0]),))
                 if delete_rowids:
@@ -343,16 +335,9 @@ class SessionIndex:
                 and int(row["inode"]) == st.st_ino
             ):
                 return
-            if (
-                row is not None
-                and int(row["inode"]) == st.st_ino
-                and st.st_size > int(row["file_size"]) > 0
-            ):
+            if row is not None and int(row["inode"]) == st.st_ino and st.st_size > int(row["file_size"]) > 0:
                 delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
-                if (
-                    delta is not None
-                    and self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None
-                ):
+                if delta is not None and self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None:
                     return
             self._upsert_full_locked(conn, _parse_jsonl_for_index(jsonl_path, st), update_fts=False)
 
@@ -362,10 +347,14 @@ class SessionIndex:
         if not root.is_dir():
             return
         with self._sync_lock:
-            rows = self._db.read_connection().execute(
-                "SELECT session_id FROM sessions_index WHERE content_chars = ?",
-                (_FTS_DIRTY,),
-            ).fetchall()
+            rows = (
+                self._db.read_connection()
+                .execute(
+                    "SELECT session_id FROM sessions_index WHERE content_chars = ?",
+                    (_FTS_DIRTY,),
+                )
+                .fetchall()
+            )
             if not rows:
                 return
             updates: list[_ParsedSession] = []
@@ -402,12 +391,7 @@ class SessionIndex:
                     continue
                 if prev is not None and prev.mtime_ns == st.st_mtime_ns and prev.file_size == st.st_size:
                     continue
-                if (
-                    prev is not None
-                    and prev.inode != 0
-                    and prev.inode == st.st_ino
-                    and st.st_size > prev.file_size > 0
-                ):
+                if prev is not None and prev.inode != 0 and prev.inode == st.st_ino and st.st_size > prev.file_size > 0:
                     delta = _parse_jsonl_tail(path, prev.file_size, st)
                     if delta is not None:
                         tail_updates.append((path, st, delta))
@@ -498,15 +482,19 @@ class SessionIndex:
             return []
         self._sync_once(root)
         target_cwd = str(cwd.resolve())
-        rows = self._db.read_connection().execute(
-            """
+        rows = (
+            self._db.read_connection()
+            .execute(
+                """
             SELECT session_id, name, title, last_user_preview, message_count, updated_at
             FROM sessions_index
             WHERE has_messages = 1 AND cwd = ?
             ORDER BY updated_at DESC, session_id DESC
             """,
-            (target_cwd,),
-        ).fetchall()
+                (target_cwd,),
+            )
+            .fetchall()
+        )
         results: list[dict[str, Any]] = []
         for row in rows:
             title = str(row["title"] or "")
@@ -544,16 +532,20 @@ class SessionIndex:
             return None
         self._sync_once(root)
         target_cwd = str(cwd.resolve())
-        row = self._db.read_connection().execute(
-            """
+        row = (
+            self._db.read_connection()
+            .execute(
+                """
             SELECT session_id
             FROM sessions_index
             WHERE has_messages = 1 AND cwd = ? AND name = ?
             ORDER BY updated_at DESC, session_id DESC
             LIMIT 1
             """,
-            (target_cwd, cleaned),
-        ).fetchone()
+                (target_cwd, cleaned),
+            )
+            .fetchone()
+        )
         return str(row["session_id"]) if row is not None else None
 
     def search(
@@ -583,8 +575,10 @@ class SessionIndex:
             params.append(target_cwd)
         params.append(capped_limit)
 
-        rows = self._db.read_connection().execute(
-            f"""
+        rows = (
+            self._db.read_connection()
+            .execute(
+                f"""
             SELECT
                 i.session_id,
                 i.cwd,
@@ -598,8 +592,10 @@ class SessionIndex:
             ORDER BY bm25(sessions_fts), i.updated_at DESC
             LIMIT ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
 
         out: list[dict[str, Any]] = []
         for row in rows:
@@ -632,9 +628,7 @@ def get_session_index(sessions_dir: Path | None = None) -> SessionIndex:
         db_path = default_db_path()
     else:
         resolved = (
-            sessions_dir.expanduser().resolve()
-            if sessions_dir is not None
-            else Path(env_dir).expanduser().resolve()
+            sessions_dir.expanduser().resolve() if sessions_dir is not None else Path(env_dir).expanduser().resolve()
         )
         if resolved == _HOME_SESSIONS_DIR and not env_dir:
             # The default sessions dir shares the app DB, whichever spelling

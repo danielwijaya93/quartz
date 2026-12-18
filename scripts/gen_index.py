@@ -27,8 +27,7 @@ def _extract_python_symbols(path: Path) -> list[str]:
             methods = [
                 f"`{m.name}` L{m.lineno}"
                 for m in node.body
-                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and not m.name.startswith("__")
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("__")
             ]
             suffix = f" ({', '.join(methods[:8])}{'...' if len(methods) > 8 else ''})" if methods else ""
             symbols.append(f"`class {node.name}` L{node.lineno}{suffix}")
@@ -50,9 +49,7 @@ def _collect_section(base: Path, pattern: str, extractor: str) -> list[str]:
     for path in sorted(base.rglob(pattern)):
         if "__pycache__" in path.parts:
             continue
-        if extractor == "ts" and (
-            ".test." in path.name or ".generated." in path.name or path.name == "vite-env.d.ts"
-        ):
+        if extractor == "ts" and (".test." in path.name or ".generated." in path.name or path.name == "vite-env.d.ts"):
             continue
         rel = path.relative_to(ROOT).as_posix()
         symbols = _extract_python_symbols(path) if extractor == "py" else _extract_ts_symbols(path)

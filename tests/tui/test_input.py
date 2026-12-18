@@ -24,10 +24,14 @@ from quartz.tui.input_actions import (
 
 # --- from test_input_actions.py ---
 
+
 @pytest.mark.parametrize(
     ("ctx", "expected"),
     [
-        (InputContext(has_completions=True, has_command_output=True, turn_running=True), EscapeAction.CANCEL_COMPLETION),
+        (
+            InputContext(has_completions=True, has_command_output=True, turn_running=True),
+            EscapeAction.CANCEL_COMPLETION,
+        ),
         (InputContext(has_command_output=True, turn_running=True), EscapeAction.DISMISS_COMMAND_OUTPUT),
         (InputContext(has_command_output=True), EscapeAction.DISMISS_COMMAND_OUTPUT),
         (InputContext(turn_running=True), EscapeAction.ABORT_TURN),
@@ -107,6 +111,7 @@ def test_divider_is_hint_free_but_shows_transient_state():
 
 
 # --- from test_cli_selection.py ---
+
 
 @pytest.mark.parametrize(
     ("env_value", "platform", "expected"),

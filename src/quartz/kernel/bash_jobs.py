@@ -108,9 +108,7 @@ class BashHandle:
         self._result: BashResult | None = None
         self._awaited = False
         self._timed_out = False
-        self._max_output_bytes = (
-            max(0, int(max_output_bytes)) if max_output_bytes is not None else None
-        )
+        self._max_output_bytes = max(0, int(max_output_bytes)) if max_output_bytes is not None else None
         self._output_bytes_written = 0
         self._output_sink = output_path.open("ab") if output_path is not None else None
 
@@ -184,6 +182,7 @@ class BashHandle:
                 if running_loop is loop:
                     self._escalate_task = loop.create_task(self._escalate_kill(grace))
                 else:
+
                     def _schedule() -> None:
                         if self.running:
                             self._escalate_task = loop.create_task(self._escalate_kill(grace))
@@ -255,9 +254,7 @@ class BashHandle:
         assert self._proc.stdout is not None
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader(limit=self._READ_CHUNK * 2)
-        transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), self._proc.stdout
-        )
+        transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), self._proc.stdout)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             while chunk := await reader.read(self._READ_CHUNK):

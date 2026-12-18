@@ -250,9 +250,7 @@ def _maybe_optimize_image(raw: bytes, mime: str) -> tuple[bytes, str]:
                     pil_image.Resampling.LANCZOS,
                 )
 
-            has_alpha = img.mode in ("RGBA", "LA") or (
-                img.mode == "P" and "transparency" in img.info
-            )
+            has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
             buf = io.BytesIO()
             if has_alpha:
                 img.save(buf, format="PNG", optimize=True)

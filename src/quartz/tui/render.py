@@ -48,6 +48,7 @@ def _spinner_frame(elapsed: float, interval: float = 0.08) -> str:
     idx = int(max(0.0, elapsed) / interval) % len(_SPINNER_FRAMES)
     return _SPINNER_FRAMES[idx]
 
+
 _active_dock: Any | None = None
 _active_dock_lock = threading.RLock()
 _command_output_sink: ContextVar[list[Any] | None] = ContextVar("quartz_command_output_sink", default=None)
@@ -72,6 +73,7 @@ def bypass_command_output_capture() -> Generator[None]:
         yield
     finally:
         _command_output_sink.reset(token)
+
 
 def set_active_dock(dock: Any | None) -> None:
     """Register or clear the active dock instance."""
@@ -364,10 +366,7 @@ def _render_compaction(result: CompactionResult) -> None:
 
     saved = max(0, result.estimated_tokens_before - result.estimated_tokens_after)
     if result.reason is CompactionReason.SUMMARIZED:
-        label = (
-            f"· compact · summarized {result.summarized} older messages"
-            f" · kept {result.kept} recent"
-        )
+        label = f"· compact · summarized {result.summarized} older messages · kept {result.kept} recent"
     elif result.reason is CompactionReason.CLEARED_TOOL_RESULTS:
         label = f"· compact · cleared {result.cleared} stale tool results"
     else:
@@ -428,4 +427,3 @@ def _format_turn_timing(
     if tps := format_tok_per_sec(completion_tokens, turn_seconds):
         return f"{base} · {tps}"
     return base
-

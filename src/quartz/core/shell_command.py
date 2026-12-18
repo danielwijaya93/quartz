@@ -51,9 +51,7 @@ def _is_env_assignment(token: str) -> bool:
     if "=" not in token or token.startswith("="):
         return False
     name, _ = token.split("=", 1)
-    return bool(name) and (name[0].isalpha() or name[0] == "_") and all(
-        ch.isalnum() or ch == "_" for ch in name
-    )
+    return bool(name) and (name[0].isalpha() or name[0] == "_") and all(ch.isalnum() or ch == "_" for ch in name)
 
 
 def _read_shell_word(command: str, pos: int) -> tuple[str, int, bool]:
@@ -230,7 +228,7 @@ class SudoAskpassBridge:
         self._write_private_file(py_path, py_src, 0o600)
 
         script_path = os.path.join(tmpdir, "askpass.sh")
-        sh_src = f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(py_path)} \"$@\"\n"
+        sh_src = f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(py_path)} "$@"\n'
         self._write_private_file(script_path, sh_src, 0o700)
         self._script_path = script_path
         return script_path
@@ -255,9 +253,7 @@ class SudoAskpassBridge:
         finally:
             os.close(fd)
 
-    async def _handle_client(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             if not _verify_peer_uid(writer):
                 return
@@ -319,7 +315,7 @@ async def _terminate_proc(proc: asyncio.subprocess.Process) -> None:
         proc.terminate()
     try:
         await asyncio.wait_for(proc.wait(), timeout=1.0)
-    except (TimeoutError, asyncio.CancelledError):
+    except TimeoutError, asyncio.CancelledError:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         with contextlib.suppress(Exception):

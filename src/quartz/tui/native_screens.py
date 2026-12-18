@@ -61,12 +61,39 @@ class _SettingItem:
 
 _ITEMS: tuple[_SettingItem, ...] = (
     _SettingItem("theme", "Theme", "Color theme for the dock and transcript.", "theme"),
-    _SettingItem("agents", "Agents Profile", "Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off).", "agents"),
-    _SettingItem("notifications", "Notifications", "Send desktop/terminal notifications when a turn or job finishes.", "bool"),
-    _SettingItem("reserve", "Reserve Tokens", "Tokens held back before auto-compaction triggers.", "int", (1024, 2048, 4096, 8192, 16384, 32768, 65536)),
-    _SettingItem("keep", "Keep Recent Tokens", "Approximate token budget of recent turns preserved verbatim.", "int", (4096, 8192, 16000, 32000, 64000, 128000)),
-    _SettingItem("progress", "Progress Every N Calls", "Emit a brief progress update every N ipython calls (0 disables).", "int", (0, 1, 2, 3, 5, 10, 20)),
-    _SettingItem("default_model", "Default Model", "Provider, model, and effort new sessions start with. Opens the model picker.", "picker"),
+    _SettingItem(
+        "agents", "Agents Profile", "Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off).", "agents"
+    ),
+    _SettingItem(
+        "notifications", "Notifications", "Send desktop/terminal notifications when a turn or job finishes.", "bool"
+    ),
+    _SettingItem(
+        "reserve",
+        "Reserve Tokens",
+        "Tokens held back before auto-compaction triggers.",
+        "int",
+        (1024, 2048, 4096, 8192, 16384, 32768, 65536),
+    ),
+    _SettingItem(
+        "keep",
+        "Keep Recent Tokens",
+        "Approximate token budget of recent turns preserved verbatim.",
+        "int",
+        (4096, 8192, 16000, 32000, 64000, 128000),
+    ),
+    _SettingItem(
+        "progress",
+        "Progress Every N Calls",
+        "Emit a brief progress update every N ipython calls (0 disables).",
+        "int",
+        (0, 1, 2, 3, 5, 10, 20),
+    ),
+    _SettingItem(
+        "default_model",
+        "Default Model",
+        "Provider, model, and effort new sessions start with. Opens the model picker.",
+        "picker",
+    ),
     _SettingItem("reset", "Reset Defaults", "Restore all settings to their default values.", "action"),
 )
 
@@ -313,7 +340,7 @@ def _job_type_label(job: dict[str, Any]) -> str:
 def _format_started_at(raw: Any) -> str:
     try:
         ts = float(raw)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return ""
     if ts <= 0:
         return ""
@@ -438,7 +465,9 @@ class NativeActivityScreen(NativeModal):
         job_id = self._job_id(job)
         is_cron = job.get("kind") == "cron"
         if _job_status(job) != "running":
-            self._status = f"Cron {job_id} is already finished." if is_cron else f"Job pid {job_id} is already finished."
+            self._status = (
+                f"Cron {job_id} is already finished." if is_cron else f"Job pid {job_id} is already finished."
+            )
             return
         killed = kill_bash_job(self._rt, job_id)
         if is_cron:

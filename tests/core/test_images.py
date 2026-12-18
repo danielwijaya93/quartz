@@ -79,9 +79,7 @@ def test_extract_inline_image_mentions(tmp_path: Path) -> None:
     code = tmp_path / "app.py"
     code.write_text("print(1)\n")
 
-    found = extract_inline_image_mentions(
-        "Check @shot.png, @app.py, @missing.png, and @shot.png.", tmp_path
-    )
+    found = extract_inline_image_mentions("Check @shot.png, @app.py, @missing.png, and @shot.png.", tmp_path)
     assert len(found) == 1
     assert found[0].label == "shot.png"
 
@@ -134,7 +132,9 @@ async def test_kernel_view_image_and_loop_forwards_mid_turn(tmp_path: Path) -> N
         from quartz.providers.base import CompletionResult, ToolCall, Usage
 
         class _DummyClient:
-            async def complete(self, model: str, messages: list[dict[str, object]], tools: object = None, *, effort: str | None = None) -> CompletionResult:
+            async def complete(
+                self, model: str, messages: list[dict[str, object]], tools: object = None, *, effort: str | None = None
+            ) -> CompletionResult:
                 del model, tools, effort
                 calls[0] += 1
                 seen_messages.append(list(messages))
@@ -312,7 +312,12 @@ def test_prune_old_media_prunes_all_modalities() -> None:
     msgs = [
         {"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAA"}}]},
         {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "BBB", "format": "wav"}}]},
-        {"role": "user", "content": [{"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,CCC"}}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,CCC"}}
+            ],
+        },
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,DDD"}}]},
     ]
     pruned = prune_old_media(msgs, keep_recent=2)
@@ -523,9 +528,7 @@ def test_rewrite_pasted_media_paths_drag_drop_and_file_manager_copy(tmp_path: Pa
     assert rewrite_pasted_media_paths(f"{shot} and some text", tmp_path) is None
 
 
-def test_native_dock_paste_rewrites_media_and_clipboard_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_native_dock_paste_rewrites_media_and_clipboard_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.media import MediaAttachment
     from quartz.tui.native_dock import NativeDock
     from quartz.tui.native_keys import KeyEvent, PasteEvent

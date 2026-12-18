@@ -31,6 +31,7 @@ from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
 # --- from test_async_client.py ---
 
+
 class TestAsyncKernelClientNativeTransport:
     async def test_astart_on_bound_loop_spawns_zero_os_threads(self, tmp_path: Path) -> None:
         client = KernelClient(cwd=tmp_path)
@@ -181,6 +182,7 @@ class TestHostRpcHandler:
 
 # --- from test_async_kernel.py ---
 
+
 def test_async_protocol_conformance(tmp_path: Path) -> None:
     assert isinstance(KernelClient(cwd=tmp_path), CellExecutor)
     assert isinstance(FakeKernel(cwd=tmp_path), CellExecutor)
@@ -259,7 +261,7 @@ async def test_kernel_client_exec_cell_timeout_and_cancel(tmp_path: Path) -> Non
         await asyncio.sleep(0.05)
         r_after = await client.exec_cell("1 + 1")
         assert r_after.ok is True
-        assert r_after.result == "2" 
+        assert r_after.result == "2"
     finally:
         client.close()
 
@@ -315,6 +317,7 @@ async def test_kernel_client_wait_event_bash_timeout_cancel(tmp_path: Path) -> N
 
 # --- from test_kernel_protocol.py ---
 
+
 def test_kernel_client_conforms_to_protocols(tmp_path: Path) -> None:
     client = KernelClient(cwd=tmp_path)
     assert isinstance(client, CellExecutor)
@@ -348,6 +351,7 @@ async def test_fake_kernel_lifecycle(tmp_path: Path) -> None:
 
 
 # --- from test_stateless_kernel.py ---
+
 
 async def _wait_for_event(kernel: KernelClient, kind: str, timeout: float = 5.0) -> dict[str, object]:
     loop = asyncio.get_running_loop()
@@ -552,6 +556,7 @@ def test_tool_description_and_prompt_describe_stateless_execution() -> None:
 
 # --- from test_history.py ---
 
+
 def test_search_history_and_read_session(tmp_path: Path) -> None:
     sessions_dir = tmp_path / "sessions"
     proj_a = tmp_path / "proj_a"
@@ -616,6 +621,7 @@ def test_search_history_and_read_session(tmp_path: Path) -> None:
 
 # --- from test_worker_launch.py ---
 
+
 def _make_manager(tmp_path: Path) -> HostBashManager:
     return HostBashManager(
         cwd=tmp_path,
@@ -654,10 +660,9 @@ async def test_running_jobs_label_workers_as_subagents(tmp_path: Path) -> None:
 
 # --- from test_worker_and_client_perf.py ---
 
+
 def test_action_classifier_recognizes_python_m_quartz() -> None:
-    label = _describe_shell_command(
-        '/opt/venv/bin/python -m quartz -p "$(cat prompt.md)" -r abc --fork --cwd /repo/wt'
-    )
+    label = _describe_shell_command('/opt/venv/bin/python -m quartz -p "$(cat prompt.md)" -r abc --fork --cwd /repo/wt')
     assert label == "Quartz worker · wt"
 
 
@@ -744,40 +749,30 @@ async def test_cell_timeout_message_tells_model_how_to_retry(tmp_path: Path) -> 
     assert "wait_job" in res.stderr
 
 
-async def test_detached_bash_survives_client_close(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_survives_client_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     c1 = KernelClient(cwd=tmp_path)
     await c1.astart()
-    r = await c1.exec_cell(
-        "h = bash('echo DET1; sleep 0.3; echo DET2', timeout=30, detach=True); print(h.pid)"
-    )
+    r = await c1.exec_cell("h = bash('echo DET1; sleep 0.3; echo DET2', timeout=30, detach=True); print(h.pid)")
     assert r.ok, r.stderr
     pid = int(r.stdout.strip().splitlines()[-1])
     c1.close()
     c2 = KernelClient(cwd=tmp_path)
     await c2.astart()
     try:
-        r2 = await c2.exec_cell(
-            f"res = await wait_job({pid}, timeout=25); print(res.exit_code); print(res.output)"
-        )
+        r2 = await c2.exec_cell(f"res = await wait_job({pid}, timeout=25); print(res.exit_code); print(res.output)")
         assert r2.ok, r2.stderr
         assert "DET1" in r2.stdout and "DET2" in r2.stdout
     finally:
         c2.close()
 
 
-async def test_detached_bash_kill_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_kill_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     client = KernelClient(cwd=tmp_path)
     await client.astart()
     try:
-        r = await client.exec_cell(
-            "h = bash('echo STARTED; sleep 20', timeout=None, detach=True); print(h.pid)"
-        )
+        r = await client.exec_cell("h = bash('echo STARTED; sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         r2 = await client.exec_cell(
@@ -793,9 +788,7 @@ async def test_detached_bash_kill_job(
         client.close()
 
 
-async def test_detached_bash_appears_in_jobs_same_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_appears_in_jobs_same_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression: a detached start must reach ``/jobs`` in its own session.
 
     Detached starts emit no tracked start/done callback, so the pushed
@@ -811,9 +804,7 @@ async def test_detached_bash_appears_in_jobs_same_session(
     await client.astart()
     pid: int | None = None
     try:
-        r = await client.exec_cell(
-            "h = bash('sleep 20', timeout=None, detach=True); print(h.pid)"
-        )
+        r = await client.exec_cell("h = bash('sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         # The cache is pushed synchronously on start, before any /jobs query.
@@ -833,9 +824,7 @@ async def test_detached_bash_appears_in_jobs_same_session(
         client.close()
 
 
-async def test_detached_bash_appears_in_jobs_of_fresh_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_appears_in_jobs_of_fresh_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression: a detached job started by client A lists for client B.
 
     Client B never launched the job, so no push can ever reach its cache:
@@ -852,9 +841,7 @@ async def test_detached_bash_appears_in_jobs_of_fresh_client(
     c2: KernelClient | None = None
     pid: int | None = None
     try:
-        r = await c1.exec_cell(
-            "h = bash('sleep 20', timeout=None, detach=True); print(h.pid)"
-        )
+        r = await c1.exec_cell("h = bash('sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         c2 = KernelClient(cwd=tmp_path)
@@ -879,9 +866,9 @@ async def test_detached_bash_appears_in_jobs_of_fresh_client(
         if c2 is not None:
             c2.close()
         c1.close()
-async def test_detached_bash_completion_wakes_agent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+
+
+async def test_detached_bash_completion_wakes_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     client = KernelClient(cwd=tmp_path)
     await client.astart()
@@ -900,9 +887,7 @@ async def test_detached_bash_completion_wakes_agent(
         await client.aclose()
 
 
-async def test_detached_bash_completion_wakes_via_host_manager(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_completion_wakes_via_host_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     events: list[dict[str, object]] = []
     bm = HostBashManager(
@@ -928,15 +913,11 @@ async def test_detached_bash_completion_wakes_via_host_manager(
         bm.close_all()
 
 
-async def test_detached_bash_adoption_wakes_new_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detached_bash_adoption_wakes_new_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     client_a = KernelClient(cwd=tmp_path)
     await client_a.astart()
-    r = await client_a.exec_cell(
-        "h = bash('echo ADOPT1; sleep 2; echo ADOPT2', timeout=30, detach=True); print(h.pid)"
-    )
+    r = await client_a.exec_cell("h = bash('echo ADOPT1; sleep 2; echo ADOPT2', timeout=30, detach=True); print(h.pid)")
     assert r.ok, r.stderr
     pid = int(r.stdout.strip().splitlines()[-1])
     client_a.close()
@@ -956,9 +937,7 @@ async def test_detached_bash_adoption_wakes_new_session(
     await client_c.astart()
     try:
         await asyncio.sleep(1.2)
-        replayed = [
-            e for e in client_c.drain_events() if e.get("event") == "bash_done" and e.get("pid") == pid
-        ]
+        replayed = [e for e in client_c.drain_events() if e.get("event") == "bash_done" and e.get("pid") == pid]
         assert replayed == []
     finally:
         await client_c.aclose()

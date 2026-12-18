@@ -24,12 +24,12 @@ _STD_OUTPUT_HANDLE = -11
 _ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
 _WIN_EXT_KEYS: dict[str, bytes] = {
-    "H": b"\x1b[A",   # Up
-    "P": b"\x1b[B",   # Down
-    "M": b"\x1b[C",   # Right
-    "K": b"\x1b[D",   # Left
-    "G": b"\x1b[H",   # Home
-    "O": b"\x1b[F",   # End
+    "H": b"\x1b[A",  # Up
+    "P": b"\x1b[B",  # Down
+    "M": b"\x1b[C",  # Right
+    "K": b"\x1b[D",  # Left
+    "G": b"\x1b[H",  # Home
+    "O": b"\x1b[F",  # End
     "I": b"\x1b[5~",  # PageUp
     "Q": b"\x1b[6~",  # PageDown
     "S": b"\x1b[3~",  # Delete
@@ -49,7 +49,7 @@ def terminal_size(fallback: tuple[int, int] = (80, 24)) -> tuple[int, int]:
     if stream is not None:
         try:
             size = os.get_terminal_size(stream.fileno())
-        except (AttributeError, OSError, ValueError):
+        except AttributeError, OSError, ValueError:
             pass
         else:
             if size.columns > 0 and size.lines > 0:
@@ -71,10 +71,7 @@ def finish_dock_exit(rt: Any, *, interrupted: bool, auto_name: bool = True) -> N
 
         name = getattr(rt.active_session, "name", None)
         resume_arg = f'"{escape(name)}"' if name else escape(rt.active_session.id)
-        console.print(
-            f"[dim]Session {escape(rt.active_session.id)} saved · "
-            f"resume with: quartz -r {resume_arg}[/dim]"
-        )
+        console.print(f"[dim]Session {escape(rt.active_session.id)} saved · resume with: quartz -r {resume_arg}[/dim]")
 
 
 def _enable_windows_vt() -> tuple[Any, int] | None:
@@ -267,7 +264,7 @@ class TerminalSession:
                         loop.call_soon_threadsafe(_schedule)
 
             signal.signal(signal.SIGWINCH, _on_sigwinch)
-        except (ValueError, OSError):
+        except ValueError, OSError:
             logger.debug("Could not install SIGWINCH handler", exc_info=True)
 
     def _write_raw(self, data: str) -> None:

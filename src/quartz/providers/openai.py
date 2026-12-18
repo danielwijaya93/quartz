@@ -243,9 +243,7 @@ def _openai_events(payload: dict[str, Any]) -> Iterator[StreamEvent]:
         yield ReasoningContentDelta(text=reasoning_content)
 
     reasoning = (
-        reasoning_content
-        if (isinstance(reasoning_content, str) and reasoning_content)
-        else raw_delta.get("reasoning")
+        reasoning_content if (isinstance(reasoning_content, str) and reasoning_content) else raw_delta.get("reasoning")
     )
     if isinstance(reasoning, str) and reasoning:
         yield ThinkingDelta(text=reasoning)
@@ -357,8 +355,10 @@ class OpenAIProvider:
         # Reusing it from another loop (e.g. the exit hook's own asyncio.run after
         # the TUI loop closed) fails on the stale transport with "Event loop is
         # closed", so drop it and build one for the current loop instead.
-        if client is None or getattr(client, "is_closed", False) or (
-            self._async_loop is not None and self._async_loop is not loop
+        if (
+            client is None
+            or getattr(client, "is_closed", False)
+            or (self._async_loop is not None and self._async_loop is not loop)
         ):
             client = build_async_http_client(self._timeout)
             self._async_client = client
@@ -373,9 +373,7 @@ class OpenAIProvider:
             **self._extra_headers,
         }
 
-    def _prepare_messages(
-        self, messages: Sequence[Mapping[str, Any]]
-    ) -> Sequence[Mapping[str, Any]]:
+    def _prepare_messages(self, messages: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
         if not self.capabilities.video_as_file:
             return messages
         rewritten: list[Mapping[str, Any]] | None = None
@@ -390,9 +388,7 @@ class OpenAIProvider:
             if rewritten is None:
                 rewritten = list(messages[:idx])
             new_parts = [
-                video_part_to_file_part(p)
-                if isinstance(p, Mapping) and p.get("type") == "video_url"
-                else p
+                video_part_to_file_part(p) if isinstance(p, Mapping) and p.get("type") == "video_url" else p
                 for p in content
             ]
             rewritten.append({**msg, "content": new_parts})
@@ -461,9 +457,7 @@ class OpenAIProvider:
             except httpx2.HTTPError as exc:
                 raise ProviderError(f"{self.base_url} request failed: {exc}") from exc
             if resp.status_code < 400:
-                return SSEStreamHandle(
-                    ctx, resp, provider=self.base_url, parse=_openai_events
-                )
+                return SSEStreamHandle(ctx, resp, provider=self.base_url, parse=_openai_events)
             try:
                 err_bytes = await resp.aread()
                 err_text = err_bytes.decode("utf-8", errors="replace")

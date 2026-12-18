@@ -340,9 +340,7 @@ def render_command_output_window(
         visible = body_lines[clamped : clamped + content_budget]
         if total > content_budget:
             end = clamped + len(visible)
-            footer_text = (
-                f"↑/↓ scroll · PgUp/PgDn · lines {clamped + 1}–{end}/{total} · Esc to dismiss"
-            )
+            footer_text = f"↑/↓ scroll · PgUp/PgDn · lines {clamped + 1}–{end}/{total} · Esc to dismiss"
         else:
             footer_text = "Esc to dismiss"
         footer = render_rich_lines(Text(footer_text, style="dim"), width)
@@ -350,9 +348,7 @@ def render_command_output_window(
         if excess <= 0 or content_budget <= 1:
             break
         content_budget = max(1, content_budget - excess)
-    window = CommandOutputWindow(
-        total_lines=total, content_budget=content_budget, scroll_offset=clamped
-    )
+    window = CommandOutputWindow(total_lines=total, content_budget=content_budget, scroll_offset=clamped)
     return [*visible, *footer], window
 
 
@@ -364,9 +360,7 @@ def format_command_output_lines(
     scroll_offset: int = 0,
 ) -> list[str]:
     """Render transient slash-command output lines below the dock, capped to ``max_lines``."""
-    lines, _window = render_command_output_window(
-        items, width, max_lines=max_lines, scroll_offset=scroll_offset
-    )
+    lines, _window = render_command_output_window(items, width, max_lines=max_lines, scroll_offset=scroll_offset)
     return lines
 
 
@@ -470,9 +464,7 @@ def compose_dock_frame(state: DockFrameState) -> DockFrame:
 
     completions_renderable = state.completions
     if completions_renderable is None and state.completion_items:
-        completions_renderable = format_completion_rows(
-            list(state.completion_items), state.completion_selected, width
-        )
+        completions_renderable = format_completion_rows(list(state.completion_items), state.completion_selected, width)
     if completions_renderable is not None:
         lines.extend(render_rich_lines(completions_renderable, width))
     lines.extend(render_rich_lines(format_divider_text(width=width), width))
@@ -620,11 +612,7 @@ class InlineRenderer:
         new_lines = tuple(lines)
         prev = self._frame
         next_vh = height if height is not None else prev.viewport_height
-        height_changed = (
-            height is not None
-            and prev.viewport_height is not None
-            and prev.viewport_height != height
-        )
+        height_changed = height is not None and prev.viewport_height is not None and prev.viewport_height != height
 
         if (
             not pending
@@ -650,9 +638,7 @@ class InlineRenderer:
             out.append(pending)
             if not pending.endswith("\n"):
                 out.append("\n")
-            prev = _PaintedFrame(
-                lines=(), viewport_width=prev.viewport_width, viewport_height=prev.viewport_height
-            )
+            prev = _PaintedFrame(lines=(), viewport_width=prev.viewport_width, viewport_height=prev.viewport_height)
             self._frame = prev
             self._cursor_row = 0
 
@@ -661,13 +647,7 @@ class InlineRenderer:
 
         prev_len = prev.row_count
         new_len = len(new_lines)
-        full_redraw = (
-            force
-            or height_changed
-            or not prev.lines
-            or prev.viewport_width != width
-            or new_len != prev_len
-        )
+        full_redraw = force or height_changed or not prev.lines or prev.viewport_width != width or new_len != prev_len
 
         if full_redraw:
             for idx, line in enumerate(new_lines):
@@ -690,9 +670,7 @@ class InlineRenderer:
                 cur = idx
             final_row = cur
 
-        self._frame = _PaintedFrame(
-            lines=new_lines, viewport_width=width, viewport_height=next_vh
-        )
+        self._frame = _PaintedFrame(lines=new_lines, viewport_width=width, viewport_height=next_vh)
         if self._scrollback_width is None:
             self._scrollback_width = width
         self._cursor_row = final_row
@@ -754,9 +732,7 @@ class InlineRenderer:
         if body and not body.endswith("\n"):
             body += "\n"
         self._write("\x1b[3J\x1b[2J\x1b[H" + body)
-        self._frame = _PaintedFrame(
-            lines=(), viewport_width=columns, viewport_height=self._frame.viewport_height
-        )
+        self._frame = _PaintedFrame(lines=(), viewport_width=columns, viewport_height=self._frame.viewport_height)
         self._cursor_row = 0
         self._scrollback_width = columns
         return True

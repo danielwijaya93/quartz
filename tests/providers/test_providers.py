@@ -31,6 +31,7 @@ from quartz.tui.command_modals import _handle_slash_command
 
 # --- from test_providers.py ---
 
+
 def test_provider_auth_crud_and_auth_types(tmp_path: Path, monkeypatch) -> None:
     auth_path = tmp_path / "auth.json"
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(auth_path))
@@ -188,9 +189,7 @@ def test_slash_login_logout_and_model_openrouter(tmp_path: Path, monkeypatch) ->
     assert load_provider_auth("openrouter") is None
 
 
-def test_resolve_provider_credentials_ignores_all_env_keys(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_resolve_provider_credentials_ignores_all_env_keys(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "missing_auth.json"))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://custom-openai.example/v1")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
@@ -239,9 +238,7 @@ def test_legacy_google_credentials_are_scrubbed_on_read(tmp_path: Path, monkeypa
     assert not (tmp_path / "antigravity-version.json").exists()
 
 
-def test_build_provider_raises_typed_errors_never_system_exit(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_build_provider_raises_typed_errors_never_system_exit(tmp_path: Path, monkeypatch) -> None:
     import pytest
 
     from quartz.errors import EndpointConfigError
@@ -264,6 +261,7 @@ def test_build_provider_raises_typed_errors_never_system_exit(
 
 
 # --- from test_provider_config.py ---
+
 
 def test_timeout_defaults_use_a_long_read_and_short_connect(monkeypatch: Any) -> None:
     monkeypatch.delenv("QUARTZ_HTTP_TIMEOUT", raising=False)

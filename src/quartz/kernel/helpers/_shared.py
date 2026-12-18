@@ -26,12 +26,8 @@ _IGNORE_DIRS = {
     "coverage",
 }
 
-_IMAGES_VAR: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
-    "quartz_images", default=None
-)
-_FILES_VAR: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
-    "quartz_files", default=None
-)
+_IMAGES_VAR: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar("quartz_images", default=None)
+_FILES_VAR: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar("quartz_files", default=None)
 
 _EXTRA_MIME_TYPES: dict[str, str] = {
     ".apk": "application/vnd.android.package-archive",
@@ -73,7 +69,7 @@ def _guess_mime_type(path: Path) -> str:
     import mimetypes
 
     guessed, _ = mimetypes.guess_type(str(path))
-    return guessed or "application/octet-stream" 
+    return guessed or "application/octet-stream"
 
 
 def _truncate(text: str, limit: int) -> str:

@@ -112,8 +112,7 @@ def normalize_todos(raw: Any) -> list[TodoItem]:
                 status = TodoStatus(status_key)
             except ValueError:
                 raise ValueError(
-                    f"todos[{position}] has unknown status {raw_status!r}; "
-                    f"use one of: pending, in_progress, completed."
+                    f"todos[{position}] has unknown status {raw_status!r}; use one of: pending, in_progress, completed."
                 ) from None
         items.append({"text": " ".join(text.split())[:MAX_TODO_TEXT_CHARS], "status": status.value})
     return items
@@ -282,9 +281,5 @@ def apply_todo_update(
             logger.debug("TurnObserver.on_todo raised", exc_info=True)
     if progress is not None:
         progress.note_todo_update()
-    message = (
-        f"Todo list updated: {format_todo_progress_line(stored)} completed."
-        if stored
-        else "Todo list cleared."
-    )
+    message = f"Todo list updated: {format_todo_progress_line(stored)} completed." if stored else "Todo list cleared."
     return stored, message

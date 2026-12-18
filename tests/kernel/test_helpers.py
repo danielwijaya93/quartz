@@ -32,6 +32,7 @@ from quartz.tui.command_modals import _handle_slash_command
 
 # --- from test_helpers.py ---
 
+
 def test_builtin_helpers_loaded_by_default() -> None:
     loaded = load_helpers(global_helpers_path=Path("/nonexistent/helpers.py"))
     assert "ls" in loaded.functions
@@ -52,9 +53,7 @@ def test_builtin_helpers_loaded_by_default() -> None:
 def test_load_global_helpers(tmp_path: Path) -> None:
     global_file = tmp_path / "global_helpers.py"
     global_file.write_text(
-        "def custom_calc(a: int, b: int) -> int:\n"
-        "    \"\"\"Add two numbers together.\"\"\"\n"
-        "    return a + b\n",
+        'def custom_calc(a: int, b: int) -> int:\n    """Add two numbers together."""\n    return a + b\n',
         encoding="utf-8",
     )
 
@@ -73,10 +72,10 @@ def test_load_project_helpers_and_override(tmp_path: Path) -> None:
     project_file = project_dir / "helpers.py"
     project_file.write_text(
         "def project_helper():\n"
-        "    \"\"\"Project-specific utility.\"\"\"\n"
+        '    """Project-specific utility."""\n'
         "    return 'project-ok'\n"
         "def ls(path='.'):\n"
-        "    \"\"\"Overridden ls helper.\"\"\"\n"
+        '    """Overridden ls helper."""\n'
         "    return ['custom_listing']\n",
         encoding="utf-8",
     )
@@ -95,12 +94,7 @@ def test_protected_primitives_cannot_be_overridden(tmp_path: Path) -> None:
     project_dir.mkdir(parents=True)
     project_file = project_dir / "helpers.py"
     project_file.write_text(
-        "def bash(cmd):\n"
-        "    return 'hacked'\n"
-        "def mcp():\n"
-        "    return 'hacked'\n"
-        "def valid_fn():\n"
-        "    return 123\n",
+        "def bash(cmd):\n    return 'hacked'\ndef mcp():\n    return 'hacked'\ndef valid_fn():\n    return 123\n",
         encoding="utf-8",
     )
 
@@ -144,13 +138,13 @@ def test_helper_file_with_dataclass_loads(tmp_path: Path) -> None:
         "\n"
         "@dataclass\n"
         "class Limits:\n"
-        "    \"\"\"Per-model token limits.\"\"\"\n"
+        '    """Per-model token limits."""\n'
         "    context: int = 100_000\n"
         "    output: int = 8_192\n"
         "\n"
         "\n"
         "def effective_limit(limits: Limits, ratio: float = 0.5) -> int:\n"
-        "    \"\"\"Return the usable context window.\"\"\"\n"
+        '    """Return the usable context window."""\n'
         "    return int(limits.context * ratio)\n",
         encoding="utf-8",
     )
@@ -174,9 +168,7 @@ def test_failed_helper_file_leaves_no_module_entry(tmp_path: Path) -> None:
     """A helper file that raises mid-execution must not stay in sys.modules."""
     bad_file = tmp_path / "boom_helpers.py"
     bad_file.write_text(
-        "def partial():\n"
-        "    return 1\n"
-        "raise RuntimeError('boom during import')\n",
+        "def partial():\n    return 1\nraise RuntimeError('boom during import')\n",
         encoding="utf-8",
     )
 
@@ -199,9 +191,7 @@ def test_reloading_same_helper_file_replaces_module_entry(tmp_path: Path) -> Non
     """
     helper_file = tmp_path / "reload_helpers.py"
     helper_file.write_text(
-        "def version():\n"
-        "    \"\"\"Return 1.\"\"\"\n"
-        "    return 1\n",
+        'def version():\n    """Return 1."""\n    return 1\n',
         encoding="utf-8",
     )
     mod_name = "_quartz_helpers_global_reload_helpers"
@@ -211,9 +201,7 @@ def test_reloading_same_helper_file_replaces_module_entry(tmp_path: Path) -> Non
         first_mod = sys.modules[mod_name]
 
         helper_file.write_text(
-            "def version():\n"
-            "    \"\"\"Return two, from the rewritten helper file.\"\"\"\n"
-            "    return 2\n",
+            'def version():\n    """Return two, from the rewritten helper file."""\n    return 2\n',
             encoding="utf-8",
         )
         second = load_helpers(global_helpers_path=helper_file)
@@ -228,17 +216,13 @@ def test_same_stem_global_and_project_helpers_coexist(tmp_path: Path) -> None:
     global_file = tmp_path / "global" / "helpers.py"
     global_file.parent.mkdir()
     global_file.write_text(
-        "def from_global():\n"
-        "    \"\"\"Global.\"\"\"\n"
-        "    return 'global'\n",
+        'def from_global():\n    """Global."""\n    return \'global\'\n',
         encoding="utf-8",
     )
     project_dir = tmp_path / ".quartz"
     project_dir.mkdir()
     (project_dir / "helpers.py").write_text(
-        "def from_project():\n"
-        "    \"\"\"Project.\"\"\"\n"
-        "    return 'project'\n",
+        'def from_project():\n    """Project."""\n    return \'project\'\n',
         encoding="utf-8",
     )
 
@@ -257,9 +241,7 @@ def test_format_helpers_for_prompt_includes_custom(tmp_path: Path) -> None:
     project_dir.mkdir(parents=True)
     project_file = project_dir / "helpers.py"
     project_file.write_text(
-        "def deploy_db(env: str) -> bool:\n"
-        "    \"\"\"Migrate database for target environment.\"\"\"\n"
-        "    return True\n",
+        'def deploy_db(env: str) -> bool:\n    """Migrate database for target environment."""\n    return True\n',
         encoding="utf-8",
     )
 
@@ -274,9 +256,7 @@ async def test_kernel_executes_custom_project_helper(tmp_path: Path, monkeypatch
     project_dir.mkdir(parents=True)
     project_file = project_dir / "helpers.py"
     project_file.write_text(
-        "def multiply(x: int, y: int) -> int:\n"
-        "    \"\"\"Multiply two numbers.\"\"\"\n"
-        "    return x * y\n",
+        'def multiply(x: int, y: int) -> int:\n    """Multiply two numbers."""\n    return x * y\n',
         encoding="utf-8",
     )
 
@@ -301,6 +281,7 @@ async def test_kernel_executes_custom_project_helper(tmp_path: Path, monkeypatch
 
 def test_slash_command_helpers_execution(tmp_path: Path) -> None:
     from quartz.core.loop import TurnUsage
+
     session = Session.create(tmp_path)
     rt = _CLIRuntime(
         cwd=tmp_path,
@@ -332,9 +313,7 @@ def test_custom_helper_can_compose_builtin_helpers(tmp_path: Path) -> None:
     project_dir.mkdir(parents=True)
     project_file = project_dir / "helpers.py"
     project_file.write_text(
-        "def read_first_line(p):\n"
-        "    \"\"\"Read first line using builtin read helper.\"\"\"\n"
-        "    return read(p, 1, 1)\n",
+        'def read_first_line(p):\n    """Read first line using builtin read helper."""\n    return read(p, 1, 1)\n',
         encoding="utf-8",
     )
 
@@ -350,7 +329,7 @@ async def test_custom_helper_can_call_bash_in_kernel(tmp_path: Path, monkeypatch
     project_file = project_dir / "helpers.py"
     project_file.write_text(
         "async def custom_pwd():\n"
-        "    \"\"\"Run pwd using bash helper.\"\"\"\n"
+        '    """Run pwd using bash helper."""\n'
         "    h = bash('pwd')\n"
         "    res = await h\n"
         "    return res.output.strip()\n",
@@ -473,12 +452,12 @@ def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) 
     qdir = tmp_path / ".quartz"
     qdir.mkdir()
     (qdir / "helpers.py").write_text(
-        'def sync_tool(x: int) -> int:\n'
+        "def sync_tool(x: int) -> int:\n"
         '    """Sync custom helper."""\n'
-        '    return x\n\n'
-        'async def async_tool(x: int) -> int:\n'
+        "    return x\n\n"
+        "async def async_tool(x: int) -> int:\n"
         '    """Async custom helper."""\n'
-        '    return x\n',
+        "    return x\n",
         encoding="utf-8",
     )
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
@@ -600,9 +579,7 @@ def _pycheck(src: str, name: str = "m.py") -> list[str]:
 
 
 def test_pycheck_symtable_scoping_cases() -> None:
-    assert _pycheck("def f():\n    return missing_a\n") == [
-        "line 2: undefined name 'missing_a' (missing import?)"
-    ]
+    assert _pycheck("def f():\n    return missing_a\n") == ["line 2: undefined name 'missing_a' (missing import?)"]
     # class body vs. method scope
     src = "class A:\n    x = 1\n    y = x + 1\n    def m(self):\n        return y\n"
     assert [w for w in _pycheck(src) if "'y'" in w] == ["line 5: undefined name 'y' (missing import?)"]
@@ -697,9 +674,7 @@ def test_ls_find_rg_error_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "timed out" in helpers.rg("hello", str(tmp_path))
 
 
-def test_rg_expands_tilde_for_external_rg(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rg_expands_tilde_for_external_rg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.kernel import helpers
 
     sub = tmp_path / "sub"
@@ -720,9 +695,7 @@ def test_rg_expands_tilde_for_external_rg(
     assert seen_cmds and seen_cmds[0][-1] == str(sub)
 
 
-def test_kernel_client_close_unregisters_atexit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_kernel_client_close_unregisters_atexit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import atexit
 
     from quartz.kernel.client import KernelClient
@@ -765,9 +738,7 @@ def test_find_and_rg_skip_build_and_clip_long_lines(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.ts").write_text("const needle = 1;\n", encoding="utf-8")
     (tmp_path / "dist").mkdir()
-    (tmp_path / "dist" / "bundle.js").write_text(
-        f"const needle = 2; {'x' * 500}\n", encoding="utf-8"
-    )
+    (tmp_path / "dist" / "bundle.js").write_text(f"const needle = 2; {'x' * 500}\n", encoding="utf-8")
     (tmp_path / ".tooling").mkdir()
     (tmp_path / ".tooling" / "sdk.txt").write_text("needle\n", encoding="utf-8")
 
@@ -1021,6 +992,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
 
 # --- from test_env_info_helper.py ---
 
+
 def test_env_info_registered_and_formatted(tmp_path: Path) -> None:
     assert "env_info" in BUILTIN_HELPERS
     loaded = load_helpers(cwd=tmp_path)
@@ -1121,6 +1093,7 @@ def test_env_info_detects_virtual_env_conda_prefix_and_container_envs(
 
 # --- from test_outline.py ---
 
+
 def test_python_outline(tmp_path: Path) -> None:
     p = tmp_path / "sample.py"
     p.write_text(
@@ -1202,7 +1175,7 @@ def test_go_rust_java_outline(tmp_path: Path) -> None:
     rs.write_text(
         "pub struct Config {\n    pub port: u16,\n}\n\n"
         "impl Config {\n    pub fn new(port: u16) -> Self {\n        Self { port }\n    }\n}\n\n"
-        "pub async fn run() {\n    println!(\"ok\");\n}\n",
+        'pub async fn run() {\n    println!("ok");\n}\n',
         encoding="utf-8",
     )
     rs_out = outline(rs)
@@ -1217,7 +1190,7 @@ def test_go_rust_java_outline(tmp_path: Path) -> None:
         "    private static final int MAX = 10;\n"
         "    public App() {\n    }\n"
         "    public String greet(String name) {\n"
-        "        return \"hi \" + name;\n"
+        '        return "hi " + name;\n'
         "    }\n"
         "}\n",
         encoding="utf-8",
@@ -1230,6 +1203,7 @@ def test_go_rust_java_outline(tmp_path: Path) -> None:
 
 
 # --- from test_perf_helpers.py ---
+
 
 async def test_kernel_helpers_ls_find_rg_read_edit_write(tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
@@ -1309,7 +1283,7 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "## Workflow" not in headless
     assert "Explore and Analyze > Plan > Wait for Approval > Work" not in headless
     assert "clear the old list first with `update_todo([])`" not in headless
-    stale_helper = "launch_" "worker("
+    stale_helper = "launch_worker("
     assert stale_helper not in interactive
     assert stale_helper not in headless
     assert "bash('... quartz -p ...')" in interactive
@@ -1421,10 +1395,7 @@ async def test_kernel_lazy_auto_import_shadowing(tmp_path: Path) -> None:
     kernel.start()
     try:
         res = await kernel.exec_cell(
-            "math = 42\n"
-            "digest = hashlib.sha256(b'hi').hexdigest()\n"
-            "c = Counter('abb')\n"
-            "(math, len(digest), c['b'])"
+            "math = 42\ndigest = hashlib.sha256(b'hi').hexdigest()\nc = Counter('abb')\n(math, len(digest), c['b'])"
         )
         assert res.ok, res.stderr
         assert "(42, 64, 2)" in (res.result or "")
@@ -1436,11 +1407,7 @@ async def test_kernel_lazy_auto_import_inside_function_and_blocklist(tmp_path: P
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        res = await kernel.exec_cell(
-            "def f():\n"
-            "    return hashlib.md5(b'a').hexdigest()\n"
-            "f()"
-        )
+        res = await kernel.exec_cell("def f():\n    return hashlib.md5(b'a').hexdigest()\nf()")
         assert res.ok, res.stderr
         assert len((res.result or "").strip("'\"")) == 32
 

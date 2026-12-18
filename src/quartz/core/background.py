@@ -63,10 +63,7 @@ def format_bash_events(events: list[dict[str, Any]]) -> str | None:
             continue
         if ev.get("event") != "bash_done":
             continue
-        header = (
-            f"[bash-done pid:{ev.get('pid')} exit:{ev.get('exit_code')} "
-            f"duration:{ev.get('duration')}s"
-        )
+        header = f"[bash-done pid:{ev.get('pid')} exit:{ev.get('exit_code')} duration:{ev.get('duration')}s"
         if ev.get("timed_out"):
             header += " timed_out:true"
         header += "]"

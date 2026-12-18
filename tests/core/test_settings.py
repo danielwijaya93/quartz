@@ -29,6 +29,7 @@ from quartz.settings import (
 
 # --- from test_settings.py ---
 
+
 def test_load_defaults_from_missing_file(tmp_path: Path) -> None:
     settings = load_settings(tmp_path / "config.json")
     assert settings == Settings()
@@ -123,9 +124,7 @@ def test_settings_as_dict() -> None:
     }
 
 
-def test_load_settings_ignores_compaction_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_settings_ignores_compaction_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Legacy COMPACT_* env vars are silently ignored (decision 2B)."""
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     monkeypatch.setenv("COMPACT_RESERVE_TOKENS", "999")
@@ -135,9 +134,7 @@ def test_load_settings_ignores_compaction_env(
     assert loaded.keep_recent_tokens == DEFAULT_KEEP_RECENT_TOKENS
 
 
-def test_load_settings_reads_config_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_settings_reads_config_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "config.json").write_text(
         json.dumps({"compact_reserve_tokens": 12345, "keep_recent_tokens": 23456}),
         encoding="utf-8",
@@ -194,6 +191,7 @@ def test_load_settings_prunes_keys_for_removed_features(tmp_path: Path) -> None:
 
 
 # --- from test_settings_cache_and_hotpaths.py ---
+
 
 def test_load_settings_hits_memory_cache_without_rereading_disk(tmp_path: Path) -> None:
     from quartz.settings import clear_settings_cache
@@ -313,6 +311,7 @@ def test_concurrent_load_and_save_settings_is_thread_safe(tmp_path: Path) -> Non
 
 # --- from test_settings_governance.py ---
 
+
 class _FakeRuntime:
     def __init__(self, cwd: Path | None = None) -> None:
         self.compact_reserve_tokens = 16_384
@@ -335,9 +334,7 @@ def _fake_runtime(cwd: Path | None = None) -> Any:
     return _FakeRuntime(cwd=cwd)
 
 
-def test_tui_settings_command_updates_cadence_and_tokens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tui_settings_command_updates_cadence_and_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = tmp_path / "config.json"
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))
     rt = _fake_runtime()
@@ -418,14 +415,10 @@ def test_agents_profile_discovery_resolution_and_settings_switch(
     assert "DEFAULT_STYLE_RULE" in rt.system_prompt
 
 
-def test_settings_model_sets_the_whole_new_session_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_model_sets_the_whole_new_session_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.providers.registry import discover_model_efforts, load_model_config
 
-    monkeypatch.setattr(
-        "quartz.providers.registry.discover_model_efforts", lambda *a, **kw: (None, None)
-    )
+    monkeypatch.setattr("quartz.providers.registry.discover_model_efforts", lambda *a, **kw: (None, None))
     del discover_model_efforts  # referenced for the monkeypatch target name
     cfg = tmp_path / "config.json"
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg))

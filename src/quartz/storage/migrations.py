@@ -278,9 +278,7 @@ def apply_migrations(
         conn.execute("BEGIN IMMEDIATE")
         try:
             # Re-check inside the write lock in case another process migrated concurrently.
-            exists = conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = ?", (mig.version,)
-            ).fetchone()
+            exists = conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (mig.version,)).fetchone()
             if exists is None:
                 _run_migration_step(conn, mig.up)
                 conn.execute(
@@ -293,9 +291,7 @@ def apply_migrations(
                     conn.execute("ROLLBACK")
             if isinstance(exc, MigrationError) or not isinstance(exc, Exception):
                 raise
-            raise MigrationError(
-                f"Migration v{mig.version} ({mig.name}) failed: {exc}"
-            ) from exc
+            raise MigrationError(f"Migration v{mig.version} ({mig.name}) failed: {exc}") from exc
         else:
             conn.execute("COMMIT")
             db_version = max(db_version, mig.version)

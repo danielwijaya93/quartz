@@ -276,7 +276,12 @@ def test_command_output_window_scrolled_clamps_navigation_keys() -> None:
 def test_compose_dock_frame_derives_layout_and_formats_completions_at_width() -> None:
     editor = TextBuffer("hello\nworld", multiline=True)
     items = (
-        Completion(value="/very-long-command-name", start=0, display="/very-long-command-name", meta="A very long description that must clip"),
+        Completion(
+            value="/very-long-command-name",
+            start=0,
+            display="/very-long-command-name",
+            meta="A very long description that must clip",
+        ),
     )
     wide = compose_dock_frame(
         DockFrameState(

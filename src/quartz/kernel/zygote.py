@@ -265,7 +265,7 @@ class ZygoteClient:
             except ProcessLookupError:
                 with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                     os.kill(pid, signal.SIGKILL)
-            except (PermissionError, OSError):
+            except PermissionError, OSError:
                 pass
             raise
 
@@ -336,9 +336,7 @@ def _recv_line(sock: socket.socket) -> bytes:
 
 def _recv_fork_request(sock: socket.socket) -> tuple[dict[str, Any], list[int]] | None:
     fds = array.array("i")
-    data, ancdata, _flags, _addr = sock.recvmsg(
-        _MAX_CTRL_BYTES, socket.CMSG_SPACE(_FD_COUNT * fds.itemsize)
-    )
+    data, ancdata, _flags, _addr = sock.recvmsg(_MAX_CTRL_BYTES, socket.CMSG_SPACE(_FD_COUNT * fds.itemsize))
     if not data:
         return None
     for cmsg_level, cmsg_type, cmsg_data in ancdata:

@@ -22,6 +22,7 @@ __all__ = [
     "KernelIntrospector",
 ]
 
+
 @dataclasses.dataclass
 class CellResult:
     ok: bool
@@ -100,9 +101,7 @@ class BaseKernel:
         return False
 
     @staticmethod
-    def _resolve_async_future(
-        loop: asyncio.AbstractEventLoop, fut: asyncio.Future[Any], value: Any
-    ) -> None:
+    def _resolve_async_future(loop: asyncio.AbstractEventLoop, fut: asyncio.Future[Any], value: Any) -> None:
         if loop.is_closed():
             return
 
@@ -139,9 +138,7 @@ class BaseKernel:
         self._running_bash_count = count
 
     def _update_bg_jobs(self, jobs: Any) -> None:
-        self._running_bash_jobs = (
-            [dict(j) for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
-        )
+        self._running_bash_jobs = [dict(j) for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
 
     def _push_event(self, msg: dict[str, Any]) -> None:
         with self._events_cond:

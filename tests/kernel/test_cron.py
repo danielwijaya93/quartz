@@ -64,9 +64,7 @@ class TestCronParser:
     def test_aliases(self) -> None:
         hourly = parse_schedule("@hourly")
         assert isinstance(hourly, CronSchedule)
-        assert hourly.next_after(datetime.datetime(2026, 12, 16, 12, 5)) == datetime.datetime(
-            2026, 12, 16, 13, 0
-        )
+        assert hourly.next_after(datetime.datetime(2026, 12, 16, 12, 5)) == datetime.datetime(2026, 12, 16, 13, 0)
 
     def test_interval_shorthand(self) -> None:
         sched = parse_schedule("10m")
@@ -184,9 +182,7 @@ async def test_kernel_client_cron_end_to_end(tmp_path: Path) -> None:
     await kernel.astart()
     try:
         res = await kernel.exec_cell(
-            "info = cron('0.1s', 'Ping progress', max_runs=1)\n"
-            "active = cron_list()\n"
-            "print(info['id'], len(active))"
+            "info = cron('0.1s', 'Ping progress', max_runs=1)\nactive = cron_list()\nprint(info['id'], len(active))"
         )
         assert res.ok, res.stderr
         assert "cron-1 1" in res.stdout
@@ -328,16 +324,30 @@ def test_dock_bg_jobs_panel_layout_matches_screenshot_style() -> None:
     t2 = datetime.datetime(2026, 12, 16, 12, 6, 51).astimezone().timestamp()
     t3 = datetime.datetime(2026, 12, 16, 12, 10, 34).astimezone().timestamp()
     jobs = [
-        {"pid": 101, "kind": "bash", "command": "rm -rf ~/harbor-jobs/bench-tb2-baseline-10 && echo ok", "started_at": t1},
-        {"pid": 102, "kind": "bash", "command": "rm -rf ~/harbor-jobs/bench-tb2-nohelpers-10 && echo ok", "started_at": t2},
-        {"pid": "cron-1", "kind": "cron", "description": "every 10 minutes", "schedule": "*/10 * * * *", "started_at": t3},
+        {
+            "pid": 101,
+            "kind": "bash",
+            "command": "rm -rf ~/harbor-jobs/bench-tb2-baseline-10 && echo ok",
+            "started_at": t1,
+        },
+        {
+            "pid": 102,
+            "kind": "bash",
+            "command": "rm -rf ~/harbor-jobs/bench-tb2-nohelpers-10 && echo ok",
+            "started_at": t2,
+        },
+        {
+            "pid": "cron-1",
+            "kind": "cron",
+            "description": "every 10 minutes",
+            "schedule": "*/10 * * * *",
+            "started_at": t3,
+        },
     ]
 
     # Direct panel render: newest-first, timestamped, single-line truncated
     buf = io.StringIO()
-    Console(file=buf, force_terminal=False, width=72, color_system=None).print(
-        build_bg_jobs_renderable(jobs, width=72)
-    )
+    Console(file=buf, force_terminal=False, width=72, color_system=None).print(build_bg_jobs_renderable(jobs, width=72))
     panel_lines = [line.rstrip() for line in buf.getvalue().splitlines() if line.strip()]
     assert len(panel_lines) == 3
     assert panel_lines[0] == "  ● [12:10:34] cron (every 10 minutes) running"

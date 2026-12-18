@@ -357,10 +357,9 @@ def test_mcp_manager_list_tools_refresh_and_proxy_dict_arg(tmp_path: Path) -> No
 
 # --- from test_mcp_ranked_search.py ---
 
+
 @pytest.mark.asyncio
-async def test_search_tools_ranks_partial_multi_word_queries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_search_tools_ranks_partial_multi_word_queries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mgr = MCPManager(tmp_path)
     monkeypatch.setattr(mgr, "list_servers", lambda: ["obscura", "exa"])
     fake_cache: dict[str, list[dict[str, Any]]] = {
@@ -386,9 +385,7 @@ async def test_search_tools_ranks_partial_multi_word_queries(
 
 
 @pytest.mark.asyncio
-async def test_search_tools_returns_empty_when_no_terms_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_search_tools_returns_empty_when_no_terms_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mgr = MCPManager(tmp_path)
     monkeypatch.setattr(mgr, "list_servers", lambda: ["exa"])
     monkeypatch.setattr(
@@ -400,6 +397,7 @@ async def test_search_tools_returns_empty_when_no_terms_match(
 
 
 # --- from test_pool.py ---
+
 
 def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -439,6 +437,7 @@ def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_proje
 
 
 # --- from test_host_proxy.py ---
+
 
 @pytest.mark.asyncio
 async def test_host_mcp_proxy_methods_and_images() -> None:
@@ -518,9 +517,7 @@ async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pyt
         async def stub_list_tools(server: str | None = None, *, refresh: bool = False) -> list[dict[str, Any]]:
             return [{"server": "echo", "name": "say", "description": "say hi", "args": ["msg"]}]
 
-        async def stub_call_tool(
-            server: str, tool: str, arguments: dict[str, Any] | None = None
-        ) -> Any:
+        async def stub_call_tool(server: str, tool: str, arguments: dict[str, Any] | None = None) -> Any:
             from quartz.kernel.client import _HOST_IMAGE_SINK
 
             sink = _HOST_IMAGE_SINK.get()

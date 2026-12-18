@@ -54,10 +54,12 @@ class CommandResult:
     def error(cls, message: str, body: str = "") -> CommandResult:
         return cls(kind="error", message=message, body=body)
 
+
 CommandHandler = Callable[
     ["AgentRuntime", str],
     "CommandResult | Awaitable[CommandResult | None] | None",
 ]
+
 
 @dataclasses.dataclass
 class SlashCommand:

@@ -89,9 +89,7 @@ def resolve_global_agents_path(
     return (base_dir / f"AGENTS.{active}.md").resolve()
 
 
-def discover_context_files(
-    cwd: Path, global_agents_path: Path | None = None
-) -> list[tuple[Path, str]]:
+def discover_context_files(cwd: Path, global_agents_path: Path | None = None) -> list[tuple[Path, str]]:
     """Find global ~/.quartz/AGENTS.md plus AGENTS.md/CLAUDE.md from repo/root down to cwd."""
     found: list[tuple[Path, str]] = []
     seen: set[Path] = set()
@@ -186,8 +184,7 @@ def build_system_prompt(
     if mcp_servers:
         counts = _mcp_tool_counts()
         catalog = ", ".join(
-            f"`{name}`" + (f" ({counts[name]} tools)" if counts.get(name) else "")
-            for name in sorted(mcp_servers)
+            f"`{name}`" + (f" ({counts[name]} tools)" if counts.get(name) else "") for name in sorted(mcp_servers)
         )
         sections.append(
             "## MCP Servers\n\n"

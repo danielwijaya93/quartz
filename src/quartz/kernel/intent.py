@@ -343,7 +343,9 @@ def _special_shell_label(prog: str, args: list[str]) -> tuple[bool, str | None]:
                 cleaned.append(a)
         if not cleaned:
             return True, f"Run {prog}"
-        label = f'Search "{cleaned[0]}" in {_shorten_path(cleaned[-1])}' if len(cleaned) > 1 else f'Search "{cleaned[0]}"'
+        label = (
+            f'Search "{cleaned[0]}" in {_shorten_path(cleaned[-1])}' if len(cleaned) > 1 else f'Search "{cleaned[0]}"'
+        )
         return True, label
     if prog in _LIST_PROGS:
         paths = [a for a in args if not a.startswith("-")]

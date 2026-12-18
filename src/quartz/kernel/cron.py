@@ -33,12 +33,28 @@ _CRON_ALIASES: dict[str, str] = {
 }
 
 _MONTH_NAMES: dict[str, int] = {
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
 }
 
 _DOW_NAMES: dict[str, int] = {
-    "sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
+    "sun": 0,
+    "mon": 1,
+    "tue": 2,
+    "wed": 3,
+    "thu": 4,
+    "fri": 5,
+    "sat": 6,
 }
 
 _INTERVAL_RE = re.compile(
@@ -47,10 +63,24 @@ _INTERVAL_RE = re.compile(
 )
 
 _UNIT_SECONDS: dict[str, float] = {
-    "s": 1.0, "sec": 1.0, "secs": 1.0, "second": 1.0, "seconds": 1.0,
-    "m": 60.0, "min": 60.0, "mins": 60.0, "minute": 60.0, "minutes": 60.0,
-    "h": 3600.0, "hr": 3600.0, "hrs": 3600.0, "hour": 3600.0, "hours": 3600.0,
-    "d": 86400.0, "day": 86400.0, "days": 86400.0,
+    "s": 1.0,
+    "sec": 1.0,
+    "secs": 1.0,
+    "second": 1.0,
+    "seconds": 1.0,
+    "m": 60.0,
+    "min": 60.0,
+    "mins": 60.0,
+    "minute": 60.0,
+    "minutes": 60.0,
+    "h": 3600.0,
+    "hr": 3600.0,
+    "hrs": 3600.0,
+    "hour": 3600.0,
+    "hours": 3600.0,
+    "d": 86400.0,
+    "day": 86400.0,
+    "days": 86400.0,
 }
 
 _MIN_INTERVAL_S = 0.05
@@ -382,8 +412,8 @@ class _CronJob:
             "last_run_at": self.last_run_at,
         }
         if self.next_run_at is not None:
-            info["next_run"] = datetime.datetime.fromtimestamp(self.next_run_at).astimezone().isoformat(
-                timespec="seconds"
+            info["next_run"] = (
+                datetime.datetime.fromtimestamp(self.next_run_at).astimezone().isoformat(timespec="seconds")
             )
         return info
 

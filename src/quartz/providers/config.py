@@ -45,13 +45,9 @@ def resolve_http_timeout() -> httpx2.Timeout:
     try:
         read_s = float(raw)
     except ValueError as exc:
-        raise EndpointConfigError(
-            f"QUARTZ_HTTP_TIMEOUT must be a number of seconds, got {raw!r}"
-        ) from exc
+        raise EndpointConfigError(f"QUARTZ_HTTP_TIMEOUT must be a number of seconds, got {raw!r}") from exc
     if read_s <= 0:
-        raise EndpointConfigError(
-            f"QUARTZ_HTTP_TIMEOUT must be positive, got {raw!r}"
-        )
+        raise EndpointConfigError(f"QUARTZ_HTTP_TIMEOUT must be positive, got {raw!r}")
     return httpx2.Timeout(
         connect=min(DEFAULT_CONNECT_TIMEOUT_S, read_s),
         read=read_s,

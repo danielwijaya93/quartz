@@ -108,7 +108,7 @@ def record_usage_event(record: UsageRecord, *, db: QuartzDB | None = None) -> bo
                 ),
             )
         return True
-    except (StorageError, Exception):
+    except StorageError, Exception:
         with _FAILURE_LOCK:
             global _USAGE_RECORD_FAILURES
             _USAGE_RECORD_FAILURES += 1

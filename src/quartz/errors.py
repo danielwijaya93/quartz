@@ -148,7 +148,7 @@ def parse_retry_after(headers: Any) -> float | None:
         import time
 
         return max(0.0, dt.timestamp() - time.time())
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return None
 
 
@@ -171,13 +171,9 @@ def provider_error(
     """Build the most specific ProviderError for a non-success HTTP response."""
     summary = context or f"{provider} request failed"
     if is_context_overflow(status_code, body):
-        return ContextOverflowError(
-            summary, provider=provider, status_code=status_code, detail=body
-        )
+        return ContextOverflowError(summary, provider=provider, status_code=status_code, detail=body)
     if status_code in _AUTH_STATUSES:
-        return AuthenticationError(
-            summary, provider=provider, status_code=status_code, detail=body
-        )
+        return AuthenticationError(summary, provider=provider, status_code=status_code, detail=body)
     if status_code == 429:
         return RateLimitError(
             summary,

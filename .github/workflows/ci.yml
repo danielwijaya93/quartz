@@ -37,7 +37,7 @@ jobs:
         run: uv run pytest
 
       - name: Run web terminal JS tests
-        run: node --test tests/server/test_terminal_protocol.mjs
+        run: node --test tests/server/*.mjs
 
   android:
     name: Android

@@ -95,9 +95,7 @@ def extract_inline_image_mentions(text: str, cwd: Path) -> list[ImageAttachment]
     return attachments
 
 
-def build_user_content(
-    text: str, attachments: Sequence[MediaAttachment]
-) -> str | list[dict[str, Any]]:
+def build_user_content(text: str, attachments: Sequence[MediaAttachment]) -> str | list[dict[str, Any]]:
     """Build OpenAI-compatible user message content (plain str when no attachments)."""
     if not attachments:
         return text
@@ -138,9 +136,7 @@ def content_to_text(content: Any, *, image_placeholder: str = "[image]") -> str:
     return str(content or "")
 
 
-def prune_old_media(
-    messages: list[dict[str, Any]], *, keep_recent: int = 2
-) -> list[dict[str, Any]]:
+def prune_old_media(messages: list[dict[str, Any]], *, keep_recent: int = 2) -> list[dict[str, Any]]:
     """Return a copy of ``messages`` keeping only the most recent ``keep_recent`` media parts.
 
     Older image/audio/video/file parts are replaced with a lightweight text placeholder
@@ -198,7 +194,7 @@ def _resolve_media_token(token: str, cwd: Path) -> Path | None:
         # On Windows, file:///C:/... leaves a leading slash before drive letter.
         if len(cleaned) >= 3 and cleaned[0] == "/" and cleaned[2] == ":":
             cleaned = cleaned[1:]
-    if (len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"')):
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
         cleaned = cleaned[1:-1]
     if not cleaned:
         return None

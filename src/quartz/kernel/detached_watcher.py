@@ -178,7 +178,7 @@ class DetachedJobWatchers:
         """Schedule a watcher for one job unless one already exists. Return True if new."""
         try:
             pid = int(meta["pid"])
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             return False
         with self._lock:
             if pid in self._reserved:
@@ -195,9 +195,7 @@ class DetachedJobWatchers:
                 if pid not in self._reserved:  # cancelled before this callback ran
                     return
             try:
-                task = loop.create_task(
-                    watch_detached_job(job_dir, meta, on_event=self._emit)
-                )
+                task = loop.create_task(watch_detached_job(job_dir, meta, on_event=self._emit))
             except Exception:
                 logger.debug("Detached watcher task create failed", exc_info=True)
                 with self._lock:

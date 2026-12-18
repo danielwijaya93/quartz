@@ -27,22 +27,19 @@ from quartz.storage.migrations import CURRENT_SCHEMA_VERSION
 
 # --- from test_db.py ---
 
+
 class TestDefaultDbPath:
     def test_defaults_to_home_quartz_db(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv("QUARTZ_DB_PATH", raising=False)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         assert default_db_path() == (tmp_path / ".quartz" / "quartz.db").resolve()
 
-    def test_honors_env_override_and_strips_whitespace(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_honors_env_override_and_strips_whitespace(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         custom = tmp_path / "custom" / "state.db"
         monkeypatch.setenv("QUARTZ_DB_PATH", f"  {custom}  ")
         assert default_db_path() == custom.resolve()
 
-    def test_blank_env_override_falls_back_to_default(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_blank_env_override_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setenv("QUARTZ_DB_PATH", "   ")
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         assert default_db_path() == (tmp_path / ".quartz" / "quartz.db").resolve()
@@ -66,9 +63,7 @@ class TestQuartzDbLifecycle:
 
             tables = {
                 row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
-                ).fetchall()
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
             }
             expected_tables = {
                 "schema_migrations",
@@ -102,10 +97,14 @@ class TestQuartzDbLifecycle:
                     ("sess-2", "Frontend Tiling", "Dynamic four pane window layout"),
                 )
 
-            rows = db.read_connection().execute(
-                "SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?",
-                ("WAL",),
-            ).fetchall()
+            rows = (
+                db.read_connection()
+                .execute(
+                    "SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?",
+                    ("WAL",),
+                )
+                .fetchall()
+            )
             assert [row["session_id"] for row in rows] == ["sess-1"]
 
     def test_write_transaction_commits_and_rolls_back_on_error(self, tmp_path: Path) -> None:
@@ -188,9 +187,7 @@ class TestQuartzDbConcurrency:
 
         with QuartzDB(db_path) as db:
             with db.write_transaction() as conn:
-                conn.execute(
-                    "INSERT INTO meta (key, value, updated_at) VALUES ('counter', '0', 0.0)"
-                )
+                conn.execute("INSERT INTO meta (key, value, updated_at) VALUES ('counter', '0', 0.0)")
 
             errors: list[BaseException] = []
             barrier = threading.Barrier(num_threads)
@@ -200,9 +197,7 @@ class TestQuartzDbConcurrency:
                     barrier.wait()
                     for _ in range(increments_per_thread):
                         with db.write_transaction() as conn:
-                            cur = int(
-                                conn.execute("SELECT value FROM meta WHERE key = 'counter'").fetchone()[0]
-                            )
+                            cur = int(conn.execute("SELECT value FROM meta WHERE key = 'counter'").fetchone()[0])
                             conn.execute(
                                 "UPDATE meta SET value = ?, updated_at = updated_at + 1 WHERE key = 'counter'",
                                 (str(cur + 1),),
@@ -218,17 +213,13 @@ class TestQuartzDbConcurrency:
                 assert not t.is_alive()
 
             assert errors == []
-            final = int(
-                db.read_connection().execute("SELECT value FROM meta WHERE key = 'counter'").fetchone()[0]
-            )
+            final = int(db.read_connection().execute("SELECT value FROM meta WHERE key = 'counter'").fetchone()[0])
             assert final == num_threads * increments_per_thread
 
     def test_multiprocess_wal_writers_zero_lost_updates(self, tmp_path: Path) -> None:
         db_path = tmp_path / "multiproc.db"
         with QuartzDB(db_path) as db, db.write_transaction() as conn:
-            conn.execute(
-                "INSERT INTO meta (key, value, updated_at) VALUES ('mp_counter', '0', 0.0)"
-            )
+            conn.execute("INSERT INTO meta (key, value, updated_at) VALUES ('mp_counter', '0', 0.0)")
 
         script = "\n".join(
             [
@@ -263,16 +254,10 @@ class TestQuartzDbConcurrency:
             assert proc.returncode == 0, f"worker failed: {out} {err}"
 
         with QuartzDB(db_path) as db:
-            final = int(
-                db.read_connection()
-                .execute("SELECT value FROM meta WHERE key = 'mp_counter'")
-                .fetchone()[0]
-            )
+            final = int(db.read_connection().execute("SELECT value FROM meta WHERE key = 'mp_counter'").fetchone()[0])
             assert final == 60
 
-    def test_dead_worker_thread_connections_reaped_and_cross_thread_close_succeeds(
-        self, tmp_path: Path
-    ) -> None:
+    def test_dead_worker_thread_connections_reaped_and_cross_thread_close_succeeds(self, tmp_path: Path) -> None:
         db = QuartzDB(tmp_path / "threads.db")
         worker_conns: list[object] = []
 
@@ -319,7 +304,9 @@ class TestQuartzDbConcurrency:
             with db.write_transaction() as conn:
                 conn.execute("PRAGMA defer_foreign_keys = ON")
                 conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
-                conn.execute("CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+                conn.execute(
+                    "CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
+                )
 
             # Violate deferred FK so INSERT succeeds and COMMIT raises IntegrityError.
             with pytest.raises(sqlite3.IntegrityError), db.write_transaction() as conn:
@@ -336,6 +323,7 @@ class TestQuartzDbConcurrency:
 
 # --- from test_migrations.py ---
 
+
 class TestMigrations:
     def test_reopening_db_is_idempotent_and_preserves_data(self, tmp_path: Path) -> None:
         db_path = tmp_path / "quartz.db"
@@ -350,16 +338,11 @@ class TestMigrations:
         with QuartzDB(db_path) as db2:
             assert db2.schema_version == initial_version
             assert initial_version >= 5
-            cols = {
-                str(r[1])
-                for r in db2.read_connection().execute("PRAGMA table_info(sessions_index)").fetchall()
-            }
+            cols = {str(r[1]) for r in db2.read_connection().execute("PRAGMA table_info(sessions_index)").fetchall()}
             assert {"message_count", "last_user_preview", "content_chars", "inode"}.issubset(cols)
             indexes = {
                 r[0]
-                for r in db2.read_connection()
-                .execute("SELECT name FROM sqlite_master WHERE type='index'")
-                .fetchall()
+                for r in db2.read_connection().execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
             }
             assert "idx_usage_events_session_ts" in indexes
             row = db2.read_connection().execute("SELECT value FROM meta WHERE key = 'keep'").fetchone()
@@ -417,9 +400,7 @@ class TestMigrations:
             assert db.schema_version == 1
             tables = {
                 r[0]
-                for r in db.read_connection()
-                .execute("SELECT name FROM sqlite_master WHERE type='table'")
-                .fetchall()
+                for r in db.read_connection().execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             assert "t1" in tables
             assert "t2" not in tables
@@ -448,12 +429,7 @@ class TestMigrations:
 
         with QuartzDB(db_path) as db:
             assert db.schema_version == CURRENT_SCHEMA_VERSION
-            tables = {
-                r[0]
-                for r in db.read_connection().execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
+            tables = {r[0] for r in db.read_connection().execute("SELECT name FROM sqlite_master WHERE type='table'")}
             assert {
                 "push_subscriptions",
                 "push_config",
@@ -498,15 +474,11 @@ class TestMigrations:
             assert db.schema_version == 0
             tables = {
                 r[0]
-                for r in db.read_connection()
-                .execute("SELECT name FROM sqlite_master WHERE type='table'")
-                .fetchall()
+                for r in db.read_connection().execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             assert "partial_tbl" not in tables
 
-    def test_apply_migrations_twice_is_noop_and_preserves_data_and_version(
-        self, tmp_path: Path
-    ) -> None:
+    def test_apply_migrations_twice_is_noop_and_preserves_data_and_version(self, tmp_path: Path) -> None:
         db_path = tmp_path / "idempotent.db"
         with QuartzDB(db_path) as db:
             with db.write_transaction() as conn:
@@ -539,18 +511,13 @@ class TestMigrations:
             conn = db.read_connection()
 
             def _plan(sql: str, params: tuple[object, ...] = ()) -> list[str]:
-                return [
-                    str(r[3])
-                    for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
-                ]
+                return [str(r[3]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
 
             dirty_plan = _plan(
                 "SELECT session_id FROM sessions_index WHERE content_chars = ?",
                 (-1,),
             )
-            assert any(
-                "USING COVERING INDEX idx_sessions_content_chars" in line for line in dirty_plan
-            ), dirty_plan
+            assert any("USING COVERING INDEX idx_sessions_content_chars" in line for line in dirty_plan), dirty_plan
 
             list_all_plan = _plan(
                 "SELECT session_id, cwd, origin, name, title, updated_at "
@@ -558,9 +525,7 @@ class TestMigrations:
                 "ORDER BY updated_at DESC, session_id DESC LIMIT ?",
                 (51,),
             )
-            assert any(
-                "USING INDEX idx_sessions_has_msg_updated" in line for line in list_all_plan
-            ), list_all_plan
+            assert any("USING INDEX idx_sessions_has_msg_updated" in line for line in list_all_plan), list_all_plan
             assert not any("TEMP B-TREE" in line for line in list_all_plan), list_all_plan
 
             list_cwd_plan = _plan(
@@ -569,9 +534,7 @@ class TestMigrations:
                 "ORDER BY updated_at DESC, session_id DESC",
                 ("/tmp",),
             )
-            assert any(
-                "USING INDEX idx_sessions_has_msg_cwd_updated" in line for line in list_cwd_plan
-            ), list_cwd_plan
+            assert any("USING INDEX idx_sessions_has_msg_cwd_updated" in line for line in list_cwd_plan), list_cwd_plan
             assert not any("TEMP B-TREE" in line for line in list_cwd_plan), list_cwd_plan
 
             resolve_plan = _plan(
@@ -580,8 +543,7 @@ class TestMigrations:
                 "ORDER BY updated_at DESC, session_id DESC LIMIT 1",
                 ("/tmp", "my-session"),
             )
-            assert any(
-                "USING COVERING INDEX idx_sessions_has_msg_cwd_name_updated" in line
-                for line in resolve_plan
-            ), resolve_plan
+            assert any("USING COVERING INDEX idx_sessions_has_msg_cwd_name_updated" in line for line in resolve_plan), (
+                resolve_plan
+            )
             assert not any("TEMP B-TREE" in line for line in resolve_plan), resolve_plan

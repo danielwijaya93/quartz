@@ -50,9 +50,7 @@ class HostBashManager:
         self._detached = DetachedJobRegistry(spawn_spec)
         self._on_bg_update = on_bg_update
         self._on_event = on_event
-        self._detached_watchers = DetachedJobWatchers(
-            self._detached, on_event=self._emit_detached_event
-        )
+        self._detached_watchers = DetachedJobWatchers(self._detached, on_event=self._emit_detached_event)
         self._running: dict[int, BashHandle] = {}
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
@@ -156,11 +154,7 @@ class HostBashManager:
         """Return running jobs followed by recently finished jobs."""
         running = self.running_jobs()
         running_pids = {str(job.get("pid")) for job in running if job.get("pid") is not None}
-        finished = [
-            job
-            for job in self.finished_jobs(limit=finished_limit)
-            if str(job.get("pid")) not in running_pids
-        ]
+        finished = [job for job in self.finished_jobs(limit=finished_limit) if str(job.get("pid")) not in running_pids]
         return [*running, *finished]
 
     def _emit_done_event(self, handle: BashHandle) -> None:
@@ -372,14 +366,8 @@ class HostBashManager:
         hold the cell open forever. On timeout the handle stays running and is handed back to
         the model, which can poll it in a later cell.
         """
-        running_mine = [
-            h
-            for h in list(self._running.values())
-            if h._started_cell_id == cell_id and not h._awaited
-        ]
-        deferred_mine = [
-            h for h in self._pending_done_for_cell.pop(cell_id, []) if not h._awaited
-        ]
+        running_mine = [h for h in list(self._running.values()) if h._started_cell_id == cell_id and not h._awaited]
+        deferred_mine = [h for h in self._pending_done_for_cell.pop(cell_id, []) if not h._awaited]
         chunks: list[str] = []
         for handle in [*deferred_mine, *running_mine]:
             handle._awaited = True
@@ -387,9 +375,7 @@ class HostBashManager:
             if res is None:
                 continue
             suffix = " · timed out (killed)" if res.timed_out else ""
-            chunks.append(
-                f"[bash] {handle.command}\nexit: {res.exit_code} · {res.duration}s{suffix}\n"
-            )
+            chunks.append(f"[bash] {handle.command}\nexit: {res.exit_code} · {res.duration}s{suffix}\n")
             if res.output:
                 chunks.append(res.output if res.output.endswith("\n") else res.output + "\n")
             if res.timed_out:
@@ -399,9 +385,7 @@ class HostBashManager:
                 )
         return "".join(chunks)
 
-    async def _await_inline(
-        self, handle: BashHandle, chunks: list[str], *, cell_id: str
-    ) -> BashResult | None:
+    async def _await_inline(self, handle: BashHandle, chunks: list[str], *, cell_id: str) -> BashResult | None:
         """Await one inline job within the configured budget; None means it is still running."""
         budget = self.inline_wait_s
         if budget is None:

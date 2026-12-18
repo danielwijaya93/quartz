@@ -21,27 +21,29 @@ from .todo import update_todo
 
 # --- Registry and Extensibility ---
 
-PROTECTED_NAMES: frozenset[str] = frozenset({
-    "bash",
-    "BashHandle",
-    "BashResult",
-    "cron",
-    "cron_list",
-    "cron_cancel",
-    "mcp",
-    "gather",
-    "Path",
-    "os",
-    "sys",
-    "json",
-    "re",
-    "asyncio",
-    "time",
-    "shutil",
-    "__name__",
-    "__builtins__",
-    "_",
-})
+PROTECTED_NAMES: frozenset[str] = frozenset(
+    {
+        "bash",
+        "BashHandle",
+        "BashResult",
+        "cron",
+        "cron_list",
+        "cron_cancel",
+        "mcp",
+        "gather",
+        "Path",
+        "os",
+        "sys",
+        "json",
+        "re",
+        "asyncio",
+        "time",
+        "shutil",
+        "__name__",
+        "__builtins__",
+        "_",
+    }
+)
 
 BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
     "ls": ls,
@@ -162,9 +164,7 @@ def _load_helper_file(
         if not callable(val):
             continue
         if attr_name in PROTECTED_NAMES:
-            target.warnings.append(
-                f"Cannot override protected primitive '{attr_name}' in {file_path}"
-            )
+            target.warnings.append(f"Cannot override protected primitive '{attr_name}' in {file_path}")
             continue
 
         target.functions[attr_name] = val
@@ -256,16 +256,16 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "- `cron(schedule, prompt, max_runs=None, once=False)` (5-field cron `'*/10 * * * *'`, interval `'30s'`/`'10m'`/`'1h'`, "
             "or one-shot `'in 10m'`; wakes you on schedule with `[cron]`—never `sleep` or poll), `cron_list()`, `cron_cancel(job_id)`"
         )
-    lines.extend([
-        "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
-        bash_line,
-        "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
-        "- Stdlib auto-imports in `<ipython>`; use explicit imports in `.py` files.",
-    ])
+    lines.extend(
+        [
+            "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
+            bash_line,
+            "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
+            "- Stdlib auto-imports in `<ipython>`; use explicit imports in `.py` files.",
+        ]
+    )
 
-    custom_helpers = [
-        info for info in loaded.infos.values() if info.source in ("global", "project")
-    ]
+    custom_helpers = [info for info in loaded.infos.values() if info.source in ("global", "project")]
     if custom_helpers:
         lines.append("- Custom user helpers:")
         for ch in sorted(custom_helpers, key=lambda x: (x.source != "project", x.name)):

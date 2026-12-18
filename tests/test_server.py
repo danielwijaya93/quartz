@@ -101,7 +101,14 @@ def test_server_auth_workspaces_terminals_and_file_endpoints(tmp_path: Path) -> 
             f"/api/terminals/{tid}/upload?inject=1",
             files=[
                 ("files", ("shot.png", _PNG_BYTES, "image/png")),
-                ("files", ("budget.xlsx", b"PK\x03\x04xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")),
+                (
+                    "files",
+                    (
+                        "budget.xlsx",
+                        b"PK\x03\x04xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    ),
+                ),
             ],
         )
         assert up_res.status_code == 201
@@ -366,8 +373,13 @@ def test_terminal_session_meta_osc_and_stable_order(tmp_path: Path) -> None:
     assert t1.title is None
 
     # resolve_session_title: explicit name > first user message preview > None.
-    assert resolve_session_title(SimpleNamespace(name="Custom Name"), [{"role": "user", "content": "hi"}]) == "Custom Name"
-    assert resolve_session_title(SimpleNamespace(name=None), [{"role": "user", "content": "Refactor auth flow"}]) == "Refactor auth flow"
+    assert (
+        resolve_session_title(SimpleNamespace(name="Custom Name"), [{"role": "user", "content": "hi"}]) == "Custom Name"
+    )
+    assert (
+        resolve_session_title(SimpleNamespace(name=None), [{"role": "user", "content": "Refactor auth flow"}])
+        == "Refactor auth flow"
+    )
     assert resolve_session_title(SimpleNamespace(name=None), []) is None
 
 

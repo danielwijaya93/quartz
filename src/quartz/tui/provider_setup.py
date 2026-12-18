@@ -40,8 +40,7 @@ async def _login_provider(target_provider: str | None = None) -> str | None:
 
     if target_provider not in PROVIDERS:
         console_print(
-            f"[red]Unknown provider '{escape(target_provider)}'. "
-            f"Available: {', '.join(PROVIDERS.keys())}[/red]"
+            f"[red]Unknown provider '{escape(target_provider)}'. Available: {', '.join(PROVIDERS.keys())}[/red]"
         )
         return None
 

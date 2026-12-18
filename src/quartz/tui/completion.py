@@ -203,7 +203,4 @@ class CompletionEngine:
             return []
         needle = word[1:].lower()
         start = len(text_before_cursor) - len(word)
-        return [
-            Completion(value=f"@{rel}", start=start, display=rel)
-            for rel, _low in self._filter_files(needle)
-        ]
+        return [Completion(value=f"@{rel}", start=start, display=rel) for rel, _low in self._filter_files(needle)]

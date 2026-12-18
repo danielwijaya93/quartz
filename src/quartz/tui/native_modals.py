@@ -326,9 +326,7 @@ class NativeSearchablePicker(NativeModal):
             self._matches = [
                 (v, lbl)
                 for v, lbl in self._options
-                if needle in lbl.lower()
-                or needle in v.lower()
-                or needle in self._search_texts.get(v, "").lower()
+                if needle in lbl.lower() or needle in v.lower() or needle in self._search_texts.get(v, "").lower()
             ]
         else:
             self._matches = list(self._options)

@@ -161,9 +161,7 @@ def resolve_context_tokens(provider: str, model: str, client: Any = None) -> int
     return DEFAULT_CONTEXT_TOKENS
 
 
-def resolve_provider_credentials(
-    provider: str, path: Path | None = None
-) -> tuple[str | None, str | None, str]:
+def resolve_provider_credentials(provider: str, path: Path | None = None) -> tuple[str | None, str | None, str]:
     """Resolve (api_key, base_url, source) for an API-key provider.
 
     Credentials are login-only: they live in ``~/.quartz/auth.json``,
@@ -184,13 +182,9 @@ def resolve_provider_credentials(
 
 
 _MODELS_CACHE_TTL_S = 300.0
-_MODELS_CACHE: TTLCache[tuple[str, str], list[str]] = TTLCache(
-    maxsize=64, ttl=_MODELS_CACHE_TTL_S
-)
+_MODELS_CACHE: TTLCache[tuple[str, str], list[str]] = TTLCache(maxsize=64, ttl=_MODELS_CACHE_TTL_S)
 _MODELS_CACHE_LOCK = threading.Lock()
-_MODEL_DETAILS_CACHE: TTLCache[tuple[str, str], list[Any]] = TTLCache(
-    maxsize=64, ttl=_MODELS_CACHE_TTL_S
-)
+_MODEL_DETAILS_CACHE: TTLCache[tuple[str, str], list[Any]] = TTLCache(maxsize=64, ttl=_MODELS_CACHE_TTL_S)
 
 
 def clear_models_cache() -> None:
@@ -252,9 +246,7 @@ def discover_models(
             if isinstance(fetched, (list, tuple)):
                 details_list = list(fetched)
                 raw_items = [
-                    getattr(d, "id", None)
-                    for d in details_list
-                    if not spec.chat_models_only or _serves_chat(d)
+                    getattr(d, "id", None) for d in details_list if not spec.chat_models_only or _serves_chat(d)
                 ]
         if not raw_items:
             raw_items = list(client.list_models() or [])
@@ -464,10 +456,7 @@ def check_media_support(
         return None
     if modality not in modalities:
         supported = ", ".join(sorted(modalities))
-        return (
-            f"Model {provider}/{model} does not advertise '{modality}' input "
-            f"(supported: {supported})."
-        )
+        return f"Model {provider}/{model} does not advertise '{modality}' input (supported: {supported})."
     mimes = discovered_input_mime_types(provider, model)
     if mimes is not None and mime_type:
         norm = mime_type.strip().lower()
@@ -480,7 +469,12 @@ def check_media_support(
         elif norm == "video/quicktime":
             aliases.add("video/mov")
         if not (aliases & mimes):
-            matching = sorted(m for m in mimes if m.startswith(f"{modality}/") or (modality == "file" and "/" in m and not m.startswith(("image/", "audio/", "video/"))))
+            matching = sorted(
+                m
+                for m in mimes
+                if m.startswith(f"{modality}/")
+                or (modality == "file" and "/" in m and not m.startswith(("image/", "audio/", "video/")))
+            )
             detail = f" (accepted {modality} types: {', '.join(matching)})" if matching else ""
             return f"Model {provider}/{model} may not accept '{norm}'{detail}."
     return None
@@ -513,9 +507,7 @@ def resolve_effort(
     spec = PROVIDERS.get(provider)
     static_default = spec.default_effort if spec else ""
     if allow_network:
-        levels, discovered_default = discover_model_efforts(
-            provider, model, use_cache=use_cache
-        )
+        levels, discovered_default = discover_model_efforts(provider, model, use_cache=use_cache)
     else:
         with _EFFORT_CACHE_LOCK:
             levels, discovered_default = _EFFORT_CACHE.get((provider, model), (None, None))
@@ -543,7 +535,7 @@ def load_model_config(path: Path | None = None) -> dict[str, str]:
         return {}
     try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return {}
     if not isinstance(data, dict):
         return {}
@@ -555,9 +547,7 @@ def load_model_config(path: Path | None = None) -> dict[str, str]:
     return out
 
 
-def save_model_config(
-    provider: str, model: str, effort: str, path: Path | None = None
-) -> Path:
+def save_model_config(provider: str, model: str, effort: str, path: Path | None = None) -> Path:
     def _mutate(data: dict[str, Any]) -> None:
         data["provider"] = provider
         data["model"] = model

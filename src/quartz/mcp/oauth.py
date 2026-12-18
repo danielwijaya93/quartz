@@ -45,7 +45,7 @@ def read_mcp_auth_json(path: Path | None = None) -> dict[str, Any]:
             return {}
         try:
             data = json.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except OSError, json.JSONDecodeError:
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -165,9 +165,7 @@ class _LocalOAuthCallbackServer:
             await self._server.wait_closed()
             self._server = None
 
-    async def _handle_conn(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             try:
                 raw_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
@@ -265,8 +263,7 @@ def build_oauth_provider(
 
     async def _non_interactive_redirect(_auth_url: str) -> None:
         raise RuntimeError(
-            f"MCP server '{server}' requires OAuth login. "
-            f"Run `quartz mcp login {server}` or `/mcp login {server}`."
+            f"MCP server '{server}' requires OAuth login. Run `quartz mcp login {server}` or `/mcp login {server}`."
         )
 
     async def _non_interactive_callback() -> AuthorizationCodeResult:

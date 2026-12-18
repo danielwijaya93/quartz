@@ -61,6 +61,7 @@ class WarmWorkerPool:
             except RuntimeError:
                 return
             if not loop.is_closed():
+
                 async def _reap() -> None:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(proc.wait(), timeout=2.0)

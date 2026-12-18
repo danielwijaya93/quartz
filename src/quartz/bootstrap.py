@@ -108,9 +108,7 @@ def _resolve_provider_client(
         if len(factory_res) == 5:
             client, provider_name, model, effort, resolved_ctx = factory_res
             max_ctx = (
-                int(resolved_ctx)
-                if resolved_ctx is not None
-                else resolve_context_tokens(provider_name, model, client)
+                int(resolved_ctx) if resolved_ctx is not None else resolve_context_tokens(provider_name, model, client)
             )
         else:
             client, provider_name, model, effort = factory_res[:4]
@@ -131,21 +129,15 @@ def _resolve_provider_client(
     return client, provider_name, model, effort, options.max_context_tokens or max_ctx
 
 
-def _load_or_create_session(
-    options: BootstrapOptions, cwd: Path
-) -> tuple[Session, list[dict[str, Any]], bool]:
+def _load_or_create_session(options: BootstrapOptions, cwd: Path) -> tuple[Session, list[dict[str, Any]], bool]:
     if not (options.cont or options.resume_id):
         return Session.create(cwd, origin=options.origin), [], False
     target_id = (
-        Session.resolve_resume_target(options.resume_id, cwd)
-        if options.resume_id
-        else Session.latest_id(cwd=cwd)
+        Session.resolve_resume_target(options.resume_id, cwd) if options.resume_id else Session.latest_id(cwd=cwd)
     )
     if not target_id:
         raise SessionNotFoundError(cwd)
-    active_session, messages = (
-        Session.fork(target_id, cwd) if options.fork else Session.load(target_id)
-    )
+    active_session, messages = Session.fork(target_id, cwd) if options.fork else Session.load(target_id)
     return active_session, messages, True
 
 
@@ -156,10 +148,7 @@ def _maybe_refresh_context_tokens(
         options.headless
         or options.client_factory is not None
         or options.max_context_tokens is not None
-        or not (
-            callable(getattr(client, "list_model_details", None))
-            or callable(getattr(client, "list_models", None))
-        )
+        or not (callable(getattr(client, "list_model_details", None)) or callable(getattr(client, "list_models", None)))
     ):
         return
 
@@ -174,9 +163,7 @@ def _maybe_refresh_context_tokens(
     threading.Thread(target=_refresh, daemon=True).start()
 
 
-def _stamp_session_model_config(
-    session: Session, provider_name: str, model: str, effort: str
-) -> None:
+def _stamp_session_model_config(session: Session, provider_name: str, model: str, effort: str) -> None:
     """Record the resolved triple on the session (best effort).
 
     New sessions are born with the triple they resolved from the global
@@ -249,9 +236,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             else settings.compact_reserve_tokens
         )
         keep_recent_tokens = (
-            options.keep_recent_tokens
-            if options.keep_recent_tokens is not None
-            else settings.keep_recent_tokens
+            options.keep_recent_tokens if options.keep_recent_tokens is not None else settings.keep_recent_tokens
         )
         runtime = AgentRuntime.from_configs(
             cwd=cwd,

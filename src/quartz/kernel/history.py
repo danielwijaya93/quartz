@@ -103,16 +103,20 @@ def list_sessions(
 
     db = QuartzDB(target_db)
     try:
-        rows = db.read_connection().execute(
-            f"""
+        rows = (
+            db.read_connection()
+            .execute(
+                f"""
             SELECT session_id, cwd, origin, title, updated_at
             FROM sessions_index
             WHERE has_messages = 1 AND cwd != '' {cwd_clause}
             ORDER BY updated_at DESC
             LIMIT ? OFFSET ?
             """,
-            params,
-        ).fetchall()
+                params,
+            )
+            .fetchall()
+        )
     finally:
         db.close()
 
@@ -181,10 +185,14 @@ def _collect_fts_content(jsonl_path: Path) -> str:
 
 def _refresh_dirty_fts(db: QuartzDB, sessions_dir: Path) -> None:
     """Materialize any ``sessions_index`` rows marked ``_FTS_DIRTY`` into ``sessions_fts``."""
-    rows = db.read_connection().execute(
-        "SELECT rowid, session_id, title FROM sessions_index WHERE content_chars = ? AND has_messages = 1",
-        (_FTS_DIRTY,),
-    ).fetchall()
+    rows = (
+        db.read_connection()
+        .execute(
+            "SELECT rowid, session_id, title FROM sessions_index WHERE content_chars = ? AND has_messages = 1",
+            (_FTS_DIRTY,),
+        )
+        .fetchall()
+    )
     if not rows:
         return
     updates: list[tuple[int, str, str, str]] = []
@@ -230,8 +238,10 @@ def search_history(
         refresh_dir = sessions_dir or (_default_sessions_dir() if db_path is None else None)
         if refresh_dir is not None and refresh_dir.is_dir():
             _refresh_dirty_fts(db, refresh_dir)
-        rows = db.read_connection().execute(
-            """
+        rows = (
+            db.read_connection()
+            .execute(
+                """
             SELECT
                 i.session_id,
                 i.cwd,
@@ -245,8 +255,10 @@ def search_history(
             ORDER BY bm25(sessions_fts), i.updated_at DESC
             LIMIT ?
             """,
-            (fts_expr, capped),
-        ).fetchall()
+                (fts_expr, capped),
+            )
+            .fetchall()
+        )
     finally:
         db.close()
 
@@ -319,4 +331,3 @@ def read_session(
         "offset": start,
         "messages": sliced,
     }
-

@@ -64,7 +64,9 @@ def _replay_chunks(
                 if is_bash_notice_text(text) or is_meter_text(text):
                     # Agent-only harness messages. Render nothing.
                     pass
-                elif (text.startswith("[") and text.endswith("]")) or text.startswith(("[progress]", "[todo]", "[compaction-summary]", "[python-state")):
+                elif (text.startswith("[") and text.endswith("]")) or text.startswith(
+                    ("[progress]", "[todo]", "[compaction-summary]", "[python-state")
+                ):
                     _render_gutter_block("notice", text)
                 else:
                     p.block(render_user_prompt(strip_skill_injection(text)))
@@ -87,9 +89,7 @@ def _replay_chunks(
                         code = fn.get("arguments") or ""
                     tc_id = str(tc.get("id", ""))
                     raw_out = tool_outputs.get(tc_id, "")
-                    is_err = (
-                        "[stderr]" in raw_out or raw_out.startswith(("[error]", "[aborted", "[interrupted"))
-                    )
+                    is_err = "[stderr]" in raw_out or raw_out.startswith(("[error]", "[aborted", "[interrupted"))
                     is_ok = not is_err
                     duration = 0.0
                     cell_res = CellResult(

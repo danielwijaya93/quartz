@@ -75,9 +75,7 @@ def _cmd_rename(rt: AgentRuntime, arg: str) -> CommandResult | None:
     if not raw:
         current = getattr(rt.active_session, "name", None)
         if current:
-            return CommandResult.text(
-                f"Current session name: {current}\nUsage: /rename <name> | /rename clear"
-            )
+            return CommandResult.text(f"Current session name: {current}\nUsage: /rename <name> | /rename clear")
         return CommandResult.text("Usage: /rename <name> | /rename clear")
     if raw.lower() == "clear":
         rt.active_session.set_name("")
@@ -139,9 +137,7 @@ def _cmd_helpers(rt: AgentRuntime, arg: str) -> CommandResult | None:
             "signature": h.get("signature", ""),
             "doc": h.get("doc", ""),
         }
-        for h in sorted(
-            helpers_list, key=lambda x: (x.get("source") != "builtin", x.get("name", ""))
-        )
+        for h in sorted(helpers_list, key=lambda x: (x.get("source") != "builtin", x.get("name", "")))
     ]
     body = "\n".join(f"Warning: {w}" for w in warnings)
     return CommandResult.listing(items, body=body)
@@ -180,8 +176,7 @@ def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
         f"Session total: {rt.usage_stats.total_prompt_tokens:,} in / "
         f"{rt.usage_stats.total_completion_tokens:,} out / "
         f"{rt.usage_stats.total_cached_tokens:,} cached ({total_cache:.1f}%)\n"
-        f"Session cost:  {format_cost_usd(rt.usage_stats.total_cost_usd)}"
-        + overflow_note
+        f"Session cost:  {format_cost_usd(rt.usage_stats.total_cost_usd)}" + overflow_note
     )
 
 

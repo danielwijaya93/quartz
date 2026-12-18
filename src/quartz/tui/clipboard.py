@@ -27,7 +27,7 @@ def _read_wayland_clipboard_image() -> tuple[bytes, str] | None:
             timeout=_CLIPBOARD_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if listed.returncode != 0:
         return None
@@ -42,7 +42,7 @@ def _read_wayland_clipboard_image() -> tuple[bytes, str] | None:
             timeout=_CLIPBOARD_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if res.returncode != 0 or not res.stdout:
         return None
@@ -60,7 +60,7 @@ def _read_x11_clipboard_image() -> tuple[bytes, str] | None:
             timeout=_CLIPBOARD_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if listed.returncode != 0:
         return None
@@ -75,7 +75,7 @@ def _read_x11_clipboard_image() -> tuple[bytes, str] | None:
             timeout=_CLIPBOARD_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if res.returncode != 0 or not res.stdout:
         return None
@@ -88,14 +88,14 @@ def _read_macos_clipboard_image() -> tuple[bytes, str] | None:
     with tempfile.TemporaryDirectory(prefix="quartz-clip-") as td:
         out_path = Path(td) / "clip.png"
         script = (
-            'try\n'
-            '  set imgData to the clipboard as «class PNGf»\n'
+            "try\n"
+            "  set imgData to the clipboard as «class PNGf»\n"
             f'  set f to open for access POSIX file "{out_path}" with write permission\n'
-            '  write imgData to f\n'
-            '  close access f\n'
-            'on error\n'
+            "  write imgData to f\n"
+            "  close access f\n"
+            "on error\n"
             '  return "NO_IMAGE"\n'
-            'end try'
+            "end try"
         )
         try:
             res = subprocess.run(
@@ -105,7 +105,7 @@ def _read_macos_clipboard_image() -> tuple[bytes, str] | None:
                 timeout=_CLIPBOARD_TIMEOUT_S,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
+        except OSError, subprocess.SubprocessError:
             return None
         if res.returncode != 0 or "NO_IMAGE" in res.stdout or not out_path.is_file():
             return None
@@ -115,11 +115,7 @@ def _read_macos_clipboard_image() -> tuple[bytes, str] | None:
 
 def read_clipboard_image() -> MediaAttachment | None:
     """Return a ``MediaAttachment`` if the OS clipboard currently holds an image, else ``None``."""
-    found = (
-        _read_wayland_clipboard_image()
-        or _read_x11_clipboard_image()
-        or _read_macos_clipboard_image()
-    )
+    found = _read_wayland_clipboard_image() or _read_x11_clipboard_image() or _read_macos_clipboard_image()
     if found is None:
         return None
     raw, mime = found

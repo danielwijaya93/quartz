@@ -34,6 +34,7 @@ from quartz.providers.registry import (
 
 # --- from test_compact.py ---
 
+
 def test_estimate_text_tokens_is_conservative() -> None:
     assert estimate_text_tokens("") == 0
     assert estimate_text_tokens("abcd") == 1
@@ -68,9 +69,7 @@ def _tool_loop_turn(steps: int, payload: str = "z" * 2_000) -> list[dict[str, An
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [
-                    {"id": call_id, "function": {"name": "ipython", "arguments": "{}"}}
-                ],
+                "tool_calls": [{"id": call_id, "function": {"name": "ipython", "arguments": "{}"}}],
             }
         )
         messages.append({"role": "tool", "tool_call_id": call_id, "content": payload})
@@ -115,9 +114,7 @@ def test_clear_old_tool_results_only_touches_old_long_outputs() -> None:
     assert cleared_messages[-1]["content"] == "short"
     # Input is never mutated in place.
     assert messages == original
-    placeholders = [
-        message for message in cleared_messages if message.get("content") == CLEARED_TOOL_PLACEHOLDER
-    ]
+    placeholders = [message for message in cleared_messages if message.get("content") == CLEARED_TOOL_PLACEHOLDER]
     assert len(placeholders) == cleared
 
 
@@ -396,6 +393,7 @@ def test_build_summary_messages_uses_update_prompt_on_subsequent_compaction() ->
 
 # --- from test_context_resolution.py ---
 
+
 class _DetailsClient:
     """Fake OpenAI-compatible client exposing list_model_details()."""
 
@@ -429,9 +427,7 @@ class _StringIdsClient:
 
 
 def test_parse_model_detail_context_length_openrouter_shape() -> None:
-    details = parse_model_detail(
-        {"id": "anthropic/claude-sonnet-4", "context_length": 200_000}
-    )
+    details = parse_model_detail({"id": "anthropic/claude-sonnet-4", "context_length": 200_000})
     assert details is not None
     assert details.context_length == 200_000
 
@@ -491,7 +487,9 @@ def test_resolve_static_table_entries() -> None:
 
 def test_resolve_provider_default_for_unknown_model() -> None:
     # Unknown model under a known provider -> provider default (128k).
-    assert resolve_context_tokens("openai", "some-future-model") ==         PROVIDERS["openai"].default_context_tokens == 128_000
+    assert (
+        resolve_context_tokens("openai", "some-future-model") == PROVIDERS["openai"].default_context_tokens == 128_000
+    )
     assert resolve_context_tokens("openrouter", "some-future-model") == 128_000
 
 
@@ -500,16 +498,12 @@ def test_resolve_unknown_provider_falls_back_to_128k() -> None:
 
 
 def test_resolve_discovered_beats_static() -> None:
-    client = _DetailsClient(
-        [ModelDetails(id="gpt-4.1", context_length=33_333)]
-    )
+    client = _DetailsClient([ModelDetails(id="gpt-4.1", context_length=33_333)])
     assert resolve_context_tokens("openai", "gpt-4.1", client) == 33_333
 
 
 def test_resolve_discovered_for_unknown_model() -> None:
-    client = _DetailsClient(
-        [ModelDetails(id="some-future-model", context_length=777_777)]
-    )
+    client = _DetailsClient([ModelDetails(id="some-future-model", context_length=777_777)])
     assert resolve_context_tokens("openai", "some-future-model", client) == 777_777
 
 
@@ -517,21 +511,15 @@ def test_resolve_discovered_none_falls_through_to_static() -> None:
     client = _DetailsClient([ModelDetails(id="gpt-4.1", context_length=None)])
     assert resolve_context_tokens("openai", "gpt-4.1", client) == 1_047_576
 
-    mismatched = _DetailsClient(
-        [ModelDetails(id="other-model", context_length=111_111)]
-    )
+    mismatched = _DetailsClient([ModelDetails(id="other-model", context_length=111_111)])
     assert resolve_context_tokens("openai", "gpt-4.1", mismatched) == 1_047_576
 
 
 def test_resolve_discovered_dicts_and_list_models_shapes() -> None:
-    dict_client = _DetailsClient(
-        [{"id": "gpt-4.1", "context_length": 222_222}]
-    )
+    dict_client = _DetailsClient([{"id": "gpt-4.1", "context_length": 222_222}])
     assert resolve_context_tokens("openai", "gpt-4.1", dict_client) == 222_222
 
-    list_client = _ListModelsClient(
-        [{"id": "gpt-4.1", "max_context_tokens": 333_333}]
-    )
+    list_client = _ListModelsClient([{"id": "gpt-4.1", "max_context_tokens": 333_333}])
     assert resolve_context_tokens("openai", "gpt-4.1", list_client) == 333_333
 
 
@@ -542,9 +530,7 @@ def test_parse_model_detail_context_window_alias() -> None:
 
 
 def test_parse_model_detail_context_length_wins_over_context_window() -> None:
-    details = parse_model_detail(
-        {"id": "x", "context_length": 200_000, "context_window": 1_048_576}
-    )
+    details = parse_model_detail({"id": "x", "context_length": 200_000, "context_window": 1_048_576})
     assert details is not None and details.context_length == 200_000
 
 
@@ -594,6 +580,7 @@ def test_resolve_context_tokens_mock_client_not_masked_by_cache() -> None:
 
 
 # --- from test_pricing.py ---
+
 
 def test_google_openrouter_pricing_lookup_and_cost() -> None:
     # gemini-4-hydrogen: $1.50/1M input, $0.075/1M cached, $7.50/1M output

@@ -101,11 +101,7 @@ def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any
                     await asyncio.sleep(base_delay * (2**attempt))
                     continue
 
-                if (
-                    is_tool_call
-                    or response.status_code not in _RETRYABLE_STATUS_CODES
-                    or attempt >= max_retries
-                ):
+                if is_tool_call or response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= max_retries:
                     return response
                 await response.aclose()
                 await asyncio.sleep(base_delay * (2**attempt))
@@ -180,12 +176,12 @@ class _BoundedStderrCapture:
             return
         try:
             fd = self._r_file.fileno()
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return
         for _ in range(16):
             try:
                 chunk = os.read(fd, 4096)
-            except (BlockingIOError, OSError):
+            except BlockingIOError, OSError:
                 break
             if not chunk:
                 break
@@ -250,7 +246,7 @@ def _read_stderr_tail(
             return ""
         fh.seek(max(0, size - max_bytes))
         text = str(fh.read())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ""
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     return "\n".join(lines[-max_lines:])
@@ -268,9 +264,7 @@ class _ServerHandle:
         self._close_event = asyncio.Event()
         loop = asyncio.get_running_loop()
         self._ready: asyncio.Future[Any] = loop.create_future()
-        self._owner_task: asyncio.Task[None] = asyncio.create_task(
-            self._run(), name=f"mcp-server-{server}"
-        )
+        self._owner_task: asyncio.Task[None] = asyncio.create_task(self._run(), name=f"mcp-server-{server}")
 
     def stderr_tail(self) -> str:
         return _read_stderr_tail(self._errlog)
@@ -304,9 +298,7 @@ class _ServerHandle:
 
             merged_env = os.environ.copy()
             if isinstance(spec.get("env"), dict):
-                merged_env.update(
-                    {str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()}
-                )
+                merged_env.update({str(k): expand_env_vars(str(v), merged_env) for k, v in spec["env"].items()})
             params = StdioServerParameters(
                 command=str(spec["command"]),
                 args=[str(a) for a in spec.get("args", [])],
@@ -317,9 +309,7 @@ class _ServerHandle:
             errlog = await capture.start()
             stack.callback(capture.close)
             self._errlog = capture
-            read_stream, write_stream = await stack.enter_async_context(
-                stdio_client(params, errlog=errlog)
-            )
+            read_stream, write_stream = await stack.enter_async_context(stdio_client(params, errlog=errlog))
         elif "url" in spec:
             import httpx2
             from mcp.client.streamable_http import streamable_http_client
@@ -346,9 +336,7 @@ class _ServerHandle:
                     timeout=httpx2.Timeout(30.0, read=300.0),
                 )
             )
-            streams = await stack.enter_async_context(
-                streamable_http_client(url, http_client=http_client)
-            )
+            streams = await stack.enter_async_context(streamable_http_client(url, http_client=http_client))
             read_stream, write_stream = streams[0], streams[1]
         else:
             raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
@@ -361,9 +349,7 @@ class _ServerHandle:
         session_kwargs: dict[str, Any] = {}
         if "message_handler" in inspect.signature(ClientSession).parameters:
             session_kwargs["message_handler"] = _on_message
-        session = await stack.enter_async_context(
-            ClientSession(read_stream, write_stream, **session_kwargs)
-        )
+        session = await stack.enter_async_context(ClientSession(read_stream, write_stream, **session_kwargs))
         await session.initialize()
         return session
 

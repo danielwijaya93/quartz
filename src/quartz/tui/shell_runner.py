@@ -55,9 +55,7 @@ def render_shell_command_header(command: str, *, width: int | None = None) -> Te
     )
 
 
-def render_shell_command_result(
-    result: ShellCommandResult, *, width: int | None = None
-) -> Text:
+def render_shell_command_result(result: ShellCommandResult, *, width: int | None = None) -> Text:
     """Render stdout/stderr and exit status of a local `!command` without markup injection."""
     pal = active_palette()
     if result.cancelled:

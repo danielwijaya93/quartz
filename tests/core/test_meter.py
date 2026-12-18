@@ -27,8 +27,7 @@ def test_format_meter_with_known_cost() -> None:
         total_cost_usd=0.42,
     )
     assert line == (
-        "[harness] step 3 | context 1,000 / 500,000 tokens | "
-        "total in 12,345 (cached 9,000) out 512 | $0.420"
+        "[harness] step 3 | context 1,000 / 500,000 tokens | total in 12,345 (cached 9,000) out 512 | $0.420"
     )
     assert is_meter_text(line)
 
@@ -44,10 +43,7 @@ def test_format_meter_omits_cost_when_unknown() -> None:
         total_cost_usd=None,
     )
     assert "$" not in line
-    assert line == (
-        "[harness] step 1 | context 2,500 / 128,000 tokens | "
-        "total in 2,500 (cached 0) out 100"
-    )
+    assert line == ("[harness] step 1 | context 2,500 / 128,000 tokens | total in 2,500 (cached 0) out 100")
 
 
 def test_format_meter_without_context_window() -> None:
@@ -199,9 +195,7 @@ async def test_agent_loop_meter_disabled() -> None:
         meter=False,
     )
     assert answer == "done"
-    assert not any(
-        isinstance(m.get("content"), str) and is_meter_text(m["content"]) for m in updated
-    )
+    assert not any(isinstance(m.get("content"), str) and is_meter_text(m["content"]) for m in updated)
 
 
 @pytest.mark.asyncio

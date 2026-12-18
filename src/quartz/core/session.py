@@ -273,9 +273,7 @@ class Session:
         return get_session_index(sessions_dir).resolve_by_name(root, cleaned, cwd)
 
     @classmethod
-    def latest_id(
-        cls, cwd: Path | None = None, sessions_dir: Path | None = None
-    ) -> str | None:
+    def latest_id(cls, cwd: Path | None = None, sessions_dir: Path | None = None) -> str | None:
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return None
@@ -289,9 +287,7 @@ class Session:
         return str(rows[0]["sessionId"]) if rows else None
 
     @classmethod
-    def list_for_cwd(
-        cls, cwd: Path, sessions_dir: Path | None = None
-    ) -> list[dict[str, Any]]:
+    def list_for_cwd(cls, cwd: Path, sessions_dir: Path | None = None) -> list[dict[str, Any]]:
         """List non-empty sessions for `cwd`, sorted newest-first via SQLite SessionIndex."""
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
@@ -377,9 +373,7 @@ class Session:
         return session, messages
 
     @classmethod
-    def fork(
-        cls, source_id: str, cwd: Path, sessions_dir: Path | None = None
-    ) -> tuple[Session, list[dict[str, Any]]]:
+    def fork(cls, source_id: str, cwd: Path, sessions_dir: Path | None = None) -> tuple[Session, list[dict[str, Any]]]:
         src, messages = cls.load(source_id, sessions_dir=sessions_dir)
         forked = cls.create(cwd, sessions_dir=src.sessions_dir, origin=src.origin)
         if src.progress_every is not None:
@@ -431,8 +425,7 @@ class Session:
             # (compaction/repair build replacements), so identity of the prefix
             # detects rewrites without re-hashing the whole transcript per save.
             prefix_changed = len(messages) < self._persisted_count or any(
-                id(messages[i]) != self._persisted_ids[i]
-                for i in range(self._persisted_count)
+                id(messages[i]) != self._persisted_ids[i] for i in range(self._persisted_count)
             )
             if compacted or prefix_changed:
                 self._append_record({"type": "compaction", "messages": messages})
@@ -443,8 +436,7 @@ class Session:
             new_msgs = messages[self._persisted_count :]
             if new_msgs:
                 lines_list = [
-                    json.dumps({"type": "message", "message": msg}, ensure_ascii=False) + "\n"
-                    for msg in new_msgs
+                    json.dumps({"type": "message", "message": msg}, ensure_ascii=False) + "\n" for msg in new_msgs
                 ]
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
                     f.write("".join(lines_list))

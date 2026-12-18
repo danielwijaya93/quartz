@@ -69,7 +69,9 @@ def test_notify_sanitizes_control_characters() -> None:
 
 def test_notify_local_linux_fallback_uses_notify_send(monkeypatch) -> None:
     spawned: list[list[str]] = []
-    monkeypatch.setattr("quartz.tui.notify.shutil.which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None)
+    monkeypatch.setattr(
+        "quartz.tui.notify.shutil.which", lambda name: "/usr/bin/notify-send" if name == "notify-send" else None
+    )
     monkeypatch.setattr("quartz.tui.notify._spawn_detached", lambda args: spawned.append(args) or True)
 
     buf = _TtyBuffer()

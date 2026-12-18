@@ -27,9 +27,7 @@ from quartz.kernel.helpers import scratch
 from quartz.kernel.host_rpc import HostRpcHandler
 
 
-def test_scratch_root_and_session_dir_lazy_and_env_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_scratch_root_and_session_dir_lazy_and_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     custom_root = tmp_path / "custom-scratch"
     monkeypatch.setenv(SCRATCH_ROOT_ENV, str(custom_root))
 
@@ -49,9 +47,7 @@ def test_scratch_root_and_session_dir_lazy_and_env_override(
         session_scratch_dir("a/b")
 
 
-def test_scratch_helper_uses_env_var_and_creates_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_scratch_helper_uses_env_var_and_creates_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "session-abc"
     monkeypatch.setenv(SCRATCH_DIR_ENV, str(target))
     assert not target.exists()
@@ -75,9 +71,7 @@ async def test_kernel_exec_cell_receives_quartz_scratch_dir(tmp_path: Path) -> N
     await kernel.astart()
     try:
         kernel.configure(scratch_dir=sdir)
-        res = await kernel.exec_cell(
-            'p = scratch() / "probe.txt"\nwrite(p, "hello scratch")\nprint(p.read_text())'
-        )
+        res = await kernel.exec_cell('p = scratch() / "probe.txt"\nwrite(p, "hello scratch")\nprint(p.read_text())')
         assert res.ok, res.stderr
         assert "hello scratch" in res.stdout
         assert (sdir / "probe.txt").read_text() == "hello scratch"
@@ -159,9 +153,7 @@ def test_cmd_scratch_list_and_clear(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert clear_scratch_dir(sdir) == 0
 
 
-def test_reset_and_switch_session_rebind_scratch_and_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_reset_and_switch_session_rebind_scratch_and_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt, kernel = _make_runtime(tmp_path, monkeypatch)
     old_id = rt.active_session.id
     old_sdir = session_scratch_dir(old_id)

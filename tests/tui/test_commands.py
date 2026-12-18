@@ -33,6 +33,7 @@ from quartz.tui.render import BlockPrinter
 
 # --- from test_commands.py ---
 
+
 def test_command_registry_registration_and_dispatch() -> None:
     reg = CommandRegistry()
     calls: list[str] = []
@@ -205,24 +206,21 @@ def test_real_runtime_cmd_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 def test_real_runtime_cmd_continue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_real_runtime(tmp_path, monkeypatch)
     target_session = Session.create(tmp_path)
-    target_session.save_messages(
-        [{"role": "user", "content": "old task"}, {"role": "assistant", "content": "done"}]
-    )
+    target_session.save_messages([{"role": "user", "content": "old task"}, {"role": "assistant", "content": "done"}])
     target_session.save_usage({"prompt_tokens": 420, "total_prompt_tokens": 420})
     assert _handle_slash_command(rt, f"/continue {target_session.id}") is False
     assert rt.active_session.id == target_session.id
     assert rt.messages[0]["content"] == "old task"
-    assert rt.messages[-1]["content"] == "done" 
+    assert rt.messages[-1]["content"] == "done"
     assert rt.usage_stats.prompt_tokens == 420
     assert rt._restarted_log == [True]  # type: ignore[attr-defined]
 
 
-def test_real_runtime_cmd_model_handles_credential_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_real_runtime_cmd_model_handles_credential_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_real_runtime(tmp_path, monkeypatch)
     monkeypatch.setattr("quartz.tui.command_modals.is_provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["deepseek-chat"], None))
+
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
         return "deepseek"
 
@@ -251,6 +249,7 @@ def test_real_runtime_cmd_model_switch_updates_max_context_tokens(
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     monkeypatch.setattr("quartz.tui.command_modals.is_provider_ready", lambda p: True)
     monkeypatch.setattr("quartz.tui.command_modals.discover_models", lambda p: (["meta/muse-ember"], None))
+
     async def _pick(title: str, opts: list[tuple[str, str]], current: str | None = None) -> str:
         return "openrouter"
 
@@ -294,6 +293,7 @@ def test_real_runtime_cmd_image_and_clear(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 # --- from test_interactive_commands.py ---
+
 
 @pytest.fixture()
 def captured_output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
@@ -398,9 +398,7 @@ async def test_settings_with_an_argument_never_opens_a_screen(
     assert rt.progress_every == 15
 
 
-async def test_jobs_opens_the_activity_screen(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_jobs_opens_the_activity_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.tui.native_screens import NativeActivityScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
@@ -554,9 +552,7 @@ async def test_a_named_theme_applies_live_and_persists(
     assert "brings its own accents" in captured_output.getvalue()
 
 
-async def test_mcp_opens_the_screen(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_mcp_opens_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.tui.native_screens import NativeMcpScreen
 
     rt = _make_interactive_rt(tmp_path, monkeypatch)
@@ -580,6 +576,7 @@ async def test_mcp_with_an_argument_prints_instead_of_opening_a_screen(
 
 
 # --- from test_settings_commands.py ---
+
 
 def _make_rt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentRuntime:
     monkeypatch.setenv("SESSION_DIR", str(tmp_path / "sessions"))
@@ -613,9 +610,7 @@ def test_settings_show_does_not_change_rt(tmp_path: Path, monkeypatch: pytest.Mo
     assert rt.keep_recent_tokens == 32_000
 
 
-def test_settings_reserve_valid_updates_rt_and_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_reserve_valid_updates_rt_and_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings reserve 32768") is False
     assert rt.compact_reserve_tokens == 32768
@@ -624,9 +619,7 @@ def test_settings_reserve_valid_updates_rt_and_file(
     assert data["keep_recent_tokens"] == 32_000
 
 
-def test_settings_keep_valid_updates_rt_and_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_keep_valid_updates_rt_and_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings keep 50000") is False
     assert rt.keep_recent_tokens == 50000
@@ -635,9 +628,7 @@ def test_settings_keep_valid_updates_rt_and_file(
     assert data["compact_reserve_tokens"] == 16_384
 
 
-def test_settings_progress_updates_rt_and_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_progress_updates_rt_and_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings progress 10") is False
     assert rt.progress_every == 10
@@ -650,9 +641,7 @@ def test_settings_progress_updates_rt_and_file(
     assert data["progress_every"] == 0
 
 
-def test_settings_progress_rejects_invalid_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_progress_rejects_invalid_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings progress abc") is False
     assert _handle_slash_command(rt, "/settings progress -1") is False
@@ -661,9 +650,7 @@ def test_settings_progress_rejects_invalid_values(
     assert not (tmp_path / "config.json").exists()
 
 
-def test_settings_progress_edit_preserves_compaction_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_progress_edit_preserves_compaction_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings reserve 32768") is False
     assert _handle_slash_command(rt, "/settings progress 7") is False
@@ -693,9 +680,7 @@ def test_settings_reset_restores_defaults(tmp_path: Path, monkeypatch: pytest.Mo
     assert data["progress_every"] == DEFAULT_PROGRESS_EVERY
 
 
-def test_settings_rejects_invalid_values_without_saving(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_settings_rejects_invalid_values_without_saving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, "/settings reserve abc") is False
     assert _handle_slash_command(rt, "/settings bogus 1") is False
@@ -722,17 +707,13 @@ def test_settings_accepts_the_config_file_key_names(
 
 
 @pytest.mark.parametrize("spelling", ["progress", "progress_every"])
-def test_progress_accepts_both_spellings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
-) -> None:
+def test_progress_accepts_both_spellings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str) -> None:
     rt = _make_rt(tmp_path, monkeypatch)
     assert _handle_slash_command(rt, f"/settings {spelling} 12") is False
     assert rt.progress_every == 12
 
 
-def test_saved_confirmation_says_when_it_applies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_saved_confirmation_says_when_it_applies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The missing fact: the edit lands now, but a running turn keeps its cadence."""
     rt = _make_rt(tmp_path, monkeypatch)
     printed: list[str] = []
@@ -824,7 +805,7 @@ async def test_handle_submitted_idle_expands_skill_slash_command(tmp_path: Path)
     assert turns == [True]
     assert len(rt.messages) == 1
     content = rt.messages[0]["content"]
-    assert content.startswith("/quick-skill do the task\n\n<skill name=\"quick-skill\"")
+    assert content.startswith('/quick-skill do the task\n\n<skill name="quick-skill"')
     assert str(skill_md) in content
     assert "Follow these exact instructions." in content
     # The printed user prompt stays clean without dumping SKILL.md.
