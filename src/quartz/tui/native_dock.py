@@ -21,7 +21,7 @@ from rich.text import Text
 from quartz.core.loop import SteeringQueue
 from quartz.tui.banner import BannerState, branch_for, format_banner_text
 from quartz.tui.completion import CompletionEngine
-from quartz.tui.dock_completions import CompletionPopup
+from quartz.tui.dock_completions import CompletionDebouncer, CompletionPopup
 from quartz.tui.dock_history import HistoryNavigator
 from quartz.tui.dock_input_flow import DockInputFlowMixin
 from quartz.tui.dock_turn import (
@@ -38,12 +38,12 @@ from quartz.tui.native_keys import InputEvent, KeyDecoder, KeyEvent, PasteEvent
 from quartz.tui.native_modals import NativeModal
 from quartz.tui.native_pickers import NativeCommandPalette
 from quartz.tui.native_renderer import (
-    CommandOutputWindow,
+    DockFrame,
+    DockFrameState,
     InlineRenderer,
-    _CompletionsSlot,
     build_progress_renderable,
+    compose_dock_frame,
     format_divider_text,
-    render_dock_frame,
 )
 from quartz.tui.native_terminal import TerminalSession, finish_dock_exit, terminal_size
 from quartz.tui.palette import active_palette, palette_for_name, resolve_theme_name, set_active_palette
@@ -100,15 +100,14 @@ class NativeDock(DockInputFlowMixin):
         self._transient_status: Any | None = None
         self._command_output: list[Any] | None = None
         self._command_output_scroll_offset = 0
-        self._command_output_total_lines = 0
-        self._command_output_content_budget = 0
+        self._last_frame: DockFrame | None = None
         self._active_tracker: Any | None = None
         self._turn_task: asyncio.Task[None] | None = None
         self._shell_task: asyncio.Task[Any] | None = None
 
         self._editor = TextBuffer("", multiline=True)
         self._completions = CompletionPopup()
-        self._completions_slot = _CompletionsSlot(self._schedule_paint)
+        self._completion_debouncer = CompletionDebouncer()
         self._engine = CompletionEngine(self.rt.cwd)
 
         self._modal_stack: list[NativeModal] = []
@@ -123,8 +122,8 @@ class NativeDock(DockInputFlowMixin):
     def input(self) -> Any:
         return self._editor
     @property
-    def completions_pane(self) -> Any:
-        return self._completions_slot
+    def last_frame(self) -> DockFrame | None:
+        return self._last_frame
     @property
     def is_turn_running(self) -> bool:
         with self._lock:
@@ -194,6 +193,7 @@ class NativeDock(DockInputFlowMixin):
             if self._esc_timer is not None:
                 self._esc_timer.cancel()
                 self._esc_timer = None
+            self._completion_debouncer.cancel()
             tasks_to_cancel = [t for t in (bg_task, tick_task, *list(self._tasks)) if t is not None]
             for task in tasks_to_cancel:
                 if not task.done():
@@ -319,6 +319,8 @@ class NativeDock(DockInputFlowMixin):
         # popup owns the arrows), navigation scrolls the pane -- this is the
         # only way to reach /prompt or /helpers output past one screen. The
         # draft is preserved; Esc dismisses the pane and restores the keys.
+        if key in ("up", "ctrl+p", "down", "ctrl+n"):
+            self._flush_completions()
         if (
             self.has_command_output
             and not self.completions_visible()
@@ -345,6 +347,7 @@ class NativeDock(DockInputFlowMixin):
         self._schedule_paint()
 
     def _cursor_up_or_history(self) -> None:
+        self._flush_completions()
         if self.completions_visible():
             self.cycle_completion(-1)
             return
@@ -355,6 +358,7 @@ class NativeDock(DockInputFlowMixin):
             self._refresh_completions()
 
     def _cursor_down_or_history(self) -> None:
+        self._flush_completions()
         if self.completions_visible():
             self.cycle_completion(1)
             return
@@ -380,6 +384,48 @@ class NativeDock(DockInputFlowMixin):
 
     # -- Frame composition & painting -------------------------------------
 
+    def _build_frame_state(self, width: int, height: int) -> DockFrameState:
+        """Capture an immutable snapshot of dock state for pure frame composition."""
+        with self._lock:
+            command_output = tuple(self._command_output) if self._command_output else ()
+            scroll_offset = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
+            bg_jobs = tuple(self._bg_jobs)
+        return DockFrameState(
+            width=width,
+            max_height=height,
+            progress=self._progress_renderable(),
+            divider_top=self._divider_text(width),
+            editor=self._editor,
+            banner=self._banner_text(width),
+            completion_items=tuple(self._completions.items),
+            completion_selected=self._completions.index,
+            bg_jobs=bg_jobs,
+            command_output=command_output,
+            command_output_scroll_offset=scroll_offset,
+        )
+
+    def compose_frame(
+        self,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> DockFrame:
+        """Compose and record the immutable ``DockFrame`` for the current dock state."""
+        if width is None or height is None:
+            dims_w, dims_h = self._terminal_dims()
+            if width is None:
+                width = dims_w
+            if height is None:
+                height = dims_h
+        frame = compose_dock_frame(self._build_frame_state(width, height))
+        with self._lock:
+            self._last_frame = frame
+            if frame.command_output_window is not None:
+                # Write the clamped offset back so a resize/rewrap cannot leave
+                # the requested offset past the end of the pane.
+                self._command_output_scroll_offset = frame.command_output_window.scroll_offset
+        return frame
+
     def render_frame(
         self,
         *,
@@ -387,42 +433,12 @@ class NativeDock(DockInputFlowMixin):
         height: int | None = None,
     ) -> tuple[list[str], tuple[int, int] | None]:
         """Build the ANSI lines and optional cursor position for the current frame."""
-        if width is None or height is None:
-            dims_w, dims_h = self._terminal_dims()
-            if width is None:
-                width = dims_w
-            if height is None:
-                height = dims_h
         if self._modal_stack:
+            if width is None:
+                width = self._terminal_dims()[0]
             return self._modal_stack[-1].render(width)
-        with self._lock:
-            command_output = list(self._command_output) if self._command_output else None
-            scroll_offset = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
-            bg_jobs = list(self._bg_jobs)
-        window_holder: list[CommandOutputWindow] = []
-        frame = render_dock_frame(
-            width=width,
-            progress=self._progress_renderable(),
-            divider_top=self._divider_text(width),
-            editor=self._editor,
-            completions=self._completions_slot.content,
-            banner=self._banner_text(width),
-            bg_jobs=bg_jobs,
-            command_output=command_output,
-            max_height=height,
-            command_output_scroll_offset=scroll_offset,
-            command_output_window=window_holder,
-        )
-        if window_holder:
-            # Cache the clamped window so scroll keys paginate against real
-            # totals, and write the clamped offset back (a resize/rewrap may
-            # have shrunk the maximum between keypresses).
-            window = window_holder[0]
-            with self._lock:
-                self._command_output_total_lines = window.total_lines
-                self._command_output_content_budget = window.content_budget
-                self._command_output_scroll_offset = window.scroll_offset
-        return frame
+        frame = self.compose_frame(width=width, height=height)
+        return list(frame.lines), frame.cursor
 
     def _paint_now(self, *, force: bool = False) -> None:
         self._paint_scheduled = False

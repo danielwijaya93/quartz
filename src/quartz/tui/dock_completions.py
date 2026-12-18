@@ -8,8 +8,11 @@ a selection so it does not immediately reopen.
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from quartz.tui.completion import Completion
 
@@ -17,7 +20,82 @@ from quartz.tui.completion import Completion
 #: against the text it just wrote.
 SUPPRESS_SECONDS = 0.2
 
-__all__ = ["SUPPRESS_SECONDS", "CompletionPopup"]
+#: Delay before running completion filtering during rapid typing.
+DEBOUNCE_SECONDS = 0.05
+
+__all__ = [
+    "DEBOUNCE_SECONDS",
+    "SUPPRESS_SECONDS",
+    "CompletionDebouncer",
+    "CompletionPopup",
+    "is_completion_trigger",
+]
+
+
+def is_completion_trigger(text_before_cursor: str) -> bool:
+    """Fast check for whether *text_before_cursor* can trigger `/cmd` or `@file` completions."""
+    if text_before_cursor.startswith("/") and " " not in text_before_cursor:
+        return True
+    stripped = text_before_cursor.rstrip()
+    if not stripped:
+        return False
+    word_start = text_before_cursor.rfind(" ", 0, len(stripped))
+    return text_before_cursor[word_start + 1 :].startswith("@")
+
+
+class CompletionDebouncer:
+    """Coalesces rapid completion queries onto a single delayed evaluation.
+
+    When no asyncio loop is active (or ``delay_s <= 0``), runs synchronously
+    so unit tests and headless callers stay deterministic without sleeps.
+    """
+
+    def __init__(self, delay_s: float = DEBOUNCE_SECONDS) -> None:
+        self.delay_s = max(0.0, float(delay_s))
+        self._handle: Any | None = None
+        self._pending: Callable[[], None] | None = None
+
+    @property
+    def has_pending(self) -> bool:
+        return self._pending is not None
+
+    def schedule(
+        self,
+        callback: Callable[[], None],
+        *,
+        loop: asyncio.AbstractEventLoop | None = None,
+        immediate: bool = False,
+    ) -> None:
+        """Schedule *callback* after ``delay_s``, replacing any pending call."""
+        self.cancel()
+        if immediate or self.delay_s <= 0.0 or loop is None or loop.is_closed():
+            callback()
+            return
+        self._pending = callback
+        self._handle = loop.call_later(self.delay_s, self._fire)
+
+    def flush(self) -> bool:
+        """Run any pending debounced callback immediately. Returns True if one ran."""
+        cb = self._pending
+        self.cancel()
+        if cb is None:
+            return False
+        cb()
+        return True
+
+    def cancel(self) -> None:
+        """Cancel any pending debounced callback without running it."""
+        if self._handle is not None:
+            self._handle.cancel()
+            self._handle = None
+        self._pending = None
+
+    def _fire(self) -> None:
+        cb = self._pending
+        self._handle = None
+        self._pending = None
+        if cb is not None:
+            cb()
 
 
 @dataclass

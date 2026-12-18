@@ -245,6 +245,60 @@ class CommandOutputWindow:
     def max_offset(self) -> int:
         return max(0, self.total_lines - self.content_budget)
 
+    def scrolled(self, key: str) -> int | None:
+        """Compute the next clamped scroll offset for a navigation key, or None if unhandled."""
+        page = self.content_budget or 10
+        if key in ("up", "ctrl+p"):
+            target = self.scroll_offset - 1
+        elif key in ("down", "ctrl+n"):
+            target = self.scroll_offset + 1
+        elif key == "pageup":
+            target = self.scroll_offset - page
+        elif key == "pagedown":
+            target = self.scroll_offset + page
+        elif key == "home":
+            target = 0
+        elif key == "end":
+            target = self.max_offset
+        else:
+            return None
+        return min(max(0, target), self.max_offset)
+
+
+@dataclass(frozen=True, slots=True)
+class DockFrameState:
+    """Immutable snapshot of dock state passed into ``compose_dock_frame``."""
+
+    width: int
+    max_height: int | None
+    progress: Any | None
+    divider_top: Text
+    editor: Any
+    banner: Text
+    completion_items: tuple[Any, ...] = ()
+    completion_selected: int | None = None
+    completions: Text | None = None
+    bg_jobs: tuple[dict[str, Any], ...] = ()
+    command_output: tuple[Any, ...] = ()
+    command_output_scroll_offset: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DockFrame:
+    """Rendered ANSI lines, cursor, and derived layout geometry for one frame."""
+
+    lines: tuple[str, ...]
+    cursor: tuple[int, int]
+    width: int
+    max_height: int | None
+    editor_top: int
+    editor_rows: int
+    command_output_window: CommandOutputWindow | None = None
+
+    @property
+    def total_rows(self) -> int:
+        return len(self.lines)
+
 
 def render_command_output_window(
     items: Sequence[Any],
@@ -393,6 +447,65 @@ def build_bg_jobs_renderable(
     return Group(*rows)
 
 
+def compose_dock_frame(state: DockFrameState) -> DockFrame:
+    """Purely compose a ``DockFrame`` (lines, cursor, and derived layout) from ``state``."""
+    width = state.width
+    lines: list[str] = []
+    if state.progress is not None:
+        lines.extend(render_rich_lines(state.progress, width))
+    lines.extend(render_rich_lines(state.divider_top, width))
+
+    prompt_prefix = "❯ "
+    ed = state.editor.render(max(1, width - len(prompt_prefix)), max_height=8)
+    editor_top = len(lines)
+    pal = active_palette()
+    for idx, row_text in enumerate(ed.lines):
+        row = Text()
+        row.append(prompt_prefix if idx == 0 else "  ", style=pal.accent if idx == 0 else "")
+        row.append_text(row_text)
+        rendered = render_rich_lines(row, width)
+        lines.append(rendered[0] if rendered else "")
+    editor_rows = len(lines) - editor_top
+    cursor = (editor_top + ed.cursor[0], len(prompt_prefix) + ed.cursor[1])
+
+    completions_renderable = state.completions
+    if completions_renderable is None and state.completion_items:
+        completions_renderable = format_completion_rows(
+            list(state.completion_items), state.completion_selected, width
+        )
+    if completions_renderable is not None:
+        lines.extend(render_rich_lines(completions_renderable, width))
+    lines.extend(render_rich_lines(format_divider_text(width=width), width))
+    if state.bg_jobs:
+        bg_renderable = build_bg_jobs_renderable(state.bg_jobs, width)
+        if bg_renderable is not None:
+            lines.extend(render_rich_lines(bg_renderable, width))
+            lines.extend(render_rich_lines(format_divider_text(width=width), width))
+    lines.extend(render_rich_lines(state.banner, width))
+
+    window: CommandOutputWindow | None = None
+    if state.command_output:
+        available = max(3, state.max_height - len(lines) - 2) if state.max_height is not None else 24
+        cmd_lines, window = render_command_output_window(
+            state.command_output,
+            width,
+            max_lines=available,
+            scroll_offset=state.command_output_scroll_offset,
+        )
+        if cmd_lines:
+            lines.append("")
+            lines.extend(cmd_lines)
+    return DockFrame(
+        lines=tuple(lines),
+        cursor=cursor,
+        width=width,
+        max_height=state.max_height,
+        editor_top=editor_top,
+        editor_rows=editor_rows,
+        command_output_window=window,
+    )
+
+
 def render_dock_frame(
     *,
     width: int,
@@ -408,43 +521,36 @@ def render_dock_frame(
     command_output_window: list[CommandOutputWindow] | None = None,
 ) -> tuple[list[str], tuple[int, int]]:
     """Render the inline dock frame and return ``(ansi_lines, cursor)``."""
-    lines: list[str] = []
-    if progress is not None:
-        lines.extend(render_rich_lines(progress, width))
-    lines.extend(render_rich_lines(divider_top, width))
-
-    prompt_prefix = "❯ "
-    ed = editor.render(max(1, width - len(prompt_prefix)), max_height=8)
-    editor_top = len(lines)
-    pal = active_palette()
-    for idx, row_text in enumerate(ed.lines):
-        row = Text()
-        row.append(prompt_prefix if idx == 0 else "  ", style=pal.accent if idx == 0 else "")
-        row.append_text(row_text)
-        rendered = render_rich_lines(row, width)
-        lines.append(rendered[0] if rendered else "")
-    cursor = (editor_top + ed.cursor[0], len(prompt_prefix) + ed.cursor[1])
-
-    if completions is not None:
-        lines.extend(render_rich_lines(completions, width))
-    lines.extend(render_rich_lines(format_divider_text(width=width), width))
-    if bg_jobs:
-        bg_renderable = build_bg_jobs_renderable(bg_jobs, width)
-        if bg_renderable is not None:
-            lines.extend(render_rich_lines(bg_renderable, width))
-            lines.extend(render_rich_lines(format_divider_text(width=width), width))
-    lines.extend(render_rich_lines(banner, width))
-    if command_output:
-        available = max(3, max_height - len(lines) - 2) if max_height is not None else 24
-        cmd_lines, window = render_command_output_window(
-            command_output, width, max_lines=available, scroll_offset=command_output_scroll_offset
+    frame = compose_dock_frame(
+        DockFrameState(
+            width=width,
+            max_height=max_height,
+            progress=progress,
+            divider_top=divider_top,
+            editor=editor,
+            banner=banner,
+            completions=completions,
+            bg_jobs=tuple(bg_jobs) if bg_jobs else (),
+            command_output=tuple(command_output) if command_output else (),
+            command_output_scroll_offset=command_output_scroll_offset,
         )
-        if command_output_window is not None:
-            command_output_window.append(window)
-        if cmd_lines:
-            lines.append("")
-            lines.extend(cmd_lines)
-    return lines, cursor
+    )
+    if command_output_window is not None and frame.command_output_window is not None:
+        command_output_window.append(frame.command_output_window)
+    return list(frame.lines), frame.cursor
+
+
+@dataclass(frozen=True, slots=True)
+class _PaintedFrame:
+    """Immutable snapshot of the currently painted inline region and viewport dimensions."""
+
+    lines: tuple[str, ...] = ()
+    viewport_width: int | None = None
+    viewport_height: int | None = None
+
+    @property
+    def row_count(self) -> int:
+        return len(self.lines)
 
 
 class InlineRenderer:
@@ -453,22 +559,24 @@ class InlineRenderer:
     def __init__(self, stream: TextIO) -> None:
         self._stream = stream
         self._lock = threading.Lock()
-        self._painted_lines: list[str] = []
+        self._frame = _PaintedFrame()
         self._cursor_row = 0
         self._cursor_visible = True
-        self._painted_width: int | None = None
-        self._painted_height: int | None = None
         self._scrollback_width: int | None = None
         self._history: deque[_ScrollbackEntry] = deque(maxlen=_MAX_SCROLLBACK_ENTRIES)
         self._pending_scrollback: list[str] = []
 
     @property
     def painted_height(self) -> int:
-        return len(self._painted_lines)
+        return self._frame.row_count
 
     @property
     def painted_width(self) -> int | None:
-        return self._painted_width
+        return self._frame.viewport_width
+
+    @property
+    def viewport_height(self) -> int | None:
+        return self._frame.viewport_height
 
     @property
     def cursor_row(self) -> int:
@@ -509,21 +617,26 @@ class InlineRenderer:
             pending = "".join(self._pending_scrollback)
             self._pending_scrollback.clear()
 
+        new_lines = tuple(lines)
+        prev = self._frame
+        next_vh = height if height is not None else prev.viewport_height
         height_changed = (
             height is not None
-            and self._painted_height is not None
-            and self._painted_height != height
+            and prev.viewport_height is not None
+            and prev.viewport_height != height
         )
 
         if (
             not pending
             and not force
             and not height_changed
-            and lines == self._painted_lines
-            and self._painted_width == width
+            and new_lines == prev.lines
+            and prev.viewport_width == width
         ):
-            if height is not None:
-                self._painted_height = height
+            if height is not None and prev.viewport_height != height:
+                self._frame = _PaintedFrame(
+                    lines=prev.lines, viewport_width=prev.viewport_width, viewport_height=height
+                )
             # Only move cursor if needed
             self._park_cursor(cursor)
             return
@@ -531,30 +644,33 @@ class InlineRenderer:
         out: list[str] = [_SYNC_BEGIN, _HIDE_CURSOR]
 
         if pending:
-            if self._painted_lines:
+            if prev.lines:
                 out.append(self._move_to_region_top())
                 out.append("\x1b[J")
             out.append(pending)
             if not pending.endswith("\n"):
                 out.append("\n")
-            self._painted_lines = []
+            prev = _PaintedFrame(
+                lines=(), viewport_width=prev.viewport_width, viewport_height=prev.viewport_height
+            )
+            self._frame = prev
             self._cursor_row = 0
 
-        if self._painted_lines:
+        if prev.lines:
             out.append(self._move_to_region_top())
 
-        prev_len = len(self._painted_lines)
-        new_len = len(lines)
+        prev_len = prev.row_count
+        new_len = len(new_lines)
         full_redraw = (
             force
             or height_changed
-            or not self._painted_lines
-            or self._painted_width != width
+            or not prev.lines
+            or prev.viewport_width != width
             or new_len != prev_len
         )
 
         if full_redraw:
-            for idx, line in enumerate(lines):
+            for idx, line in enumerate(new_lines):
                 if idx > 0:
                     out.append("\r\n")
                 out.append("\r\x1b[2K")
@@ -564,7 +680,7 @@ class InlineRenderer:
         else:
             # Same height and width: line-diff only changed rows
             cur = 0
-            for idx, (old, new) in enumerate(zip(self._painted_lines, lines, strict=True)):
+            for idx, (old, new) in enumerate(zip(prev.lines, new_lines, strict=True)):
                 if old == new:
                     continue
                 if idx > cur:
@@ -574,10 +690,9 @@ class InlineRenderer:
                 cur = idx
             final_row = cur
 
-        self._painted_lines = list(lines)
-        self._painted_width = width
-        if height is not None:
-            self._painted_height = height
+        self._frame = _PaintedFrame(
+            lines=new_lines, viewport_width=width, viewport_height=next_vh
+        )
         if self._scrollback_width is None:
             self._scrollback_width = width
         self._cursor_row = final_row
@@ -607,7 +722,7 @@ class InlineRenderer:
     def _park_cursor(self, cursor: tuple[int, int] | None) -> None:
         if cursor is None and not self._cursor_visible:
             return
-        seq = self._cursor_move_seq(cursor, len(self._painted_lines))
+        seq = self._cursor_move_seq(cursor, self._frame.row_count)
         if seq:
             self._write("".join(seq))
 
@@ -639,19 +754,24 @@ class InlineRenderer:
         if body and not body.endswith("\n"):
             body += "\n"
         self._write("\x1b[3J\x1b[2J\x1b[H" + body)
-        self._painted_lines = []
+        self._frame = _PaintedFrame(
+            lines=(), viewport_width=columns, viewport_height=self._frame.viewport_height
+        )
         self._cursor_row = 0
-        self._painted_width = columns
         self._scrollback_width = columns
         return True
 
     def clear_region(self) -> None:
         """Erase only the inline dock region on exit, preserving scrollback above."""
         seq = [_SHOW_CURSOR]
-        if self._painted_lines:
+        if self._frame.lines:
             seq.append(self._move_to_region_top())
             seq.append("\x1b[J")
-        self._painted_lines = []
+        self._frame = _PaintedFrame(
+            lines=(),
+            viewport_width=self._frame.viewport_width,
+            viewport_height=self._frame.viewport_height,
+        )
         self._cursor_row = 0
         self._cursor_visible = True
         self._write("".join(seq))
