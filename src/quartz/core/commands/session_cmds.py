@@ -240,12 +240,14 @@ def _format_session_usage(rt: AgentRuntime) -> CommandResult:
 
     total_calls = sum(r.event_count for r in model_rows)
     rate_suffix = ""
+    turn_count_raw = getattr(rt, "turn_count", 0)
+    turn_count = turn_count_raw if isinstance(turn_count_raw, int) and not isinstance(turn_count_raw, bool) else 0
     if total_calls > 0:
         call_word = "call" if total_calls == 1 else "calls"
         rate_suffix = f" ({format_cost_usd(total_cost / total_calls)}/call across {total_calls} {call_word})"
-    elif rt.turn_count > 0 and (has_mem or total_cost > 0.0):
-        turn_word = "turn" if rt.turn_count == 1 else "turns"
-        rate_suffix = f" ({format_cost_usd(total_cost / rt.turn_count)}/turn across {rt.turn_count} {turn_word})"
+    elif turn_count > 0 and (has_mem or total_cost > 0.0):
+        turn_word = "turn" if turn_count == 1 else "turns"
+        rate_suffix = f" ({format_cost_usd(total_cost / turn_count)}/turn across {turn_count} {turn_word})"
 
     overflow_note = ""
     if stats.is_overflowing(rt.max_context_tokens):
