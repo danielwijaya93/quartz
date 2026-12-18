@@ -11,6 +11,7 @@ from quartz.core.commands import mcp_cmds as _mcp_cmds
 from quartz.core.commands import model_cmds as _model_cmds
 from quartz.core.commands import session_cmds as _session_cmds
 from quartz.core.commands import settings_cmds as _settings_cmds
+from quartz.core.commands import trace_cmds as _trace_cmds
 from quartz.core.commands.mcp_cmds import (
     areload_runtime_mcp,
     cmd_mcp,
@@ -29,9 +30,10 @@ from quartz.core.commands.registry import (
 )
 from quartz.core.commands.session_cmds import cmd_compact, cmd_jobs, cmd_schedule, switch_session
 from quartz.core.commands.settings_cmds import apply_settings_default_model, cmd_settings
+from quartz.core.commands.trace_cmds import cmd_trace
 
 # Keep submodules referenced so registration decorators are guaranteed to execute.
-_ = (_model_cmds, _session_cmds, _settings_cmds, _mcp_cmds)
+_ = (_model_cmds, _session_cmds, _settings_cmds, _mcp_cmds, _trace_cmds)
 
 __all__ = [
     "COMMAND_REGISTRY",
@@ -49,6 +51,7 @@ __all__ = [
     "cmd_mcp",
     "cmd_schedule",
     "cmd_settings",
+    "cmd_trace",
     "format_mcp_detail",
     "list_mcp_servers",
     "resolve_model_arg",

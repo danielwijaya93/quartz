@@ -26,6 +26,7 @@ def isolated_quartz_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[N
     overrides = {
         "QUARTZ_DB_PATH": root / "quartz.db",
         "QUARTZ_CONFIG_FILE": root / "config.json",
+        "QUARTZ_TRACE_FILE": root / "traces" / "cells.jsonl",
         "SESSION_DIR": root / "sessions",
     }
     previous = {key: os.environ.get(key) for key in overrides}
