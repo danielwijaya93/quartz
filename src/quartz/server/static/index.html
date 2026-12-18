@@ -61,6 +61,11 @@
     </button>
 
     <main id="terminal-mount" class="TerminalMount"></main>
+    <div id="conn-status" class="ConnStatus Mono" role="status" aria-live="polite" data-conn-state="connecting">
+      <span class="ConnStatus-dot" aria-hidden="true"></span>
+      <span id="conn-status-label" class="ConnStatus-label">Connecting</span>
+      <button id="btn-conn-retry" class="ConnStatus-retry Mono" type="button" hidden>reconnect</button>
+    </div>
     <button id="btn-jump-bottom" class="JumpBottomBtn" type="button" aria-label="Jump to bottom" hidden>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
         <path d="M12 5v14M19 12l-7 7-7-7"/>
@@ -96,14 +101,14 @@
               <span id="active-sessions-head">active sessions</span>
               <button id="btn-close-idle" class="ChipBtn Mono" type="button" hidden>close idle</button>
             </div>
-            <ul id="active-terminals" class="ItemList"></ul>
+            <ul id="active-terminals" class="ItemList" data-view-state="loading"></ul>
           </section>
 
           <section class="DrawerSection">
             <div class="SectionHead Mono">
               <span>recent workspaces</span>
             </div>
-            <ul id="recent-workspaces" class="ItemList"></ul>
+            <ul id="recent-workspaces" class="ItemList" data-view-state="loading"></ul>
           </section>
 
           <section class="DrawerSection">
@@ -119,7 +124,7 @@
               <span id="browse-path" class="Muted Mono">~</span>
               <button id="browse-open-here" class="ChipBtn AccentChip Mono" type="button">+ start here</button>
             </div>
-            <ul id="browse-dirs" class="ItemList"></ul>
+            <ul id="browse-dirs" class="ItemList" data-view-state="loading"></ul>
           </section>
 
           <section class="DrawerSection">
@@ -151,7 +156,7 @@
     <div class="FilesFilterBar">
       <input id="files-filter" class="FieldInput Mono" type="search" placeholder="filter files…" aria-label="Filter files">
     </div>
-    <ul id="files-list" class="FileList"></ul>
+    <ul id="files-list" class="FileList" data-view-state="loading"></ul>
   </dialog>
 
   <!-- HTML / Image Preview Modal -->

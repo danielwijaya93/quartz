@@ -339,6 +339,104 @@ html, body {
 
 .JumpBottomBtn:active { background: var(--surface-2); }
 
+/* Terminal SSE Connection & Staleness Indicator */
+.ConnStatus {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  right: 10px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--rail);
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.2;
+  max-width: calc(100vw - 68px);
+}
+
+.ConnStatus[data-conn-state="live"]:not(.is-stale) {
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.ConnStatus[data-conn-state="reconnecting"],
+.ConnStatus.is-stale {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.ConnStatus[data-conn-state="disconnected"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.ConnStatus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.ConnStatus[data-conn-state="live"] .ConnStatus-dot { background: var(--ok); }
+.ConnStatus[data-conn-state="connecting"] .ConnStatus-dot { background: var(--accent); }
+.ConnStatus[data-conn-state="reconnecting"] .ConnStatus-dot,
+.ConnStatus.is-stale .ConnStatus-dot { background: var(--warn); }
+.ConnStatus[data-conn-state="disconnected"] .ConnStatus-dot { background: var(--danger); }
+
+.ConnStatus-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ConnStatus-retry {
+  border: 1px solid currentColor;
+  background: var(--surface);
+  color: inherit;
+  border-radius: var(--r-xs);
+  padding: 1px 6px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ConnStatus-retry:active { background: var(--surface-2); }
+
+/* Explicit 4-State List Rows (loading / empty / error / ready) */
+.StateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.StateRow.is-loading { color: var(--muted); }
+.StateRow.is-empty { color: var(--muted); }
+.StateRow.is-error { color: var(--danger); }
+
+.StateRow-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.RetryBtn {
+  border-color: var(--danger);
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
 .PrimaryBtn {
   border: 1px solid var(--accent);
   background: var(--accent);

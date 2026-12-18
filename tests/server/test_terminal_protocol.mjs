@@ -7,8 +7,11 @@ import {
   buildStreamUrl,
   createResizeScheduler,
   decodeB64Bytes,
+  describeConnectionState,
   filterTerminals,
+  formatSyncAge,
   isValidFontSize,
+  resolveListViewState,
   selectInboxTerminals,
   sessionCode,
   shortPath,
@@ -196,4 +199,70 @@ test('createResizeScheduler flushes latest size after an in-flight resize comple
     { termId: 'term-1', cols: 80, rows: 24 },
     { termId: 'term-1', cols: 64, rows: 18 },
   ]);
+});
+
+test('formatSyncAge formats sub-minute, minute, hour, and day staleness ages', () => {
+  assert.equal(formatSyncAge(0), 'just now');
+  assert.equal(formatSyncAge(-500), 'just now');
+  assert.equal(formatSyncAge(4999), 'just now');
+  assert.equal(formatSyncAge(12_000), '12s ago');
+  assert.equal(formatSyncAge(245_000), '4m ago');
+  assert.equal(formatSyncAge(7_200_000), '2h ago');
+  assert.equal(formatSyncAge(172_800_000), '2d ago');
+  assert.equal(formatSyncAge(null), '');
+  assert.equal(formatSyncAge(undefined), '');
+  assert.equal(formatSyncAge(Number.NaN), '');
+});
+
+test('describeConnectionState returns state, label, stale, and canRetry for all 4 SSE states', () => {
+  const now = 1_000_000;
+
+  assert.deepEqual(describeConnectionState('connecting', null, now), {
+    state: 'connecting',
+    label: 'Connecting',
+    stale: false,
+    canRetry: false,
+  });
+
+  assert.deepEqual(describeConnectionState('live', now - 2_000, now), {
+    state: 'live',
+    label: 'Live',
+    stale: false,
+    canRetry: false,
+  });
+
+  assert.deepEqual(describeConnectionState('live', now - 20_000, now), {
+    state: 'live',
+    label: 'Live · Last synced 20s ago',
+    stale: true,
+    canRetry: false,
+  });
+
+  assert.deepEqual(describeConnectionState('reconnecting', now - 12_000, now), {
+    state: 'reconnecting',
+    label: 'Reconnecting · Last synced 12s ago',
+    stale: true,
+    canRetry: true,
+  });
+
+  assert.deepEqual(describeConnectionState('disconnected', now - 240_000, now), {
+    state: 'disconnected',
+    label: 'Offline · Last synced 4m ago',
+    stale: true,
+    canRetry: true,
+  });
+
+  assert.deepEqual(describeConnectionState('disconnected', null, now), {
+    state: 'disconnected',
+    label: 'Offline',
+    stale: true,
+    canRetry: true,
+  });
+});
+
+test('resolveListViewState selects loading > error > empty > ready', () => {
+  assert.equal(resolveListViewState({ loading: true, error: new Error('x'), count: 5 }), 'loading');
+  assert.equal(resolveListViewState({ loading: false, error: 'network error', count: 5 }), 'error');
+  assert.equal(resolveListViewState({ loading: false, error: null, count: 0 }), 'empty');
+  assert.equal(resolveListViewState({ loading: false, error: null, count: 3 }), 'ready');
 });

@@ -5,8 +5,10 @@ import {
   buildStreamUrl,
   createResizeScheduler,
   decodeB64Bytes,
+  describeConnectionState,
   filterTerminals,
   isValidFontSize,
+  resolveListViewState,
   selectInboxTerminals,
   shortPath as formatShortPath,
   terminalDisplayTitle,
@@ -116,6 +118,8 @@ const state = {
   androidRailSessions: null,
   webPinned: loadWebPinned(),
   mruOrder: [],
+  connStatus: 'connecting',
+  lastSyncMs: null,
 };
 
 const els = {
@@ -128,6 +132,9 @@ const els = {
   btnRailCollapse: document.getElementById('btn-rail-collapse'),
   btnRailReopen: document.getElementById('btn-rail-reopen'),
   mount: document.getElementById('terminal-mount'),
+  connStatus: document.getElementById('conn-status'),
+  connStatusLabel: document.getElementById('conn-status-label'),
+  btnConnRetry: document.getElementById('btn-conn-retry'),
   btnJumpBottom: document.getElementById('btn-jump-bottom'),
   fileInput: document.getElementById('term-file-input'),
   btnAttach: document.getElementById('btn-term-attach'),
@@ -471,6 +478,39 @@ function initXterm() {
   }
 }
 
+function renderConnStatus() {
+  if (!els.connStatus || !els.connStatusLabel) return;
+  const info = describeConnectionState(state.connStatus, state.lastSyncMs, Date.now());
+  els.connStatus.dataset.connState = info.state;
+  els.connStatus.classList.toggle('is-stale', info.stale);
+  els.connStatusLabel.textContent = info.label;
+  if (els.btnConnRetry) {
+    els.btnConnRetry.hidden = !info.canRetry;
+  }
+}
+
+function setConnStatus(status, { synced = false } = {}) {
+  state.connStatus = status;
+  if (synced) state.lastSyncMs = Date.now();
+  renderConnStatus();
+}
+
+function reconnectActiveTerminal() {
+  if (state.termId) {
+    connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq });
+  } else {
+    boot();
+  }
+}
+
+els.btnConnRetry?.addEventListener('click', reconnectActiveTerminal);
+window.addEventListener('offline', () => setConnStatus('disconnected'));
+window.addEventListener('online', () => {
+  if (state.termId) reconnectActiveTerminal();
+});
+setInterval(renderConnStatus, 5000);
+renderConnStatus();
+
 function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) {
   if (!force && termId === state.termId && state.es && state.es.readyState !== EventSource.CLOSED) {
     state.term?.focus();
@@ -489,6 +529,7 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   touchMru(termId);
   localStorage.setItem('quartz_last_term', termId);
   renderRail();
+  setConnStatus(switchingTerm || !state.lastSyncMs ? 'connecting' : 'reconnecting');
 
   if (window.AndroidQuartz && typeof window.AndroidQuartz.onActiveTerminalChanged === 'function') {
     window.AndroidQuartz.onActiveTerminalChanged(termId);
@@ -496,10 +537,17 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   const es = new EventSource(buildStreamUrl(termId, afterSeq));
   state.es = es;
 
+  es.addEventListener('open', () => {
+    if (es !== state.es) return;
+    setConnStatus('live', { synced: true });
+  });
+
   es.addEventListener('connected', (ev) => {
+    if (es !== state.es) return;
     const data = JSON.parse(ev.data);
     state.cwd = data.cwd || state.cwd;
     if (typeof data.seq === 'number') state.lastSeq = data.seq;
+    setConnStatus('live', { synced: true });
     if (state.term) {
       const isDelta = data.replay_mode === 'delta';
       if (!isDelta) {
@@ -517,12 +565,24 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   });
 
   es.addEventListener('output', (ev) => {
+    if (es !== state.es) return;
     const data = JSON.parse(ev.data);
     if (typeof data.seq === 'number') state.lastSeq = data.seq;
+    setConnStatus('live', { synced: true });
     if (data.b64 && state.term) state.term.write(decodeB64Bytes(data.b64));
   });
 
+  es.addEventListener('error', () => {
+    if (es !== state.es) return;
+    if (es.readyState === EventSource.CLOSED || navigator.onLine === false) {
+      setConnStatus('disconnected');
+    } else {
+      setConnStatus('reconnecting');
+    }
+  });
+
   es.addEventListener('exit', (ev) => {
+    if (es !== state.es) return;
     const data = JSON.parse(ev.data);
     showToast(`quartz exited (${data.exit_code ?? 0})`);
     if (window.AndroidQuartz && typeof window.AndroidQuartz.onTerminalExited === 'function') {
@@ -534,8 +594,10 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.termId) {
-    if (!state.es || state.es.readyState === EventSource.CLOSED) {
+    if (!state.es || state.es.readyState !== EventSource.OPEN) {
       connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq });
+    } else {
+      renderConnStatus();
     }
   }
 });
@@ -627,20 +689,81 @@ async function openOrCreateTerminalIn(cwd, { forceNew = false } = {}) {
   await createTerminalIn(cwd);
 }
 
-async function refreshDrawer() {
+function renderListState(listEl, { viewState, loadingText = 'loading…', emptyText = 'none', errorText = 'failed to load', onRetry = null } = {}) {
+  if (!listEl) return;
+  listEl.dataset.viewState = viewState;
+  listEl.replaceChildren();
+  if (viewState === 'ready') return;
+
+  const li = document.createElement('li');
+  li.className = `StateRow is-${viewState} Mono`;
+  if (viewState === 'loading') {
+    li.setAttribute('role', 'status');
+    li.textContent = loadingText;
+  } else if (viewState === 'empty') {
+    li.textContent = emptyText;
+  } else if (viewState === 'error') {
+    li.setAttribute('role', 'alert');
+    const msg = document.createElement('span');
+    msg.className = 'StateRow-msg';
+    msg.textContent = errorText;
+    li.appendChild(msg);
+    if (typeof onRetry === 'function') {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'ChipBtn RetryBtn Mono';
+      retryBtn.textContent = 'retry';
+      retryBtn.addEventListener('click', () => onRetry());
+      li.appendChild(retryBtn);
+    }
+  }
+  listEl.appendChild(li);
+}
+
+async function loadDrawerTerminals() {
+  renderListState(els.activeTerminals, {
+    viewState: resolveListViewState({ loading: true }),
+    loadingText: 'loading sessions…',
+  });
   try {
-    const [termData, recentData] = await Promise.all([
-      api('/api/terminals'),
-      api('/api/workspaces/recent'),
-    ]);
+    const termData = await api('/api/terminals');
     state.localTerminals = termData.terminals || [];
     renderRail();
     renderActiveTerminals(state.localTerminals);
-    renderRecentWorkspaces(recentData.workspaces || []);
-    await loadBrowseDirs(state.browsePath || state.cwd || state.homeDir);
   } catch (err) {
-    if (err.message !== 'Unauthorized') showToast(err.message);
+    if (err.message === 'Unauthorized') return;
+    renderListState(els.activeTerminals, {
+      viewState: resolveListViewState({ error: err }),
+      errorText: err.message || 'failed to load sessions',
+      onRetry: () => loadDrawerTerminals(),
+    });
   }
+}
+
+async function loadRecentWorkspaces() {
+  renderListState(els.recentWorkspaces, {
+    viewState: resolveListViewState({ loading: true }),
+    loadingText: 'loading workspaces…',
+  });
+  try {
+    const recentData = await api('/api/workspaces/recent');
+    renderRecentWorkspaces(recentData.workspaces || []);
+  } catch (err) {
+    if (err.message === 'Unauthorized') return;
+    renderListState(els.recentWorkspaces, {
+      viewState: resolveListViewState({ error: err }),
+      errorText: err.message || 'failed to load workspaces',
+      onRetry: () => loadRecentWorkspaces(),
+    });
+  }
+}
+
+async function refreshDrawer() {
+  await Promise.allSettled([
+    loadDrawerTerminals(),
+    loadRecentWorkspaces(),
+    loadBrowseDirs(state.browsePath || state.cwd || state.homeDir),
+  ]);
 }
 
 function makeStatusPill(t) {
@@ -717,14 +840,16 @@ function renderActiveTerminals(terminals) {
   }
 
   const filtered = filterTerminals(alive, q, state.homeDir);
+  const viewState = resolveListViewState({ count: filtered.length });
 
-  if (!filtered.length) {
-    const li = document.createElement('li');
-    li.className = 'ListRow Muted Mono';
-    li.textContent = q ? 'no matching sessions' : 'none';
-    els.activeTerminals.appendChild(li);
+  if (viewState !== 'ready') {
+    renderListState(els.activeTerminals, {
+      viewState,
+      emptyText: q ? 'no matching sessions' : 'no active sessions',
+    });
     return;
   }
+  els.activeTerminals.dataset.viewState = 'ready';
 
   for (const t of filtered) {
     const li = document.createElement('li');
@@ -787,8 +912,18 @@ els.btnCloseIdle?.addEventListener('click', async () => {
 });
 
 function renderRecentWorkspaces(workspaces) {
+  const list = workspaces || [];
+  const viewState = resolveListViewState({ count: list.length });
+  if (viewState !== 'ready') {
+    renderListState(els.recentWorkspaces, {
+      viewState,
+      emptyText: 'no recent workspaces',
+    });
+    return;
+  }
+  els.recentWorkspaces.dataset.viewState = 'ready';
   els.recentWorkspaces.replaceChildren();
-  for (const ws of workspaces) {
+  for (const ws of list) {
     const li = document.createElement('li');
     li.className = 'ListRow';
     const btn = document.createElement('button');
@@ -808,15 +943,40 @@ function renderRecentWorkspaces(workspaces) {
 }
 
 async function loadBrowseDirs(dirPath) {
+  renderListState(els.browseDirs, {
+    viewState: resolveListViewState({ loading: true }),
+    loadingText: 'loading folders…',
+  });
   const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
-  const data = await api(`/api/workspaces/browse${qs}`);
+  let data;
+  try {
+    data = await api(`/api/workspaces/browse${qs}`);
+  } catch (err) {
+    if (err.message === 'Unauthorized') return;
+    renderListState(els.browseDirs, {
+      viewState: resolveListViewState({ error: err }),
+      errorText: err.message || 'failed to browse folder',
+      onRetry: () => loadBrowseDirs(dirPath),
+    });
+    return;
+  }
   state.browsePath = data.path;
   els.browsePath.textContent = shortPath(data.path);
   els.openPathInput.value = data.path;
   els.browseUp.hidden = !data.parent;
   els.browseUp.dataset.parent = data.parent || '';
+  const dirs = data.dirs || [];
+  const viewState = resolveListViewState({ count: dirs.length });
+  if (viewState !== 'ready') {
+    renderListState(els.browseDirs, {
+      viewState,
+      emptyText: 'no subfolders',
+    });
+    return;
+  }
+  els.browseDirs.dataset.viewState = 'ready';
   els.browseDirs.replaceChildren();
-  for (const d of data.dirs || []) {
+  for (const d of dirs) {
     const li = document.createElement('li');
     li.className = 'ListRow';
     const btn = document.createElement('button');
@@ -843,10 +1003,19 @@ function openPreview(file) {
 
 function renderFileList() {
   const query = (els.filesFilter?.value || '').trim().toLowerCase();
-  els.filesList.replaceChildren();
   const entries = query
     ? state.currentFileEntries.filter((e) => e.name.toLowerCase().includes(query))
     : state.currentFileEntries;
+  const viewState = resolveListViewState({ count: entries.length });
+  if (viewState !== 'ready') {
+    renderListState(els.filesList, {
+      viewState,
+      emptyText: query ? 'no matching files' : 'folder is empty',
+    });
+    return;
+  }
+  els.filesList.dataset.viewState = 'ready';
+  els.filesList.replaceChildren();
   for (const entry of entries) {
     const li = document.createElement('li');
     li.className = 'FileRow';
@@ -887,16 +1056,38 @@ function renderFileList() {
 }
 
 async function loadFiles(subpath = '') {
-  if (!state.termId) return;
+  if (!state.termId) {
+    renderListState(els.filesList, {
+      viewState: resolveListViewState({ count: 0 }),
+      emptyText: 'no active terminal',
+    });
+    return;
+  }
+  renderListState(els.filesList, {
+    viewState: resolveListViewState({ loading: true }),
+    loadingText: 'loading files…',
+  });
+  if (els.filesRefresh) els.filesRefresh.disabled = true;
   const qs = subpath ? `?path=${encodeURIComponent(subpath)}` : '';
-  const data = await api(`/api/terminals/${encodeURIComponent(state.termId)}/files${qs}`);
-  state.currentFilesPath = data.path || '';
-  state.currentFileEntries = data.entries || [];
-  els.filesCwdLabel.textContent = '/' + (data.path || '');
-  els.filesUp.hidden = data.parent === null;
-  els.filesUp.dataset.parent = data.parent || '';
-  if (els.filesFilter) els.filesFilter.value = '';
-  renderFileList();
+  try {
+    const data = await api(`/api/terminals/${encodeURIComponent(state.termId)}/files${qs}`);
+    state.currentFilesPath = data.path || '';
+    state.currentFileEntries = data.entries || [];
+    els.filesCwdLabel.textContent = '/' + (data.path || '');
+    els.filesUp.hidden = data.parent === null;
+    els.filesUp.dataset.parent = data.parent || '';
+    if (els.filesFilter) els.filesFilter.value = '';
+    renderFileList();
+  } catch (err) {
+    if (err.message === 'Unauthorized') return;
+    renderListState(els.filesList, {
+      viewState: resolveListViewState({ error: err }),
+      errorText: err.message || 'failed to load files',
+      onRetry: () => loadFiles(subpath),
+    });
+  } finally {
+    if (els.filesRefresh) els.filesRefresh.disabled = false;
+  }
 }
 
 for (const btn of document.querySelectorAll('[data-theme-choice]')) {
@@ -1006,7 +1197,7 @@ dropTarget.addEventListener('drop', async (ev) => {
 
 els.btnFiles.addEventListener('click', async () => {
   els.filesDialog.showModal();
-  try { await loadFiles(''); } catch (err) { showToast(err.message); }
+  await loadFiles('');
 });
 els.filesUp.addEventListener('click', () => loadFiles(els.filesUp.dataset.parent || ''));
 els.filesRefresh.addEventListener('click', () => loadFiles(state.currentFilesPath));
@@ -1120,7 +1311,10 @@ async function boot() {
       await openOrCreateTerminalIn(info.default_cwd);
     }
   } catch (err) {
-    if (err.message !== 'Unauthorized') showToast(err.message);
+    if (err.message !== 'Unauthorized') {
+      setConnStatus('disconnected');
+      showToast(err.message);
+    }
   }
 }
 
