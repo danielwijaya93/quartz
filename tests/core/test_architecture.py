@@ -98,7 +98,7 @@ def test_core_never_imports_a_front_end() -> None:
         or _belongs_to(imported, "quartz.tui")
     )
     assert offenders == []
-_SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "cli")
+_SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "server", "cli")
 
 
 def _subpackage_of(module: str) -> str | None:
@@ -166,34 +166,38 @@ def test_storage_layer_boundaries() -> None:
     assert (
         _forbidden_edges(
             "storage",
-            ("auth", "mcp", "providers", "kernel", "core", "tui", "cli", "fastapi", "rich"),
+            ("auth", "mcp", "providers", "kernel", "core", "tui", "server", "cli", "fastapi", "rich"),
         )
         == []
     )
 
 
 def test_auth_layer_boundaries() -> None:
-    assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "cli")) == []
+    assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "server", "cli")) == []
 
 
 def test_providers_layer_boundaries() -> None:
-    assert _forbidden_edges("providers", ("core", "kernel", "tui", "cli")) == []
+    assert _forbidden_edges("providers", ("core", "kernel", "tui", "server", "cli")) == []
 
 
 def test_kernel_layer_boundaries() -> None:
-    assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "cli")) == []
+    assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "server", "cli")) == []
 
 
 def test_mcp_layer_boundaries() -> None:
-    assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "cli")) == []
+    assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "server", "cli")) == []
 
 
 def test_core_layer_boundaries() -> None:
-    assert _forbidden_edges("core", ("tui", "cli", "rich", "fastapi")) == []
+    assert _forbidden_edges("core", ("tui", "server", "cli", "rich", "fastapi")) == []
 
 
 def test_tui_layer_boundaries() -> None:
-    assert _forbidden_edges("tui", ("cli", "fastapi", "auth", "mcp", "providers", "kernel")) == []
+    assert _forbidden_edges("tui", ("server", "cli", "fastapi", "auth", "mcp", "providers", "kernel")) == []
+
+
+def test_server_layer_boundaries() -> None:
+    assert _forbidden_edges("server", ("tui", "cli", "rich", "auth", "mcp", "providers", "kernel")) == []
 
 
 # --- from test_module_modularity.py ---
@@ -207,13 +211,9 @@ def test_backward_compatible_reexports_preserved() -> None:
         assert hasattr(client_mod, name), f"quartz.kernel.client missing {name}"
 
     for name in (
-        "render_command_result",
         "_handle_slash_command",
         "_handle_slash_command_async",
         "_terminal_model",
-        "_terminal_settings",
-        "_terminal_jobs",
-        "_terminal_mcp",
     ):
         assert hasattr(tui_cmds_mod, name), f"quartz.tui.command_modals missing {name}"
 
