@@ -10,6 +10,7 @@ import json
 import logging
 import random
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
@@ -33,6 +34,13 @@ from quartz.core.todo import (
     apply_todo_update,
     normalize_todos,
     todo_items_from_messages,
+)
+from quartz.core.trace import (
+    CellTraceEntry,
+    extract_error_type,
+    extract_helper_calls,
+    record_cell_trace,
+    truncate_preview,
 )
 from quartz.errors import (
     AuthenticationError,
@@ -609,24 +617,47 @@ async def _execute_ipython_calls(
     observer: TurnObserver,
     abort_event: asyncio.Event | None,
     parse_errors: dict[int, str] | None = None,
+    session_id: str | None = None,
+    run_id: str | None = None,
 ) -> dict[int, CellResult]:
     results_by_idx: dict[int, CellResult] = {}
     if not ipython_indices:
         return results_by_idx
     for i in ipython_indices:
-        tc_id, _, code, cell_timeout = parsed_calls[i]
+        tc_id, _, code, _ = parsed_calls[i]
         observer.on_tool_call(tc_id, code or "")
     observer.on_status("Running ipython...")
+
+    async def _run_one_cell(idx: int) -> CellResult:
+        tc_id, _, raw_code, cell_timeout = parsed_calls[idx]
+        code_str = raw_code or ""
+        t0 = time.monotonic()
+        cell_res = await kernel.exec_cell(code_str, timeout=cell_timeout)
+        duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        record_cell_trace(
+            CellTraceEntry(
+                ts=time.time(),
+                session_id=session_id,
+                run_id=run_id,
+                cell_id=tc_id,
+                duration_ms=duration_ms,
+                ok=cell_res.ok,
+                error_type=None if cell_res.ok else extract_error_type(cell_res.stderr),
+                helpers=extract_helper_calls(code_str),
+                stdout_preview=truncate_preview(cell_res.stdout),
+                stderr_preview=truncate_preview(cell_res.stderr),
+            )
+        )
+        return cell_res
+
     try:
         if len(ipython_indices) > 1:
-            results = await asyncio.gather(
-                *(kernel.exec_cell(parsed_calls[i][2] or "", timeout=parsed_calls[i][3]) for i in ipython_indices)
-            )
+            results = await asyncio.gather(*(_run_one_cell(i) for i in ipython_indices))
             for i, cell_res in zip(ipython_indices, results, strict=True):
                 results_by_idx[i] = cell_res
         else:
             i = ipython_indices[0]
-            results_by_idx[i] = await kernel.exec_cell(parsed_calls[i][2] or "", timeout=cell_timeout)
+            results_by_idx[i] = await _run_one_cell(i)
     except (KeyboardInterrupt, TurnAborted, asyncio.CancelledError) as exc:
         observer.on_status(None)
         kernel.interrupt()
@@ -806,6 +837,8 @@ async def _run_tool_step(
     abort_event: asyncio.Event | None,
     steering_queue: asyncio.Queue[str] | None,
     step_todo_applied: list[bool],
+    session_id: str | None = None,
+    run_id: str | None = None,
 ) -> None:
     """Execute one assistant tool-call step and append every tool result."""
     parsed_calls, parse_errors = _parse_tool_calls(tool_calls)
@@ -821,6 +854,8 @@ async def _run_tool_step(
         observer=observer,
         abort_event=abort_event,
         parse_errors=parse_errors,
+        session_id=session_id,
+        run_id=run_id,
     )
     _append_tool_results(parsed_calls, results_by_idx, messages, observer, parse_errors)
     progress.record(len(ipython_indices), todo_activity=step_todo_applied[0])
@@ -870,6 +905,10 @@ async def agent_loop(
     loop_step = 0
     active_usage = usage_stats if usage_stats is not None else TurnUsage()
     known_cost = lookup_pricing(model) is not None
+    raw_sid = getattr(todo_sink, "id", None) or getattr(observer, "session_id", None)
+    effective_session_id = raw_sid if isinstance(raw_sid, str) and raw_sid else None
+    raw_rid = getattr(observer, "run_id", None) or getattr(todo_sink, "run_id", None)
+    effective_run_id = raw_rid if isinstance(raw_rid, str) and raw_rid else None
 
     try:
         while True:
@@ -967,6 +1006,8 @@ async def agent_loop(
                 abort_event=abort_event,
                 steering_queue=steering_queue,
                 step_todo_applied=step_todo_applied,
+                session_id=effective_session_id,
+                run_id=effective_run_id,
             )
             if meter:
                 current_ctx = (
