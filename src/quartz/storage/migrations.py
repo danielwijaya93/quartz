@@ -20,7 +20,7 @@ __all__ = [
 
 MigrationStep = str | Callable[[sqlite3.Connection], None]
 
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 @dataclasses.dataclass(frozen=True)
@@ -142,8 +142,34 @@ def _apply_v11_schema(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 
+_V12_INDEX_STATEMENTS: tuple[str, ...] = (
+    # Covering indexes for usage_events aggregations (get_session_usage_summary,
+    # get_usage_summary, get_usage_by_model) to avoid table lookups and GROUP BY temp B-trees.
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_session_cover ON usage_events (session_id, cost_usd, input_tokens, output_tokens, cache_read_tokens)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_ts_cover ON usage_events (ts, cost_usd, input_tokens, output_tokens, cache_read_tokens)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model_cover ON usage_events (provider, model, ts, cost_usd, input_tokens, output_tokens, cache_read_tokens)",
+    # Covering & composite indexes for sessions_index (refresh_dirty_fts, list_all,
+    # list_for_cwd, resolve_by_name) to avoid full-table scans and ORDER BY temp B-trees.
+    "CREATE INDEX IF NOT EXISTS idx_sessions_content_chars ON sessions_index (content_chars, session_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_has_msg_updated ON sessions_index (has_messages, updated_at DESC, session_id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_has_msg_cwd_updated ON sessions_index (has_messages, cwd, updated_at DESC, session_id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_has_msg_cwd_name_updated ON sessions_index (has_messages, cwd, name, updated_at DESC, session_id DESC)",
+)
+
+
+def _apply_v12_indexes(conn: sqlite3.Connection) -> None:
+    """Add covering and composite indexes for usage_events and sessions_index queries."""
+    for stmt in _V12_INDEX_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
-    Migration(version=CURRENT_SCHEMA_VERSION, name="consolidated_core_schema_v11", up=_apply_v11_schema),
+    Migration(version=11, name="consolidated_core_schema_v11", up=_apply_v11_schema),
+    Migration(
+        version=CURRENT_SCHEMA_VERSION,
+        name="add_usage_and_session_covering_indexes_v12",
+        up=_apply_v12_indexes,
+    ),
 )
 
 

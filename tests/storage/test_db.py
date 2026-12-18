@@ -15,7 +15,15 @@ from pathlib import Path
 
 import pytest
 
-from quartz.storage import Migration, MigrationError, QuartzDB, StorageError, default_db_path
+from quartz.storage import (
+    Migration,
+    MigrationError,
+    QuartzDB,
+    StorageError,
+    apply_migrations,
+    default_db_path,
+)
+from quartz.storage.migrations import CURRENT_SCHEMA_VERSION
 
 # --- from test_db.py ---
 
@@ -439,7 +447,7 @@ class TestMigrations:
             conn.close()
 
         with QuartzDB(db_path) as db:
-            assert db.schema_version == 11
+            assert db.schema_version == CURRENT_SCHEMA_VERSION
             tables = {
                 r[0]
                 for r in db.read_connection().execute(
@@ -495,3 +503,85 @@ class TestMigrations:
                 .fetchall()
             }
             assert "partial_tbl" not in tables
+
+    def test_apply_migrations_twice_is_noop_and_preserves_data_and_version(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "idempotent.db"
+        with QuartzDB(db_path) as db:
+            with db.write_transaction() as conn:
+                conn.execute(
+                    "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
+                    ("persist_key", "persist_val", 42.0),
+                )
+            conn = db.read_connection()
+            before_rows = conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+            ).fetchall()
+
+            # Calling apply_migrations again on the same connection is a no-op.
+            second_version = apply_migrations(conn)
+            assert second_version == CURRENT_SCHEMA_VERSION
+            assert db.schema_version == CURRENT_SCHEMA_VERSION
+
+            after_rows = conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+            ).fetchall()
+            assert [tuple(r) for r in after_rows] == [tuple(r) for r in before_rows]
+
+            row = conn.execute("SELECT value FROM meta WHERE key = 'persist_key'").fetchone()
+            assert row is not None
+            assert row["value"] == "persist_val"
+
+    def test_session_index_queries_use_expected_indexes(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "plans.db"
+        with QuartzDB(db_path) as db:
+            conn = db.read_connection()
+
+            def _plan(sql: str, params: tuple[object, ...] = ()) -> list[str]:
+                return [
+                    str(r[3])
+                    for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+                ]
+
+            dirty_plan = _plan(
+                "SELECT session_id FROM sessions_index WHERE content_chars = ?",
+                (-1,),
+            )
+            assert any(
+                "USING COVERING INDEX idx_sessions_content_chars" in line for line in dirty_plan
+            ), dirty_plan
+
+            list_all_plan = _plan(
+                "SELECT session_id, cwd, origin, name, title, updated_at "
+                "FROM sessions_index WHERE has_messages = 1 AND cwd != '' "
+                "ORDER BY updated_at DESC, session_id DESC LIMIT ?",
+                (51,),
+            )
+            assert any(
+                "USING INDEX idx_sessions_has_msg_updated" in line for line in list_all_plan
+            ), list_all_plan
+            assert not any("TEMP B-TREE" in line for line in list_all_plan), list_all_plan
+
+            list_cwd_plan = _plan(
+                "SELECT session_id, name, title, last_user_preview, message_count, updated_at "
+                "FROM sessions_index WHERE has_messages = 1 AND cwd = ? "
+                "ORDER BY updated_at DESC, session_id DESC",
+                ("/tmp",),
+            )
+            assert any(
+                "USING INDEX idx_sessions_has_msg_cwd_updated" in line for line in list_cwd_plan
+            ), list_cwd_plan
+            assert not any("TEMP B-TREE" in line for line in list_cwd_plan), list_cwd_plan
+
+            resolve_plan = _plan(
+                "SELECT session_id FROM sessions_index "
+                "WHERE has_messages = 1 AND cwd = ? AND name = ? "
+                "ORDER BY updated_at DESC, session_id DESC LIMIT 1",
+                ("/tmp", "my-session"),
+            )
+            assert any(
+                "USING COVERING INDEX idx_sessions_has_msg_cwd_name_updated" in line
+                for line in resolve_plan
+            ), resolve_plan
+            assert not any("TEMP B-TREE" in line for line in resolve_plan), resolve_plan
