@@ -3,6 +3,7 @@ import {
   applyModifiersToInput,
   buildRailItems,
   buildStreamUrl,
+  createResizeScheduler,
   decodeB64Bytes,
   filterTerminals,
   isValidFontSize,
@@ -402,32 +403,20 @@ async function sendInput(data) {
   }
 }
 
-let lastSyncedResize = { termId: null, cols: 0, rows: 0 };
+const resizeScheduler = createResizeScheduler({
+  delayMs: 160,
+  sendResize: (termId, cols, rows) => api(`/api/terminals/${encodeURIComponent(termId)}/resize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cols, rows }),
+  }),
+});
 
-async function syncResize({ force = false } = {}) {
+function syncResize({ force = false, immediate = false } = {}) {
   if (!state.term || !state.fitAddon) return;
   state.fitAddon.fit();
   if (!state.termId) return;
-  const cols = state.term.cols;
-  const rows = state.term.rows;
-  if (
-    !force
-    && lastSyncedResize.termId === state.termId
-    && lastSyncedResize.cols === cols
-    && lastSyncedResize.rows === rows
-  ) {
-    return;
-  }
-  lastSyncedResize = { termId: state.termId, cols, rows };
-  try {
-    await api(`/api/terminals/${encodeURIComponent(state.termId)}/resize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cols, rows }),
-    });
-  } catch {
-    lastSyncedResize = { termId: null, cols: 0, rows: 0 };
-  }
+  resizeScheduler.schedule(state.termId, state.term.cols, state.term.rows, { force, immediate });
 }
 
 function updateJumpBottomVisibility() {
@@ -437,10 +426,13 @@ function updateJumpBottomVisibility() {
   els.btnJumpBottom.hidden = !scrolledUp;
 }
 
-let resizeTimer = null;
+let fitRaf = null;
 function scheduleResize() {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => syncResize(), 160);
+  if (fitRaf !== null) return;
+  fitRaf = requestAnimationFrame(() => {
+    fitRaf = null;
+    syncResize({ immediate: false });
+  });
 }
 
 function initXterm() {
@@ -469,8 +461,11 @@ function initXterm() {
 
   state.term = term;
   state.fitAddon = fitAddon;
-  setTimeout(() => syncResize(), 150);
+  setTimeout(() => syncResize({ immediate: true }), 150);
   window.addEventListener('resize', scheduleResize);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', scheduleResize);
+  }
   if (typeof ResizeObserver === 'function' && els.mount) {
     new ResizeObserver(() => scheduleResize()).observe(els.mount);
   }
@@ -513,12 +508,12 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
       if (data.replay_b64) {
         state.term.write(decodeB64Bytes(data.replay_b64), () => {
           state.term?.scrollToBottom();
-          syncResize();
+          syncResize({ immediate: true });
         });
         return;
       }
     }
-    syncResize();
+    syncResize({ immediate: true });
   });
 
   es.addEventListener('output', (ev) => {

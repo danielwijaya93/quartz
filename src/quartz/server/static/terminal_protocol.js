@@ -142,3 +142,100 @@ export function selectInboxTerminals(terminals) {
 export function terminalDisplayTitle(term) {
   return term.title || (term.cwd.split('/').at(-1) || term.cwd);
 }
+
+export function createResizeScheduler({
+  delayMs = 150,
+  sendResize,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  let timer = null;
+  let pending = null;
+  let inFlight = false;
+  let lastSent = { termId: null, cols: 0, rows: 0 };
+
+  async function flush() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    if (inFlight || !pending) return;
+
+    const target = pending;
+    pending = null;
+
+    if (
+      !target.force
+      && lastSent.termId === target.termId
+      && lastSent.cols === target.cols
+      && lastSent.rows === target.rows
+    ) {
+      return;
+    }
+
+    inFlight = true;
+    try {
+      await sendResize(target.termId, target.cols, target.rows);
+      lastSent = { termId: target.termId, cols: target.cols, rows: target.rows };
+    } catch {
+      if (
+        lastSent.termId === target.termId
+        && lastSent.cols === target.cols
+        && lastSent.rows === target.rows
+      ) {
+        lastSent = { termId: null, cols: 0, rows: 0 };
+      }
+    } finally {
+      inFlight = false;
+      if (pending && timer === null) {
+        void flush();
+      }
+    }
+  }
+
+  function schedule(termId, cols, rows, { force = false, immediate = false } = {}) {
+    if (!termId || !cols || !rows) return;
+    if (
+      !force
+      && !pending
+      && lastSent.termId === termId
+      && lastSent.cols === cols
+      && lastSent.rows === rows
+    ) {
+      return;
+    }
+    pending = {
+      termId,
+      cols,
+      rows,
+      force: force || Boolean(pending && pending.termId === termId && pending.force),
+    };
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    if (immediate) {
+      void flush();
+      return;
+    }
+    timer = setTimer(() => {
+      timer = null;
+      void flush();
+    }, delayMs);
+  }
+
+  function cancel() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    pending = null;
+  }
+
+  function reset() {
+    cancel();
+    lastSent = { termId: null, cols: 0, rows: 0 };
+  }
+
+  return { schedule, flush, cancel, reset };
+}

@@ -545,3 +545,149 @@ async def test_subscribe_to_dead_terminal_emits_exit_and_closes(tmp_path: Path) 
     assert "event: connected" in frames[0]
     assert "event: exit" in frames[1]
     assert '"exit_code": 0' in frames[1]
+
+
+@pytest.mark.asyncio
+async def test_streaming_upload_chunks_limit_and_temp_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.server import app as app_mod
+    from quartz.server.files import save_uploaded_stream
+
+    # Multi-chunk stream succeeds and leaves no temp files behind.
+    chunks = iter([b"hello ", b"streamed ", b"world"])
+
+    async def _read_ok(_size: int) -> bytes:
+        return next(chunks, b"")
+
+    saved = await save_uploaded_stream(tmp_path, "notes.txt", _read_ok, max_bytes=1024, chunk_size=8)
+    assert saved.abs_path.read_bytes() == b"hello streamed world"
+    assert saved.size == 20
+    uploads_dir = tmp_path / ".quartz" / "uploads"
+    assert list(uploads_dir.glob("*.tmp")) == []
+
+    # Exceeding max_bytes aborts mid-stream and cleans up the temp file.
+    big_chunks = iter([b"a" * 32, b"b" * 32, b"c" * 32])
+
+    async def _read_too_big(_size: int) -> bytes:
+        return next(big_chunks, b"")
+
+    with pytest.raises(ValueError, match="limit"):
+        await save_uploaded_stream(tmp_path, "too_big.bin", _read_too_big, max_bytes=48, chunk_size=32)
+    assert list(uploads_dir.glob("*.tmp")) == []
+
+    # HTTP upload endpoint enforces MAX_UPLOAD_BYTES and leaves no temp files on rejection.
+    monkeypatch.setattr(app_mod, "MAX_UPLOAD_BYTES", 64)
+    broker = EventBroker()
+    cmd = ["python3", "-c", "import sys; sys.stdin.read()"]
+    terminals = TerminalManager(default_cwd=tmp_path, broker=broker, command=cmd)
+    app = create_app(terminals=terminals, broker=broker, auth=ServerAuth(token=None, disabled=True))
+
+    with TestClient(app) as client:
+        tid = client.post("/api/terminals", json={"cwd": str(tmp_path)}).json()["term_id"]
+        res_ok = client.post(
+            f"/api/terminals/{tid}/upload?inject=0",
+            files=[("files", ("ok.txt", b"x" * 64, "text/plain"))],
+        )
+        assert res_ok.status_code == 201
+        assert res_ok.json()["files"][0]["size"] == 64
+
+        res_oversize = client.post(
+            f"/api/terminals/{tid}/upload?inject=0",
+            files=[("files", ("oversize.bin", b"y" * 65, "application/octet-stream"))],
+        )
+        assert res_oversize.status_code == 400
+        assert "limit" in res_oversize.json()["error"].lower()
+        assert list(uploads_dir.glob("*.tmp")) == []
+        client.delete(f"/api/terminals/{tid}")
+
+
+@pytest.mark.asyncio
+async def test_sse_last_event_id_and_after_seq_idempotent_reconnect(tmp_path: Path) -> None:
+    import json
+
+    from quartz.server.terminal import LiveTerminal
+
+    def _parse_connected(sse_text: str) -> tuple[str | None, dict[str, object]]:
+        event_id: str | None = None
+        for block in sse_text.strip().split("\n\n"):
+            if "event: connected" not in block:
+                continue
+            for line in block.splitlines():
+                if line.startswith("id: "):
+                    event_id = line[4:].strip()
+                elif line.startswith("data: "):
+                    return event_id, json.loads(line[6:])
+        raise AssertionError(f"No connected event found in SSE stream: {sse_text!r}")
+
+    broker = EventBroker()
+    tm = TerminalManager(default_cwd=tmp_path, broker=broker)
+    term = LiveTerminal(term_id="term-sse", cwd=tmp_path, pid=0, master_fd=-1, alive=False, exit_code=0)
+    term.append_output(b"line-1\n")  # seq 1
+    term.append_output(b"line-2\n")  # seq 2
+    tm._terminals[term.term_id] = term
+
+    app = create_app(terminals=tm, broker=broker, auth=ServerAuth(token=None, disabled=True))
+    with TestClient(app) as client:
+        # Initial connect delivers full buffer and seq=2.
+        r0 = client.get(f"/api/terminals/{term.term_id}/stream")
+        assert r0.status_code == 200
+        ev_id, payload = _parse_connected(r0.text)
+        assert ev_id == "2"
+        assert payload["replay_mode"] == "full"
+        assert payload["seq"] == 2
+        assert base64.b64decode(str(payload["replay_b64"])) == b"line-1\nline-2\n"
+
+        # Idempotent reconnect with Last-Event-ID=2 duplicates nothing.
+        r1 = client.get(f"/api/terminals/{term.term_id}/stream", headers={"Last-Event-ID": "2"})
+        assert r1.status_code == 200
+        ev_id, payload = _parse_connected(r1.text)
+        assert ev_id == "2"
+        assert payload["replay_mode"] == "delta"
+        assert payload["replay_b64"] == ""
+
+        # Missed events arrive while disconnected.
+        term.append_output(b"line-3\n")  # seq 3
+        term.append_output(b"line-4\n")  # seq 4
+
+        # Reconnect with Last-Event-ID=2 (even if stale after_seq=0 is also passed) delivers only missed 3 & 4.
+        r2 = client.get(
+            f"/api/terminals/{term.term_id}/stream",
+            params={"after_seq": "0"},
+            headers={"Last-Event-ID": "2"},
+        )
+        assert r2.status_code == 200
+        ev_id, payload = _parse_connected(r2.text)
+        assert ev_id == "4"
+        assert payload["replay_mode"] == "delta"
+        assert payload["seq"] == 4
+        assert base64.b64decode(str(payload["replay_b64"])) == b"line-3\nline-4\n"
+
+        # Reconnecting again with after_seq=4 is idempotent (empty delta).
+        r3 = client.get(f"/api/terminals/{term.term_id}/stream", params={"after_seq": "4"})
+        assert r3.status_code == 200
+        ev_id, payload = _parse_connected(r3.text)
+        assert ev_id == "4"
+        assert payload["replay_mode"] == "delta"
+        assert payload["replay_b64"] == ""
+
+    # Live reconnect: receives missed delta in connected, then live output without duplicating.
+    live = LiveTerminal(term_id="term-live", cwd=tmp_path, pid=0, master_fd=-1, alive=True)
+    live.append_output(b"a\n")  # seq 1
+    live.append_output(b"b\n")  # seq 2
+    tm._terminals[live.term_id] = live
+
+    gen = tm.subscribe(live.term_id, after_seq=1, ping_interval_s=5.0)
+    connected_frame = await anext(gen)
+    ev_id, payload = _parse_connected(connected_frame)
+    assert ev_id == "2"
+    assert payload["replay_mode"] == "delta"
+    assert base64.b64decode(str(payload["replay_b64"])) == b"b\n"
+
+    s3 = live.append_output(b"c\n")
+    live.broadcast("output", {"b64": base64.b64encode(b"c\n").decode("ascii"), "seq": s3}, event_id=str(s3))
+    out_frame = await anext(gen)
+    await gen.aclose()
+    assert "id: 3\n" in out_frame
+    assert "event: output\n" in out_frame
+    out_data = json.loads(next(line[6:] for line in out_frame.splitlines() if line.startswith("data: ")))
+    assert out_data["seq"] == 3
+    assert base64.b64decode(out_data["b64"]) == b"c\n"
