@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
 import mimetypes
+import os
 import re
+import tempfile
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote
 
 from quartz.core.session import Session
 from quartz.media import IMAGE_MIME_TYPES
+from quartz.server.types import (
+    DirectoryBrowseListing,
+    DirectoryItem,
+    UploadedFilePayload,
+    WorkspaceFileEntry,
+    WorkspaceFilesListing,
+)
 
 _SKIP_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__",
@@ -33,7 +44,7 @@ class UploadedFile:
     is_image: bool
     is_html: bool
 
-    def to_dict(self, term_id: str) -> dict[str, Any]:
+    def to_dict(self, term_id: str) -> UploadedFilePayload:
         return {
             "name": self.name,
             "rel_path": self.rel_path,
@@ -72,21 +83,25 @@ def sanitize_filename(filename: str) -> str:
     return cleaned[:120]
 
 
-def save_uploaded_file(cwd: Path, filename: str, data: bytes) -> UploadedFile:
-    """Persist an uploaded file under `<cwd>/.quartz/uploads/`."""
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise ValueError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit")
-
+def _prepare_uploads_dir(cwd: Path) -> tuple[Path, Path]:
     root = cwd.resolve()
     uploads_dir = root / ".quartz" / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
+    return root, uploads_dir
 
+
+def _finalize_uploaded_temp_file(
+    root: Path,
+    uploads_dir: Path,
+    tmp_path: Path,
+    filename: str,
+    size: int,
+) -> UploadedFile:
     safe_name = sanitize_filename(filename)
     dest = uploads_dir / safe_name
     if dest.exists():
         dest = uploads_dir / f"{dest.stem}-{uuid.uuid4().hex[:6]}{dest.suffix}"
-
-    dest.write_bytes(data)
+    os.replace(tmp_path, dest)
     rel_path = dest.relative_to(root).as_posix()
     suffix = dest.suffix.lower()
     mime_type = IMAGE_MIME_TYPES.get(suffix) or mimetypes.guess_type(dest.name)[0] or "application/octet-stream"
@@ -94,14 +109,78 @@ def save_uploaded_file(cwd: Path, filename: str, data: bytes) -> UploadedFile:
         name=dest.name,
         rel_path=rel_path,
         abs_path=dest,
-        size=len(data),
+        size=size,
         mime_type=mime_type,
         is_image=suffix in IMAGE_MIME_TYPES,
         is_html=suffix in {".html", ".htm"},
     )
 
 
-def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> dict[str, Any]:
+def save_uploaded_file(cwd: Path, filename: str, data: bytes) -> UploadedFile:
+    """Persist an uploaded file under `<cwd>/.quartz/uploads/`."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit")
+
+    root, uploads_dir = _prepare_uploads_dir(cwd)
+    fd, tmp_name = tempfile.mkstemp(prefix=".upload-", suffix=".tmp", dir=uploads_dir)
+    tmp_path = Path(tmp_name)
+    renamed = False
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        uploaded = _finalize_uploaded_temp_file(root, uploads_dir, tmp_path, filename, len(data))
+        renamed = True
+        return uploaded
+    finally:
+        if not renamed:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+
+
+async def save_uploaded_stream(
+    cwd: Path,
+    filename: str,
+    read_chunk: Callable[[int], Awaitable[bytes]],
+    *,
+    max_bytes: int = MAX_UPLOAD_BYTES,
+    chunk_size: int = 1024 * 1024,
+) -> UploadedFile:
+    """Stream uploaded chunks to a temp file and atomically rename under `<cwd>/.quartz/uploads/`."""
+    root, uploads_dir = await asyncio.to_thread(_prepare_uploads_dir, cwd)
+
+    def _open_temp() -> tuple[Path, int]:
+        fd, tmp_name = tempfile.mkstemp(prefix=".upload-", suffix=".tmp", dir=uploads_dir)
+        return Path(tmp_name), fd
+
+    tmp_path, fd = await asyncio.to_thread(_open_temp)
+    renamed = False
+    total_bytes = 0
+    fh = os.fdopen(fd, "wb")
+    try:
+        while True:
+            chunk = await read_chunk(chunk_size)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB limit")
+            await asyncio.to_thread(fh.write, chunk)
+        await asyncio.to_thread(fh.close)
+        uploaded = await asyncio.to_thread(
+            _finalize_uploaded_temp_file, root, uploads_dir, tmp_path, filename, total_bytes
+        )
+        renamed = True
+        return uploaded
+    finally:
+        if not fh.closed:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(fh.close)
+        if not renamed:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(tmp_path.unlink, True)
+
+
+def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFileEntry:
     """Return UI-friendly metadata for a single file or directory inside `cwd`."""
     root = cwd.resolve()
     resolved = path.resolve()
@@ -138,14 +217,14 @@ def list_workspace_files(
     *,
     subpath: str = "",
     limit: int = 200,
-) -> dict[str, Any]:
+) -> WorkspaceFilesListing:
     """List directory entries under `cwd / subpath`."""
     root = cwd.resolve()
     target_dir = resolve_workspace_path(root, subpath) if subpath.strip() else root
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Directory not found: {subpath!r}")
 
-    entries: list[dict[str, Any]] = []
+    entries: list[WorkspaceFileEntry] = []
     for child in target_dir.iterdir():
         if child.name in _SKIP_DIRS:
             continue
@@ -171,11 +250,11 @@ def list_recent_workspaces(
     default_cwd: Path | None = None,
     sessions_dir: Path | None = None,
     limit: int = 15,
-) -> list[dict[str, str]]:
+) -> list[DirectoryItem]:
     """Return unique existing recent workspace directories from Quartz's session history."""
     rows, _ = Session.list_all(limit=100, sessions_dir=sessions_dir)
     seen: set[str] = set()
-    workspaces: list[dict[str, str]] = []
+    workspaces: list[DirectoryItem] = []
 
     def _add(raw_path: str) -> None:
         if not raw_path:
@@ -201,13 +280,13 @@ def list_recent_workspaces(
     return workspaces[:limit]
 
 
-def browse_directories(path: str | None = None, *, limit: int = 200) -> dict[str, Any]:
+def browse_directories(path: str | None = None, *, limit: int = 200) -> DirectoryBrowseListing:
     """List subdirectories of `path` (default: user home) for the workspace picker."""
     target = Path(path).expanduser().resolve() if path and path.strip() else Path.home().resolve()
     if not target.is_dir():
         raise FileNotFoundError(f"Directory not found: {target}")
 
-    dirs: list[dict[str, str]] = []
+    dirs: list[DirectoryItem] = []
     for child in target.iterdir():
         if child.name.startswith(".") or child.name in _SKIP_DIRS:
             continue

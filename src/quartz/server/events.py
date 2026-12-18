@@ -7,11 +7,10 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Mapping
 
 
-def format_sse(event: str, data: dict[str, Any], *, event_id: str | None = None) -> str:
+def format_sse(event: str, data: Mapping[str, object], *, event_id: str | None = None) -> str:
     """Encode a single Server-Sent Event frame."""
     lines: list[str] = []
     if event_id:
@@ -29,7 +28,7 @@ class EventBroker:
         self._max_queue_size = max_queue_size
         self._closed = False
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._notification_subs: set[asyncio.Queue[tuple[str, dict[str, Any], str] | None]] = set()
+        self._notification_subs: set[asyncio.Queue[tuple[str, dict[str, object], str] | None]] = set()
 
     def close(self) -> None:
         """Signal all active notification SSE subscribers to exit cleanly."""
@@ -51,9 +50,9 @@ class EventBroker:
                 return
         self.close()
 
-    def publish_notification(self, event: str, data: dict[str, Any]) -> str:
+    def publish_notification(self, event: str, data: Mapping[str, object]) -> str:
         ev_id = uuid.uuid4().hex[:12]
-        payload = {"id": ev_id, "timestamp": time.time(), **data}
+        payload: dict[str, object] = {"id": ev_id, "timestamp": time.time(), **data}
         frame = (event, payload, ev_id)
         for q in list(self._notification_subs):
             if q.full():
@@ -67,7 +66,7 @@ class EventBroker:
         if self._closed:
             return
         self._loop = asyncio.get_running_loop()
-        q: asyncio.Queue[tuple[str, dict[str, Any], str] | None] = asyncio.Queue(maxsize=self._max_queue_size)
+        q: asyncio.Queue[tuple[str, dict[str, object], str] | None] = asyncio.Queue(maxsize=self._max_queue_size)
         self._notification_subs.add(q)
         try:
             yield format_sse("connected", {"ok": True, "timestamp": time.time()})

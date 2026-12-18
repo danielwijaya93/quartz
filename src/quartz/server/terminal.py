@@ -22,9 +22,20 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 from quartz.server.events import EventBroker, format_sse
+from quartz.server.types import (
+    NotificationPayload,
+    ReplayMode,
+    TerminalConnectedPayload,
+    TerminalExitPayload,
+    TerminalOutputPayload,
+    TerminalSSEFrame,
+    TerminalSSEPayload,
+    TerminalStatus,
+    TerminalStatusPayload,
+    TerminalSummaryPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +87,7 @@ class LiveTerminal:
     rows: int = 24
     session_id: str | None = None
     title: str | None = None
-    status: str = "idle"
+    status: TerminalStatus = "idle"
     status_message: str | None = None
     status_updated_at: float = dataclasses.field(default_factory=time.time)
     in_inbox: bool = False
@@ -88,10 +99,10 @@ class LiveTerminal:
     ring: deque[tuple[int, bytes]] = dataclasses.field(default_factory=deque)
     ring_bytes: int = 0
     _osc_carry: bytes = b""
-    subscribers: set[asyncio.Queue[tuple[str, dict[str, Any], str | None]]] = dataclasses.field(default_factory=set)
+    subscribers: set[asyncio.Queue[TerminalSSEFrame]] = dataclasses.field(default_factory=set)
     proc: subprocess.Popen[bytes] | None = dataclasses.field(default=None, repr=False)
 
-    def status_dict(self) -> dict[str, Any]:
+    def status_dict(self) -> TerminalStatusPayload:
         return {
             "term_id": self.term_id,
             "cwd": str(self.cwd),
@@ -115,7 +126,7 @@ class LiveTerminal:
             self.ring_bytes -= len(dropped)
         return self.seq
 
-    def replay_bytes(self, after_seq: int | None = None) -> tuple[bytes, str]:
+    def replay_bytes(self, after_seq: int | None = None) -> tuple[bytes, ReplayMode]:
         if after_seq is not None and after_seq >= 0:
             if after_seq >= self.seq:
                 return b"", "delta"
@@ -134,7 +145,7 @@ class LiveTerminal:
             full = full[last_clear:]
         return full, "full"
 
-    def broadcast(self, event: str, data: dict[str, Any], *, event_id: str | None = None) -> None:
+    def broadcast(self, event: str, data: TerminalSSEPayload, *, event_id: str | None = None) -> None:
         for q in list(self.subscribers):
             if q.full():
                 with contextlib.suppress(asyncio.QueueEmpty):
@@ -160,15 +171,24 @@ class TerminalManager:
         self._closing_tasks: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
 
-    def list_terminals(self) -> list[dict[str, Any]]:
+    def list_terminals(self) -> list[TerminalSummaryPayload]:
         return [
-            {
-                **t.status_dict(),
-                "cols": t.cols,
-                "rows": t.rows,
-                "created_at": t.created_at,
-                "last_activity": t.last_activity,
-            }
+            TerminalSummaryPayload(
+                term_id=t.term_id,
+                cwd=str(t.cwd),
+                session_id=t.session_id,
+                title=t.title,
+                status=t.status,
+                status_message=t.status_message,
+                status_updated_at=t.status_updated_at,
+                in_inbox=t.in_inbox,
+                alive=t.alive,
+                exit_code=t.exit_code,
+                cols=t.cols,
+                rows=t.rows,
+                created_at=t.created_at,
+                last_activity=t.last_activity,
+            )
             for t in sorted(self._terminals.values(), key=lambda x: x.created_at)
         ]
 
@@ -273,7 +293,8 @@ class TerminalManager:
 
         self._inspect_osc7501(term, chunk)
         seq = term.append_output(chunk)
-        term.broadcast("output", {"b64": base64.b64encode(chunk).decode("ascii"), "seq": seq}, event_id=str(seq))
+        output_payload: TerminalOutputPayload = {"b64": base64.b64encode(chunk).decode("ascii"), "seq": seq}
+        term.broadcast("output", output_payload, event_id=str(seq))
 
     def _inspect_osc7501(self, term: LiveTerminal, chunk: bytes) -> None:
         buf = term._osc_carry + chunk
@@ -321,7 +342,7 @@ class TerminalManager:
                 if state == "clear":
                     term.in_inbox = False
                 self._publish_terminal_status(term)
-            elif state in {"done", "error"}:
+            elif state == "done" or state == "error":
                 term.status = state
                 term.status_message = fields.get("msg") or None
                 term.status_updated_at = time.time()
@@ -335,16 +356,14 @@ class TerminalManager:
                 )
                 body = term.status_message or f"Terminal state: {state}"
                 ev_name = "turn_error" if state == "error" else "turn_done"
-                self.broker.publish_notification(
-                    ev_name,
-                    {
-                        "term_id": term.term_id,
-                        "title": title,
-                        "body": body,
-                        "cwd": str(term.cwd),
-                        "mode": "terminal",
-                    },
-                )
+                notif_payload: NotificationPayload = {
+                    "term_id": term.term_id,
+                    "title": title,
+                    "body": body,
+                    "cwd": str(term.cwd),
+                    "mode": "terminal",
+                }
+                self.broker.publish_notification(ev_name, notif_payload)
 
         # Keep an unterminated OSC 7501 sequence at the tail for the next read.
         rem = buf[last_end:]
@@ -433,7 +452,8 @@ class TerminalManager:
         term.alive = False
         term.in_inbox = False
         self._publish_terminal_status(term)
-        term.broadcast("exit", {"exit_code": term.exit_code})
+        exit_payload: TerminalExitPayload = {"exit_code": term.exit_code}
+        term.broadcast("exit", exit_payload)
 
     def write_input(self, term_id: str, data: str) -> None:
         term = self._terminals.get(term_id)
@@ -498,7 +518,8 @@ class TerminalManager:
             return False
         term.in_inbox = False
         self._publish_terminal_status(term)
-        term.broadcast("exit", {"exit_code": term.exit_code})
+        exit_payload: TerminalExitPayload = {"exit_code": term.exit_code}
+        term.broadcast("exit", exit_payload)
         if not term.alive:
             return True
         if force or self._loop is None or self._loop.is_closed():
@@ -525,28 +546,25 @@ class TerminalManager:
             yield format_sse("error", {"error": "Terminal not found"})
             return
 
-        q: asyncio.Queue[tuple[str, dict[str, Any], str | None]] = asyncio.Queue(maxsize=512)
+        q: asyncio.Queue[TerminalSSEFrame] = asyncio.Queue(maxsize=512)
         term.subscribers.add(q)
         try:
             replay, replay_mode = term.replay_bytes(after_seq=after_seq)
-            yield format_sse(
-                "connected",
-                {
-                    "term_id": term.term_id,
-                    "cwd": str(term.cwd),
-                    "session_id": term.session_id,
-                    "title": term.title,
-                    "status": term.status,
-                    "status_message": term.status_message,
-                    "status_updated_at": term.status_updated_at,
-                    "in_inbox": term.in_inbox,
-                    "alive": term.alive,
-                    "seq": term.seq,
-                    "replay_mode": replay_mode,
-                    "replay_b64": base64.b64encode(replay).decode("ascii") if replay else "",
-                },
-                event_id=str(term.seq),
-            )
+            connected_payload: TerminalConnectedPayload = {
+                "term_id": term.term_id,
+                "cwd": str(term.cwd),
+                "session_id": term.session_id,
+                "title": term.title,
+                "status": term.status,
+                "status_message": term.status_message,
+                "status_updated_at": term.status_updated_at,
+                "in_inbox": term.in_inbox,
+                "alive": term.alive,
+                "seq": term.seq,
+                "replay_mode": replay_mode,
+                "replay_b64": base64.b64encode(replay).decode("ascii") if replay else "",
+            }
+            yield format_sse("connected", connected_payload, event_id=str(term.seq))
             if not term.alive:
                 yield format_sse("exit", {"exit_code": term.exit_code})
                 return

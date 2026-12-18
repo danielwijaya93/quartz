@@ -5,6 +5,7 @@ import {
   applyModifiersToInput,
   buildRailItems,
   buildStreamUrl,
+  createResizeScheduler,
   decodeB64Bytes,
   filterTerminals,
   isValidFontSize,
@@ -118,4 +119,81 @@ test('selectInboxTerminals returns only alive in_inbox sessions sorted newest fi
     { term_id: 't4', cwd: '/d', alive: false, status: 'done', in_inbox: true, status_updated_at: 400 },
   ];
   assert.deepEqual(selectInboxTerminals(terms).map((t) => t.term_id), ['t3', 't1']);
+});
+
+test('createResizeScheduler debounces rapid resizes and sends final size promptly', async () => {
+  const sent = [];
+  let pendingFn = null;
+  let clearedCount = 0;
+
+  const scheduler = createResizeScheduler({
+    delayMs: 160,
+    sendResize: async (termId, cols, rows) => {
+      sent.push({ termId, cols, rows });
+    },
+    setTimer: (fn) => {
+      pendingFn = fn;
+      return { id: Math.random() };
+    },
+    clearTimer: () => {
+      clearedCount += 1;
+      pendingFn = null;
+    },
+  });
+
+  // Burst of rapid mobile keyboard / window resizes
+  scheduler.schedule('term-1', 80, 24);
+  scheduler.schedule('term-1', 76, 20);
+  scheduler.schedule('term-1', 72, 16);
+  scheduler.schedule('term-1', 70, 14);
+
+  assert.equal(sent.length, 0);
+  assert.equal(clearedCount, 3);
+  assert.equal(typeof pendingFn, 'function');
+
+  // Debounce fires once with the final dimensions
+  const fire = pendingFn;
+  pendingFn = null;
+  fire();
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ termId: 'term-1', cols: 70, rows: 14 }]);
+
+  // Duplicate dimensions are deduplicated
+  scheduler.schedule('term-1', 70, 14);
+  assert.equal(pendingFn, null);
+  assert.equal(sent.length, 1);
+});
+
+test('createResizeScheduler flushes latest size after an in-flight resize completes', async () => {
+  const sent = [];
+  let resolveFirst;
+  const firstDone = new Promise((r) => { resolveFirst = r; });
+
+  const scheduler = createResizeScheduler({
+    delayMs: 10,
+    sendResize: async (termId, cols, rows) => {
+      sent.push({ termId, cols, rows });
+      if (sent.length === 1) await firstDone;
+    },
+    setTimer: (fn) => {
+      queueMicrotask(fn);
+      return 1;
+    },
+    clearTimer: () => {},
+  });
+
+  // Immediate resize starts first POST
+  scheduler.schedule('term-1', 80, 24, { immediate: true });
+  assert.deepEqual(sent, [{ termId: 'term-1', cols: 80, rows: 24 }]);
+
+  // Another resize arrives while first POST is still in flight
+  scheduler.schedule('term-1', 64, 18, { immediate: true });
+  assert.equal(sent.length, 1);
+
+  resolveFirst();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent, [
+    { termId: 'term-1', cols: 80, rows: 24 },
+    { termId: 'term-1', cols: 64, rows: 18 },
+  ]);
 });

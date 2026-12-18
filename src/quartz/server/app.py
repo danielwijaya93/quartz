@@ -8,7 +8,6 @@ import mimetypes
 import socket
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
@@ -19,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Scope
 
 from quartz import __version__
 from quartz.server.auth import COOKIE_NAME, ServerAuth
@@ -29,9 +29,23 @@ from quartz.server.files import (
     list_recent_workspaces,
     list_workspace_files,
     resolve_workspace_path,
-    save_uploaded_file,
+    save_uploaded_stream,
 )
 from quartz.server.terminal import TerminalManager
+from quartz.server.types import (
+    AuthErrorPayload,
+    AuthStatusPayload,
+    ErrorPayload,
+    HealthPayload,
+    OkPayload,
+    RecentWorkspacesPayload,
+    ServerInfoPayload,
+    TerminalCreatePayload,
+    TerminalKillPayload,
+    TerminalListPayload,
+    UploadedFilePayload,
+    UploadResponsePayload,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SSE_HEADERS = {
@@ -45,8 +59,13 @@ _PUBLIC_PATHS = frozenset({"/", "/api/health", "/api/auth/login", "/api/auth/log
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+def _error(message: str, status_code: int) -> JSONResponse:
+    payload: ErrorPayload = {"error": message}
+    return JSONResponse(payload, status_code=status_code)
+
+
 def _unauthorized() -> JSONResponse:
-    return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    return _error("Unauthorized", 401)
 
 
 def _escape_disposition_filename(name: str) -> str:
@@ -131,19 +150,23 @@ class _ServerRoutes:
         )
 
     async def health(self, _request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "version": __version__, "auth_required": not self.auth.disabled})
+        payload: HealthPayload = {"ok": True, "version": __version__, "auth_required": not self.auth.disabled}
+        return JSONResponse(payload)
 
     async def auth_login(self, request: Request) -> JSONResponse:
         if self.auth.disabled:
-            return JSONResponse({"ok": True, "auth_required": False})
+            disabled_payload: AuthStatusPayload = {"ok": True, "auth_required": False}
+            return JSONResponse(disabled_payload)
         try:
             body = await request.json()
         except Exception:
             body = {}
         token = str(body.get("token") or "").strip() if isinstance(body, dict) else ""
         if not self.auth.is_valid(token):
-            return JSONResponse({"ok": False, "error": "Invalid token"}, status_code=401)
-        resp = JSONResponse({"ok": True, "auth_required": True})
+            err_payload: AuthErrorPayload = {"ok": False, "error": "Invalid token"}
+            return JSONResponse(err_payload, status_code=401)
+        ok_payload: AuthStatusPayload = {"ok": True, "auth_required": True}
+        resp = JSONResponse(ok_payload)
         resp.set_cookie(
             COOKIE_NAME,
             token,
@@ -155,20 +178,20 @@ class _ServerRoutes:
         return resp
 
     async def auth_logout(self, _request: Request) -> JSONResponse:
-        resp = JSONResponse({"ok": True})
+        payload: OkPayload = {"ok": True}
+        resp = JSONResponse(payload)
         resp.delete_cookie(COOKIE_NAME, path="/")
         return resp
 
     async def info(self, _request: Request) -> JSONResponse:
-        return JSONResponse(
-            {
-                "version": __version__,
-                "hostname": socket.gethostname(),
-                "default_cwd": str(self.terminals.default_cwd),
-                "home": str(Path.home().resolve()),
-                "auth_required": not self.auth.disabled,
-            }
-        )
+        payload: ServerInfoPayload = {
+            "version": __version__,
+            "hostname": socket.gethostname(),
+            "default_cwd": str(self.terminals.default_cwd),
+            "home": str(Path.home().resolve()),
+            "auth_required": not self.auth.disabled,
+        }
+        return JSONResponse(payload)
 
     async def stream_notifications(self, _request: Request) -> Response:
         return StreamingResponse(
@@ -183,20 +206,22 @@ class _ServerRoutes:
             default_cwd=self.terminals.default_cwd,
             sessions_dir=self.sessions_dir,
         )
-        return JSONResponse({"workspaces": items})
+        payload: RecentWorkspacesPayload = {"workspaces": items}
+        return JSONResponse(payload)
 
     async def browse_workspaces(self, request: Request) -> JSONResponse:
         raw_path = request.query_params.get("path")
         try:
             listing = await asyncio.to_thread(browse_directories, raw_path)
         except FileNotFoundError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return _error(str(exc), 404)
         except OSError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return _error(str(exc), 400)
         return JSONResponse(listing)
 
     async def list_terminals(self, _request: Request) -> JSONResponse:
-        return JSONResponse({"terminals": self.terminals.list_terminals()})
+        payload: TerminalListPayload = {"terminals": self.terminals.list_terminals()}
+        return JSONResponse(payload)
 
     async def create_terminal(self, request: Request) -> JSONResponse:
         try:
@@ -212,19 +237,25 @@ class _ServerRoutes:
                 rows=int(body.get("rows") or 24),
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        return JSONResponse(
-            {"term_id": term.term_id, "cwd": str(term.cwd), "cols": term.cols, "rows": term.rows, "alive": term.alive},
-            status_code=201,
-        )
+            return _error(str(exc), 400)
+        payload: TerminalCreatePayload = {
+            "term_id": term.term_id,
+            "cwd": str(term.cwd),
+            "cols": term.cols,
+            "rows": term.rows,
+            "alive": term.alive,
+        }
+        return JSONResponse(payload, status_code=201)
 
     async def delete_terminal(self, request: Request) -> JSONResponse:
-        return JSONResponse({"killed": self.terminals.kill(request.path_params["term_id"])})
+        payload: TerminalKillPayload = {"killed": self.terminals.kill(request.path_params["term_id"])}
+        return JSONResponse(payload)
 
     async def dismiss_terminal(self, request: Request) -> JSONResponse:
         if not self.terminals.dismiss(request.path_params["term_id"]):
-            return JSONResponse({"error": "Terminal not found"}, status_code=404)
-        return JSONResponse({"ok": True})
+            return _error("Terminal not found", 404)
+        payload: OkPayload = {"ok": True}
+        return JSONResponse(payload)
 
     async def stream_terminal(self, request: Request) -> Response:
         raw_seq = request.headers.get("last-event-id") or request.query_params.get("after_seq")
@@ -269,40 +300,31 @@ class _ServerRoutes:
         term_id = request.path_params["term_id"]
         term = self.terminals.get(term_id)
         if term is None:
-            return JSONResponse({"error": "Terminal not found"}, status_code=404)
+            return _error("Terminal not found", 404)
         form = await request.form()
-        uploaded: list[dict[str, Any]] = []
+        uploaded: list[UploadedFilePayload] = []
         try:
             for _key, value in form.multi_items():
                 if not isinstance(value, UploadFile):
                     continue
-                chunks = bytearray()
-                limit = MAX_UPLOAD_BYTES
-                while True:
-                    chunk = await value.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    chunks.extend(chunk)
-                    if len(chunks) > limit:
-                        return JSONResponse(
-                            {"error": f"File exceeds {limit // (1024 * 1024)} MiB limit"},
-                            status_code=400,
-                        )
                 try:
-                    saved = await asyncio.to_thread(
-                        save_uploaded_file, term.cwd, value.filename or "upload.bin", bytes(chunks)
+                    saved = await save_uploaded_stream(
+                        term.cwd,
+                        value.filename or "upload.bin",
+                        value.read,
+                        max_bytes=MAX_UPLOAD_BYTES,
                     )
                 except ValueError as exc:
-                    return JSONResponse({"error": str(exc)}, status_code=400)
+                    return _error(str(exc), 400)
                 uploaded.append(saved.to_dict(term_id))
         finally:
             await form.close()
         if not uploaded:
-            return JSONResponse({"error": "No files provided"}, status_code=400)
+            return _error("No files provided", 400)
         if request.query_params.get("inject", "1") != "0" and term.alive:
             parts: list[str] = []
             for f in uploaded:
-                rel = str(f["rel_path"])
+                rel = f["rel_path"]
                 if any(ch.isspace() for ch in rel) or any(ch in rel for ch in "()[]\"'"):
                     parts.append(f'@"{rel.replace(chr(34), chr(92) + chr(34))}"')
                 else:
@@ -310,7 +332,8 @@ class _ServerRoutes:
             mentions = " ".join(parts) + " "
             with contextlib.suppress(OSError, ValueError):
                 self.terminals.write_input(term_id, mentions)
-        return JSONResponse({"files": uploaded}, status_code=201)
+        payload: UploadResponsePayload = {"files": uploaded}
+        return JSONResponse(payload, status_code=201)
 
     async def terminal_files(self, request: Request) -> JSONResponse:
         term_id = request.path_params["term_id"]
@@ -343,7 +366,7 @@ class _ServerRoutes:
 
 
 class _AuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app: Any, handlers: _ServerRoutes) -> None:
+    def __init__(self, app: ASGIApp, handlers: _ServerRoutes) -> None:
         super().__init__(app)
         self._handlers = handlers
 
@@ -354,12 +377,12 @@ class _AuthMiddleware(BaseHTTPMiddleware):
         if not self._handlers._authorized(request):
             return _unauthorized()
         if not self._handlers.auth.disabled and not _csrf_allowed(request):
-            return JSONResponse({"error": "Cross-origin request blocked"}, status_code=403)
+            return _error("Cross-origin request blocked", 403)
         return await call_next(request)
 
 
 class _NoCacheStaticFiles(StaticFiles):
-    async def get_response(self, path: str, scope: Any) -> Response:
+    async def get_response(self, path: str, scope: Scope) -> Response:
         resp = await super().get_response(path, scope)
         resp.headers["Cache-Control"] = "no-cache"
         return resp
