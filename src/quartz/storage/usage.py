@@ -6,6 +6,7 @@ import dataclasses
 import logging
 import threading
 import time
+from typing import Any
 
 from quartz.storage.db import QuartzDB, get_shared_db
 from quartz.storage.errors import StorageError
@@ -19,6 +20,7 @@ __all__ = [
     "ModelUsageSummary",
     "UsageRecord",
     "UsageSummary",
+    "get_session_usage_by_model",
     "get_session_usage_summary",
     "get_usage_by_model",
     "get_usage_record_failure_count",
@@ -141,6 +143,38 @@ def _row_to_summary(row: tuple[float, int, int, int, int] | None) -> UsageSummar
     )
 
 
+def _rows_to_model_summaries(rows: list[Any]) -> list[ModelUsageSummary]:
+    return [
+        ModelUsageSummary(
+            provider=str(r[0]),
+            model=str(r[1]),
+            total_cost_usd=float(r[2] or 0.0),
+            total_input_tokens=int(r[3] or 0),
+            total_output_tokens=int(r[4] or 0),
+            total_cache_read_tokens=int(r[5] or 0),
+            event_count=int(r[6] or 0),
+        )
+        for r in rows
+    ]
+
+
+def _ts_where_clause(
+    *,
+    since_ts: float | None = None,
+    until_ts: float | None = None,
+) -> tuple[str, tuple[object, ...]]:
+    conditions: list[str] = []
+    params: list[object] = []
+    if since_ts is not None:
+        conditions.append("ts >= ?")
+        params.append(float(since_ts))
+    if until_ts is not None:
+        conditions.append("ts < ?")
+        params.append(float(until_ts))
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where_clause, tuple(params)
+
+
 def get_session_usage_summary(session_id: str, *, db: QuartzDB | None = None) -> UsageSummary:
     """Return total tokens and cost recorded for one session."""
     target = db if db is not None else get_shared_db()
@@ -161,45 +195,66 @@ def get_session_usage_summary(session_id: str, *, db: QuartzDB | None = None) ->
     return _row_to_summary(tuple(row) if row is not None else None)
 
 
-def get_usage_summary(*, since_ts: float | None = None, db: QuartzDB | None = None) -> UsageSummary:
-    """Return overall usage totals, optionally filtered to events >= ``since_ts``."""
+def get_session_usage_by_model(session_id: str, *, db: QuartzDB | None = None) -> list[ModelUsageSummary]:
+    """Return session usage totals grouped by provider and model, ordered by cost descending."""
     target = db if db is not None else get_shared_db()
     conn = target.read_connection()
-    if since_ts is None:
-        row = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(cost_usd), 0.0),
-                COALESCE(SUM(input_tokens), 0),
-                COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(cache_read_tokens), 0),
-                COUNT(*)
-            FROM usage_events
-            """
-        ).fetchone()
-    else:
-        row = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(cost_usd), 0.0),
-                COALESCE(SUM(input_tokens), 0),
-                COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(cache_read_tokens), 0),
-                COUNT(*)
-            FROM usage_events
-            WHERE ts >= ?
-            """,
-            (float(since_ts),),
-        ).fetchone()
+    rows = conn.execute(
+        """
+        SELECT
+            provider,
+            model,
+            COALESCE(SUM(cost_usd), 0.0) AS total_cost,
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COUNT(*)
+        FROM usage_events
+        WHERE session_id = ?
+        GROUP BY provider, model
+        ORDER BY total_cost DESC, model ASC
+        """,
+        (session_id,),
+    ).fetchall()
+    return _rows_to_model_summaries(rows)
+
+
+def get_usage_summary(
+    *,
+    since_ts: float | None = None,
+    until_ts: float | None = None,
+    db: QuartzDB | None = None,
+) -> UsageSummary:
+    """Return overall usage totals, optionally filtered to ``[since_ts, until_ts)``."""
+    target = db if db is not None else get_shared_db()
+    conn = target.read_connection()
+    where_clause, params = _ts_where_clause(since_ts=since_ts, until_ts=until_ts)
+    row = conn.execute(
+        f"""
+        SELECT
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COUNT(*)
+        FROM usage_events
+        {where_clause}
+        """,
+        params,
+    ).fetchone()
     return _row_to_summary(tuple(row) if row is not None else None)
 
 
-def get_usage_by_model(*, since_ts: float | None = None, db: QuartzDB | None = None) -> list[ModelUsageSummary]:
+def get_usage_by_model(
+    *,
+    since_ts: float | None = None,
+    until_ts: float | None = None,
+    db: QuartzDB | None = None,
+) -> list[ModelUsageSummary]:
     """Return usage totals grouped by provider and model, ordered by cost descending."""
     target = db if db is not None else get_shared_db()
     conn = target.read_connection()
-    where_clause = "WHERE ts >= ?" if since_ts is not None else ""
-    params: tuple[object, ...] = (float(since_ts),) if since_ts is not None else ()
+    where_clause, params = _ts_where_clause(since_ts=since_ts, until_ts=until_ts)
     rows = conn.execute(
         f"""
         SELECT
@@ -217,15 +272,4 @@ def get_usage_by_model(*, since_ts: float | None = None, db: QuartzDB | None = N
         """,
         params,
     ).fetchall()
-    return [
-        ModelUsageSummary(
-            provider=str(r[0]),
-            model=str(r[1]),
-            total_cost_usd=float(r[2] or 0.0),
-            total_input_tokens=int(r[3] or 0),
-            total_output_tokens=int(r[4] or 0),
-            total_cache_read_tokens=int(r[5] or 0),
-            event_count=int(r[6] or 0),
-        )
-        for r in rows
-    ]
+    return _rows_to_model_summaries(rows)

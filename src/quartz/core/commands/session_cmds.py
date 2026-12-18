@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from quartz import herdr
@@ -20,6 +22,12 @@ from quartz.core.scratch import (
 from quartz.core.session import Session
 from quartz.core.session_naming import emit_session_title
 from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
+from quartz.storage.usage import (
+    ModelUsageSummary,
+    get_session_usage_by_model,
+    get_usage_by_model,
+    get_usage_summary,
+)
 
 if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
@@ -150,34 +158,184 @@ COMMAND_REGISTRY.register_terminal_only(
 )
 
 
-@COMMAND_REGISTRY.register(
-    "/usage",
-    "Show context window usage, cache hit rate, and session cost",
-    immediate=True,
-)
-def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    del arg
-    pct = rt.usage_stats.context_pct(rt.max_context_tokens)
-    cache_pct = rt.usage_stats.cache_hit_rate * 100.0
-    total_cache = (
-        (rt.usage_stats.total_cached_tokens / rt.usage_stats.total_prompt_tokens * 100.0)
-        if rt.usage_stats.total_prompt_tokens > 0
-        else 0.0
+_USAGE_DAYS_RE = re.compile(r"^(\d+)d$")
+_USAGE_HELP = "Usage: /usage [7d | 30d | <N>d | all]"
+
+
+def _cache_hit_pct(input_tokens: int, cached_tokens: int) -> float | None:
+    """Return cache hit percentage in [0.0, 100.0], or None when no input/cache tokens."""
+    denom = max(input_tokens, cached_tokens)
+    if denom <= 0:
+        return None
+    return min(100.0, max(0.0, cached_tokens / denom * 100.0))
+
+
+def _format_model_breakdown(rows: list[ModelUsageSummary]) -> list[str]:
+    if not rows:
+        return []
+    labels = [f"{r.provider}/{r.model}" if r.provider else r.model for r in rows]
+    costs = [format_cost_usd(r.total_cost_usd) for r in rows]
+    label_w = max(len(lbl) for lbl in labels)
+    cost_w = max(len(c) for c in costs)
+    lines = ["By model:"]
+    for row, label, cost in zip(rows, labels, costs, strict=True):
+        call_word = "call" if row.event_count == 1 else "calls"
+        cache_pct = _cache_hit_pct(row.total_input_tokens, row.total_cache_read_tokens)
+        cache_part = f" ({cache_pct:.1f}% cache)" if cache_pct is not None else ""
+        lines.append(
+            f"  {label:<{label_w}}  {cost:>{cost_w}}  {row.event_count} {call_word}"
+            f"  {row.total_input_tokens:,} in / {row.total_output_tokens:,} out{cache_part}"
+        )
+    return lines
+
+
+def _format_cost_delta(current_cost: float, prior_cost: float, days: int) -> str:
+    diff = current_cost - prior_cost
+    if prior_cost > 0.0:
+        pct = (diff / prior_cost) * 100.0
+        sign = "+" if diff >= 0.0 else "-"
+        pct_sign = "+" if pct >= 0.0 else ""
+        return f"{sign}{format_cost_usd(abs(diff))} ({pct_sign}{pct:.1f}%) vs prior {days}d ({format_cost_usd(prior_cost)})"
+    if current_cost > 0.0:
+        return f"+{format_cost_usd(current_cost)} vs prior {days}d ($0.00)"
+    return f"$0.00 vs prior {days}d ($0.00)"
+
+
+def _format_session_usage(rt: AgentRuntime) -> CommandResult:
+    stats = rt.usage_stats
+    pct = stats.context_pct(rt.max_context_tokens)
+    last_cache_pct = _cache_hit_pct(stats.prompt_tokens, stats.cached_tokens)
+    last_cache_str = (
+        f"{stats.cached_tokens:,} cached ({last_cache_pct:.1f}%)" if last_cache_pct is not None else "0 cached"
     )
+
+    session_id = getattr(rt.active_session, "id", None)
+    model_rows: list[ModelUsageSummary] = []
+    if session_id:
+        try:
+            model_rows = get_session_usage_by_model(session_id)
+        except Exception:
+            logger.debug("Failed to query session usage by model for %s", session_id, exc_info=True)
+            model_rows = []
+
+    has_mem = (
+        stats.total_prompt_tokens > 0
+        or stats.total_completion_tokens > 0
+        or stats.total_cached_tokens > 0
+        or stats.total_cost_usd > 0.0
+    )
+    if has_mem or not model_rows:
+        total_in = stats.total_prompt_tokens
+        total_out = stats.total_completion_tokens
+        total_cached = stats.total_cached_tokens
+        total_cost = stats.total_cost_usd
+    else:
+        total_in = sum(r.total_input_tokens for r in model_rows)
+        total_out = sum(r.total_output_tokens for r in model_rows)
+        total_cached = sum(r.total_cache_read_tokens for r in model_rows)
+        total_cost = sum(r.total_cost_usd for r in model_rows)
+
+    total_cache_pct = _cache_hit_pct(total_in, total_cached)
+    total_cache_suffix = f" ({total_cache_pct:.1f}% cache hit)" if total_cache_pct is not None else ""
+
+    total_calls = sum(r.event_count for r in model_rows)
+    rate_suffix = ""
+    if total_calls > 0:
+        call_word = "call" if total_calls == 1 else "calls"
+        rate_suffix = f" ({format_cost_usd(total_cost / total_calls)}/call across {total_calls} {call_word})"
+    elif rt.turn_count > 0 and (has_mem or total_cost > 0.0):
+        turn_word = "turn" if rt.turn_count == 1 else "turns"
+        rate_suffix = f" ({format_cost_usd(total_cost / rt.turn_count)}/turn across {rt.turn_count} {turn_word})"
+
     overflow_note = ""
-    if rt.usage_stats.is_overflowing(rt.max_context_tokens):
+    if stats.is_overflowing(rt.max_context_tokens):
         overflow_note = (
             " ⚠ OVERFLOW: last prompt exceeds this model's context window"
             " (stale denominator or window too small — /compact or /model)"
         )
-    return CommandResult.text(
-        f"Last context:  {rt.usage_stats.prompt_tokens:,} / {rt.max_context_tokens:,} ({pct:.1f}%)\n"
-        f"Last cache (CH):    {rt.usage_stats.cached_tokens:,} cached ({cache_pct:.1f}%)\n"
-        f"Session total: {rt.usage_stats.total_prompt_tokens:,} in / "
-        f"{rt.usage_stats.total_completion_tokens:,} out / "
-        f"{rt.usage_stats.total_cached_tokens:,} cached ({total_cache:.1f}%)\n"
-        f"Session cost:  {format_cost_usd(rt.usage_stats.total_cost_usd)}" + overflow_note
-    )
+
+    lines = [
+        f"Last context:  {stats.prompt_tokens:,} / {rt.max_context_tokens:,} ({pct:.1f}%)",
+        f"Last cache (CH): {last_cache_str}",
+        f"Session total: {total_in:,} in / {total_out:,} out / {total_cached:,} cached{total_cache_suffix}",
+        f"Session cost:  {format_cost_usd(total_cost)}{rate_suffix}{overflow_note}",
+    ]
+    if model_rows:
+        lines.extend(_format_model_breakdown(model_rows))
+    elif has_mem:
+        fallback_label = f"{rt.provider_name}/{rt.model}" if rt.provider_name else rt.model
+        fallback_cache = f" ({total_cache_pct:.1f}% cache)" if total_cache_pct is not None else ""
+        lines.append("By model:")
+        lines.append(
+            f"  {fallback_label}  {format_cost_usd(total_cost)}  {total_in:,} in / {total_out:,} out{fallback_cache}"
+        )
+    return CommandResult.text("\n".join(lines))
+
+
+def _format_historical_usage(days: int | None) -> CommandResult:
+    label = "all time" if days is None else f"last {days}d"
+    try:
+        if days is None:
+            summary = get_usage_summary()
+            models = get_usage_by_model()
+            prior_summary = None
+        else:
+            now = time.time()
+            window_s = days * 86_400.0
+            since_ts = now - window_s
+            prior_since_ts = since_ts - window_s
+            summary = get_usage_summary(since_ts=since_ts)
+            prior_summary = get_usage_summary(since_ts=prior_since_ts, until_ts=since_ts)
+            models = get_usage_by_model(since_ts=since_ts)
+    except Exception as exc:
+        return CommandResult.error(f"Failed to query usage history: {exc}")
+
+    if summary.event_count == 0:
+        lines = [f"Usage ({label}): no recorded usage events."]
+        if days is not None and prior_summary is not None and prior_summary.event_count > 0:
+            lines.append(f"Change:        {_format_cost_delta(0.0, prior_summary.total_cost_usd, days)}")
+        return CommandResult.text("\n".join(lines))
+
+    cache_pct = _cache_hit_pct(summary.total_input_tokens, summary.total_cache_read_tokens)
+    cache_suffix = f" ({cache_pct:.1f}% cache hit)" if cache_pct is not None else ""
+    call_word = "call" if summary.event_count == 1 else "calls"
+    avg_cost = format_cost_usd(summary.total_cost_usd / summary.event_count)
+    lines = [
+        f"Usage ({label}):",
+        (
+            f"Total tokens:  {summary.total_input_tokens:,} in / {summary.total_output_tokens:,} out / "
+            f"{summary.total_cache_read_tokens:,} cached{cache_suffix}"
+        ),
+        (
+            f"Total cost:    {format_cost_usd(summary.total_cost_usd)} "
+            f"({avg_cost}/call across {summary.event_count} {call_word})"
+        ),
+    ]
+    if days is not None and prior_summary is not None:
+        lines.append(f"Change:        {_format_cost_delta(summary.total_cost_usd, prior_summary.total_cost_usd, days)}")
+    lines.extend(_format_model_breakdown(models))
+    return CommandResult.text("\n".join(lines))
+
+
+@COMMAND_REGISTRY.register(
+    "/usage",
+    "Show context window usage, cache hit rate, and session/historical cost",
+    usage="[7d | 30d | <N>d | all]",
+    immediate=True,
+)
+def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
+    raw = arg.strip().lower()
+    if not raw:
+        return _format_session_usage(rt)
+    if raw == "all":
+        return _format_historical_usage(None)
+    match = _USAGE_DAYS_RE.match(raw)
+    if match:
+        days = int(match.group(1))
+        if days <= 0:
+            return CommandResult.error("Window must be at least 1 day.", body=_USAGE_HELP)
+        return _format_historical_usage(days)
+    return CommandResult.error(f"Unknown usage range {arg.strip()!r}.", body=_USAGE_HELP)
 
 
 @COMMAND_REGISTRY.register(
