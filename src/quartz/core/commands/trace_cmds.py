@@ -100,6 +100,13 @@ def _format_entry_line(entry: CellTraceEntry) -> str:
     "Inspect recent IPython cell execution traces",
     usage="[N | errors | slow [ms] | all]",
     immediate=True,
+    arg_completions=(
+        ("errors", "Show failed cells only"),
+        ("slow", "Show slow cells (>=1000ms)"),
+        ("all", "Include traces across all sessions"),
+        ("10", "Show last 10 cells"),
+        ("30", "Show last 30 cells"),
+    ),
 )
 def cmd_trace(rt: AgentRuntime, arg: str) -> CommandResult:
     """Display recent out-of-band cell execution traces."""
@@ -146,8 +153,10 @@ def cmd_trace(rt: AgentRuntime, arg: str) -> CommandResult:
         scope_parts.append(f">={ms_label}")
 
     title = f"Cell Trace ({', '.join(scope_parts)})"
+    tip = "Tip: /trace errors · /trace slow · /trace all · /trace <N>"
     if not entries:
-        return CommandResult.text("No matching cell traces recorded.", title=title)
+        return CommandResult.text(f"No matching cell traces recorded.\n{tip}", title=title)
 
     lines = [_format_entry_line(entry) for entry in entries]
+    lines.append(tip)
     return CommandResult.text("\n".join(lines), title=title)

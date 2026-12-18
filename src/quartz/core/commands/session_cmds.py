@@ -77,6 +77,7 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     "Name or rename the current session (or /rename clear)",
     usage="<name | clear>",
     immediate=True,
+    arg_completions=(("clear", "Remove the custom session name"),),
 )
 def _cmd_rename(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip()
@@ -271,6 +272,7 @@ def _format_session_usage(rt: AgentRuntime) -> CommandResult:
         lines.append(
             f"  {fallback_label}  {format_cost_usd(total_cost)}  {total_in:,} in / {total_out:,} out{fallback_cache}"
         )
+    lines.append("Tip: /usage 7d · /usage 30d · /usage all")
     return CommandResult.text("\n".join(lines))
 
 
@@ -296,6 +298,7 @@ def _format_historical_usage(days: int | None) -> CommandResult:
         lines = [f"Usage ({label}): no recorded usage events."]
         if days is not None and prior_summary is not None and prior_summary.event_count > 0:
             lines.append(f"Change:        {_format_cost_delta(0.0, prior_summary.total_cost_usd, days)}")
+        lines.append("Tip: /usage (session) · /usage 7d · /usage 30d · /usage all")
         return CommandResult.text("\n".join(lines))
 
     cache_pct = _cache_hit_pct(summary.total_input_tokens, summary.total_cache_read_tokens)
@@ -316,6 +319,7 @@ def _format_historical_usage(days: int | None) -> CommandResult:
     if days is not None and prior_summary is not None:
         lines.append(f"Change:        {_format_cost_delta(summary.total_cost_usd, prior_summary.total_cost_usd, days)}")
     lines.extend(_format_model_breakdown(models))
+    lines.append("Tip: /usage (session) · /usage 7d · /usage 30d · /usage all")
     return CommandResult.text("\n".join(lines))
 
 
@@ -324,6 +328,11 @@ def _format_historical_usage(days: int | None) -> CommandResult:
     "Show context window usage, cache hit rate, and session/historical cost",
     usage="[7d | 30d | <N>d | all]",
     immediate=True,
+    arg_completions=(
+        ("7d", "Last 7 days usage & period delta"),
+        ("30d", "Last 30 days usage & period delta"),
+        ("all", "All-time usage history"),
+    ),
 )
 def _cmd_usage(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip().lower()
@@ -410,6 +419,7 @@ def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
     "Show or clear the active session's scratch folder (/scratch clear)",
     usage="[clear]",
     immediate=True,
+    arg_completions=(("clear", "Delete files in the session scratch folder"),),
 )
 def _cmd_scratch(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip().lower()
@@ -547,6 +557,7 @@ def cmd_schedule(rt: AgentRuntime, arg: str) -> CommandResult | None:
     "Show or clear the active task checklist (/todo clear)",
     usage="[clear]",
     immediate=True,
+    arg_completions=(("clear", "Clear the active task checklist"),),
 )
 def _cmd_todo(rt: AgentRuntime, arg: str) -> CommandResult | None:
     raw = arg.strip().lower()

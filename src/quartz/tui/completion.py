@@ -154,18 +154,27 @@ class CompletionEngine:
             self._skills_warming = False
         return skills
 
-    def _resolve_commands(self) -> Mapping[str, str]:
+    def _resolve_command_entries(self) -> list[tuple[str, str, str]]:
         if self.commands is not None:
-            return self.commands
+            return [(cmd, cmd, desc) for cmd, desc in self.commands.items()]
         from quartz.core.commands import COMMAND_REGISTRY
 
-        builtins = COMMAND_REGISTRY.to_completion_dict()
-        builtin_lower = {k.lower() for k in builtins}
+        entries = COMMAND_REGISTRY.to_completion_entries()
+        builtin_lower = {name.lower() for name, _, _ in entries}
         skills = self._skill_commands()
-        return {
-            **builtins,
-            **{k: v for k, v in skills.items() if k.lower() not in builtin_lower},
-        }
+        for name, desc in skills.items():
+            if name.lower() not in builtin_lower:
+                entries.append((name, name, desc))
+        return entries
+
+    def _complete_command_args(self, cmd_token: str, arg_prefix: str) -> list[Completion]:
+        if self.commands is not None:
+            return []
+        from quartz.core.commands import COMMAND_REGISTRY
+
+        matches = COMMAND_REGISTRY.complete_args(cmd_token, arg_prefix)
+        start = len(cmd_token) + 1
+        return [Completion(value=arg, start=start, display=arg, meta=desc) for arg, desc in matches]
 
     def _filter_files(self, needle: str) -> list[tuple[str, str]]:
         gen, indexed = self._workspace_files_indexed()
@@ -185,14 +194,20 @@ class CompletionEngine:
 
     def complete(self, text_before_cursor: str) -> list[Completion]:
         """Return completions for the text left of the cursor, in display order."""
-        if text_before_cursor.startswith("/") and " " not in text_before_cursor:
-            commands = self._resolve_commands()
-            prefix = text_before_cursor.lower()
-            return [
-                Completion(value=cmd, start=0, display=cmd, meta=desc)
-                for cmd, desc in commands.items()
-                if cmd.lower().startswith(prefix)
-            ]
+        if text_before_cursor.startswith("/"):
+            if " " not in text_before_cursor:
+                entries = self._resolve_command_entries()
+                prefix = text_before_cursor.lower()
+                return [
+                    Completion(value=name, start=0, display=display, meta=desc)
+                    for name, display, desc in entries
+                    if name.lower().startswith(prefix)
+                ]
+            cmd_token, rest = text_before_cursor.split(" ", 1)
+            if " " not in rest and not rest.startswith("@"):
+                arg_matches = self._complete_command_args(cmd_token, rest)
+                if arg_matches:
+                    return arg_matches
 
         stripped = text_before_cursor.rstrip()
         if not stripped:

@@ -190,6 +190,12 @@ def apply_effort_switch(rt: AgentRuntime, effort: str) -> tuple[bool, str]:
     "/effort",
     "Set reasoning effort for the current model (this session)",
     usage="[level]",
+    arg_completions=(
+        ("low", "Low reasoning effort"),
+        ("medium", "Medium reasoning effort"),
+        ("high", "High reasoning effort"),
+        ("max", "Maximum reasoning effort"),
+    ),
 )
 def _cmd_effort(rt: AgentRuntime, arg: str) -> CommandResult | None:
     trimmed = arg.strip()
