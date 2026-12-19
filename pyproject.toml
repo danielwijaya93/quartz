@@ -28,6 +28,7 @@ dependencies = [
     "mcp>=2.3.0",
     "rich>=15.0.0",
     "segno>=1.6.1",
+    "socksio>=1.0.0",
     "starlette>=0.45.0",
     "uvicorn>=0.34.0",
 ]

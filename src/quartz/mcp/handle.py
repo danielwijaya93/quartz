@@ -76,13 +76,17 @@ def _unwrap_tool_result(
     return parsed_items[0] if len(parsed_items) == 1 else parsed_items
 
 
-def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any:
+def _build_retry_transport(
+    max_retries: int = 2,
+    base_delay: float = 0.5,
+    inner: Any | None = None,
+) -> Any:
     """Return an httpx2 AsyncBaseTransport that retries transient HTTP errors."""
     import httpx2
 
     class _RetryTransport(httpx2.AsyncBaseTransport):
-        def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
-            self._inner = inner
+        def __init__(self, wrapped: httpx2.AsyncBaseTransport) -> None:
+            self._inner = wrapped
 
         async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
             body = getattr(request, "content", b"") or b""
@@ -110,7 +114,47 @@ def _build_retry_transport(max_retries: int = 2, base_delay: float = 0.5) -> Any
         async def aclose(self) -> None:
             await self._inner.aclose()
 
-    return _RetryTransport(httpx2.AsyncHTTPTransport())
+    return _RetryTransport(inner if inner is not None else httpx2.AsyncHTTPTransport())
+
+
+def _build_mcp_http_client(
+    *,
+    headers: dict[str, str] | None = None,
+    auth: Any = None,
+    max_retries: int = 2,
+    base_delay: float = 0.5,
+) -> Any:
+    """Build an httpx2 AsyncClient with retries that preserves env proxy routing.
+
+    Passing ``transport=...`` directly to ``httpx2.AsyncClient`` disables
+    ``HTTP_PROXY``/``HTTPS_PROXY``/``ALL_PROXY`` resolution (breaking sandboxes
+    like Anthropic ``sandbox-runtime`` and Nono's network proxy). Constructing
+    the default client first and wrapping its transport and proxy mounts keeps
+    both retries and sandbox proxy routing intact.
+    """
+    import httpx2
+
+    client = httpx2.AsyncClient(
+        headers=headers or None,
+        auth=auth,
+        timeout=httpx2.Timeout(30.0, read=300.0),
+    )
+    if hasattr(client, "_transport"):
+        client._transport = _build_retry_transport(
+            max_retries=max_retries,
+            base_delay=base_delay,
+            inner=client._transport,
+        )
+    mounts = getattr(client, "_mounts", None)
+    if isinstance(mounts, dict):
+        for pattern, mount_transport in list(mounts.items()):
+            if mount_transport is not None:
+                mounts[pattern] = _build_retry_transport(
+                    max_retries=max_retries,
+                    base_delay=base_delay,
+                    inner=mount_transport,
+                )
+    return client
 
 
 class _StderrRingProtocol(asyncio.Protocol):
@@ -311,7 +355,6 @@ class _ServerHandle:
             self._errlog = capture
             read_stream, write_stream = await stack.enter_async_context(stdio_client(params, errlog=errlog))
         elif "url" in spec:
-            import httpx2
             from mcp.client.streamable_http import streamable_http_client
 
             from quartz.mcp.oauth import build_oauth_provider, server_uses_static_auth
@@ -329,11 +372,9 @@ class _ServerHandle:
                 else None
             )
             http_client = await stack.enter_async_context(
-                httpx2.AsyncClient(
+                _build_mcp_http_client(
                     headers=headers or None,
                     auth=auth,
-                    transport=_build_retry_transport(),
-                    timeout=httpx2.Timeout(30.0, read=300.0),
                 )
             )
             streams = await stack.enter_async_context(streamable_http_client(url, http_client=http_client))
