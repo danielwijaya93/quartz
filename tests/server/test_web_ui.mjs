@@ -70,6 +70,14 @@ test('terminal.js wires responsive resize listeners through debounced scheduler'
   assert.match(terminalJs, /new ResizeObserver\(\(\)\s*=>\s*scheduleResize\(\)\)/);
 });
 
+test('terminal.js serializes input through createInputQueue and forwards optional termId', () => {
+  assert.match(terminalJs, /import\s*\{[\s\S]*\bcreateInputQueue\b[\s\S]*\}\s*from\s*'\.\/terminal_protocol\.js'/);
+  assert.match(terminalJs, /createInputQueue\(/);
+  assert.match(terminalJs, /function sendInput\(data,\s*termId\s*=\s*state\.termId\)/);
+  assert.match(terminalJs, /inputQueue\.enqueue\(targetId,\s*data\)/);
+  assert.match(terminalJs, /sendInput\(data,\s*applyMods\s*=\s*false,\s*termId\s*=\s*null\)/);
+});
+
 test('index.html, app.css, and terminal.js wire SSE connection indicator and 4-state UI with retry hooks', () => {
   // SSE connection indicator markup & retry trigger
   assert.match(html, /<div\s+id="conn-status"[^>]*class="ConnStatus[^"]*"[^>]*data-conn-state="connecting"/);

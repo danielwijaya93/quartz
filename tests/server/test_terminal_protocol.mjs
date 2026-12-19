@@ -5,6 +5,7 @@ import {
   applyModifiersToInput,
   buildRailItems,
   buildStreamUrl,
+  createInputQueue,
   createResizeScheduler,
   decodeB64Bytes,
   describeConnectionState,
@@ -265,4 +266,161 @@ test('resolveListViewState selects loading > error > empty > ready', () => {
   assert.equal(resolveListViewState({ loading: false, error: 'network error', count: 5 }), 'error');
   assert.equal(resolveListViewState({ loading: false, error: null, count: 0 }), 'empty');
   assert.equal(resolveListViewState({ loading: false, error: null, count: 3 }), 'ready');
+});
+
+test('createInputQueue strictly serializes in-flight sends in FIFO order', async () => {
+  const started = [];
+  const resolvers = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  const queue = createInputQueue({
+    sendChunk: (termId, data) => new Promise((resolve) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      started.push({ termId, data });
+      resolvers.push(() => {
+        inFlight -= 1;
+        resolve();
+      });
+    }),
+  });
+
+  queue.enqueue('t1', 'a');
+  queue.enqueue('t2', 'b');
+  queue.enqueue('t1', 'c');
+
+  assert.deepEqual(started, [{ termId: 't1', data: 'a' }]);
+  assert.equal(queue.pendingCount(), 2);
+
+  resolvers.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(started, [
+    { termId: 't1', data: 'a' },
+    { termId: 't2', data: 'b' },
+  ]);
+  assert.equal(queue.pendingCount(), 1);
+
+  resolvers.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(started, [
+    { termId: 't1', data: 'a' },
+    { termId: 't2', data: 'b' },
+    { termId: 't1', data: 'c' },
+  ]);
+  assert.equal(queue.pendingCount(), 0);
+
+  resolvers.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(maxInFlight, 1);
+});
+
+test('createInputQueue coalesces queued chunks for same termId without mutating in-flight item', async () => {
+  const sent = [];
+  let resolveFirst;
+  const firstDone = new Promise((r) => { resolveFirst = r; });
+
+  const queue = createInputQueue({
+    sendChunk: async (termId, data) => {
+      sent.push({ termId, data });
+      if (sent.length === 1) await firstDone;
+    },
+  });
+
+  queue.enqueue('t1', 'ls');
+  queue.enqueue('t1', ' -');
+  queue.enqueue('t1', 'la');
+  queue.enqueue('t1', '\r');
+
+  assert.deepEqual(sent, [{ termId: 't1', data: 'ls' }]);
+  assert.equal(queue.pendingCount(), 1);
+
+  resolveFirst();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.deepEqual(sent, [
+    { termId: 't1', data: 'ls' },
+    { termId: 't1', data: ' -la\r' },
+  ]);
+  assert.equal(queue.pendingCount(), 0);
+});
+
+test('createInputQueue does not coalesce across different termIds and preserves order', async () => {
+  const sent = [];
+  let resolveFirst;
+  const firstDone = new Promise((r) => { resolveFirst = r; });
+
+  const queue = createInputQueue({
+    sendChunk: async (termId, data) => {
+      sent.push({ termId, data });
+      if (sent.length === 1) await firstDone;
+    },
+  });
+
+  queue.enqueue('t1', 'first');
+  queue.enqueue('t1', '-a');
+  queue.enqueue('t2', 'second');
+  queue.enqueue('t2', '-b');
+  queue.enqueue('t1', 'third');
+
+  assert.deepEqual(sent, [{ termId: 't1', data: 'first' }]);
+  assert.equal(queue.pendingCount(), 3);
+
+  resolveFirst();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.deepEqual(sent, [
+    { termId: 't1', data: 'first' },
+    { termId: 't1', data: '-a' },
+    { termId: 't2', data: 'second-b' },
+    { termId: 't1', data: 'third' },
+  ]);
+});
+
+test('createInputQueue recovers from rejected and synchronous throws and continues draining', async () => {
+  const sent = [];
+  const errors = [];
+
+  const queue = createInputQueue({
+    sendChunk: (termId, data) => {
+      sent.push({ termId, data });
+      if (data === 'sync-boom') throw new Error('sync fail');
+      if (data === 'async-boom') return Promise.reject(new Error('async fail'));
+      return Promise.resolve();
+    },
+    onError: (err, item) => errors.push({ message: err.message, item }),
+  });
+
+  queue.enqueue('t1', 'sync-boom');
+  queue.enqueue('t2', 'async-boom');
+  queue.enqueue('t1', 'ok');
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.deepEqual(sent, [
+    { termId: 't1', data: 'sync-boom' },
+    { termId: 't2', data: 'async-boom' },
+    { termId: 't1', data: 'ok' },
+  ]);
+  assert.deepEqual(errors, [
+    { message: 'sync fail', item: { termId: 't1', data: 'sync-boom' } },
+    { message: 'async fail', item: { termId: 't2', data: 'async-boom' } },
+  ]);
+  assert.equal(queue.pendingCount(), 0);
+});
+
+test('createInputQueue ignores empty termId or empty data', async () => {
+  const sent = [];
+  const queue = createInputQueue({
+    sendChunk: async (termId, data) => { sent.push({ termId, data }); },
+  });
+
+  queue.enqueue('', 'hello');
+  queue.enqueue(null, 'hello');
+  queue.enqueue('t1', '');
+  queue.enqueue('t1', null);
+
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent, []);
+  assert.equal(queue.pendingCount(), 0);
 });

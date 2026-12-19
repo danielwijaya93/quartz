@@ -3,6 +3,7 @@ import {
   applyModifiersToInput,
   buildRailItems,
   buildStreamUrl,
+  createInputQueue,
   createResizeScheduler,
   decodeB64Bytes,
   describeConnectionState,
@@ -397,17 +398,19 @@ function applyArmedModifiers(data) {
   return applyModifiersToInput(data, useCtrl, useAlt);
 }
 
-async function sendInput(data) {
-  if (!state.termId || !data) return;
-  try {
-    await api(`/api/terminals/${encodeURIComponent(state.termId)}/input`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data }),
-    });
-  } catch (err) {
-    showToast(err.message);
-  }
+const inputQueue = createInputQueue({
+  sendChunk: (termId, data) => api(`/api/terminals/${encodeURIComponent(termId)}/input`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data }),
+  }),
+  onError: (err) => showToast(err.message),
+});
+
+function sendInput(data, termId = state.termId) {
+  const targetId = termId || state.termId;
+  if (!targetId || !data) return;
+  inputQueue.enqueue(targetId, data);
 }
 
 const resizeScheduler = createResizeScheduler({
@@ -1231,9 +1234,9 @@ window.QuartzBridge = {
   openTerminal: connectTerminalStream,
   createTerminalIn(cwd) { return createTerminalIn(cwd); },
   getCurrentTerminalId() { return state.termId; },
-  sendInput(data, applyMods = false) {
+  sendInput(data, applyMods = false, termId = null) {
     if (!data) return;
-    sendInput(applyMods ? applyArmedModifiers(data) : data);
+    sendInput(applyMods ? applyArmedModifiers(data) : data, termId || state.termId);
   },
   setModifiers(ctrl, alt) {
     state.ctrlArmed = Boolean(ctrl);

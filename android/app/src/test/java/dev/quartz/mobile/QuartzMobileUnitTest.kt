@@ -1,6 +1,7 @@
 package dev.quartz.mobile
 
 import android.text.InputType
+import android.view.KeyEvent
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -340,6 +341,117 @@ class QuartzMobileUnitTest {
         assertTrue(isTerminalTextareaInputType(xtermTextarea))
         assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT))
         assertFalse(isTerminalTextareaInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+    }
+
+    @Test
+    fun terminalInputTypeWithSuggestionsClearsAutoCorrectNoSuggestionsAndCaps() {
+        val raw = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            InputType.TYPE_TEXT_FLAG_CAP_WORDS or
+            InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        val out = terminalInputTypeWithSuggestions(raw)
+        assertEquals(InputType.TYPE_CLASS_TEXT, out and InputType.TYPE_MASK_CLASS)
+        assertTrue((out and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0)
+        assertEquals(0, out and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        assertEquals(0, out and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        assertEquals(0, out and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        assertEquals(0, out and InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        assertEquals(0, out and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+
+        val zeroOut = terminalInputTypeWithSuggestions(0)
+        assertEquals(InputType.TYPE_CLASS_TEXT, zeroOut and InputType.TYPE_MASK_CLASS)
+        assertTrue((zeroOut and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0)
+    }
+
+    @Test
+    fun computeDeleteOverflowGuardsUtf16SelectionCursorAndSentinels() {
+        // Emoji "👍" is 2 UTF-16 code units: beforeLength=2 with availableBefore=2 -> 0 overflow
+        assertEquals(0, computeDeleteOverflow(beforeLength = 2, availableBefore = 2, selStart = 2, selEnd = 2, bufferLength = 2))
+        // Non-collapsed selection -> 0 overflow
+        assertEquals(0, computeDeleteOverflow(beforeLength = 5, availableBefore = 1, selStart = 1, selEnd = 3, bufferLength = 3))
+        // Cursor not at end of buffer -> 0 overflow
+        assertEquals(0, computeDeleteOverflow(beforeLength = 3, availableBefore = 1, selStart = 1, selEnd = 1, bufferLength = 4))
+        // Sentinel clear-field request (> MAX_OVERFLOW_DELETES) -> 0 overflow
+        assertEquals(0, computeDeleteOverflow(beforeLength = 100, availableBefore = 0, selStart = 0, selEnd = 0, bufferLength = 0))
+        // Single backspace on empty buffer -> 1 overflow
+        assertEquals(1, computeDeleteOverflow(beforeLength = 1, availableBefore = 0, selStart = 0, selEnd = 0, bufferLength = 0))
+        // Swipe-delete of 5 chars on empty buffer -> 5 overflow
+        assertEquals(5, computeDeleteOverflow(beforeLength = 5, availableBefore = 0, selStart = 0, selEnd = 0, bufferLength = 0))
+    }
+
+    @Test
+    fun computeForwardDeleteCountHandlesEmptyEndAndSentinels() {
+        assertEquals(1, computeForwardDeleteCount(beforeLength = 0, afterLength = 1, selStart = 0, selEnd = 0, bufferLength = 0))
+        assertEquals(3, computeForwardDeleteCount(beforeLength = 0, afterLength = 3, selStart = 4, selEnd = 4, bufferLength = 4))
+        // Non-zero beforeLength -> 0
+        assertEquals(0, computeForwardDeleteCount(beforeLength = 1, afterLength = 1, selStart = 0, selEnd = 0, bufferLength = 0))
+        // Cursor not at end -> 0
+        assertEquals(0, computeForwardDeleteCount(beforeLength = 0, afterLength = 1, selStart = 1, selEnd = 1, bufferLength = 4))
+        // Non-collapsed selection -> 0
+        assertEquals(0, computeForwardDeleteCount(beforeLength = 0, afterLength = 1, selStart = 2, selEnd = 4, bufferLength = 4))
+        // Sentinel afterLength -> 0
+        assertEquals(0, computeForwardDeleteCount(beforeLength = 0, afterLength = 100, selStart = 0, selEnd = 0, bufferLength = 0))
+    }
+
+    @Test
+    fun computeTerminalSyncSequenceHandlesCursorMovesMidBufferEditsPasteAndEmoji() {
+        // Pure cursor move left / right
+        assertEquals("\u001b[D\u001b[D", computeTerminalSyncSequence("abcd", 0, "abcd", 2))
+        assertEquals("\u001b[C", computeTerminalSyncSequence("abcd", 2, "abcd", 1))
+        assertEquals("", computeTerminalSyncSequence("abcd", 1, "abcd", 1))
+
+        // Mid-buffer insert preserving cursor offset
+        assertEquals(
+            "\u001b[C\u001b[C\u007f\u007fXcd\u001b[D\u001b[D",
+            computeTerminalSyncSequence("abcd", 2, "abXcd", 2),
+        )
+
+        // Single trailing newline -> \r without bracketed paste or trailing cursor move
+        val singleNl = computeTerminalSync("ls", 0, "ls\n", 0)
+        assertFalse(singleNl.usedBracketedPaste)
+        assertEquals("\r", singleNl.sequence)
+
+        val singleNlMidCursor = computeTerminalSync("ls", 0, "ls\n", 1)
+        assertFalse(singleNlMidCursor.usedBracketedPaste)
+        assertEquals("\r", singleNlMidCursor.sequence)
+
+        // Multiline paste -> wrapped in bracketed paste markers
+        val paste = computeTerminalSync("echo ", 0, "echo a\nb\r\nc", 0)
+        assertTrue(paste.usedBracketedPaste)
+        assertEquals("\u001b[200~a\nb\nc\u001b[201~", paste.sequence)
+
+        // Emoji diff + cursor restore
+        assertEquals("\u001b[C\u007f\u007f😎!\u001b[D", computeTerminalSyncSequence("hi 👍!", 1, "hi 😎!", 1))
+    }
+
+    @Test
+    fun encodeKeyCodeAndModifiedTextHandleModifiersAndSpecialKeys() {
+        // Modified text
+        assertEquals("\u0003", QuartzWebView.encodeModifiedText("c", ctrl = true, alt = false))
+        assertEquals("\u001bx", QuartzWebView.encodeModifiedText("x", ctrl = false, alt = true))
+        assertEquals("\u001b\u0003", QuartzWebView.encodeModifiedText("c", ctrl = true, alt = true))
+        assertEquals("\u001b👍!", QuartzWebView.encodeModifiedText("👍!", ctrl = false, alt = true))
+        assertEquals("👍!", QuartzWebView.encodeModifiedText("👍!", ctrl = true, alt = false))
+
+        // CSI helpers with shift
+        assertEquals("\u001b[1;2D", QuartzWebView.encodeCsiCursorKey('D', ctrl = false, alt = false, shift = true))
+        assertEquals("\u001b[1;5C", QuartzWebView.encodeCsiCursorKey('C', ctrl = true, alt = false, shift = false))
+        assertEquals("\u001b[3;5~", QuartzWebView.encodeCsiTildeKey(3, ctrl = true, alt = false, shift = false))
+        assertEquals("\u001b[3;2~", QuartzWebView.encodeCsiTildeKey(3, ctrl = false, alt = false, shift = true))
+
+        // Key codes
+        assertEquals("\u0017", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_DEL, 0, ctrl = true, alt = false))
+        assertEquals("\u001b\u007f", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_DEL, 0, ctrl = false, alt = true))
+        assertEquals("\u001b[3~", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_FORWARD_DEL, 0, ctrl = false, alt = false))
+        assertEquals("\u001b[3;5~", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_FORWARD_DEL, 0, ctrl = true, alt = false))
+        assertEquals("\u001b[Z", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_TAB, 0, ctrl = false, alt = false, shift = true))
+        assertEquals("\u001b\u001b[Z", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_TAB, 0, ctrl = false, alt = true, shift = true))
+        assertEquals("\u001b\t", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_TAB, 0, ctrl = false, alt = true, shift = false))
+        assertEquals("\n", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_ENTER, 0, ctrl = true, alt = false))
+        assertEquals("\n", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_ENTER, 0, ctrl = false, alt = false, shift = true))
+        assertEquals("\u001b\r", QuartzWebView.encodeKeyCode(KeyEvent.KEYCODE_ENTER, 0, ctrl = false, alt = true))
     }
 
     @Test
