@@ -699,6 +699,21 @@ async def test_private_provider_close_closes_owned_http_client() -> None:
     assert getattr(client, "is_closed", False) is True
 
 
+async def test_http_pool_supports_sandbox_socks5_all_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Anthropic sandbox-runtime sets HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY=socks5h://..."""
+    from quartz.providers.http_pool import build_async_http_client
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:1080")
+    client = build_async_http_client(timeout=10.0)
+    try:
+        patterns = {str(p.pattern) for p in client._mounts}
+        assert {"http://", "https://", "all://"} <= patterns
+    finally:
+        await client.aclose()
+
+
 def test_private_async_client_rebuilt_on_a_new_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cached AsyncClient belongs to its loop; a second asyncio.run must not reuse it."""
     from quartz.providers import openai as openai_mod

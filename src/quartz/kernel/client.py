@@ -286,14 +286,16 @@ class KernelClient(BaseKernel):
         cmd, env = self._build_spawn_cmd_and_env()
         if zygote_supported() and cmd == [sys.executable, "-m", "quartz.kernel.worker"]:
             pkg_root = str(Path(__file__).resolve().parent.parent.parent)
-            try:
-                return await get_shared_zygote(pkg_root).spawn(
-                    cwd=str(self.cwd),
-                    env=env,
-                    limit=_STREAM_READER_LIMIT,
-                )
-            except Exception:
-                logger.debug("Zygote spawn failed; falling back to subprocess", exc_info=True)
+            zygote = get_shared_zygote(pkg_root)
+            if not zygote.unavailable:
+                try:
+                    return await zygote.spawn(
+                        cwd=str(self.cwd),
+                        env=env,
+                        limit=_STREAM_READER_LIMIT,
+                    )
+                except Exception:
+                    logger.debug("Zygote spawn failed; falling back to subprocess", exc_info=True)
         return await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,

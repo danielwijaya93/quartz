@@ -13,6 +13,7 @@ import array
 import asyncio
 import atexit
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ _SCM_RIGHTS_SUPPORTED = (
 )
 _FD_COUNT = 4  # stdin_r, stdout_w, stderr_w, status_w
 _MAX_CTRL_BYTES = 1024 * 1024
+_SANDBOX_BLOCKED_ERRNOS = frozenset({errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT, errno.ENOSYS})
 
 
 def zygote_supported() -> bool:
@@ -133,12 +135,25 @@ class ZygoteClient:
         self._proc: subprocess.Popen[bytes] | None = None
         self._sock: socket.socket | None = None
         self._closed = False
+        self._unavailable = False
+
+    @property
+    def unavailable(self) -> bool:
+        """True once AF_UNIX/SCM_RIGHTS is detected as blocked (e.g., seccomp sandbox)."""
+        return self._unavailable
 
     def _ensure_started_locked(self) -> socket.socket:
+        if self._unavailable:
+            raise PermissionError("Zygote AF_UNIX socket is unavailable in this environment")
         if self._sock is not None and self._proc is not None and self._proc.poll() is None:
             return self._sock
         self._shutdown_locked()
-        parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        except OSError as exc:
+            if exc.errno in _SANDBOX_BLOCKED_ERRNOS:
+                self._unavailable = True
+            raise
         os.set_inheritable(child_sock.fileno(), True)
         env = os.environ.copy()
         existing_pp = env.get("PYTHONPATH", "")
@@ -197,6 +212,13 @@ class ZygoteClient:
                     if "pid" not in resp:
                         raise RuntimeError(f"Zygote fork error: {resp}")
                     return int(resp["pid"])
+                except OSError as exc:
+                    self._shutdown_locked()
+                    if exc.errno in _SANDBOX_BLOCKED_ERRNOS:
+                        self._unavailable = True
+                        raise
+                    if attempt == 1:
+                        raise
                 except Exception:
                     self._shutdown_locked()
                     if attempt == 1:

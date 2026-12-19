@@ -281,6 +281,26 @@ async def test_retry_transport_retries_transient_status() -> None:
     assert calls == 3
 
 
+@pytest.mark.asyncio
+async def test_mcp_http_client_preserves_env_proxies_and_wraps_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quartz.mcp.handle import _build_mcp_http_client
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:1080")
+
+    client = _build_mcp_http_client(max_retries=2, base_delay=0.0)
+    try:
+        patterns = {str(p.pattern) for p in client._mounts}
+        assert {"http://", "https://", "all://"} <= patterns
+        assert hasattr(client._transport, "_inner")
+        for mount_transport in client._mounts.values():
+            if mount_transport is not None:
+                assert hasattr(mount_transport, "_inner")
+    finally:
+        await client.aclose()
+
+
 def test_invalidate_mcp_tool_cache_removes_only_target_server(tmp_path: Path) -> None:
     cache_path = tmp_path / "mcp_cache.json"
     save_mcp_tool_cache(

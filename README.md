@@ -55,7 +55,7 @@ After pulling dependency changes in `pyproject.toml` or `uv.lock`, refresh with 
    quartz auth login
    ```
 
-2. **Start coding:**
+2. **Start coding (direct / unsandboxed):**
 
    ```bash
    # Interactive inline terminal UI
@@ -64,6 +64,75 @@ After pulling dependency changes in `pyproject.toml` or `uv.lock`, refresh with 
    # Headless single-turn prompt
    quartz -p "Summarize this repository."
    ```
+
+   Want OS-level filesystem and network isolation? See [Running in a Sandbox](#running-in-a-sandbox-optional).
+
+## Running in a Sandbox (Optional)
+
+Quartz runs directly on your machine by default. For extra isolation during autonomous sessions, it works out of the box with lightweight OS sandboxes (SOCKS5/HTTP proxy env vars and seccomp subprocess fallbacks are handled automatically):
+
+### Option 1: [Nono](https://github.com/nolabs-ai/nono) (Linux Landlock / macOS Seatbelt — zero config)
+
+Grants write access only to the current repo and `~/.quartz` (hiding `~/.ssh`, `~/.aws`, and the rest of `$HOME`):
+
+```bash
+nono run \
+  --allow-cwd \
+  --allow ~/.quartz \
+  --read ~/.local/share/uv \
+  --read ~/.local/bin \
+  -- quartz
+```
+
+> If you installed Quartz from source with `uv tool install --editable .`, also pass `--read /path/to/quartz`. Add `--allow /tmp` if your Nono profile restricts `/tmp`.
+
+### Option 2: [Anthropic Sandbox Runtime (`srt`)](https://github.com/anthropics/sandbox-runtime) (Linux `bubblewrap` / macOS Seatbelt + domain allowlist)
+
+Adds domain-level outbound network filtering alongside filesystem confinement:
+
+```bash
+# Interactive or headless
+srt -- quartz
+srt -- quartz -p "Run tests and fix failures."
+```
+
+<details>
+<summary>Minimal <code>~/.srt-settings.json</code> for Quartz</summary>
+
+```json
+{
+  "network": {
+    "allowedDomains": [
+      "openrouter.ai",
+      "api.openai.com",
+      "api.deepseek.com",
+      "opencode.ai"
+    ],
+    "deniedDomains": []
+  },
+  "filesystem": {
+    "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"],
+    "allowWrite": [".", "~/.quartz", "/tmp"]
+  }
+}
+```
+
+Trim `allowedDomains` to the provider(s) you use, and add any extra hosts your tools or HTTP MCP servers need (e.g. `pypi.org`, `github.com`).
+
+</details>
+
+### Option 3: Docker
+
+For container isolation, build from the included [`Dockerfile`](Dockerfile):
+
+```bash
+docker build -t quartz .
+docker run --rm -it \
+  --cap-drop=ALL --security-opt=no-new-privileges \
+  -v "$PWD:/workspace" \
+  -v "$HOME/.quartz:/home/quartz/.quartz" \
+  quartz --cwd /workspace
+```
 
 ## Essential Controls
 

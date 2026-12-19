@@ -81,3 +81,38 @@ async def test_zygote_client_direct_spawn_and_close(tmp_path: Path) -> None:
         assert rc != 0
     finally:
         client.close()
+
+
+async def test_zygote_marks_unavailable_and_falls_back_when_af_unix_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import socket
+
+    import quartz.kernel.zygote as zygote_mod
+
+    pkg_root = str(Path(__file__).resolve().parents[2] / "src")
+    calls = 0
+
+    def _blocked_socketpair(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(socket, "socketpair", _blocked_socketpair)
+    fresh_zygote = ZygoteClient(pkg_root=pkg_root)
+    monkeypatch.setattr("quartz.kernel.client.get_shared_zygote", lambda _root: fresh_zygote)
+    assert zygote_mod.zygote_supported()
+
+    kc = KernelClient(cwd=tmp_path, prewarm=False)
+    try:
+        r1 = await kc.exec_cell("print('cell1')")
+        r2 = await kc.exec_cell("print('cell2')")
+        assert r1.ok and r1.stdout.strip() == "cell1"
+        assert r2.ok and r2.stdout.strip() == "cell2"
+        assert fresh_zygote.unavailable is True
+        # Circuit breaker trips on the very first EPERM without retrying on subsequent cells.
+        assert calls == 1
+    finally:
+        await kc.aclose()
+        fresh_zygote.close()
