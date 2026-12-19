@@ -282,6 +282,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             contentDescription = "Inbox"
             setOnClickListener {
+                webView.clearArmedModifiers()
                 hideSoftKeyboard()
                 homeHub.open("inbox")
             }
@@ -312,6 +313,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(4), 0, dp(4), 0)
             setOnClickListener {
+                webView.clearArmedModifiers()
                 hideSoftKeyboard()
                 homeHub.open("inbox")
             }
@@ -376,15 +378,18 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        webView.onModifiedSequence = { seq -> sendToTerminal(seq) }
+        webView.onModifiedSequence = { seq, termId -> sendToTerminal(seq, termId) }
         webView.onModifiersCleared = { accessoryBar.setModifiers(false, false) }
 
         accessoryBar = TerminalAccessoryBar(this).apply {
             visibility = View.GONE
             listener = object : TerminalAccessoryBar.Listener {
                 override fun onSendInput(data: String) {
-                    webView.flushPendingOutputNow()
+                    if (data.length == 1 && data[0].code in 0x20..0x7e && webView.commitLiteralText(data)) {
+                        return
+                    }
                     webView.resetImeBuffer()
+                    webView.flushPendingOutputNow()
                     sendToTerminal(data)
                 }
 
@@ -444,7 +449,10 @@ class MainActivity : AppCompatActivity() {
                     if (total == 0) {
                         activeTermId = null
                         homeHub.setActiveSession(activeMachine?.id, null)
-                        if (!homeHub.isOpen()) homeHub.open("inbox")
+                        if (!homeHub.isOpen()) {
+                            webView.clearArmedModifiers()
+                            homeHub.open("inbox")
+                        }
                         return
                     }
 
@@ -468,7 +476,10 @@ class MainActivity : AppCompatActivity() {
 
         offlineOverlay = OfflineOverlayView(
             context = this,
-            onOpenInbox = { homeHub.open("inbox") },
+            onOpenInbox = {
+                webView.clearArmedModifiers()
+                homeHub.open("inbox")
+            },
             onOpenSettings = { openCentralSettings() },
             onRetry = {
                 val m = activeMachine ?: Prefs.getActiveMachine(this@MainActivity)
@@ -500,6 +511,9 @@ class MainActivity : AppCompatActivity() {
             offlineOverlay.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
             homeHub.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
             accessoryBar.visibility = if (imeVisible && !homeHub.isOpen()) View.VISIBLE else View.GONE
+            if (!imeVisible) {
+                webView.clearArmedModifiers()
+            }
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(outerContainer)
@@ -510,6 +524,7 @@ class MainActivity : AppCompatActivity() {
                     homeHub.isOpen() -> finish()
                     webView.canGoBack() -> webView.goBack()
                     else -> {
+                        webView.clearArmedModifiers()
                         hideSoftKeyboard()
                         homeHub.open("inbox")
                     }
@@ -694,6 +709,7 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 2 -> {
+                    webView.clearArmedModifiers()
                     hideSoftKeyboard()
                     homeHub.open("spaces")
                     true
@@ -777,6 +793,8 @@ class MainActivity : AppCompatActivity() {
                 updateTerminalHeader()
                 return
             }
+            webView.resetImeBuffer()
+            webView.flushPendingOutputNow(activeTermId)
             activeTermId = termId
             homeHub.setActiveSession(machine.id, termId)
             webView.evaluateJavascript(
@@ -886,15 +904,18 @@ class MainActivity : AppCompatActivity() {
               if (window.__quartzNativeHooked) return;
               window.__quartzNativeHooked = true;
               if (window.QuartzBridge && typeof window.QuartzBridge.sendInput !== 'function') {
-                window.QuartzBridge.sendInput = function(data) {
-                  var tid = window.QuartzBridge.getCurrentTerminalId && window.QuartzBridge.getCurrentTerminalId();
+                window.QuartzBridge.sendInput = function(data, _applyMods, termId) {
+                  var tid = termId || (window.QuartzBridge.getCurrentTerminalId && window.QuartzBridge.getCurrentTerminalId());
                   if (!tid || !data) return;
-                  fetch('/api/terminals/' + encodeURIComponent(tid) + '/input', {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ data: data })
-                  }).catch(function(){});
+                  var chain = window.__quartzInputChain || Promise.resolve();
+                  window.__quartzInputChain = chain.then(function() {
+                    return fetch('/api/terminals/' + encodeURIComponent(tid) + '/input', {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ data: data })
+                    }).catch(function(){});
+                  });
                 };
               }
             })();
@@ -956,12 +977,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun sendToTerminal(data: String) {
+    private fun sendToTerminal(data: String, termId: String? = null) {
         val quoted = JSONObject.quote(data)
-        webView.evaluateJavascript(
-            "window.QuartzBridge && typeof window.QuartzBridge.sendInput === 'function' && window.QuartzBridge.sendInput($quoted);",
-            null
-        )
+        val js = if (!termId.isNullOrBlank()) {
+            "window.QuartzBridge && typeof window.QuartzBridge.sendInput === 'function' && window.QuartzBridge.sendInput($quoted, false, ${JSONObject.quote(termId)});"
+        } else {
+            "window.QuartzBridge && typeof window.QuartzBridge.sendInput === 'function' && window.QuartzBridge.sendInput($quoted);"
+        }
+        webView.evaluateJavascript(js, null)
     }
 
     private fun setOfflineConnecting(machine: MachineProfile) {
@@ -1048,6 +1071,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openCommandCenter() {
             runOnUiThread {
+                webView.clearArmedModifiers()
                 hideSoftKeyboard()
                 homeHub.open("inbox")
             }
@@ -1056,8 +1080,13 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onActiveTerminalChanged(termId: String) {
             runOnUiThread {
-                activeTermId = termId
+                val prevTermId = if (activeTermId != null && activeTermId != termId) activeTermId else null
                 webView.resetImeBuffer()
+                if (prevTermId != null) {
+                    webView.flushPendingOutputNow(prevTermId)
+                }
+                activeTermId = termId
+                webView.clearArmedModifiers()
                 hideStatusOverlay()
                 homeHub.setActiveSession(activeMachine?.id, termId)
                 updateTerminalHeader()

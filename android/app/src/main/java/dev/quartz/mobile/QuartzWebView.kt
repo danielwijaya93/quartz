@@ -12,9 +12,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
+import androidx.core.view.inputmethod.EditorInfoCompat
+
+internal const val MAX_OVERFLOW_DELETES = 8
 
 /**
  * Returns true if [rawInputType] populated by Chromium's WebView corresponds to
@@ -33,9 +35,9 @@ internal fun isTerminalTextareaInputType(rawInputType: Int): Boolean {
 }
 
 /**
- * IME flags for the terminal field: multiline text with suggestions &
- * autocorrect enabled, NO_SUGGESTIONS cleared, and auto-capitalization off
- * so shell commands aren't capitalized.
+ * IME flags for the terminal field: multiline text with suggestions enabled
+ * (NO_SUGGESTIONS cleared), while disabling aggressive auto-correction and
+ * auto-capitalization so shell commands, flags, and paths aren't rewritten.
  */
 internal fun terminalInputTypeWithSuggestions(currentInputType: Int): Int {
     val base = if ((currentInputType and InputType.TYPE_MASK_CLASS) == 0) {
@@ -45,10 +47,10 @@ internal fun terminalInputTypeWithSuggestions(currentInputType: Int): Int {
     }
     return (base and
         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS.inv() and
+        InputType.TYPE_TEXT_FLAG_AUTO_CORRECT.inv() and
         InputType.TYPE_TEXT_FLAG_CAP_SENTENCES.inv() and
         InputType.TYPE_TEXT_FLAG_CAP_WORDS.inv() and
         InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS.inv()) or
-        InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or
         InputType.TYPE_TEXT_FLAG_MULTI_LINE
 }
 
@@ -81,6 +83,109 @@ internal fun computeTerminalDiff(from: String, to: String): String {
 }
 
 /**
+ * Computes how many extra `\u007f` backspace bytes should be forwarded to the
+ * PTY when an IME deletes past the start of the local line buffer.
+ *
+ * Returns 0 if the cursor is not collapsed at the end of [bufferLength], or if
+ * the overflow exceeds [maxOverflow] (sentinel clear-field requests).
+ */
+internal fun computeDeleteOverflow(
+    beforeLength: Int,
+    availableBefore: Int,
+    selStart: Int,
+    selEnd: Int,
+    bufferLength: Int,
+    maxOverflow: Int = MAX_OVERFLOW_DELETES,
+): Int {
+    if (selStart != selEnd || selStart != bufferLength) return 0
+    val rawOverflow = beforeLength - availableBefore
+    return if (rawOverflow in 1..maxOverflow) rawOverflow else 0
+}
+
+/**
+ * Computes how many forward-delete (`\u001b[3~`) sequences to emit when an IME
+ * requests deleting strictly after a collapsed cursor at the end of the buffer.
+ */
+internal fun computeForwardDeleteCount(
+    beforeLength: Int,
+    afterLength: Int,
+    selStart: Int,
+    selEnd: Int,
+    bufferLength: Int,
+    maxOverflow: Int = MAX_OVERFLOW_DELETES,
+): Int {
+    if (beforeLength != 0) return 0
+    if (selStart != selEnd || selEnd != bufferLength) return 0
+    return if (afterLength in 1..maxOverflow) afterLength else 0
+}
+
+internal data class TerminalSyncResult(
+    val sequence: String,
+    val usedBracketedPaste: Boolean,
+)
+
+/**
+ * Computes the minimal terminal escape/text sequence to transition both line
+ * contents and cursor position (measured in code points from the end).
+ *
+ * Embedded newlines in the inserted suffix are wrapped in bracketed paste
+ * markers so multiline pastes don't prematurely submit commands.
+ */
+internal fun computeTerminalSync(
+    from: String,
+    fromCursorFromEnd: Int,
+    to: String,
+    toCursorFromEnd: Int,
+): TerminalSyncResult {
+    if (from == to) {
+        val delta = toCursorFromEnd - fromCursorFromEnd
+        val move = when {
+            delta > 0 -> "\u001b[D".repeat(delta)
+            delta < 0 -> "\u001b[C".repeat(-delta)
+            else -> ""
+        }
+        return TerminalSyncResult(move, usedBracketedPaste = false)
+    }
+
+    var prefix = 0
+    val maxLen = minOf(from.length, to.length)
+    while (prefix < maxLen) {
+        val cpFrom = from.codePointAt(prefix)
+        val cpTo = to.codePointAt(prefix)
+        if (cpFrom != cpTo) break
+        prefix += Character.charCount(cpFrom)
+    }
+
+    val deleteCount = from.codePointCount(prefix, from.length)
+    val rawInserted = to.substring(prefix).replace("\r\n", "\n").replace('\r', '\n')
+    val firstNl = rawInserted.indexOf('\n')
+    val hasEmbeddedNewline = firstNl >= 0 && firstNl < rawInserted.length - 1
+    val inserted = if (hasEmbeddedNewline) {
+        "\u001b[200~$rawInserted\u001b[201~"
+    } else {
+        rawInserted.replace('\n', '\r')
+    }
+
+    val seq = buildString {
+        if (fromCursorFromEnd > 0) repeat(fromCursorFromEnd) { append("\u001b[C") }
+        if (deleteCount > 0) repeat(deleteCount) { append('\u007f') }
+        append(inserted)
+        val endsWithLineSubmit = !hasEmbeddedNewline && (to.endsWith('\n') || to.endsWith('\r'))
+        if (toCursorFromEnd > 0 && !endsWithLineSubmit) {
+            repeat(toCursorFromEnd) { append("\u001b[D") }
+        }
+    }
+    return TerminalSyncResult(seq, usedBracketedPaste = hasEmbeddedNewline)
+}
+
+internal fun computeTerminalSyncSequence(
+    from: String,
+    fromCursorFromEnd: Int,
+    to: String,
+    toCursorFromEnd: Int,
+): String = computeTerminalSync(from, fromCursorFromEnd, to, toCursorFromEnd).sequence
+
+/**
  * WebView subclass that owns the terminal's soft-keyboard (IME) connection so
  * Gboard/SwiftKey suggestions, autocorrect, and swipe typing work cleanly
  * without xterm.js's hidden textarea fighting Chromium's composition state,
@@ -94,14 +199,13 @@ class QuartzWebView @JvmOverloads constructor(
     var ctrlArmed: Boolean = false
     var altArmed: Boolean = false
 
-    /** Called with the resolved terminal escape sequence or text diff to send to the PTY. */
-    var onModifiedSequence: ((String) -> Unit)? = null
+    /** Called with the resolved terminal escape sequence or text diff and optional target terminal ID. */
+    var onModifiedSequence: ((seq: String, targetTermId: String?) -> Unit)? = null
 
     /** Called after a one-shot modifier is consumed so the accessory bar can un-highlight. */
     var onModifiersCleared: (() -> Unit)? = null
 
     private var activeTerminalConnection: TerminalInputConnection? = null
-    private var activeFallbackConnection: InputConnection? = null
     private var swallowedKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
 
     private val imm: InputMethodManager? by lazy {
@@ -113,12 +217,18 @@ class QuartzWebView @JvmOverloads constructor(
     private val flushOutputRunnable = Runnable {
         flushPendingOutputNow()
     }
+    private var restartImeScheduled: Boolean = false
+    private val restartImeRunnable = Runnable {
+        restartImeScheduled = false
+        imm?.restartInput(this)
+    }
 
     /**
      * Synchronously flushes any queued IME diff to [onModifiedSequence] so
-     * out-of-band inputs (accessory bar keys, etc.) never overtake typed text.
+     * out-of-band inputs (accessory bar keys, session switches, etc.) never
+     * overtake typed text or leak into another terminal.
      */
-    fun flushPendingOutputNow() {
+    fun flushPendingOutputNow(targetTermId: String? = null) {
         val seq = synchronized(pendingOutput) {
             flushOutputScheduled = false
             if (pendingOutput.isEmpty()) return
@@ -126,7 +236,27 @@ class QuartzWebView @JvmOverloads constructor(
             pendingOutput.setLength(0)
             s
         }
-        onModifiedSequence?.invoke(seq)
+        onModifiedSequence?.invoke(seq, targetTermId)
+    }
+
+    /**
+     * Clears any armed one-shot Ctrl/Alt modifiers and notifies the accessory bar.
+     */
+    fun clearArmedModifiers() {
+        if (!ctrlArmed && !altArmed) return
+        ctrlArmed = false
+        altArmed = false
+        post { onModifiersCleared?.invoke() }
+    }
+
+    /**
+     * Commits printable literal text directly into the active terminal IME buffer
+     * without calling `restartInput`, preserving word context and suggestions.
+     */
+    fun commitLiteralText(text: String): Boolean {
+        val termConn = activeTerminalConnection ?: return false
+        if (ctrlArmed || altArmed || text.isEmpty()) return false
+        return termConn.commitLiteral(text)
     }
 
     /**
@@ -137,9 +267,8 @@ class QuartzWebView @JvmOverloads constructor(
     fun flushImeComposition() {
         val termConn = activeTerminalConnection
         if (termConn != null) {
-            termConn.resetBuffer(restartIme = true)
+            termConn.flushAndReset(restartIme = true)
         } else {
-            activeFallbackConnection?.finishComposingText()
             restartImeInput()
         }
     }
@@ -152,13 +281,14 @@ class QuartzWebView @JvmOverloads constructor(
     fun resetImeBuffer() {
         val termConn = activeTerminalConnection ?: return
         if (termConn.hasBufferedText()) {
-            termConn.resetBuffer(restartIme = true)
+            termConn.flushAndReset(restartIme = true)
         }
     }
 
     private fun restartImeInput() {
-        post {
-            imm?.restartInput(this)
+        if (!restartImeScheduled) {
+            restartImeScheduled = true
+            post(restartImeRunnable)
         }
     }
 
@@ -182,14 +312,17 @@ class QuartzWebView @JvmOverloads constructor(
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        val base = super.onCreateInputConnection(outAttrs) ?: run {
+            activeTerminalConnection?.detach()
+            activeTerminalConnection = null
+            return null
+        }
         val rawInputType = outAttrs.inputType
 
         if (!isTerminalTextareaInputType(rawInputType)) {
+            activeTerminalConnection?.detach()
             activeTerminalConnection = null
-            val fallback = createModifierOnlyWrapper(base)
-            activeFallbackConnection = fallback
-            return fallback
+            return base
         }
 
         outAttrs.inputType = terminalInputTypeWithSuggestions(rawInputType)
@@ -200,8 +333,11 @@ class QuartzWebView @JvmOverloads constructor(
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
         outAttrs.initialCapsMode = 0
+        EditorInfoCompat.setInitialSurroundingText(outAttrs, "")
 
-        activeFallbackConnection = null
+        removeCallbacks(restartImeRunnable)
+        restartImeScheduled = false
+        activeTerminalConnection?.detach()
         val conn = TerminalInputConnection()
         activeTerminalConnection = conn
         return conn
@@ -217,51 +353,11 @@ class QuartzWebView @JvmOverloads constructor(
 
     private fun handleModifiedDelete(beforeLength: Int, resetTerminalBuffer: Boolean): Boolean {
         if ((!ctrlArmed && !altArmed) || beforeLength <= 0) return false
-        var seq = if (ctrlArmed) "\u0008" else "\u007f"
-        if (altArmed) seq = "\u001b$seq"
+        val seq = if (altArmed) "\u001b\u007f" else if (ctrlArmed) "\u0017" else "\u007f"
         if (resetTerminalBuffer) activeTerminalConnection?.resetBuffer(restartIme = false)
         consumeModifiersAndEmit(seq)
         return true
     }
-
-    private fun createModifierOnlyWrapper(base: InputConnection): InputConnection =
-        object : InputConnectionWrapper(base, true) {
-            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (handleModifiedText(text, resetTerminalBuffer = false)) return true
-                return super.setComposingText(text, newCursorPosition)
-            }
-
-            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (handleModifiedText(text, resetTerminalBuffer = false)) return true
-                return super.commitText(text, newCursorPosition)
-            }
-
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (handleModifiedDelete(beforeLength, resetTerminalBuffer = false)) return true
-                return super.deleteSurroundingText(beforeLength, afterLength)
-            }
-
-            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-                if (handleModifiedDelete(beforeLength, resetTerminalBuffer = false)) return true
-                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
-            }
-
-            override fun sendKeyEvent(event: KeyEvent): Boolean {
-                if ((ctrlArmed || altArmed) && event.action == KeyEvent.ACTION_DOWN) {
-                    val seq = encodeModifiedKeyEvent(event, ctrlArmed, altArmed)
-                    if (seq != null) {
-                        swallowedKeyCode = event.keyCode
-                        consumeModifiersAndEmit(seq)
-                        return true
-                    }
-                }
-                if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowedKeyCode) {
-                    swallowedKeyCode = KeyEvent.KEYCODE_UNKNOWN
-                    return true
-                }
-                return super.sendKeyEvent(event)
-            }
-        }
 
     /**
      * [BaseInputConnection] backed by a local [SpannableStringBuilder] that
@@ -269,19 +365,22 @@ class QuartzWebView @JvmOverloads constructor(
      *
      * Gboard/SwiftKey query this buffer via `getTextBeforeCursor`,
      * `getSurroundingText`, `getExtractedText`, etc., so suggestions,
-     * autocorrect, swipe typing, and re-composing previous words work natively.
+     * swipe typing, and re-composing previous words work natively.
      * On every edit (coalesced across `beginBatchEdit`/`endBatchEdit`), we
-     * compute the minimal codepoint-safe diff against [lastSyncedText] and
-     * emit it atomically to the terminal.
+     * compute the minimal codepoint-safe diff + cursor delta against
+     * [lastSyncedText] / [lastSyncedCursorFromEnd] and emit it atomically.
      */
     private inner class TerminalInputConnection : BaseInputConnection(this@QuartzWebView, true) {
         private val buffer = SpannableStringBuilder()
         private var lastSyncedText: String = ""
+        private var lastSyncedCursorFromEnd: Int = 0
         private var batchDepth: Int = 0
         private var pendingExtraDeletes: Int = 0
+        private var detached: Boolean = false
         private var updateSelectionScheduled: Boolean = false
         private val updateSelectionRunnable = Runnable {
             updateSelectionScheduled = false
+            if (detached) return@Runnable
             val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
             val selEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
             val compStart = getComposingSpanStart(buffer)
@@ -297,46 +396,78 @@ class QuartzWebView @JvmOverloads constructor(
 
         fun hasBufferedText(): Boolean = buffer.isNotEmpty() || lastSyncedText.isNotEmpty()
 
+        fun detach() {
+            detached = true
+            removeCallbacks(updateSelectionRunnable)
+            updateSelectionScheduled = false
+        }
+
+        fun flushAndReset(restartIme: Boolean) {
+            if (detached) return
+            syncBufferToTerminal(force = true)
+            resetBuffer(restartIme)
+        }
+
+        fun commitLiteral(text: String): Boolean {
+            if (detached || text.isEmpty()) return false
+            super.finishComposingText()
+            val ok = super.commitText(text, 1)
+            syncBufferToTerminal(force = true)
+            return ok
+        }
+
         fun resetBuffer(restartIme: Boolean) {
             removeCallbacks(updateSelectionRunnable)
             updateSelectionScheduled = false
             removeComposingSpans(buffer)
             buffer.clear()
             lastSyncedText = ""
+            lastSyncedCursorFromEnd = 0
             pendingExtraDeletes = 0
-            batchDepth = 0
             Selection.setSelection(buffer, 0, 0)
-            if (restartIme) {
+            if (restartIme && !detached) {
                 restartImeInput()
             }
         }
 
         private fun updateImmSelection() {
+            if (detached) return
             if (!updateSelectionScheduled) {
                 updateSelectionScheduled = true
                 post(updateSelectionRunnable)
             }
         }
 
-        private fun syncBufferToTerminal() {
-            if (batchDepth > 0) return
+        private fun syncBufferToTerminal(force: Boolean = false) {
+            if (detached) return
+            if (!force && batchDepth > 0) return
             val current = buffer.toString()
-            val diff = computeTerminalDiff(lastSyncedText, current)
+            val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+            val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+            val selEnd = maxOf(rawStart, rawEnd)
+            val toCursorFromEnd = Character.codePointCount(buffer, selEnd, buffer.length)
+            val syncResult = computeTerminalSync(
+                from = lastSyncedText,
+                fromCursorFromEnd = lastSyncedCursorFromEnd,
+                to = current,
+                toCursorFromEnd = toCursorFromEnd,
+            )
             val extraDeletes = pendingExtraDeletes
             pendingExtraDeletes = 0
             lastSyncedText = current
+            lastSyncedCursorFromEnd = toCursorFromEnd
 
             val payload = if (extraDeletes > 0) {
-                "\u007f".repeat(extraDeletes) + diff
+                "\u007f".repeat(extraDeletes) + syncResult.sequence
             } else {
-                diff
+                syncResult.sequence
             }
 
             if (payload.isNotEmpty()) {
                 emitTerminalSequence(payload)
             }
 
-            if (current.endsWith('\n') || current.endsWith('\r')) {
+            if (!syncResult.usedBracketedPaste && (current.endsWith('\n') || current.endsWith('\r'))) {
                 resetBuffer(restartIme = true)
             } else {
                 updateImmSelection()
@@ -344,20 +475,23 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun beginBatchEdit(): Boolean {
+            if (detached) return false
             batchDepth++
             return super.beginBatchEdit()
         }
 
         override fun endBatchEdit(): Boolean {
-            val ok = super.endBatchEdit()
+            if (detached) return false
+            super.endBatchEdit()
             if (batchDepth > 0) batchDepth--
             if (batchDepth == 0) {
                 syncBufferToTerminal()
             }
-            return ok
+            return batchDepth > 0
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (detached) return false
             if (handleModifiedText(text, resetTerminalBuffer = true)) return true
             val ok = super.setComposingText(text, newCursorPosition)
             syncBufferToTerminal()
@@ -365,31 +499,62 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun setComposingRegion(start: Int, end: Int): Boolean {
+            if (detached) return false
             val ok = super.setComposingRegion(start, end)
             if (batchDepth == 0) updateImmSelection()
             return ok
         }
 
+        override fun setSelection(start: Int, end: Int): Boolean {
+            if (detached) return false
+            val ok = super.setSelection(start, end)
+            if (batchDepth == 0) {
+                syncBufferToTerminal()
+            }
+            return ok
+        }
+
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (detached) return false
             if (handleModifiedText(text, resetTerminalBuffer = true)) return true
+            if (!ctrlArmed && !altArmed && text != null && (text == "\n" || text == "\r" || text == "\r\n")) {
+                syncBufferToTerminal(force = true)
+                emitTerminalSequence("\r")
+                resetBuffer(restartIme = true)
+                return true
+            }
             val ok = super.commitText(text, newCursorPosition)
             syncBufferToTerminal()
             return ok
         }
 
         override fun finishComposingText(): Boolean {
+            if (detached) return false
             val ok = super.finishComposingText()
             syncBufferToTerminal()
             return ok
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (detached) return false
             if (handleModifiedDelete(beforeLength, resetTerminalBuffer = true)) return true
-            val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
-            val availableCodePoints = Character.codePointCount(buffer, 0, selStart)
-            // Cap overflow so IMEs that pass a large beforeLength to clear a field
-            // cannot flood the PTY with dozens of DEL bytes.
-            val overflow = (beforeLength - availableCodePoints).coerceIn(0, MAX_OVERFLOW_DELETES)
+            val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+            val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+            val selStart = minOf(rawStart, rawEnd)
+            val selEnd = maxOf(rawStart, rawEnd)
+            val forwardDeletes = computeForwardDeleteCount(beforeLength, afterLength, selStart, selEnd, buffer.length)
+            if (forwardDeletes > 0) {
+                syncBufferToTerminal(force = true)
+                emitTerminalSequence("\u001b[3~".repeat(forwardDeletes))
+                return true
+            }
+            val overflow = computeDeleteOverflow(
+                beforeLength = beforeLength,
+                availableBefore = selStart,
+                selStart = selStart,
+                selEnd = selEnd,
+                bufferLength = buffer.length,
+            )
             val ok = super.deleteSurroundingText(beforeLength, afterLength)
             if (overflow > 0) {
                 pendingExtraDeletes += overflow
@@ -399,10 +564,26 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+            if (detached) return false
             if (handleModifiedDelete(beforeLength, resetTerminalBuffer = true)) return true
-            val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+            val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+            val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+            val selStart = minOf(rawStart, rawEnd)
+            val selEnd = maxOf(rawStart, rawEnd)
+            val forwardDeletes = computeForwardDeleteCount(beforeLength, afterLength, selStart, selEnd, buffer.length)
+            if (forwardDeletes > 0) {
+                syncBufferToTerminal(force = true)
+                emitTerminalSequence("\u001b[3~".repeat(forwardDeletes))
+                return true
+            }
             val availableCodePoints = Character.codePointCount(buffer, 0, selStart)
-            val overflow = (beforeLength - availableCodePoints).coerceIn(0, MAX_OVERFLOW_DELETES)
+            val overflow = computeDeleteOverflow(
+                beforeLength = beforeLength,
+                availableBefore = availableCodePoints,
+                selStart = selStart,
+                selEnd = selEnd,
+                bufferLength = buffer.length,
+            )
             val ok = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             if (overflow > 0) {
                 pendingExtraDeletes += overflow
@@ -421,26 +602,39 @@ class QuartzWebView @JvmOverloads constructor(
         }
 
         override fun performEditorAction(editorAction: Int): Boolean {
-            syncBufferToTerminal()
+            if (detached) return false
+            syncBufferToTerminal(force = true)
             emitTerminalSequence("\r")
             resetBuffer(restartIme = true)
             return true
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (detached) return false
             if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowedKeyCode) {
                 swallowedKeyCode = KeyEvent.KEYCODE_UNKNOWN
                 return true
             }
 
+            val useCtrl = ctrlArmed || event.isCtrlPressed
+            val useAlt = altArmed || event.isAltPressed
+            val useShift = event.isShiftPressed
+            val consumeLatched = ctrlArmed || altArmed
+
             if (event.action == KeyEvent.ACTION_MULTIPLE) {
                 @Suppress("DEPRECATION")
                 val chars = event.characters
                 if (!chars.isNullOrEmpty()) {
-                    if (ctrlArmed || altArmed) {
-                        val seq = encodeModifiedText(chars, ctrlArmed, altArmed)
-                        resetBuffer(restartIme = false)
-                        consumeModifiersAndEmit(seq)
+                    if (useCtrl || useAlt) {
+                        val seq = encodeModifiedText(chars, useCtrl, useAlt)
+                        syncBufferToTerminal(force = true)
+                        if (consumeLatched) {
+                            resetBuffer(restartIme = false)
+                            consumeModifiersAndEmit(seq)
+                        } else {
+                            emitTerminalSequence(seq)
+                            resetBuffer(restartIme = true)
+                        }
                     } else {
                         super.commitText(chars, 1)
                         syncBufferToTerminal()
@@ -450,12 +644,18 @@ class QuartzWebView @JvmOverloads constructor(
             }
 
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (ctrlArmed || altArmed) {
-                    val seq = encodeModifiedKeyEvent(event, ctrlArmed, altArmed)
+                if (useCtrl || useAlt) {
+                    val seq = encodeModifiedKeyEvent(event, useCtrl, useAlt, useShift)
                     if (seq != null) {
                         swallowedKeyCode = event.keyCode
-                        resetBuffer(restartIme = false)
-                        consumeModifiersAndEmit(seq)
+                        syncBufferToTerminal(force = true)
+                        if (consumeLatched) {
+                            resetBuffer(restartIme = false)
+                            consumeModifiersAndEmit(seq)
+                        } else {
+                            emitTerminalSequence(seq)
+                            resetBuffer(restartIme = true)
+                        }
                         return true
                     }
                 }
@@ -463,10 +663,12 @@ class QuartzWebView @JvmOverloads constructor(
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DEL -> {
                         swallowedKeyCode = event.keyCode
-                        val selStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
-                        val selEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+                        val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+                        val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+                        val selStart = minOf(rawStart, rawEnd)
+                        val selEnd = maxOf(rawStart, rawEnd)
                         if (selStart != selEnd) {
-                            buffer.delete(minOf(selStart, selEnd), maxOf(selStart, selEnd))
+                            buffer.delete(selStart, selEnd)
                         } else if (selStart > 0) {
                             val prev = Character.offsetByCodePoints(buffer, selStart, -1)
                             buffer.delete(prev, selStart)
@@ -479,34 +681,76 @@ class QuartzWebView @JvmOverloads constructor(
 
                     KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         swallowedKeyCode = event.keyCode
-                        syncBufferToTerminal()
-                        emitTerminalSequence("\r")
+                        syncBufferToTerminal(force = true)
+                        emitTerminalSequence(if (useShift) "\n" else "\r")
                         resetBuffer(restartIme = true)
                         return true
                     }
 
                     KeyEvent.KEYCODE_FORWARD_DEL -> {
                         swallowedKeyCode = event.keyCode
-                        syncBufferToTerminal()
+                        syncBufferToTerminal(force = true)
                         emitTerminalSequence("\u001b[3~")
                         resetBuffer(restartIme = true)
                         return true
+                    }
+
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!useShift) {
+                            val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+                            val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+                            if (rawStart == rawEnd && rawStart > 0) {
+                                swallowedKeyCode = event.keyCode
+                                val prev = Character.offsetByCodePoints(buffer, rawStart, -1)
+                                Selection.setSelection(buffer, prev, prev)
+                                syncBufferToTerminal(force = true)
+                                return true
+                            }
+                        }
+                        val seq = encodeModifiedKeyEvent(event, ctrl = false, alt = false, shift = useShift)
+                        if (seq != null) {
+                            swallowedKeyCode = event.keyCode
+                            syncBufferToTerminal(force = true)
+                            emitTerminalSequence(seq)
+                            resetBuffer(restartIme = true)
+                            return true
+                        }
+                    }
+
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!useShift) {
+                            val rawStart = Selection.getSelectionStart(buffer).coerceIn(0, buffer.length)
+                            val rawEnd = Selection.getSelectionEnd(buffer).coerceIn(0, buffer.length)
+                            if (rawStart == rawEnd && rawEnd < buffer.length) {
+                                swallowedKeyCode = event.keyCode
+                                val next = Character.offsetByCodePoints(buffer, rawEnd, 1)
+                                Selection.setSelection(buffer, next, next)
+                                syncBufferToTerminal(force = true)
+                                return true
+                            }
+                        }
+                        val seq = encodeModifiedKeyEvent(event, ctrl = false, alt = false, shift = useShift)
+                        if (seq != null) {
+                            swallowedKeyCode = event.keyCode
+                            syncBufferToTerminal(force = true)
+                            emitTerminalSequence(seq)
+                            resetBuffer(restartIme = true)
+                            return true
+                        }
                     }
 
                     KeyEvent.KEYCODE_TAB,
                     KeyEvent.KEYCODE_ESCAPE,
                     KeyEvent.KEYCODE_DPAD_UP,
                     KeyEvent.KEYCODE_DPAD_DOWN,
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_MOVE_HOME,
                     KeyEvent.KEYCODE_MOVE_END,
                     KeyEvent.KEYCODE_PAGE_UP,
                     KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        val seq = encodeModifiedKeyEvent(event, ctrl = false, alt = false)
+                        val seq = encodeModifiedKeyEvent(event, ctrl = false, alt = false, shift = useShift)
                         if (seq != null) {
                             swallowedKeyCode = event.keyCode
-                            syncBufferToTerminal()
+                            syncBufferToTerminal(force = true)
                             emitTerminalSequence(seq)
                             resetBuffer(restartIme = true)
                             return true
@@ -515,7 +759,7 @@ class QuartzWebView @JvmOverloads constructor(
 
                     else -> {
                         val u = event.unicodeChar
-                        if (u > 0 && !event.isCtrlPressed && !event.isAltPressed) {
+                        if (u > 0 && !useCtrl && !useAlt) {
                             swallowedKeyCode = event.keyCode
                             val text = String(Character.toChars(u))
                             super.commitText(text, 1)
@@ -535,11 +779,12 @@ class QuartzWebView @JvmOverloads constructor(
             swallowedKeyCode = KeyEvent.KEYCODE_UNKNOWN
             return true
         }
-        if ((ctrlArmed || altArmed) && event.action == KeyEvent.ACTION_DOWN) {
-            val seq = encodeModifiedKeyEvent(event, ctrlArmed, altArmed)
+        val termConn = activeTerminalConnection
+        if (termConn != null && (ctrlArmed || altArmed) && event.action == KeyEvent.ACTION_DOWN) {
+            val seq = encodeModifiedKeyEvent(event, ctrlArmed, altArmed, event.isShiftPressed)
             if (seq != null) {
                 swallowedKeyCode = event.keyCode
-                activeTerminalConnection?.resetBuffer(restartIme = false)
+                termConn.flushAndReset(restartIme = false)
                 consumeModifiersAndEmit(seq)
                 return true
             }
@@ -548,7 +793,6 @@ class QuartzWebView @JvmOverloads constructor(
     }
 
     companion object {
-        private const val MAX_OVERFLOW_DELETES = 8
         fun toCtrlChar(ch: Char): String {
             val code = ch.code
             return when {
@@ -570,51 +814,80 @@ class QuartzWebView @JvmOverloads constructor(
 
         fun encodeModifiedText(text: String, ctrl: Boolean, alt: Boolean): String {
             if (text.isEmpty() || (!ctrl && !alt)) return text
-            var head = text[0].toString()
-            val rest = text.substring(1)
-            if (ctrl) head = toCtrlChar(text[0])
+            val firstCp = text.codePointAt(0)
+            val firstLen = Character.charCount(firstCp)
+            var head = text.substring(0, firstLen)
+            val rest = text.substring(firstLen)
+            if (ctrl && firstLen == 1) head = toCtrlChar(text[0])
             if (alt) head = "\u001b$head"
             return head + rest
         }
 
-        fun encodeCsiCursorKey(finalByte: Char, ctrl: Boolean, alt: Boolean): String {
-            val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+        fun encodeCsiCursorKey(
+            finalByte: Char,
+            ctrl: Boolean,
+            alt: Boolean,
+            shift: Boolean = false,
+        ): String {
+            val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
             return if (mod == 1) "\u001b[$finalByte" else "\u001b[1;${mod}$finalByte"
         }
 
-        fun encodeCsiTildeKey(code: Int, ctrl: Boolean, alt: Boolean): String {
-            val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+        fun encodeCsiTildeKey(
+            code: Int,
+            ctrl: Boolean,
+            alt: Boolean,
+            shift: Boolean = false,
+        ): String {
+            val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
             return if (mod == 1) "\u001b[${code}~" else "\u001b[${code};${mod}~"
         }
 
-        fun encodeModifiedKeyEvent(event: KeyEvent, ctrl: Boolean, alt: Boolean): String? {
-            return when (event.keyCode) {
+        internal fun encodeKeyCode(
+            keyCode: Int,
+            unicodeChar: Int,
+            ctrl: Boolean,
+            alt: Boolean,
+            shift: Boolean = false,
+        ): String? {
+            return when (keyCode) {
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    var s = if (ctrl) "\n" else "\r"
+                    var s = if (ctrl || shift) "\n" else "\r"
                     if (alt) s = "\u001b$s"
                     s
                 }
-                KeyEvent.KEYCODE_DEL -> {
-                    var s = if (ctrl) "\u0008" else "\u007f"
-                    if (alt) s = "\u001b$s"
-                    s
+                KeyEvent.KEYCODE_DEL -> when {
+                    alt -> "\u001b\u007f"
+                    ctrl -> "\u0017"
+                    else -> "\u007f"
                 }
-                KeyEvent.KEYCODE_TAB -> if (alt) "\u001b\t" else "\t"
+                KeyEvent.KEYCODE_FORWARD_DEL -> encodeCsiTildeKey(3, ctrl, alt, shift)
+                KeyEvent.KEYCODE_TAB -> when {
+                    shift && !ctrl -> if (alt) "\u001b\u001b[Z" else "\u001b[Z"
+                    alt -> "\u001b\t"
+                    else -> "\t"
+                }
                 KeyEvent.KEYCODE_ESCAPE -> "\u001b"
                 KeyEvent.KEYCODE_SPACE -> encodeModifiedText(" ", ctrl, alt)
-                KeyEvent.KEYCODE_DPAD_UP -> encodeCsiCursorKey('A', ctrl, alt)
-                KeyEvent.KEYCODE_DPAD_DOWN -> encodeCsiCursorKey('B', ctrl, alt)
-                KeyEvent.KEYCODE_DPAD_RIGHT -> encodeCsiCursorKey('C', ctrl, alt)
-                KeyEvent.KEYCODE_DPAD_LEFT -> encodeCsiCursorKey('D', ctrl, alt)
-                KeyEvent.KEYCODE_MOVE_HOME -> encodeCsiCursorKey('H', ctrl, alt)
-                KeyEvent.KEYCODE_MOVE_END -> encodeCsiCursorKey('F', ctrl, alt)
-                KeyEvent.KEYCODE_PAGE_UP -> encodeCsiTildeKey(5, ctrl, alt)
-                KeyEvent.KEYCODE_PAGE_DOWN -> encodeCsiTildeKey(6, ctrl, alt)
+                KeyEvent.KEYCODE_DPAD_UP -> encodeCsiCursorKey('A', ctrl, alt, shift)
+                KeyEvent.KEYCODE_DPAD_DOWN -> encodeCsiCursorKey('B', ctrl, alt, shift)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> encodeCsiCursorKey('C', ctrl, alt, shift)
+                KeyEvent.KEYCODE_DPAD_LEFT -> encodeCsiCursorKey('D', ctrl, alt, shift)
+                KeyEvent.KEYCODE_MOVE_HOME -> encodeCsiCursorKey('H', ctrl, alt, shift)
+                KeyEvent.KEYCODE_MOVE_END -> encodeCsiCursorKey('F', ctrl, alt, shift)
+                KeyEvent.KEYCODE_PAGE_UP -> encodeCsiTildeKey(5, ctrl, alt, shift)
+                KeyEvent.KEYCODE_PAGE_DOWN -> encodeCsiTildeKey(6, ctrl, alt, shift)
                 else -> {
-                    val u = event.unicodeChar
-                    if (u > 0) encodeModifiedText(String(Character.toChars(u)), ctrl, alt) else null
+                    if (unicodeChar > 0) encodeModifiedText(String(Character.toChars(unicodeChar)), ctrl, alt) else null
                 }
             }
         }
+
+        fun encodeModifiedKeyEvent(
+            event: KeyEvent,
+            ctrl: Boolean,
+            alt: Boolean,
+            shift: Boolean = false,
+        ): String? = encodeKeyCode(event.keyCode, event.unicodeChar, ctrl, alt, shift)
     }
 }

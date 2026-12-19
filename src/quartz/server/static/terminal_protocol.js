@@ -240,6 +240,55 @@ export function createResizeScheduler({
   return { schedule, flush, cancel, reset };
 }
 
+export function createInputQueue({ sendChunk, onError } = {}) {
+  const queue = [];
+  let draining = false;
+
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      while (queue.length > 0) {
+        const item = queue.shift();
+        try {
+          await sendChunk(item.termId, item.data);
+        } catch (err) {
+          if (typeof onError === 'function') onError(err, item);
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  function enqueue(termId, data) {
+    if (!termId || !data) return;
+    const tail = queue.length > 0 ? queue[queue.length - 1] : null;
+    if (tail && tail.termId === termId) {
+      tail.data += data;
+    } else {
+      queue.push({ termId, data });
+    }
+    void drain();
+  }
+
+  function pendingCount() {
+    return queue.length;
+  }
+
+  function clear(termId = null) {
+    if (!termId) {
+      queue.length = 0;
+      return;
+    }
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      if (queue[i].termId === termId) queue.splice(i, 1);
+    }
+  }
+
+  return { enqueue, pendingCount, clear };
+}
+
 export function formatSyncAge(ageMs) {
   if (ageMs === null || ageMs === undefined) return '';
   const n = Number(ageMs);
