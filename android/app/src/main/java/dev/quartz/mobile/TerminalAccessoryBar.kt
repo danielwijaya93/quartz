@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
 /**
  * Floating two-pill helper bar anchored above the user's soft keyboard.
  *
- * Left pill: 4-page swipeable carousel of terminal helper keys with dot indicators,
+ * Left pill: 2-page swipeable carousel of Quartz TUI helper keys with dot indicators,
  * plus an inline 4-arrow row toggled by tapping the D-pad icon (which also supports
  * direct press-and-drag directional swipes with auto-repeat).
  *
@@ -104,7 +104,6 @@ class TerminalAccessoryBar @JvmOverloads constructor(
     private val hideKeyboardIcon: ImageView
 
     private lateinit var ctrlButton: TextView
-    private lateinit var altButton: TextView
     private lateinit var dpadIcon: ImageView
 
     private val themedKeyTextViews = mutableListOf<TextView>()
@@ -158,13 +157,11 @@ class TerminalAccessoryBar @JvmOverloads constructor(
             ),
         )
 
-        // Build the 4 pages matching the reference layout
+        // Build the 2 pages tailored for the Quartz TUI chat composer
         buildPage1()
         buildPage2()
-        buildPage3()
-        buildPage4()
 
-        // 4 page-indicator dots centered near the bottom of the left pill
+        // Page-indicator dots centered near the bottom of the left pill
         dotsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
@@ -173,7 +170,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
         }
         val dotSize = dp(4)
         val dotGap = dp(4)
-        repeat(4) { i ->
+        repeat(pageContainers.size) { i ->
             val drawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
             val dot = View(context).apply {
                 isFocusable = false
@@ -253,7 +250,7 @@ class TerminalAccessoryBar @JvmOverloads constructor(
         dpadIcon.imageTintList = ColorStateList.valueOf(palette.iconTint)
 
         for (tv in themedKeyTextViews) {
-            if (tv !== ctrlButton && tv !== altButton) {
+            if (tv !== ctrlButton) {
                 tv.setTextColor(palette.keyText)
                 tv.background = makeKeyRipple(palette.ripple)
             }
@@ -270,7 +267,6 @@ class TerminalAccessoryBar @JvmOverloads constructor(
 
     private fun refreshModifierStyles() {
         styleModifierButton(ctrlButton, ctrlArmed)
-        styleModifierButton(altButton, altArmed)
     }
 
     private fun styleModifierButton(btn: TextView, armed: Boolean) {
@@ -317,69 +313,40 @@ class TerminalAccessoryBar @JvmOverloads constructor(
             clearArmedModifiers()
             send("\u001b")
         }, slotLp())
+        page.addView(makeKeyButton("^J") {
+            clearArmedModifiers()
+            send("\u000a")
+        }.apply {
+            contentDescription = "New line (Ctrl+J)"
+        }, slotLp())
+        page.addView(makeKeyButton("tab") {
+            val seq = if (altArmed) "\u001b\t" else "\t"
+            clearArmedModifiers()
+            send(seq)
+        }, slotLp())
+        page.addView(buildDpadKey(), slotLp())
+        page.addView(makeKeyButton("^C") {
+            clearArmedModifiers()
+            send("\u0003")
+        }, slotLp())
+    }
+
+    private fun buildPage2() {
+        val page = createPageContainer()
         ctrlButton = makeKeyButton("ctrl") {
             ctrlArmed = !ctrlArmed
             refreshModifierStyles()
             listener?.onModifiersChanged(ctrlArmed, altArmed)
         }
         page.addView(ctrlButton, slotLp())
-        altButton = makeKeyButton("alt") {
-            altArmed = !altArmed
-            refreshModifierStyles()
-            listener?.onModifiersChanged(ctrlArmed, altArmed)
-        }
-        page.addView(altButton, slotLp())
-        page.addView(makeKeyButton("tab") {
-            val seq = if (altArmed) "\u001b\t" else "\t"
-            clearArmedModifiers()
-            send(seq)
-        }, slotLp())
-        page.addView(makeKeyButton("⇧tab") {
-            clearArmedModifiers()
-            send("\u001b[Z")
-        }, slotLp())
-    }
-
-    private fun buildPage2() {
-        val page = createPageContainer()
-        page.addView(buildDpadKey(), slotLp())
-        page.addView(makeKeyButton("^C") { clearArmedModifiers(); send("\u0003") }, slotLp())
-        page.addView(makeKeyButton("^D") { clearArmedModifiers(); send("\u0004") }, slotLp())
-        page.addView(makeKeyButton("^Z") { clearArmedModifiers(); send("\u001a") }, slotLp())
-        page.addView(makeKeyButton("^L") { clearArmedModifiers(); send("\u000c") }, slotLp())
-    }
-
-    private fun buildPage3() {
-        val page = createPageContainer()
-        page.addView(makeKeyButton("|") { sendCharKey("|") }, slotLp())
-        page.addView(makeKeyButton("~") { sendCharKey("~") }, slotLp())
         page.addView(makeKeyButton("/") { sendCharKey("/") }, slotLp())
-        page.addView(makeKeyButton("-") { sendCharKey("-") }, slotLp())
-        page.addView(makeKeyButton("home") { sendCsiCursor('H') }, slotLp())
-    }
-
-    private fun buildPage4() {
-        val page = createPageContainer()
-        page.addView(makeKeyButton("end") { sendCsiCursor('F') }, slotLp())
+        page.addView(makeKeyButton("@") { sendCharKey("@") }, slotLp())
         page.addView(makeKeyButton("pgup") { sendCsiTilde(5) }, slotLp())
         page.addView(makeKeyButton("pgdn") { sendCsiTilde(6) }, slotLp())
-        // Two empty slots keep the 3 keys aligned to the same 5-column grid
-        repeat(2) {
-            page.addView(View(context).apply {
-                isFocusable = false
-                isFocusableInTouchMode = false
-            }, slotLp())
-        }
     }
 
     private fun sendCharKey(ch: String) {
         val seq = QuartzWebView.encodeModifiedText(ch, ctrlArmed, altArmed)
-        clearArmedModifiers()
-        send(seq)
-    }
-
-    private fun sendCsiCursor(finalByte: Char) {
-        val seq = QuartzWebView.encodeCsiCursorKey(finalByte, ctrlArmed, altArmed)
         clearArmedModifiers()
         send(seq)
     }

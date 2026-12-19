@@ -172,7 +172,7 @@ quartz serve --print-token
 ### Android APK
 1. Download the latest `quartz-vX.Y.Z.apk` from [GitHub Releases](https://github.com/danielwijaya93/quartz/releases).
 2. Enter your server URL (e.g. `http://100.x.y.z:8765` over Tailscale, or `http://127.0.0.1:8765` in Termux) and bearer token from `quartz serve`.
-3. Use your normal Android keyboard with the built-in floating helper bar (`esc`, sticky `ctrl` / `alt`, `tab`, `⇧tab`, drag/tap D-pad arrows, `^C`/`^D`/`^Z`/`^L`, symbols, `home`/`end`/`pgup`/`pgdn`).
+3. Use your normal Android keyboard with the built-in floating helper bar (`esc`, `^J` newline, `tab`, drag/tap D-pad arrows, `^C`, sticky `ctrl`, `/`, `@`, `pgup`/`pgdn`).
 
 > **Security note:** `quartz serve` binds to `127.0.0.1` by default and requires a 256-bit bearer token. For remote access, use `--tailscale` (or a TLS reverse proxy) — never expose plain HTTP or `--no-auth` to the public internet. See [SECURITY.md](SECURITY.md) for details.
 
