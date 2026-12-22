@@ -7,7 +7,8 @@ import contextlib
 import socket
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Literal
+from urllib.parse import quote, urlsplit
 
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
@@ -20,7 +21,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Scope
 
 from quartz import __version__
-from quartz.server.auth import COOKIE_NAME, ServerAuth
+from quartz.server.auth import COOKIE_NAME, PreviewTokenStore, ServerAuth
 from quartz.server.events import EventBroker
 from quartz.server.files import (
     MAX_UPLOAD_BYTES,
@@ -39,6 +40,7 @@ from quartz.server.types import (
     ErrorPayload,
     HealthPayload,
     OkPayload,
+    PreviewLinkPayload,
     RecentWorkspacesPayload,
     ServerInfoPayload,
     TerminalCreatePayload,
@@ -109,13 +111,12 @@ def _csrf_allowed(request: Request) -> bool:
     return sec_fetch_site != "cross-site"
 
 
-async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Response:
-    try:
-        target = resolve_workspace_path(cwd, rel_path)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    if not target.is_file():
-        return JSONResponse({"error": "File not found"}, status_code=404)
+async def _serve_resolved_file(
+    target: Path,
+    *,
+    inline: bool,
+    extra_headers: dict[str, str] | None = None,
+) -> Response:
     media_type = guess_server_mime_type(target.name, target.suffix)
     if inline:
         safe_name = _escape_disposition_filename(target.name)
@@ -124,8 +125,20 @@ async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Respon
             "Content-Security-Policy": "sandbox allow-scripts",
             "X-Content-Type-Options": "nosniff",
         }
+        if extra_headers:
+            headers.update(extra_headers)
         return FileResponse(target, media_type=media_type, headers=headers)
     return FileResponse(target, media_type=media_type, filename=target.name)
+
+
+async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Response:
+    try:
+        target = resolve_workspace_path(cwd, rel_path)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if not target.is_file():
+        return JSONResponse({"error": "File not found"}, status_code=404)
+    return await _serve_resolved_file(target, inline=inline)
 
 
 class _ServerRoutes:
@@ -143,6 +156,7 @@ class _ServerRoutes:
         self.broker = broker
         self.auth = auth
         self.sessions_dir = sessions_dir
+        self.preview_tokens = PreviewTokenStore()
 
     def _authorized(self, request: Request) -> bool:
         return self.auth.authorize(
@@ -381,6 +395,56 @@ class _ServerRoutes:
             return JSONResponse({"error": "Terminal not found"}, status_code=404)
         return await _serve_file_under(term.cwd, request.path_params["file_path"], inline=True)
 
+    async def create_preview_link(self, request: Request) -> JSONResponse:
+        term = self.terminals.get(request.path_params["term_id"])
+        if term is None:
+            return _error("Terminal not found", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        raw_path = str(body.get("path") or "").strip()
+        if not raw_path:
+            return _error("Missing path", 400)
+        raw_scope = str(body.get("scope") or "file").strip().lower()
+        scope: Literal["file", "dir"] = "dir" if raw_scope == "dir" else "file"
+        raw_ttl = body.get("ttl_seconds")
+        ttl_seconds: int | None = None
+        if raw_ttl is not None:
+            try:
+                ttl_seconds = int(raw_ttl)
+            except TypeError, ValueError:
+                return _error("Invalid ttl_seconds", 400)
+        try:
+            token, grant = self.preview_tokens.issue(term.cwd, raw_path, scope=scope, ttl_seconds=ttl_seconds)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except FileNotFoundError as exc:
+            return _error(str(exc), 404)
+        payload: PreviewLinkPayload = {
+            "url": f"/p/{token}/{quote(grant.rel_path, safe='/')}",
+            "expires_at": grant.expires_at_wall,
+            "scope": grant.scope,
+        }
+        return JSONResponse(payload, status_code=201)
+
+    async def serve_scoped_preview(self, request: Request) -> Response:
+        token = request.path_params["token"]
+        file_path = request.path_params["file_path"]
+        target = self.preview_tokens.resolve(token, file_path)
+        if target is None:
+            return _error("Preview link expired or not found", 404)
+        return await _serve_resolved_file(
+            target,
+            inline=True,
+            extra_headers={
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "private, max-age=60",
+            },
+        )
+
 
 class _AuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: ASGIApp, handlers: _ServerRoutes) -> None:
@@ -389,7 +453,7 @@ class _AuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
-        if path in _PUBLIC_PATHS or path.startswith("/static/"):
+        if path in _PUBLIC_PATHS or path.startswith(("/static/", "/p/")):
             return await call_next(request)
         if not self._handlers._authorized(request):
             return _unauthorized()
@@ -443,7 +507,9 @@ def create_app(
         Route("/api/terminals/{term_id}/artifacts", handlers.terminal_artifacts, methods=["GET"]),
         Route("/api/terminals/{term_id}/files", handlers.terminal_files, methods=["GET"]),
         Route("/api/terminals/{term_id}/files/download", handlers.terminal_download, methods=["GET"]),
+        Route("/api/terminals/{term_id}/preview-link", handlers.create_preview_link, methods=["POST"]),
         Route("/api/terminals/{term_id}/preview/{file_path:path}", handlers.terminal_preview, methods=["GET"]),
+        Route("/p/{token}/{file_path:path}", handlers.serve_scoped_preview, methods=["GET"]),
         Mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
     return Starlette(

@@ -479,7 +479,12 @@ function initXterm() {
           return;
         }
         if (typeof uri === 'string' && /^https?:\/\//i.test(uri.trim())) {
-          window.open(uri.trim(), '_blank', 'noopener,noreferrer');
+          const url = uri.trim();
+          if (window.AndroidQuartz && typeof window.AndroidQuartz.openExternal === 'function') {
+            window.AndroidQuartz.openExternal(url);
+          } else {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
         }
       },
     },
@@ -1044,13 +1049,48 @@ function triggerFileDownload(url, name) {
   a.remove();
 }
 
+async function mintScopedPreviewUrl(relPath) {
+  if (!state.termId || !relPath) return null;
+  const data = await api(`/api/terminals/${encodeURIComponent(state.termId)}/preview-link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: relPath, scope: 'file' }),
+  });
+  return data?.url ? new URL(data.url, window.location.origin).toString() : null;
+}
+
+function hasAndroidExternalBrowser() {
+  return Boolean(window.AndroidQuartz && typeof window.AndroidQuartz.openExternal === 'function');
+}
+
+function openExternalPreview(file) {
+  if (!file || !file.preview_url) return;
+  if (hasAndroidExternalBrowser()) {
+    void mintScopedPreviewUrl(file.rel_path)
+      .then((absUrl) => {
+        if (absUrl) {
+          window.AndroidQuartz.openExternal(absUrl);
+        } else {
+          openPreview(file);
+        }
+      })
+      .catch(() => openPreview(file));
+    return;
+  }
+  if (!window.AndroidQuartz) {
+    const win = window.open(file.preview_url, '_blank', 'noopener,noreferrer');
+    if (win) return;
+  }
+  openPreview(file);
+}
+
 function openOrDownloadArtifact(artifact) {
   if (!artifact) return;
   state.artifactMenuOpen = false;
   if (els.artifactMenu) els.artifactMenu.hidden = true;
   if (els.artifactPillToggle) els.artifactPillToggle.setAttribute('aria-expanded', 'false');
   if (artifact.preview_url) {
-    openPreview(artifact);
+    openExternalPreview(artifact);
   } else if (artifact.download_url) {
     triggerFileDownload(artifact.download_url, artifact.name);
   }
@@ -1155,7 +1195,10 @@ async function loadArtifacts(termId) {
   }
 }
 
+let currentPreviewFile = null;
+
 function openPreview(file) {
+  currentPreviewFile = file;
   els.previewTitle.textContent = file.name;
   els.previewFrame.src = file.preview_url;
   els.previewDownload.href = file.download_url || file.preview_url;
@@ -1368,6 +1411,17 @@ els.filesRefresh.addEventListener('click', () => loadFiles(state.currentFilesPat
 els.filesFilter?.addEventListener('input', () => renderFileList());
 els.previewDialog?.addEventListener('close', () => {
   els.previewFrame.src = 'about:blank';
+  currentPreviewFile = null;
+});
+els.previewNewtab?.addEventListener('click', (ev) => {
+  if (!hasAndroidExternalBrowser() || !currentPreviewFile?.rel_path) return;
+  ev.preventDefault();
+  void mintScopedPreviewUrl(currentPreviewFile.rel_path)
+    .then((absUrl) => {
+      if (absUrl) window.AndroidQuartz.openExternal(absUrl);
+      else showToast('could not create browser link');
+    })
+    .catch(() => showToast('could not create browser link'));
 });
 els.artifactPillView?.addEventListener('click', () => {
   const latest = state.artifacts[0];

@@ -3,6 +3,7 @@ package dev.quartz.mobile
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -1115,6 +1116,25 @@ class MainActivity : AppCompatActivity() {
                 webView.ctrlArmed = ctrl
                 webView.altArmed = alt
                 accessoryBar.setModifiers(ctrl, alt)
+            }
+        }
+
+        @JavascriptInterface
+        fun openExternal(url: String) {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return
+            val uri = Uri.parse(trimmed)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") return
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                    }
+                    startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this@MainActivity, "No browser app found", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
