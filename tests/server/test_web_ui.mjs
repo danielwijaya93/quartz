@@ -120,4 +120,8 @@ test('index.html, app.css, and terminal.js wire artifact pill, menu, session lis
   assert.match(terminalJs, /parseArtifactLink\(/);
   assert.match(terminalJs, /es\.addEventListener\('artifact'/);
   assert.match(terminalJs, /\/artifacts/);
+  assert.match(terminalJs, /mintScopedPreviewUrl\(/);
+  assert.match(terminalJs, /openExternal/);
+  assert.match(css, /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?dialog\.PreviewDialog\s*\{[\s\S]*?height:\s*100dvh;/);
+  assert.match(css, /\.PreviewFrame\s*\{[\s\S]*?background:\s*var\(--bg\);/);
 });

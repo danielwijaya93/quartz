@@ -170,6 +170,12 @@ class ArtifactPayload(TypedDict):
     preview_url: str | None
 
 
+class PreviewLinkPayload(TypedDict):
+    url: str
+    expires_at: float
+    scope: Literal["file", "dir"]
+
+
 class ArtifactListPayload(TypedDict):
     artifacts: list[ArtifactPayload]
 

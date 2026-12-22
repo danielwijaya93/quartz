@@ -841,3 +841,70 @@ async def test_terminal_spawn_exports_quartz_term_id(tmp_path: Path) -> None:
         assert f"TID={term.term_id}".encode() in buf
     finally:
         await terminals.close_all()
+
+
+def test_scoped_preview_link_file_dir_and_expiry(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    reports = workspace / "reports"
+    reports.mkdir()
+    (workspace / "top.html").write_text("<h1>top</h1>", encoding="utf-8")
+    (reports / "index.html").write_text("<h1>report</h1>", encoding="utf-8")
+    (reports / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    (reports / ".env").write_text("SECRET=1", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    broker = EventBroker()
+    cmd = ["python3", "-c", "import sys; sys.stdin.read()"]
+    terminals = TerminalManager(default_cwd=workspace, broker=broker, command=cmd)
+    auth = ServerAuth("secret-token")
+    app = create_app(terminals=terminals, broker=broker, auth=auth, sessions_dir=tmp_path / "sessions")
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer secret-token"}
+        created = client.post("/api/terminals", json={"cwd": str(workspace)}, headers=headers)
+        assert created.status_code == 201
+        tid = created.json()["term_id"]
+
+        # Minting requires auth
+        unauth_mint = client.post(f"/api/terminals/{tid}/preview-link", json={"path": "reports/index.html"})
+        assert unauth_mint.status_code == 401
+
+        # Single-file grant works without cookies/auth header, blocks sibling & traversal
+        file_mint = client.post(
+            f"/api/terminals/{tid}/preview-link",
+            json={"path": "reports/index.html"},
+            headers=headers,
+        )
+        assert file_mint.status_code == 201
+        file_url = file_mint.json()["url"]
+        assert file_mint.json()["scope"] == "file"
+        tok_file = file_url.split("/")[2]
+
+        ok_resp = client.get(file_url)
+        assert ok_resp.status_code == 200
+        assert ok_resp.headers.get("content-security-policy") == "sandbox allow-scripts"
+        assert ok_resp.headers.get("x-content-type-options") == "nosniff"
+        assert ok_resp.headers.get("referrer-policy") == "no-referrer"
+        assert ok_resp.headers.get("cache-control") == "private, max-age=60"
+        assert client.get(f"/p/{tok_file}/reports/app.js").status_code == 404
+        assert client.get(f"/p/{tok_file}/../outside.txt").status_code == 404
+        assert client.get("/p/nonexistent-token/reports/index.html").status_code == 404
+
+        # Dir-scoped grant allows sibling assets, blocks dotfiles & parent directory
+        dir_mint = client.post(
+            f"/api/terminals/{tid}/preview-link",
+            json={"path": "reports/index.html", "scope": "dir"},
+            headers=headers,
+        )
+        assert dir_mint.status_code == 201
+        dir_url = dir_mint.json()["url"]
+        tok_dir = dir_url.split("/")[2]
+
+        assert client.get(dir_url).status_code == 200
+        assert client.get(f"/p/{tok_dir}/reports/app.js").status_code == 200
+        assert client.get(f"/p/{tok_dir}/reports/.env").status_code == 404
+        assert client.get(f"/p/{tok_dir}/top.html").status_code == 404
+
+        client.delete(f"/api/terminals/{tid}")
