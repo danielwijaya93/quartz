@@ -528,10 +528,10 @@ def test_server_preview_sandbox_csrf_and_external_symlink(tmp_path: Path) -> Non
         assert created.status_code == 201
         tid = created.json()["term_id"]
 
-        # Preview sets sandbox CSP + nosniff
+        # Preview sets sandbox allow-scripts CSP + nosniff (no allow-same-origin)
         prev = client.get(f"/api/terminals/{tid}/preview/report.html")
         assert prev.status_code == 200
-        assert prev.headers.get("content-security-policy") == "sandbox"
+        assert prev.headers.get("content-security-policy") == "sandbox allow-scripts"
         assert prev.headers.get("x-content-type-options") == "nosniff"
 
         # External symlink is skipped instead of failing the whole listing
@@ -746,3 +746,98 @@ def test_auth_cookie_secure_flag_for_https_and_forwarded_proto(tmp_path: Path) -
         logout_https = https_client.post("/api/auth/logout")
         assert logout_https.status_code == 200
         assert "; secure" in logout_https.headers.get("set-cookie", "").lower()
+
+
+def test_svg_preview_and_artifact_osc7501_endpoint(tmp_path: Path) -> None:
+    import base64
+
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    reports = workspace / "reports"
+    reports.mkdir()
+    svg_file = reports / "diagram.svg"
+    svg_file.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+    html_file = reports / "index.html"
+    html_file.write_text("<h1>Hi</h1>", encoding="utf-8")
+
+    broker = EventBroker()
+    cmd = ["python3", "-c", "import sys; sys.stdin.read()"]
+    terminals = TerminalManager(default_cwd=workspace, broker=broker, command=cmd)
+    auth = ServerAuth("secret-token")
+    app = create_app(terminals=terminals, broker=broker, auth=auth, sessions_dir=tmp_path / "sessions")
+
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"token": "secret-token"}).status_code == 200
+        created = client.post(
+            "/api/terminals",
+            json={"cwd": str(workspace)},
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        assert created.status_code == 201
+        tid = created.json()["term_id"]
+
+        # SVG appears as previewable in /files and serves with image/svg+xml + sandbox allow-scripts
+        listing = client.get(f"/api/terminals/{tid}/files?path=reports")
+        assert listing.status_code == 200
+        by_name = {e["name"]: e for e in listing.json()["entries"]}
+        assert by_name["diagram.svg"]["mime_type"] == "image/svg+xml"
+        assert by_name["diagram.svg"]["preview_url"] == f"/api/terminals/{tid}/preview/reports/diagram.svg"
+
+        svg_prev = client.get(f"/api/terminals/{tid}/preview/reports/diagram.svg")
+        assert svg_prev.status_code == 200
+        assert svg_prev.headers.get("content-type", "").startswith("image/svg+xml")
+        assert svg_prev.headers.get("content-security-policy") == "sandbox allow-scripts"
+
+        # OSC 7501 state=artifact records workspace artifacts, deduplicates, rejects traversal
+        term = terminals.get(tid)
+        assert term is not None
+        sub_q: asyncio.Queue[tuple[str, object, str | None]] = asyncio.Queue(maxsize=10)
+        term.subscribers.add(sub_q)  # type: ignore[arg-type]
+
+        def _osc(rel: str, name: str, mime: str, size: int) -> bytes:
+            pb = base64.b64encode(rel.encode("utf-8")).decode("ascii")
+            nb = base64.b64encode(name.encode("utf-8")).decode("ascii")
+            return f"\x1b]7501;state=artifact;app=quartz;path_b64={pb};name_b64={nb};mime={mime};size={size}\x1b\\".encode(
+                "ascii"
+            )
+
+        terminals._inspect_osc7501(term, _osc("reports/diagram.svg", "diagram.svg", "image/svg+xml", 49))
+        terminals._inspect_osc7501(term, _osc("../escape.html", "escape.html", "text/html", 10))
+        terminals._inspect_osc7501(term, _osc("reports/index.html", "Report", "text/html", 11))
+        terminals._inspect_osc7501(term, _osc("reports/diagram.svg", "diagram.svg", "image/svg+xml", 55))
+
+        res = client.get(f"/api/terminals/{tid}/artifacts")
+        assert res.status_code == 200
+        artifacts = res.json()["artifacts"]
+        assert [a["rel_path"] for a in artifacts] == ["reports/diagram.svg", "reports/index.html"]
+        assert artifacts[0]["size"] == 55
+        assert artifacts[0]["is_svg"] is True
+        assert artifacts[0]["preview_url"] == f"/api/terminals/{tid}/preview/reports/diagram.svg"
+        assert artifacts[1]["name"] == "Report"
+        assert artifacts[1]["is_html"] is True
+
+        events = []
+        while not sub_q.empty():
+            events.append(sub_q.get_nowait())
+        assert len(events) == 3
+        assert all(ev[0] == "artifact" for ev in events)
+
+        client.delete(f"/api/terminals/{tid}")
+
+
+@pytest.mark.asyncio
+async def test_terminal_spawn_exports_quartz_term_id(tmp_path: Path) -> None:
+    broker = EventBroker()
+    cmd = ["python3", "-c", "import os, sys; print('TID=' + os.environ.get('QUARTZ_TERM_ID', '')); sys.stdout.flush()"]
+    terminals = TerminalManager(default_cwd=tmp_path, broker=broker, command=cmd)
+    try:
+        term = terminals.create(cwd=str(tmp_path))
+        buf = b""
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            buf = b"".join(chunk for _, chunk in term.ring)
+            if f"TID={term.term_id}".encode() in buf:
+                break
+        assert f"TID={term.term_id}".encode() in buf
+    finally:
+        await terminals.close_all()

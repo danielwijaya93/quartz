@@ -10,8 +10,11 @@ import {
   decodeB64Bytes,
   describeConnectionState,
   filterTerminals,
+  formatArtifactSize,
   formatSyncAge,
   isValidFontSize,
+  mergeArtifact,
+  parseArtifactLink,
   resolveListViewState,
   selectInboxTerminals,
   sessionCode,
@@ -423,4 +426,46 @@ test('createInputQueue ignores empty termId or empty data', async () => {
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(sent, []);
   assert.equal(queue.pendingCount(), 0);
+});
+
+test('formatArtifactSize formats bytes, KB, and MB concisely', () => {
+  assert.equal(formatArtifactSize(0), '0 B');
+  assert.equal(formatArtifactSize(500), '500 B');
+  assert.equal(formatArtifactSize(1536), '1.5 KB');
+  assert.equal(formatArtifactSize(42 * 1024), '42 KB');
+  assert.equal(formatArtifactSize(2 * 1024 * 1024), '2.0 MB');
+});
+
+test('mergeArtifact deduplicates by rel_path, keeps newest first, and caps length', () => {
+  const a1 = { rel_path: 'a.html', name: 'a.html', created_at: 1 };
+  const b1 = { rel_path: 'b.svg', name: 'b.svg', created_at: 2 };
+  const a2 = { rel_path: 'a.html', name: 'a.html', created_at: 3 };
+  let list = mergeArtifact([], a1, 2);
+  list = mergeArtifact(list, b1, 2);
+  assert.deepEqual(list.map((x) => x.rel_path), ['b.svg', 'a.html']);
+  list = mergeArtifact(list, a2, 2);
+  assert.deepEqual(list, [a2, b1]);
+  const c1 = { rel_path: 'c.png', name: 'c.png', created_at: 4 };
+  list = mergeArtifact(list, c1, 2);
+  assert.deepEqual(list.map((x) => x.rel_path), ['c.png', 'a.html']);
+});
+
+test('parseArtifactLink handles preview, download, spaces, and rejects traversal/other schemes', () => {
+  const prev = parseArtifactLink('quartz-preview:reports/my%20chart.html', 'term-1');
+  assert.deepEqual(prev, {
+    action: 'preview',
+    name: 'my chart.html',
+    rel_path: 'reports/my chart.html',
+    download_url: '/api/terminals/term-1/files/download?path=reports%2Fmy%20chart.html',
+    preview_url: '/api/terminals/term-1/preview/reports/my%20chart.html',
+  });
+
+  const dl = parseArtifactLink('quartz-download:data.csv', 'term-1');
+  assert.equal(dl.action, 'download');
+  assert.equal(dl.preview_url, null);
+  assert.equal(dl.download_url, '/api/terminals/term-1/files/download?path=data.csv');
+
+  assert.equal(parseArtifactLink('quartz-preview:../secret.html', 'term-1'), null);
+  assert.equal(parseArtifactLink('https://example.com', 'term-1'), null);
+  assert.equal(parseArtifactLink('quartz-preview:a.html', ''), null);
 });

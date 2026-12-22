@@ -108,3 +108,16 @@ test('index.html, app.css, and terminal.js wire SSE connection indicator and 4-s
   assert.match(terminalJs, /window\.addEventListener\('online'/);
   assert.match(terminalJs, /className\s*=\s*'ChipBtn RetryBtn Mono'/);
 });
+
+test('index.html, app.css, and terminal.js wire artifact pill, menu, session list, and OSC 8 link handler', () => {
+  assert.match(html, /<div\s+id="artifact-pill"[^>]*class="ArtifactPill[^"]*"[^>]*hidden>/);
+  assert.match(html, /<div\s+id="artifact-menu"[^>]*class="ArtifactMenu[^"]*"[^>]*hidden>/);
+  assert.match(html, /<section\s+id="files-artifacts-section"[^>]*class="ArtifactsSection"[^>]*hidden>/);
+  assert.match(css, /\.ArtifactPill\s*\{/);
+  assert.match(css, /\.ArtifactMenu\s*\{/);
+  assert.match(css, /\.ArtifactsSection\s*\{/);
+  assert.match(terminalJs, /linkHandler:\s*\{/);
+  assert.match(terminalJs, /parseArtifactLink\(/);
+  assert.match(terminalJs, /es\.addEventListener\('artifact'/);
+  assert.match(terminalJs, /\/artifacts/);
+});

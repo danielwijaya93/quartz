@@ -20,6 +20,7 @@ from quartz.core.events import CellResult
 from quartz.core.todo import is_todo_complete
 from quartz.core.turn import TurnView
 from quartz.tui import render
+from quartz.tui.artifacts import emit_cell_artifacts
 from quartz.tui.render import (
     MarkdownBlockStreamer,
     TurnProgressTracker,
@@ -110,6 +111,8 @@ class TuiTurnView(TurnView):
             _render_tool_result(cell)
         else:
             tracker.add_tool_result(len(rt.cell_history), code, cell, duration)
+        if cell.files:
+            emit_cell_artifacts(cell.files, cwd=rt.cwd, plain_output=rt.plain_output)
 
     def on_todo(self, todos: list[dict[str, str]]) -> None:
         if not self._rt.plain_output and not self._rt.verbose:

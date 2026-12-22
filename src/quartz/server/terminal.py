@@ -23,8 +23,16 @@ from collections import deque
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from quartz.media import IMAGE_MIME_TYPES
 from quartz.server.events import EventBroker, format_sse
+from quartz.server.files import (
+    download_url_for_rel_path,
+    guess_server_mime_type,
+    preview_url_for_rel_path,
+    resolve_workspace_path,
+)
 from quartz.server.types import (
+    ArtifactPayload,
     NotificationPayload,
     ReplayMode,
     TerminalConnectedPayload,
@@ -42,6 +50,7 @@ logger = logging.getLogger(__name__)
 _OSC7501_RE = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)(?:\x07|\x1b\\)")
 _FULL_CLEAR_MARKER = b"\x1b[3J\x1b[2J\x1b[H"
 _RING_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB replay buffer for mobile reconnects
+_MAX_ARTIFACTS = 50
 
 
 def _decode_b64_text(raw: str) -> str:
@@ -99,8 +108,15 @@ class LiveTerminal:
     ring: deque[tuple[int, bytes]] = dataclasses.field(default_factory=deque)
     ring_bytes: int = 0
     _osc_carry: bytes = b""
+    artifacts: list[ArtifactPayload] = dataclasses.field(default_factory=list)
     subscribers: set[asyncio.Queue[TerminalSSEFrame]] = dataclasses.field(default_factory=set)
     proc: subprocess.Popen[bytes] | None = dataclasses.field(default=None, repr=False)
+
+    def record_artifact(self, artifact: ArtifactPayload) -> None:
+        self.artifacts = [a for a in self.artifacts if a["rel_path"] != artifact["rel_path"]]
+        self.artifacts.insert(0, artifact)
+        if len(self.artifacts) > _MAX_ARTIFACTS:
+            del self.artifacts[_MAX_ARTIFACTS:]
 
     def status_dict(self) -> TerminalStatusPayload:
         return {
@@ -220,6 +236,7 @@ class TerminalManager:
         if not target_cwd.is_dir():
             raise FileNotFoundError(f"Working directory does not exist: {target_cwd}")
 
+        term_id = f"term-{uuid.uuid4().hex[:8]}"
         master_fd, slave_fd = pty.openpty()
         slave_open = True
         proc: subprocess.Popen[bytes] | None = None
@@ -230,6 +247,7 @@ class TerminalManager:
             env.setdefault("TERM", "xterm-256color")
             env.setdefault("COLORTERM", "truecolor")
             env["QUARTZ_OSC7501"] = "1"
+            env["QUARTZ_TERM_ID"] = term_id
             env["QUARTZ_MOUSE"] = "0"
 
             argv = [*self._command, *(extra_args or [])]
@@ -251,7 +269,6 @@ class TerminalManager:
             flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-            term_id = f"term-{uuid.uuid4().hex[:8]}"
             term = LiveTerminal(
                 term_id=term_id,
                 cwd=target_cwd,
@@ -344,6 +361,11 @@ class TerminalManager:
                 if state == "clear":
                     term.in_inbox = False
                 self._publish_terminal_status(term)
+            elif state == "artifact":
+                artifact = self._build_artifact_payload(term, fields)
+                if artifact is not None:
+                    term.record_artifact(artifact)
+                    term.broadcast("artifact", artifact)
             elif state == "done" or state == "error":
                 term.status = state
                 term.status_message = fields.get("msg") or None
@@ -372,6 +394,42 @@ class TerminalManager:
         osc_start = rem.rfind(b"\x1b]7501;")
         if osc_start >= 0 and len(rem) - osc_start <= 4096:
             term._osc_carry = rem[osc_start:]
+
+    @staticmethod
+    def _build_artifact_payload(term: LiveTerminal, fields: dict[str, str]) -> ArtifactPayload | None:
+        raw_path_b64 = fields.get("path_b64", "")
+        raw_path = _decode_b64_text(raw_path_b64) if raw_path_b64 else fields.get("path", "")
+        if not raw_path:
+            return None
+        try:
+            resolved = resolve_workspace_path(term.cwd, raw_path)
+            rel_path = resolved.relative_to(term.cwd.resolve()).as_posix()
+        except ValueError:
+            return None
+        suffix = resolved.suffix.lower()
+        raw_name_b64 = fields.get("name_b64", "")
+        name = (_decode_b64_text(raw_name_b64) if raw_name_b64 else fields.get("name", "")) or resolved.name
+        mime_type = (fields.get("mime") or "").strip() or guess_server_mime_type(resolved.name, suffix)
+        size = 0
+        raw_size = (fields.get("size") or "").strip()
+        if raw_size:
+            with contextlib.suppress(ValueError):
+                size = max(0, int(raw_size))
+        elif resolved.is_file():
+            with contextlib.suppress(OSError):
+                size = resolved.stat().st_size
+        return {
+            "name": name,
+            "rel_path": rel_path,
+            "size": size,
+            "mime_type": mime_type,
+            "is_image": suffix in IMAGE_MIME_TYPES,
+            "is_html": suffix in {".html", ".htm"},
+            "is_svg": suffix == ".svg",
+            "created_at": time.time(),
+            "download_url": download_url_for_rel_path(term.term_id, rel_path),
+            "preview_url": preview_url_for_rel_path(term.term_id, rel_path, suffix),
+        }
 
     def _close_master_fd(self, term: LiveTerminal) -> None:
         fd = term.master_fd
