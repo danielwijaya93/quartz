@@ -223,42 +223,43 @@ test('describeConnectionState returns state, label, stale, and canRetry for all 
 
   assert.deepEqual(describeConnectionState('connecting', null, now), {
     state: 'connecting',
-    label: 'Connecting',
+    label: '',
     stale: false,
     canRetry: false,
   });
 
   assert.deepEqual(describeConnectionState('live', now - 2_000, now), {
     state: 'live',
-    label: 'Live',
+    label: '',
     stale: false,
     canRetry: false,
   });
 
-  assert.deepEqual(describeConnectionState('live', now - 20_000, now), {
+  // Idle live SSE connection must not report stale even after long silence
+  assert.deepEqual(describeConnectionState('live', now - 120_000, now), {
     state: 'live',
-    label: 'Live · Last synced 20s ago',
-    stale: true,
+    label: '',
+    stale: false,
     canRetry: false,
   });
 
   assert.deepEqual(describeConnectionState('reconnecting', now - 12_000, now), {
     state: 'reconnecting',
-    label: 'Reconnecting · Last synced 12s ago',
+    label: 'reconnecting',
     stale: true,
     canRetry: true,
   });
 
   assert.deepEqual(describeConnectionState('disconnected', now - 240_000, now), {
     state: 'disconnected',
-    label: 'Offline · Last synced 4m ago',
+    label: 'offline · 4m ago',
     stale: true,
     canRetry: true,
   });
 
   assert.deepEqual(describeConnectionState('disconnected', null, now), {
     state: 'disconnected',
-    label: 'Offline',
+    label: 'offline',
     stale: true,
     canRetry: true,
   });

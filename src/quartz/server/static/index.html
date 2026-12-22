@@ -62,25 +62,17 @@
 
     <main id="terminal-mount" class="TerminalMount"></main>
     <div id="conn-status" class="ConnStatus Mono" role="status" aria-live="polite" data-conn-state="connecting">
-      <span class="ConnStatus-dot" aria-hidden="true"></span>
-      <span id="conn-status-label" class="ConnStatus-label">Connecting</span>
-      <button id="btn-conn-retry" class="ConnStatus-retry Mono" type="button" hidden>reconnect</button>
+      <span class="ConnStatus-bar" aria-hidden="true"></span>
+      <span class="ConnStatus-chip">
+        <span id="conn-status-label" class="ConnStatus-label">Connecting</span>
+        <button id="btn-conn-retry" class="ConnStatus-retry Mono" type="button" hidden>reconnect</button>
+      </span>
     </div>
     <button id="btn-jump-bottom" class="JumpBottomBtn" type="button" aria-label="Jump to bottom" hidden>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
         <path d="M12 5v14M19 12l-7 7-7-7"/>
       </svg>
     </button>
-    <div id="artifact-menu" class="ArtifactMenu Mono" role="menu" aria-label="Session artifacts" hidden>
-      <ul id="artifact-menu-list" class="ArtifactMenu-list"></ul>
-    </div>
-    <div id="artifact-pill" class="ArtifactPill Mono" role="region" aria-label="Latest artifact" hidden>
-      <span class="ArtifactPill-glyph" aria-hidden="true">◫</span>
-      <span id="artifact-pill-label" class="ArtifactPill-label"></span>
-      <button id="artifact-pill-view" class="ArtifactPill-btn is-accent Mono" type="button">view</button>
-      <button id="artifact-pill-toggle" class="ArtifactPill-btn Mono" type="button" aria-label="All artifacts" aria-expanded="false" hidden>▾</button>
-      <button id="artifact-pill-close" class="ArtifactPill-btn Mono" type="button" aria-label="Dismiss artifact">&times;</button>
-    </div>
   </div>
 
   <!-- Searchable Session Directory & Workspaces Drawer (Web mode) -->
@@ -153,24 +145,31 @@
   </dialog>
 
   <!-- Workspace Files Modal -->
-  <dialog id="files-dialog" class="ModalDialog" closedby="any" aria-labelledby="files-dialog-title">
-    <div class="ModalHeader">
-      <h1 id="files-dialog-title" class="Mono">workspace files</h1>
+  <dialog id="files-dialog" class="ModalDialog FilesDialog" closedby="any" aria-labelledby="files-dialog-title">
+    <div class="ModalHeader FilesHeader">
+      <h1 id="files-dialog-title" class="SrOnly">files</h1>
+      <div class="FilesTabs Mono" role="tablist" aria-label="File views">
+        <button id="files-tab-artifacts" class="FilesTab" type="button" role="tab" aria-selected="false">
+          artifacts <span id="files-artifacts-count" class="FilesTab-count" hidden></span>
+        </button>
+        <button id="files-tab-files" class="FilesTab is-active" type="button" role="tab" aria-selected="true">
+          files
+        </button>
+      </div>
       <button type="button" class="IconBtn" data-close-dialog="files-dialog" aria-label="Close files">&times;</button>
     </div>
-    <div class="FilesPathBar">
-      <button id="files-up" type="button" class="ChipBtn Mono" hidden>← up</button>
-      <span id="files-cwd-label" class="Muted Mono">/</span>
-      <button id="files-refresh" type="button" class="ChipBtn Mono">refresh</button>
+    <div id="files-panel-artifacts" class="FilesPanel" role="tabpanel" aria-labelledby="files-tab-artifacts" hidden>
+      <ul id="files-artifacts-list" class="FlatList"></ul>
     </div>
-    <section id="files-artifacts-section" class="ArtifactsSection" hidden>
-      <div class="ArtifactsSection-head Mono">artifacts (this session)</div>
-      <ul id="files-artifacts-list" class="FileList"></ul>
-    </section>
-    <div class="FilesFilterBar">
-      <input id="files-filter" class="FieldInput Mono" type="search" placeholder="filter files…" aria-label="Filter files">
+    <div id="files-panel-files" class="FilesPanel" role="tabpanel" aria-labelledby="files-tab-files">
+      <div class="FilesToolbar">
+        <button id="files-up" type="button" class="IconBtn Mono" aria-label="Parent folder" hidden>&larr;</button>
+        <input id="files-filter" class="FilesSearch Mono" type="search" placeholder="filter files…" aria-label="Filter files">
+        <button id="files-refresh" type="button" class="IconBtn Mono" aria-label="Refresh files" title="Refresh">&#8635;</button>
+      </div>
+      <div id="files-cwd-label" class="FilesPath Mono Muted">/</div>
+      <ul id="files-list" class="FlatList" data-view-state="loading"></ul>
     </div>
-    <ul id="files-list" class="FileList" data-view-state="loading"></ul>
   </dialog>
 
   <!-- HTML / Image Preview Modal -->

@@ -339,196 +339,97 @@ html, body {
 
 .JumpBottomBtn:active { background: var(--surface-2); }
 
-/* Floating Artifact Pill & Quick Switcher */
-.ArtifactPill {
-  position: fixed;
-  right: 52px;
-  bottom: max(14px, env(safe-area-inset-bottom));
-  z-index: 41;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(360px, calc(100vw - 72px));
-  padding: 4px 6px 4px 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  background: var(--rail);
-  color: var(--text);
-  font-size: 0.72rem;
-  line-height: 1.2;
-}
-
-.ArtifactPill[hidden] { display: none; }
-
-.ArtifactPill-glyph {
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
-.ArtifactPill-label {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ArtifactPill-btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: var(--r-xs);
-  padding: 2px 7px;
-  font-size: 0.68rem;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.ArtifactPill-btn.is-accent {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.ArtifactPill-btn:active { background: var(--surface-2); }
-
-.ArtifactMenu {
-  position: fixed;
-  right: 12px;
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 38px);
-  z-index: 42;
-  width: min(320px, calc(100vw - 24px));
-  max-height: min(260px, 45dvh);
-  overflow-y: auto;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  background: var(--rail);
-  color: var(--text);
-  font-size: 0.74rem;
-}
-
-.ArtifactMenu[hidden] { display: none; }
-.ArtifactMenu-list { list-style: none; margin: 0; padding: 4px; }
-
-.ArtifactMenu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--r-xs);
-  background: transparent;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  text-align: left;
-  cursor: pointer;
-}
-
-.ArtifactMenu-item:hover,
-.ArtifactMenu-item:active { background: var(--surface-2); }
-
-.ArtifactMenu-name {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ArtifactMenu-meta {
-  color: var(--muted);
-  font-size: 0.66rem;
-  flex-shrink: 0;
-}
-
-.ArtifactsSection {
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.ArtifactsSection[hidden] { display: none; }
-
-.ArtifactsSection-head {
-  padding: 6px 12px 2px;
-  color: var(--muted);
-  font-size: 0.68rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-/* Terminal SSE Connection & Staleness Indicator */
+/* Minimalist Top-Edge SSE Connection Bar (invisible when live) */
 .ConnStatus {
   position: fixed;
-  top: max(8px, env(safe-area-inset-top));
-  right: 10px;
-  z-index: 35;
-  display: inline-flex;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.ConnStatus-bar {
+  width: 100%;
+  height: 2px;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.ConnStatus-chip {
+  display: none;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
+  margin: 6px 10px 0;
+  padding: 2px 8px;
+  border-radius: var(--r-xs);
   background: var(--rail);
-  color: var(--muted);
-  font-size: 0.68rem;
-  line-height: 1.2;
-  max-width: calc(100vw - 68px);
+  border: 1px solid var(--border);
+  font-size: 0.66rem;
+  line-height: 1.3;
+  pointer-events: auto;
 }
 
-.ConnStatus[data-conn-state="live"]:not(.is-stale) {
-  opacity: 0.72;
-  pointer-events: none;
+.ConnStatus[data-conn-state="live"] {
+  visibility: hidden;
+  opacity: 0;
 }
 
-.ConnStatus[data-conn-state="reconnecting"],
-.ConnStatus.is-stale {
-  border-color: var(--warn);
+.ConnStatus[data-conn-state="connecting"] .ConnStatus-bar {
+  opacity: 0.7;
+  background: var(--accent);
+  animation: connPulse 1.4s ease-in-out infinite;
+}
+
+.ConnStatus[data-conn-state="reconnecting"] .ConnStatus-bar {
+  opacity: 1;
+  background: var(--warn);
+  animation: connPulse 1.2s ease-in-out infinite;
+}
+
+.ConnStatus[data-conn-state="reconnecting"] .ConnStatus-chip {
+  display: inline-flex;
   color: var(--warn);
+  border-color: var(--warn);
 }
 
-.ConnStatus[data-conn-state="disconnected"] {
-  border-color: var(--danger);
+.ConnStatus[data-conn-state="disconnected"] .ConnStatus-bar {
+  opacity: 1;
+  background: var(--danger);
+}
+
+.ConnStatus[data-conn-state="disconnected"] .ConnStatus-chip {
+  display: inline-flex;
   color: var(--danger);
+  border-color: var(--danger);
 }
 
-.ConnStatus-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  flex-shrink: 0;
-  background: var(--muted);
+@keyframes connPulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
 }
-
-.ConnStatus[data-conn-state="live"] .ConnStatus-dot { background: var(--ok); }
-.ConnStatus[data-conn-state="connecting"] .ConnStatus-dot { background: var(--accent); }
-.ConnStatus[data-conn-state="reconnecting"] .ConnStatus-dot,
-.ConnStatus.is-stale .ConnStatus-dot { background: var(--warn); }
-.ConnStatus[data-conn-state="disconnected"] .ConnStatus-dot { background: var(--danger); }
 
 .ConnStatus-label {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ConnStatus-retry {
-  border: 1px solid currentColor;
-  background: var(--surface);
+  border: 0;
+  background: transparent;
   color: inherit;
-  border-radius: var(--r-xs);
-  padding: 1px 6px;
+  padding: 0;
   font-size: 0.66rem;
   font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
-  flex-shrink: 0;
 }
 
-.ConnStatus-retry:active { background: var(--surface-2); }
+.ConnStatus-retry:active { opacity: 0.7; }
 
 /* Explicit 4-State List Rows (loading / empty / error / ready) */
 .StateRow {
@@ -933,19 +834,189 @@ dialog::backdrop {
 
 .ModalHeader-actions { display: flex; align-items: center; gap: 6px; }
 
-.FilesPathBar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border);
+.SrOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+dialog.FilesDialog {
+  width: min(94vw, 560px);
+  max-height: 82dvh;
   background: var(--surface);
 }
-.FilesPathBar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.FilesFilterBar {
-  padding: 6px 12px;
+.FilesHeader {
+  background: var(--surface);
+  padding: 6px 8px 0 12px;
   border-bottom: 1px solid var(--border);
+  align-items: center;
+}
+
+.FilesTabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.FilesTab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 8px 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.FilesTab.is-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.FilesTab-count {
+  font-size: 0.68rem;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.FilesPanel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.FilesPanel[hidden] { display: none; }
+
+.FilesToolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 4px;
+}
+
+.FilesSearch {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.78rem;
+  padding: 6px 4px;
+  outline: none;
+}
+
+.FilesSearch::placeholder { color: var(--muted); }
+
+.FilesPath {
+  padding: 0 14px 4px;
+  font-size: 0.68rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.FlatList {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 8px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.FlatRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 0;
+}
+
+.FlatRow:hover,
+.FlatRow:active { background: var(--surface-2); }
+
+.FlatRow-main {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 9px 6px 9px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+}
+
+.FlatRow-glyph {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.FlatRow-glyph.is-accent { color: var(--accent); }
+
+.FlatRow-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.FlatRow-name {
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.FlatRow-meta {
+  font-size: 0.66rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.FlatRow-action {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.FlatRow-action:hover,
+.FlatRow-action:active {
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .FileList { margin: 8px 12px; overflow-y: auto; }
