@@ -339,6 +339,128 @@ html, body {
 
 .JumpBottomBtn:active { background: var(--surface-2); }
 
+/* Floating Artifact Pill & Quick Switcher */
+.ArtifactPill {
+  position: fixed;
+  right: 52px;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 41;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(360px, calc(100vw - 72px));
+  padding: 4px 6px 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--rail);
+  color: var(--text);
+  font-size: 0.72rem;
+  line-height: 1.2;
+}
+
+.ArtifactPill[hidden] { display: none; }
+
+.ArtifactPill-glyph {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.ArtifactPill-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ArtifactPill-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: var(--r-xs);
+  padding: 2px 7px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ArtifactPill-btn.is-accent {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ArtifactPill-btn:active { background: var(--surface-2); }
+
+.ArtifactMenu {
+  position: fixed;
+  right: 12px;
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 38px);
+  z-index: 42;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(260px, 45dvh);
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--rail);
+  color: var(--text);
+  font-size: 0.74rem;
+}
+
+.ArtifactMenu[hidden] { display: none; }
+.ArtifactMenu-list { list-style: none; margin: 0; padding: 4px; }
+
+.ArtifactMenu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ArtifactMenu-item:hover,
+.ArtifactMenu-item:active { background: var(--surface-2); }
+
+.ArtifactMenu-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ArtifactMenu-meta {
+  color: var(--muted);
+  font-size: 0.66rem;
+  flex-shrink: 0;
+}
+
+.ArtifactsSection {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ArtifactsSection[hidden] { display: none; }
+
+.ArtifactsSection-head {
+  padding: 6px 12px 2px;
+  color: var(--muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 /* Terminal SSE Connection & Staleness Indicator */
 .ConnStatus {
   position: fixed;

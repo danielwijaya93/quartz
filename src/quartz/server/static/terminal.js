@@ -8,7 +8,10 @@ import {
   decodeB64Bytes,
   describeConnectionState,
   filterTerminals,
+  formatArtifactSize,
   isValidFontSize,
+  mergeArtifact,
+  parseArtifactLink,
   resolveListViewState,
   selectInboxTerminals,
   shortPath as formatShortPath,
@@ -113,6 +116,9 @@ const state = {
   fontSize: Number(localStorage.getItem('quartz_term_font') || (window.innerWidth < 640 ? 12 : 14)),
   currentFilesPath: '',
   currentFileEntries: [],
+  artifacts: [],
+  artifactPillDismissedKey: null,
+  artifactMenuOpen: false,
   ctrlArmed: false,
   altArmed: false,
   localTerminals: [],
@@ -137,6 +143,13 @@ const els = {
   connStatusLabel: document.getElementById('conn-status-label'),
   btnConnRetry: document.getElementById('btn-conn-retry'),
   btnJumpBottom: document.getElementById('btn-jump-bottom'),
+  artifactMenu: document.getElementById('artifact-menu'),
+  artifactMenuList: document.getElementById('artifact-menu-list'),
+  artifactPill: document.getElementById('artifact-pill'),
+  artifactPillLabel: document.getElementById('artifact-pill-label'),
+  artifactPillView: document.getElementById('artifact-pill-view'),
+  artifactPillToggle: document.getElementById('artifact-pill-toggle'),
+  artifactPillClose: document.getElementById('artifact-pill-close'),
   fileInput: document.getElementById('term-file-input'),
   btnAttach: document.getElementById('btn-term-attach'),
   btnFiles: document.getElementById('btn-term-files'),
@@ -161,6 +174,8 @@ const els = {
   filesUp: document.getElementById('files-up'),
   filesCwdLabel: document.getElementById('files-cwd-label'),
   filesRefresh: document.getElementById('files-refresh'),
+  filesArtifactsSection: document.getElementById('files-artifacts-section'),
+  filesArtifactsList: document.getElementById('files-artifacts-list'),
   filesFilter: document.getElementById('files-filter'),
   filesList: document.getElementById('files-list'),
   previewDialog: document.getElementById('preview-dialog'),
@@ -456,6 +471,18 @@ function initXterm() {
     scrollSensitivity: 3,
     smoothScrollDuration: 0,
     convertEol: false,
+    linkHandler: {
+      activate(_ev, uri) {
+        const artifact = parseArtifactLink(uri, state.termId);
+        if (artifact) {
+          openOrDownloadArtifact(artifact);
+          return;
+        }
+        if (typeof uri === 'string' && /^https?:\/\//i.test(uri.trim())) {
+          window.open(uri.trim(), '_blank', 'noopener,noreferrer');
+        }
+      },
+    },
   });
   const fitAddon = new window.FitAddon.FitAddon();
   term.loadAddon(fitAddon);
@@ -523,6 +550,10 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   const switchingTerm = termId !== state.termId;
   if (switchingTerm) {
     state.lastSeq = 0;
+    state.artifacts = [];
+    state.artifactPillDismissedKey = null;
+    state.artifactMenuOpen = false;
+    renderArtifacts();
   }
   if (state.es) {
     state.es.close();
@@ -551,6 +582,7 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
     state.cwd = data.cwd || state.cwd;
     if (typeof data.seq === 'number') state.lastSeq = data.seq;
     setConnStatus('live', { synced: true });
+    void loadArtifacts(termId);
     if (state.term) {
       const isDelta = data.replay_mode === 'delta';
       if (!isDelta) {
@@ -573,6 +605,13 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
     if (typeof data.seq === 'number') state.lastSeq = data.seq;
     setConnStatus('live', { synced: true });
     if (data.b64 && state.term) state.term.write(decodeB64Bytes(data.b64));
+  });
+
+  es.addEventListener('artifact', (ev) => {
+    if (es !== state.es) return;
+    const data = JSON.parse(ev.data);
+    state.artifacts = mergeArtifact(state.artifacts, data);
+    renderArtifacts();
   });
 
   es.addEventListener('error', () => {
@@ -995,6 +1034,127 @@ async function loadBrowseDirs(dirPath) {
   }
 }
 
+function triggerFileDownload(url, name) {
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name || '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function openOrDownloadArtifact(artifact) {
+  if (!artifact) return;
+  state.artifactMenuOpen = false;
+  if (els.artifactMenu) els.artifactMenu.hidden = true;
+  if (els.artifactPillToggle) els.artifactPillToggle.setAttribute('aria-expanded', 'false');
+  if (artifact.preview_url) {
+    openPreview(artifact);
+  } else if (artifact.download_url) {
+    triggerFileDownload(artifact.download_url, artifact.name);
+  }
+}
+
+function artifactKey(artifact) {
+  if (!artifact) return '';
+  return `${artifact.rel_path || ''}:${artifact.created_at || 0}`;
+}
+
+function renderArtifacts() {
+  const items = state.artifacts || [];
+  const latest = items[0] || null;
+  if (!latest) {
+    if (els.artifactPill) els.artifactPill.hidden = true;
+    if (els.artifactMenu) els.artifactMenu.hidden = true;
+    state.artifactMenuOpen = false;
+  } else {
+    const dismissed = state.artifactPillDismissedKey === artifactKey(latest);
+    if (els.artifactPill) els.artifactPill.hidden = dismissed;
+    if (els.artifactPillLabel) {
+      els.artifactPillLabel.textContent = items.length > 1
+        ? `${items.length} artifacts · ${latest.name}`
+        : latest.name;
+      els.artifactPillLabel.title = latest.rel_path || latest.name;
+    }
+    if (els.artifactPillView) {
+      els.artifactPillView.textContent = latest.preview_url ? 'view' : 'save';
+    }
+    if (els.artifactPillToggle) {
+      els.artifactPillToggle.hidden = items.length <= 1;
+      els.artifactPillToggle.setAttribute('aria-expanded', state.artifactMenuOpen ? 'true' : 'false');
+    }
+    if (els.artifactMenu) {
+      els.artifactMenu.hidden = dismissed || !state.artifactMenuOpen || items.length <= 1;
+    }
+    if (els.artifactMenuList) {
+      els.artifactMenuList.replaceChildren();
+      for (const art of items) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ArtifactMenu-item';
+        const nm = document.createElement('span');
+        nm.className = 'ArtifactMenu-name';
+        nm.textContent = art.name;
+        const meta = document.createElement('span');
+        meta.className = 'ArtifactMenu-meta';
+        meta.textContent = art.size ? formatArtifactSize(art.size) : (art.preview_url ? 'view' : 'file');
+        btn.append(nm, meta);
+        btn.addEventListener('click', () => openOrDownloadArtifact(art));
+        li.appendChild(btn);
+        els.artifactMenuList.appendChild(li);
+      }
+    }
+  }
+
+  if (els.filesArtifactsSection && els.filesArtifactsList) {
+    els.filesArtifactsSection.hidden = items.length === 0;
+    els.filesArtifactsList.replaceChildren();
+    for (const art of items) {
+      const li = document.createElement('li');
+      li.className = 'FileRow';
+      const name = document.createElement('span');
+      name.className = 'FileRow-name';
+      name.textContent = `◫ ${art.name}`;
+      name.title = art.rel_path || art.name;
+      li.appendChild(name);
+      if (art.preview_url) {
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'ChipBtn Mono';
+        prevBtn.textContent = 'preview';
+        prevBtn.addEventListener('click', () => {
+          els.filesDialog.close();
+          openPreview(art);
+        });
+        li.appendChild(prevBtn);
+      }
+      if (art.download_url) {
+        const dl = document.createElement('a');
+        dl.className = 'ChipBtn Mono';
+        dl.href = art.download_url;
+        dl.download = art.name;
+        dl.textContent = 'download';
+        li.appendChild(dl);
+      }
+      els.filesArtifactsList.appendChild(li);
+    }
+  }
+}
+
+async function loadArtifacts(termId) {
+  if (!termId) return;
+  try {
+    const data = await api(`/api/terminals/${encodeURIComponent(termId)}/artifacts`);
+    if (termId !== state.termId) return;
+    state.artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
+    renderArtifacts();
+  } catch {
+    // Keep current artifact state if endpoint fails during transient reconnect.
+  }
+}
+
 function openPreview(file) {
   els.previewTitle.textContent = file.name;
   els.previewFrame.src = file.preview_url;
@@ -1200,11 +1360,29 @@ dropTarget.addEventListener('drop', async (ev) => {
 
 els.btnFiles.addEventListener('click', async () => {
   els.filesDialog.showModal();
+  renderArtifacts();
   await loadFiles('');
 });
 els.filesUp.addEventListener('click', () => loadFiles(els.filesUp.dataset.parent || ''));
 els.filesRefresh.addEventListener('click', () => loadFiles(state.currentFilesPath));
 els.filesFilter?.addEventListener('input', () => renderFileList());
+els.previewDialog?.addEventListener('close', () => {
+  els.previewFrame.src = 'about:blank';
+});
+els.artifactPillView?.addEventListener('click', () => {
+  const latest = state.artifacts[0];
+  if (latest) openOrDownloadArtifact(latest);
+});
+els.artifactPillToggle?.addEventListener('click', () => {
+  state.artifactMenuOpen = !state.artifactMenuOpen;
+  renderArtifacts();
+});
+els.artifactPillClose?.addEventListener('click', () => {
+  const latest = state.artifacts[0];
+  if (latest) state.artifactPillDismissedKey = artifactKey(latest);
+  state.artifactMenuOpen = false;
+  renderArtifacts();
+});
 els.btnJumpBottom.addEventListener('click', () => {
   state.term?.scrollToBottom();
   updateJumpBottomVisibility();

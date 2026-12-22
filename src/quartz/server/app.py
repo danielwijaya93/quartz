@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import mimetypes
 import socket
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -26,6 +25,7 @@ from quartz.server.events import EventBroker
 from quartz.server.files import (
     MAX_UPLOAD_BYTES,
     browse_directories,
+    guess_server_mime_type,
     list_recent_workspaces,
     list_workspace_files,
     resolve_workspace_path,
@@ -33,6 +33,7 @@ from quartz.server.files import (
 )
 from quartz.server.terminal import TerminalManager
 from quartz.server.types import (
+    ArtifactListPayload,
     AuthErrorPayload,
     AuthStatusPayload,
     ErrorPayload,
@@ -115,12 +116,12 @@ async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Respon
         return JSONResponse({"error": str(exc)}, status_code=400)
     if not target.is_file():
         return JSONResponse({"error": "File not found"}, status_code=404)
-    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    media_type = guess_server_mime_type(target.name, target.suffix)
     if inline:
         safe_name = _escape_disposition_filename(target.name)
         headers = {
             "Content-Disposition": f'inline; filename="{safe_name}"',
-            "Content-Security-Policy": "sandbox",
+            "Content-Security-Policy": "sandbox allow-scripts",
             "X-Content-Type-Options": "nosniff",
         }
         return FileResponse(target, media_type=media_type, headers=headers)
@@ -367,6 +368,13 @@ class _ServerRoutes:
             return JSONResponse({"error": "Missing path parameter"}, status_code=400)
         return await _serve_file_under(term.cwd, rel_path, inline=False)
 
+    async def terminal_artifacts(self, request: Request) -> JSONResponse:
+        term = self.terminals.get(request.path_params["term_id"])
+        if term is None:
+            return _error("Terminal not found", 404)
+        payload: ArtifactListPayload = {"artifacts": list(term.artifacts)}
+        return JSONResponse(payload)
+
     async def terminal_preview(self, request: Request) -> Response:
         term = self.terminals.get(request.path_params["term_id"])
         if term is None:
@@ -432,6 +440,7 @@ def create_app(
         Route("/api/terminals/{term_id}/input", handlers.terminal_input, methods=["POST"]),
         Route("/api/terminals/{term_id}/resize", handlers.terminal_resize, methods=["POST"]),
         Route("/api/terminals/{term_id}/upload", handlers.terminal_upload, methods=["POST"]),
+        Route("/api/terminals/{term_id}/artifacts", handlers.terminal_artifacts, methods=["GET"]),
         Route("/api/terminals/{term_id}/files", handlers.terminal_files, methods=["GET"]),
         Route("/api/terminals/{term_id}/files/download", handlers.terminal_download, methods=["GET"]),
         Route("/api/terminals/{term_id}/preview/{file_path:path}", handlers.terminal_preview, methods=["GET"]),

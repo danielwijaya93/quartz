@@ -359,3 +359,70 @@ export function resolveListViewState({ loading = false, error = null, count = 0 
   if (!count || count <= 0) return 'empty';
   return 'ready';
 }
+
+export function formatArtifactSize(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${Math.floor(n)} B`;
+  if (n < 1024 * 1024) {
+    const kb = n / 1024;
+    return kb >= 10 ? `${Math.round(kb)} KB` : `${kb.toFixed(1)} KB`;
+  }
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function mergeArtifact(list, artifact, maxItems = 50) {
+  if (!artifact || !artifact.rel_path) return Array.isArray(list) ? list : [];
+  const existing = Array.isArray(list) ? list : [];
+  const filtered = existing.filter((item) => item && item.rel_path !== artifact.rel_path);
+  return [artifact, ...filtered].slice(0, maxItems);
+}
+
+function _encodeRelPathSegments(relPath) {
+  return String(relPath || '')
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+export function parseArtifactLink(uri, termId) {
+  if (typeof uri !== 'string' || !termId) return null;
+  const trimmed = uri.trim();
+  if (!trimmed) return null;
+
+  let action = null;
+  let encodedRel = '';
+  if (trimmed.startsWith('quartz-preview:')) {
+    action = 'preview';
+    encodedRel = trimmed.slice('quartz-preview:'.length);
+  } else if (trimmed.startsWith('quartz-download:')) {
+    action = 'download';
+    encodedRel = trimmed.slice('quartz-download:'.length);
+  } else {
+    return null;
+  }
+
+  let relPath = encodedRel;
+  try {
+    relPath = decodeURIComponent(encodedRel);
+  } catch {
+    relPath = encodedRel;
+  }
+  relPath = relPath.replace(/^\/+/, '');
+  if (!relPath || relPath.includes('..') || relPath.includes('\0')) return null;
+
+  const parts = relPath.split('/').filter(Boolean);
+  if (parts.length === 0) return null;
+  const name = parts.at(-1);
+  const tid = encodeURIComponent(termId);
+  const downloadUrl = `/api/terminals/${tid}/files/download?path=${encodeURIComponent(relPath)}`;
+  const previewUrl = action === 'preview'
+    ? `/api/terminals/${tid}/preview/${_encodeRelPathSegments(relPath)}`
+    : null;
+  return {
+    action,
+    name,
+    rel_path: relPath,
+    download_url: downloadUrl,
+    preview_url: previewUrl,
+  };
+}

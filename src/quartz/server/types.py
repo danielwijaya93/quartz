@@ -157,5 +157,24 @@ class NotificationPayload(TypedDict):
     mode: Literal["terminal"]
 
 
-TerminalSSEPayload = TerminalConnectedPayload | TerminalOutputPayload | TerminalExitPayload | ErrorPayload
+class ArtifactPayload(TypedDict):
+    name: str
+    rel_path: str
+    size: int
+    mime_type: str
+    is_image: bool
+    is_html: bool
+    is_svg: bool
+    created_at: float
+    download_url: str
+    preview_url: str | None
+
+
+class ArtifactListPayload(TypedDict):
+    artifacts: list[ArtifactPayload]
+
+
+TerminalSSEPayload = (
+    TerminalConnectedPayload | TerminalOutputPayload | TerminalExitPayload | ArtifactPayload | ErrorPayload
+)
 TerminalSSEFrame = tuple[str, TerminalSSEPayload, str | None]

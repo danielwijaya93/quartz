@@ -37,7 +37,35 @@ _SKIP_DIRS = frozenset(
     }
 )
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_HTML_SUFFIXES = frozenset({".html", ".htm"})
+_SVG_SUFFIXES = frozenset({".svg"})
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
+
+
+def is_previewable_suffix(suffix: str) -> bool:
+    """Return True if a file suffix can be rendered inline in the preview modal."""
+    ext = suffix.lower()
+    return ext in _HTML_SUFFIXES or ext in _SVG_SUFFIXES or ext in IMAGE_MIME_TYPES
+
+
+def guess_server_mime_type(name: str, suffix: str | None = None) -> str:
+    """Resolve a MIME type for HTTP serving, including SVG and multimodal images."""
+    ext = (suffix if suffix is not None else Path(name).suffix).lower()
+    if ext in _SVG_SUFFIXES:
+        return "image/svg+xml"
+    return IMAGE_MIME_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def preview_url_for_rel_path(term_id: str, rel_path: str, suffix: str) -> str | None:
+    """Build the inline preview URL for a workspace-relative path when previewable."""
+    if not is_previewable_suffix(suffix):
+        return None
+    return f"/api/terminals/{term_id}/preview/{quote(rel_path, safe='/')}"
+
+
+def download_url_for_rel_path(term_id: str, rel_path: str) -> str:
+    """Build the attachment download URL for a workspace-relative path."""
+    return f"/api/terminals/{term_id}/files/download?path={quote(rel_path, safe='')}"
 
 
 @dataclasses.dataclass(slots=True)
@@ -60,10 +88,10 @@ class UploadedFile:
             "mime_type": self.mime_type,
             "is_image": self.is_image,
             "is_html": self.is_html,
-            "download_url": f"/api/terminals/{term_id}/files/download?path={quote(self.rel_path, safe='')}",
+            "download_url": download_url_for_rel_path(term_id, self.rel_path),
             "preview_url": (
-                f"/api/terminals/{term_id}/preview/{quote(self.rel_path, safe='/')}"
-                if (self.is_html or self.is_image)
+                preview_url_for_rel_path(term_id, self.rel_path, Path(self.rel_path).suffix)
+                if (self.is_html or self.is_image or Path(self.rel_path).suffix.lower() in _SVG_SUFFIXES)
                 else None
             ),
         }
@@ -112,7 +140,7 @@ def _finalize_uploaded_temp_file(
     os.replace(tmp_path, dest)
     rel_path = dest.relative_to(root).as_posix()
     suffix = dest.suffix.lower()
-    mime_type = IMAGE_MIME_TYPES.get(suffix) or mimetypes.guess_type(dest.name)[0] or "application/octet-stream"
+    mime_type = guess_server_mime_type(dest.name, suffix)
     return UploadedFile(
         name=dest.name,
         rel_path=rel_path,
@@ -120,7 +148,7 @@ def _finalize_uploaded_temp_file(
         size=size,
         mime_type=mime_type,
         is_image=suffix in IMAGE_MIME_TYPES,
-        is_html=suffix in {".html", ".htm"},
+        is_html=suffix in _HTML_SUFFIXES,
     )
 
 
@@ -197,12 +225,8 @@ def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFil
     is_dir = resolved.is_dir()
     suffix = resolved.suffix.lower()
     is_image = (not is_dir) and (suffix in IMAGE_MIME_TYPES)
-    is_html = (not is_dir) and (suffix in {".html", ".htm"})
-    mime_type = (
-        "inode/directory"
-        if is_dir
-        else (IMAGE_MIME_TYPES.get(suffix) or mimetypes.guess_type(resolved.name)[0] or "application/octet-stream")
-    )
+    is_html = (not is_dir) and (suffix in _HTML_SUFFIXES)
+    mime_type = "inode/directory" if is_dir else guess_server_mime_type(resolved.name, suffix)
     return {
         "name": resolved.name,
         "rel_path": rel_path,
@@ -212,10 +236,8 @@ def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFil
         "mime_type": mime_type,
         "is_image": is_image,
         "is_html": is_html,
-        "download_url": None if is_dir else f"/api/terminals/{term_id}/files/download?path={quote(rel_path, safe='')}",
-        "preview_url": (
-            f"/api/terminals/{term_id}/preview/{quote(rel_path, safe='/')}" if (is_html or is_image) else None
-        ),
+        "download_url": None if is_dir else download_url_for_rel_path(term_id, rel_path),
+        "preview_url": None if is_dir else preview_url_for_rel_path(term_id, rel_path, suffix),
     }
 
 
