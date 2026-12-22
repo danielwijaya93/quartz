@@ -116,9 +116,8 @@ const state = {
   fontSize: Number(localStorage.getItem('quartz_term_font') || (window.innerWidth < 640 ? 12 : 14)),
   currentFilesPath: '',
   currentFileEntries: [],
+  filesTab: 'files',
   artifacts: [],
-  artifactPillDismissedKey: null,
-  artifactMenuOpen: false,
   ctrlArmed: false,
   altArmed: false,
   localTerminals: [],
@@ -143,13 +142,6 @@ const els = {
   connStatusLabel: document.getElementById('conn-status-label'),
   btnConnRetry: document.getElementById('btn-conn-retry'),
   btnJumpBottom: document.getElementById('btn-jump-bottom'),
-  artifactMenu: document.getElementById('artifact-menu'),
-  artifactMenuList: document.getElementById('artifact-menu-list'),
-  artifactPill: document.getElementById('artifact-pill'),
-  artifactPillLabel: document.getElementById('artifact-pill-label'),
-  artifactPillView: document.getElementById('artifact-pill-view'),
-  artifactPillToggle: document.getElementById('artifact-pill-toggle'),
-  artifactPillClose: document.getElementById('artifact-pill-close'),
   fileInput: document.getElementById('term-file-input'),
   btnAttach: document.getElementById('btn-term-attach'),
   btnFiles: document.getElementById('btn-term-files'),
@@ -171,10 +163,14 @@ const els = {
   browseOpenHere: document.getElementById('browse-open-here'),
   browseDirs: document.getElementById('browse-dirs'),
   filesDialog: document.getElementById('files-dialog'),
+  filesTabArtifacts: document.getElementById('files-tab-artifacts'),
+  filesTabFiles: document.getElementById('files-tab-files'),
+  filesArtifactsCount: document.getElementById('files-artifacts-count'),
+  filesPanelArtifacts: document.getElementById('files-panel-artifacts'),
+  filesPanelFiles: document.getElementById('files-panel-files'),
   filesUp: document.getElementById('files-up'),
   filesCwdLabel: document.getElementById('files-cwd-label'),
   filesRefresh: document.getElementById('files-refresh'),
-  filesArtifactsSection: document.getElementById('files-artifacts-section'),
   filesArtifactsList: document.getElementById('files-artifacts-list'),
   filesFilter: document.getElementById('files-filter'),
   filesList: document.getElementById('files-list'),
@@ -556,8 +552,6 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   if (switchingTerm) {
     state.lastSeq = 0;
     state.artifacts = [];
-    state.artifactPillDismissedKey = null;
-    state.artifactMenuOpen = false;
     renderArtifacts();
   }
   if (state.es) {
@@ -1086,9 +1080,6 @@ function openExternalPreview(file) {
 
 function openOrDownloadArtifact(artifact) {
   if (!artifact) return;
-  state.artifactMenuOpen = false;
-  if (els.artifactMenu) els.artifactMenu.hidden = true;
-  if (els.artifactPillToggle) els.artifactPillToggle.setAttribute('aria-expanded', 'false');
   if (artifact.preview_url) {
     openExternalPreview(artifact);
   } else if (artifact.download_url) {
@@ -1096,90 +1087,104 @@ function openOrDownloadArtifact(artifact) {
   }
 }
 
-function artifactKey(artifact) {
-  if (!artifact) return '';
-  return `${artifact.rel_path || ''}:${artifact.created_at || 0}`;
+function setFilesTab(tab) {
+  const next = tab === 'artifacts' ? 'artifacts' : 'files';
+  state.filesTab = next;
+  const isArtifacts = next === 'artifacts';
+  els.filesTabArtifacts?.classList.toggle('is-active', isArtifacts);
+  els.filesTabArtifacts?.setAttribute('aria-selected', String(isArtifacts));
+  els.filesTabFiles?.classList.toggle('is-active', !isArtifacts);
+  els.filesTabFiles?.setAttribute('aria-selected', String(!isArtifacts));
+  if (els.filesPanelArtifacts) els.filesPanelArtifacts.hidden = !isArtifacts;
+  if (els.filesPanelFiles) els.filesPanelFiles.hidden = isArtifacts;
+}
+
+function formatFileMeta(item) {
+  const parts = [];
+  if (item.size > 0) parts.push(formatArtifactSize(item.size));
+  const mime = String(item.mime_type || '');
+  if (item.is_html || mime === 'text/html') parts.push('html');
+  else if (item.is_svg || mime === 'image/svg+xml') parts.push('svg');
+  else if (item.is_image || mime.startsWith('image/')) parts.push('image');
+  else if (mime && mime !== 'application/octet-stream' && mime !== 'inode/directory') {
+    parts.push(mime.split('/').at(-1));
+  }
+  return parts.join(' · ');
+}
+
+function buildFlatRow(item, { isArtifact = false, onOpen }) {
+  const li = document.createElement('li');
+  li.className = 'FlatRow';
+
+  const mainBtn = document.createElement('button');
+  mainBtn.type = 'button';
+  mainBtn.className = 'FlatRow-main';
+  mainBtn.addEventListener('click', onOpen);
+
+  const glyph = document.createElement('span');
+  glyph.className = 'FlatRow-glyph' + (isArtifact || item.preview_url ? ' is-accent' : '');
+  glyph.textContent = item.is_dir ? '▸' : (item.preview_url ? '◫' : '·');
+
+  const textWrap = document.createElement('span');
+  textWrap.className = 'FlatRow-text';
+  const name = document.createElement('span');
+  name.className = 'FlatRow-name';
+  name.textContent = item.name + (item.is_dir ? '/' : '');
+  name.title = item.rel_path || item.name;
+  textWrap.appendChild(name);
+
+  if (!item.is_dir) {
+    const metaText = formatFileMeta(item);
+    if (metaText) {
+      const meta = document.createElement('span');
+      meta.className = 'FlatRow-meta';
+      meta.textContent = metaText;
+      textWrap.appendChild(meta);
+    }
+  }
+
+  mainBtn.append(glyph, textWrap);
+  li.appendChild(mainBtn);
+
+  if (!item.is_dir && item.download_url) {
+    const dl = document.createElement('a');
+    dl.className = 'FlatRow-action Mono';
+    dl.href = item.download_url;
+    dl.download = item.name;
+    dl.setAttribute('aria-label', `Download ${item.name}`);
+    dl.title = 'Download';
+    dl.textContent = '↓';
+    li.appendChild(dl);
+  }
+  return li;
 }
 
 function renderArtifacts() {
   const items = state.artifacts || [];
-  const latest = items[0] || null;
-  if (!latest) {
-    if (els.artifactPill) els.artifactPill.hidden = true;
-    if (els.artifactMenu) els.artifactMenu.hidden = true;
-    state.artifactMenuOpen = false;
-  } else {
-    const dismissed = state.artifactPillDismissedKey === artifactKey(latest);
-    if (els.artifactPill) els.artifactPill.hidden = dismissed;
-    if (els.artifactPillLabel) {
-      els.artifactPillLabel.textContent = items.length > 1
-        ? `${items.length} artifacts · ${latest.name}`
-        : latest.name;
-      els.artifactPillLabel.title = latest.rel_path || latest.name;
-    }
-    if (els.artifactPillView) {
-      els.artifactPillView.textContent = latest.preview_url ? 'view' : 'save';
-    }
-    if (els.artifactPillToggle) {
-      els.artifactPillToggle.hidden = items.length <= 1;
-      els.artifactPillToggle.setAttribute('aria-expanded', state.artifactMenuOpen ? 'true' : 'false');
-    }
-    if (els.artifactMenu) {
-      els.artifactMenu.hidden = dismissed || !state.artifactMenuOpen || items.length <= 1;
-    }
-    if (els.artifactMenuList) {
-      els.artifactMenuList.replaceChildren();
-      for (const art of items) {
-        const li = document.createElement('li');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ArtifactMenu-item';
-        const nm = document.createElement('span');
-        nm.className = 'ArtifactMenu-name';
-        nm.textContent = art.name;
-        const meta = document.createElement('span');
-        meta.className = 'ArtifactMenu-meta';
-        meta.textContent = art.size ? formatArtifactSize(art.size) : (art.preview_url ? 'view' : 'file');
-        btn.append(nm, meta);
-        btn.addEventListener('click', () => openOrDownloadArtifact(art));
-        li.appendChild(btn);
-        els.artifactMenuList.appendChild(li);
-      }
-    }
+  if (els.filesArtifactsCount) {
+    els.filesArtifactsCount.hidden = items.length === 0;
+    els.filesArtifactsCount.textContent = items.length > 0 ? String(items.length) : '';
   }
-
-  if (els.filesArtifactsSection && els.filesArtifactsList) {
-    els.filesArtifactsSection.hidden = items.length === 0;
-    els.filesArtifactsList.replaceChildren();
-    for (const art of items) {
-      const li = document.createElement('li');
-      li.className = 'FileRow';
-      const name = document.createElement('span');
-      name.className = 'FileRow-name';
-      name.textContent = `◫ ${art.name}`;
-      name.title = art.rel_path || art.name;
-      li.appendChild(name);
-      if (art.preview_url) {
-        const prevBtn = document.createElement('button');
-        prevBtn.type = 'button';
-        prevBtn.className = 'ChipBtn Mono';
-        prevBtn.textContent = 'preview';
-        prevBtn.addEventListener('click', () => {
+  if (!els.filesArtifactsList) return;
+  if (items.length === 0) {
+    renderListState(els.filesArtifactsList, {
+      viewState: resolveListViewState({ count: 0 }),
+      emptyText: 'no artifacts yet in this session',
+    });
+    return;
+  }
+  els.filesArtifactsList.dataset.viewState = 'ready';
+  els.filesArtifactsList.replaceChildren();
+  for (const art of items) {
+    els.filesArtifactsList.appendChild(
+      buildFlatRow(art, {
+        isArtifact: true,
+        onOpen: () => {
           els.filesDialog.close();
-          openPreview(art);
-        });
-        li.appendChild(prevBtn);
-      }
-      if (art.download_url) {
-        const dl = document.createElement('a');
-        dl.className = 'ChipBtn Mono';
-        dl.href = art.download_url;
-        dl.download = art.name;
-        dl.textContent = 'download';
-        li.appendChild(dl);
-      }
-      els.filesArtifactsList.appendChild(li);
-    }
+          openOrDownloadArtifact(art);
+        },
+      }),
+    );
   }
 }
 
@@ -1223,41 +1228,22 @@ function renderFileList() {
   els.filesList.dataset.viewState = 'ready';
   els.filesList.replaceChildren();
   for (const entry of entries) {
-    const li = document.createElement('li');
-    li.className = 'FileRow';
-    const name = document.createElement('span');
-    name.className = 'FileRow-name';
-    name.textContent = (entry.is_dir ? '▸ ' : '  ') + entry.name + (entry.is_dir ? '/' : '');
-    li.appendChild(name);
-    if (entry.is_dir) {
-      const openBtn = document.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'ChipBtn Mono';
-      openBtn.textContent = 'open';
-      openBtn.addEventListener('click', () => loadFiles(entry.rel_path));
-      li.appendChild(openBtn);
-    } else {
-      if (entry.preview_url) {
-        const prevBtn = document.createElement('button');
-        prevBtn.type = 'button';
-        prevBtn.className = 'ChipBtn Mono';
-        prevBtn.textContent = 'preview';
-        prevBtn.addEventListener('click', () => {
-          els.filesDialog.close();
-          openPreview(entry);
-        });
-        li.appendChild(prevBtn);
-      }
-      if (entry.download_url) {
-        const dl = document.createElement('a');
-        dl.className = 'ChipBtn Mono';
-        dl.href = entry.download_url;
-        dl.download = entry.name;
-        dl.textContent = 'download';
-        li.appendChild(dl);
-      }
-    }
-    els.filesList.appendChild(li);
+    els.filesList.appendChild(
+      buildFlatRow(entry, {
+        onOpen: () => {
+          if (entry.is_dir) {
+            void loadFiles(entry.rel_path);
+            return;
+          }
+          if (entry.preview_url) {
+            els.filesDialog.close();
+            openOrDownloadArtifact(entry);
+          } else if (entry.download_url) {
+            triggerFileDownload(entry.download_url, entry.name);
+          }
+        },
+      }),
+    );
   }
 }
 
@@ -1402,10 +1388,13 @@ dropTarget.addEventListener('drop', async (ev) => {
 });
 
 els.btnFiles.addEventListener('click', async () => {
-  els.filesDialog.showModal();
   renderArtifacts();
+  setFilesTab(state.artifacts.length > 0 ? 'artifacts' : 'files');
+  els.filesDialog.showModal();
   await loadFiles('');
 });
+els.filesTabArtifacts?.addEventListener('click', () => setFilesTab('artifacts'));
+els.filesTabFiles?.addEventListener('click', () => setFilesTab('files'));
 els.filesUp.addEventListener('click', () => loadFiles(els.filesUp.dataset.parent || ''));
 els.filesRefresh.addEventListener('click', () => loadFiles(state.currentFilesPath));
 els.filesFilter?.addEventListener('input', () => renderFileList());
@@ -1422,20 +1411,6 @@ els.previewNewtab?.addEventListener('click', (ev) => {
       else showToast('could not create browser link');
     })
     .catch(() => showToast('could not create browser link'));
-});
-els.artifactPillView?.addEventListener('click', () => {
-  const latest = state.artifacts[0];
-  if (latest) openOrDownloadArtifact(latest);
-});
-els.artifactPillToggle?.addEventListener('click', () => {
-  state.artifactMenuOpen = !state.artifactMenuOpen;
-  renderArtifacts();
-});
-els.artifactPillClose?.addEventListener('click', () => {
-  const latest = state.artifacts[0];
-  if (latest) state.artifactPillDismissedKey = artifactKey(latest);
-  state.artifactMenuOpen = false;
-  renderArtifacts();
 });
 els.btnJumpBottom.addEventListener('click', () => {
   state.term?.scrollToBottom();

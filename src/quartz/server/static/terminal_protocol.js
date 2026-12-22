@@ -318,11 +318,10 @@ export function describeConnectionState(
   const ageText = hasSync ? formatSyncAge(ageMs) : '';
 
   if (normalized === 'live') {
-    const stale = hasSync && ageMs >= staleAfterMs;
     return {
       state: 'live',
-      label: stale && ageText ? `Live · Last synced ${ageText}` : 'Live',
-      stale,
+      label: '',
+      stale: false,
       canRetry: false,
     };
   }
@@ -330,7 +329,7 @@ export function describeConnectionState(
   if (normalized === 'reconnecting') {
     return {
       state: 'reconnecting',
-      label: ageText ? `Reconnecting · Last synced ${ageText}` : 'Reconnecting',
+      label: 'reconnecting',
       stale: true,
       canRetry: true,
     };
@@ -339,7 +338,7 @@ export function describeConnectionState(
   if (normalized === 'disconnected') {
     return {
       state: 'disconnected',
-      label: ageText ? `Offline · Last synced ${ageText}` : 'Offline',
+      label: ageText ? `offline · ${ageText}` : 'offline',
       stale: true,
       canRetry: true,
     };
@@ -347,7 +346,7 @@ export function describeConnectionState(
 
   return {
     state: 'connecting',
-    label: 'Connecting',
+    label: '',
     stale: false,
     canRetry: false,
   };

@@ -109,17 +109,22 @@ test('index.html, app.css, and terminal.js wire SSE connection indicator and 4-s
   assert.match(terminalJs, /className\s*=\s*'ChipBtn RetryBtn Mono'/);
 });
 
-test('index.html, app.css, and terminal.js wire artifact pill, menu, session list, and OSC 8 link handler', () => {
-  assert.match(html, /<div\s+id="artifact-pill"[^>]*class="ArtifactPill[^"]*"[^>]*hidden>/);
-  assert.match(html, /<div\s+id="artifact-menu"[^>]*class="ArtifactMenu[^"]*"[^>]*hidden>/);
-  assert.match(html, /<section\s+id="files-artifacts-section"[^>]*class="ArtifactsSection"[^>]*hidden>/);
-  assert.match(css, /\.ArtifactPill\s*\{/);
-  assert.match(css, /\.ArtifactMenu\s*\{/);
-  assert.match(css, /\.ArtifactsSection\s*\{/);
+test('index.html, app.css, and terminal.js wire tabbed flat files/artifacts dialog and OSC 8 link handler', () => {
+  assert.doesNotMatch(html, /id="artifact-pill"/);
+  assert.doesNotMatch(html, /id="artifact-menu"/);
+  assert.match(html, /<button\s+id="files-tab-artifacts"[^>]*role="tab"/);
+  assert.match(html, /<button\s+id="files-tab-files"[^>]*role="tab"/);
+  assert.match(html, /<div\s+id="files-panel-artifacts"[^>]*role="tabpanel"/);
+  assert.match(html, /<div\s+id="files-panel-files"[^>]*role="tabpanel"/);
+  assert.match(css, /\.FilesTabs\s*\{/);
+  assert.match(css, /\.FlatList\s*\{/);
+  assert.match(css, /\.FlatRow-main\s*\{/);
+  assert.match(css, /\.ConnStatus-bar\s*\{/);
   assert.match(terminalJs, /linkHandler:\s*\{/);
   assert.match(terminalJs, /parseArtifactLink\(/);
   assert.match(terminalJs, /es\.addEventListener\('artifact'/);
   assert.match(terminalJs, /\/artifacts/);
+  assert.match(terminalJs, /setFilesTab\(/);
   assert.match(terminalJs, /mintScopedPreviewUrl\(/);
   assert.match(terminalJs, /openExternal/);
   assert.match(css, /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?dialog\.PreviewDialog\s*\{[\s\S]*?height:\s*100dvh;/);
