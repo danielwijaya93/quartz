@@ -12,15 +12,13 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`openai.py`), catalog, registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
-| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP/AgentMail adapters, proactive outbound threads, CLI, SQLite store) |
-| `src/quartz/server/` | `quartz serve` PTY server, SSE notifications, file endpoints, and web terminal UI (`static/`) |
-| `src/quartz/herdr.py` | Background subagent worker orchestration |
+| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP/AgentMail adapters, setup/doctor, proactive outbound threads, CLI, SQLite store) |
+| `src/quartz/herdr.py` | Background subagent worker orchestration and OSC 7501 / `herdr-core` integration |
 | `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
 | `src/quartz/mcp/` | MCP client and connection pool |
 | `src/quartz/storage/` | Embedded SQLite WAL database engine and schema migrations |
 | `src/quartz/auth/` | Thread-safe atomic `auth.json` credential storage |
-| `android/` | Native Android WebView companion APK (`dev.quartz.mobile`) |
-| `tests/` | Pytest suite mirroring `src/quartz/` (`auth/`, `core/`, `tui/`, `kernel/`, etc.) |
+| `tests/` | Pytest suite mirroring `src/quartz/` (`auth/`, `channels/`, `core/`, `tui/`, `kernel/`, etc.) |
 | `scripts/` | Dev utilities (`gen_index.py`, `bump_version.py`) |
 
 ## Where Common Changes Go
@@ -32,9 +30,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | TUI rendering or keybindings | `src/quartz/tui/native_dock.py`, `native_renderer.py`, `native_screens.py`, `native_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
-| Email channels (JMAP / AgentMail / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `agentmail.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
-| Remote/mobile server | `src/quartz/server/app.py`, `terminal.py`, `events.py`, `files.py`, `static/terminal.js` |
-| Android companion app | `android/app/src/main/java/dev/quartz/mobile/` |
+| Email channels (JMAP / AgentMail / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `agentmail.py`, `setup.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
 
 ## Architecture Rules
 

@@ -235,14 +235,24 @@ class ZygoteClient:
                         self._unavailable = True
                         raise
                     is_conn_lost = isinstance(exc, (BrokenPipeError, ConnectionResetError))
-                    if not is_conn_lost and self._active_children > 0 and self._proc is not None and self._proc.poll() is None:
+                    if (
+                        not is_conn_lost
+                        and self._active_children > 0
+                        and self._proc is not None
+                        and self._proc.poll() is None
+                    ):
                         raise
                     self._shutdown_locked()
                     if attempt == 1:
                         raise
                 except Exception as exc:
                     is_corrupt = isinstance(exc, (EOFError, json.JSONDecodeError, ValueError))
-                    if not is_corrupt and self._active_children > 0 and self._proc is not None and self._proc.poll() is None:
+                    if (
+                        not is_corrupt
+                        and self._active_children > 0
+                        and self._proc is not None
+                        and self._proc.poll() is None
+                    ):
                         raise
                     self._shutdown_locked()
                     if attempt == 1:

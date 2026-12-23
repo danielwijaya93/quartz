@@ -778,7 +778,7 @@
                 <!-- BAND 1: CLIENTS -->
                 <rect class="band-bg" x="16" y="14" width="1208" height="122" />
                 <text class="band-label" x="32" y="34">1 · User Surfaces &amp; Clients</text>
-                <text class="band-sublabel" x="1208" y="34" text-anchor="end">Async Inbox · Mobile Web/APK · Local Terminal</text>
+                <text class="band-sublabel" x="1208" y="34" text-anchor="end">Async Inbox · Termux SSH / herdr · Local Terminal</text>
 
                 <!-- BAND 2: TAILSCALE / TRANSPORT EDGE -->
                 <rect class="band-bg tailscale" x="16" y="168" width="1208" height="134" />
@@ -814,7 +814,7 @@
                   d="M 620 124 L 620 150 L 965 150 L 965 198" marker-start="url(#arrow-default)" marker-end="url(#arrow-default)" />
                 <g class="edge-tag" data-flows="interactive cron">
                   <rect class="edge-label-bg" x="720" y="139" width="176" height="17" />
-                  <text class="edge-label" x="725" y="151">HTTPS / WS PTY / Previews</text>
+                  <text class="edge-label" x="725" y="151">Tailscale SSH / herdr</text>
                 </g>
 
                 <!-- Local TUI -> Laptop Node (direct local) -->
@@ -930,11 +930,11 @@
                   </g>
                 </g>
 
-                <g class="node status-built" tabindex="0" role="button" data-node="web-client" data-flows="interactive cron">
+                <g class="node status-built" tabindex="0" role="button" data-node="web-client" data-flows="interactive">
                   <rect class="node-box" x="437" y="44" width="366" height="80" />
-                  <text class="node-title" x="453" y="68">Web PWA &amp; Android Companion</text>
-                  <text class="node-mono" x="453" y="87">src/quartz/server/static/ · android/</text>
-                  <text class="node-desc" x="453" y="106">Interactive web PTY, artifacts dialog, scoped HTML previews</text>
+                  <text class="node-title" x="453" y="68">Termux SSH &amp; herdr-core (Mobile)</text>
+                  <text class="node-mono" x="453" y="87">ssh over Tailscale · OSC 7501 (herdr.py)</text>
+                  <text class="node-desc" x="453" y="106">Interactive mobile terminal, secrets/OAuth &amp; break-glass admin</text>
                   <g class="badge-built" transform="translate(733, 52)">
                     <rect class="badge-rect" width="56" height="18" />
                     <text class="badge-text" x="28" y="12.5" text-anchor="middle">Built</text>
@@ -979,10 +979,10 @@
 
                 <g class="node status-built" tabindex="0" role="button" data-node="quartz-serve" data-flows="interactive cron">
                   <rect class="node-box" x="790" y="198" width="410" height="92" />
-                  <text class="node-title" x="806" y="222">quartz serve (HTTP / WS Server)</text>
-                  <text class="node-mono" x="806" y="241">src/quartz/server/{app,terminal,files,auth}.py</text>
-                  <text class="node-desc" x="806" y="260">PTY bridge, SSE events, file downloads, scoped HTML preview links</text>
-                  <text class="node-desc" x="806" y="276">Pairs with email: click link in email → view interactive report</text>
+                  <text class="node-title" x="806" y="222">Channel Setup &amp; Doctor CLI</text>
+                  <text class="node-mono" x="806" y="241">channels/{setup,doctor,stalwart_provision}.py</text>
+                  <text class="node-desc" x="806" y="260">Zero-WebUI Stalwart bootstrap, Docker/native scripts, cert renewal</text>
+                  <text class="node-desc" x="806" y="276">Zero-arg health checks: Tailscale, TLS expiry, ports, JMAP, send test</text>
                   <g class="badge-built" transform="translate(1130, 206)">
                     <rect class="badge-rect" width="56" height="18" />
                     <text class="badge-text" x="28" y="12.5" text-anchor="middle">Built</text>
@@ -1220,9 +1220,9 @@
 
                 <g class="node status-built" tabindex="0" role="button" data-node="quartz-serve">
                   <rect class="node-box" x="335" y="44" width="270" height="68" />
-                  <text class="node-title" x="349" y="68">src/quartz/server/</text>
-                  <text class="node-mono" x="349" y="86">app · terminal · files · static/</text>
-                  <text class="node-desc" x="349" y="102">Remote PTY server, PWA &amp; scoped previews</text>
+                  <text class="node-title" x="349" y="68">channels/{setup,doctor}</text>
+                  <text class="node-mono" x="349" y="86">setup · doctor · stalwart_provision</text>
+                  <text class="node-desc" x="349" y="102">Unattended Stalwart bootstrap &amp; health</text>
                 </g>
 
                 <g class="node status-built" tabindex="0" role="button" data-node="local-tui">
@@ -1359,10 +1359,16 @@
                     <td>3 explicit accounts (<code>user@</code>, <code>quartz@</code>, <code>macmini@</code>). IMAP IDLE + SMTP for Thunderbird; JMAP for Quartz. Moveable to an always-on host later.</td>
                   </tr>
                   <tr>
+                    <td><strong>Channel Setup &amp; Doctor CLI</strong></td>
+                    <td><span class="status-pill built">Built</span></td>
+                    <td><code>src/quartz/channels/{setup,doctor,stalwart_provision}.py</code></td>
+                    <td>Zero-WebUI Stalwart bootstrap (native/Docker), monthly cert renewal, remote-node plist/systemd, and zero-arg end-to-end health checks.</td>
+                  </tr>
+                  <tr>
                     <td><strong>Web PTY &amp; Android Companion</strong></td>
-                    <td><span class="status-pill built">Retained</span></td>
-                    <td><code>src/quartz/server/</code> · <code>android/</code></td>
-                    <td>Kept intact pending live email soak and explicit user decision before any retirement.</td>
+                    <td><span class="status-pill bridge">Retired (PR 6)</span></td>
+                    <td>Removed <code>src/quartz/server/</code> &amp; <code>android/</code></td>
+                    <td>Superseded by Thunderbird email UX + Termux SSH / <code>herdr-core</code> (OSC 7501 preserved).</td>
                   </tr>
                   <tr>
                     <td><strong>AgentMail External Bridge</strong></td>
@@ -1590,13 +1596,13 @@
           ]
         },
         'web-client': {
-          title: 'Web PWA & Android Companion',
+          title: 'Termux SSH & herdr-core (Mobile Interactive)',
           badge: ['built', 'Built'],
-          summary: 'Existing browser/PWA and native Android WebView shell connected to quartz serve for interactive sessions and rich HTML artifact inspection.',
-          files: ['src/quartz/server/static/index.html', 'src/quartz/server/static/terminal.js', 'android/'],
+          summary: 'Direct SSH over Tailscale or herdr-core (OSC 7501) for interactive mobile terminal sessions, secret/OAuth logins, and rare break-glass host recovery.',
+          files: ['src/quartz/herdr.py', 'src/quartz/tui/artifacts.py', 'src/quartz/core/session_naming.py'],
           bullets: [
-            'Full interactive PTY terminal when you need hands-on debugging instead of async email.',
-            'Tabbed flat files/artifacts dialog and scoped preview links (opens interactive HTML reports/dashboards that email clients cannot script).'
+            'Preserves OSC 7501 session naming and artifact metadata while retiring the custom web PTY & Android APK stack.',
+            'Zero extra server attack surface or APK maintenance.'
           ]
         },
         'local-tui': {
@@ -1632,13 +1638,13 @@
           ]
         },
         'quartz-serve': {
-          title: 'quartz serve (HTTP / WS Server)',
+          title: 'Channel Setup & Doctor CLI',
           badge: ['built', 'Built'],
-          summary: 'Lightweight local/Tailscale HTTP & WebSocket server hosting remote PTY terminals, SSE notifications, file downloads, and scoped preview links.',
-          files: ['src/quartz/server/app.py', 'src/quartz/server/terminal.py', 'src/quartz/server/files.py', 'src/quartz/server/auth.py'],
+          summary: 'Unattended Stalwart 1.3+ JMAP provisioner, interactive setup wizard (native/Docker/remote-node/AgentMail), and zero-arg end-to-end diagnostics.',
+          files: ['src/quartz/channels/setup.py', 'src/quartz/channels/doctor.py', 'src/quartz/channels/stalwart_provision.py'],
           bullets: [
-            'Complements email UX: email replies can include scoped preview URLs for interactive HTML charts/dashboards.',
-            'Token-authenticated remote access over Tailscale.'
+            'Auto-detects Tailscale FQDN and shared port 443; sets up /jmap routes and monthly cert renewal automatically.',
+            'Verifies credentials, TLS expiry, open/closed ports, live JMAP discovery, systemd health, and optional --send-test.'
           ]
         },
         'node-laptop': {

@@ -240,10 +240,9 @@ def sanitize_filename(filename: str) -> str:
         return "attachment"
     return candidate
 
+
 _MD = (
-    MarkdownIt("commonmark", {"breaks": True, "linkify": False, "html": False})
-    .enable("table")
-    .enable("strikethrough")
+    MarkdownIt("commonmark", {"breaks": True, "linkify": False, "html": False}).enable("table").enable("strikethrough")
 )
 
 _HTML_STYLE = (

@@ -5,7 +5,7 @@
 [![CI](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml/badge.svg)](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A lightweight, token-efficient coding agent built around stateless Python cells — with an inline terminal UI, an async multi-machine email channel, and an optional mobile/web companion server.
+A lightweight, token-efficient coding agent built around stateless Python cells — with an inline terminal UI and an async multi-machine email channel.
 
 ## Why Quartz
 
@@ -16,7 +16,6 @@ A lightweight, token-efficient coding agent built around stateless Python cells 
 - **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 (`bm25()`) exposed directly to the agent (`search_history`, `read_session`) and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
 - **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
 - **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), and kick off proactive cron-to-email threads that resume on reply.
-- **Mobile & web terminal (`quartz serve`):** Run real Quartz sessions on your machine and control them from any browser or the native Android APK with a floating terminal helper keyboard bar.
 
 ## Installation
 
@@ -230,28 +229,6 @@ Replying to that email in Thunderbird automatically resumes the exact bound Quar
 - [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference
 - [Maintenance & Troubleshooting](docs/CHANNEL_MAINTENANCE.md) — health checks, 90-day cert renewal, backups, and troubleshooting playbook
 - [Interactive Architecture Diagram](docs/quartz-architecture.html) — end-to-end topology & data flows
-
-## Remote & Mobile Access (`quartz serve` + Android APK)
-
-`quartz serve` exposes a persistent PTY server, workspace switcher, file preview/upload/download, and turn-completion notifications over HTTP/SSE.
-
-```bash
-# Localhost only (default, safest)
-quartz serve
-
-# Bind directly to your Tailscale IPv4 address (recommended for phone/tablet)
-quartz serve --tailscale
-
-# Print the saved bearer token (~/.quartz/server.json)
-quartz serve --print-token
-```
-
-### Android APK
-1. Download the latest `quartz-vX.Y.Z.apk` from [GitHub Releases](https://github.com/danielwijaya93/quartz/releases).
-2. Enter your server URL (e.g. `http://100.x.y.z:8765` over Tailscale, or `http://127.0.0.1:8765` in Termux) and bearer token from `quartz serve`.
-3. Use your normal Android keyboard with the built-in floating helper bar (`esc`, `^J` newline, `tab`, drag/tap D-pad arrows, `^C`, sticky `ctrl`, `/`, `@`, `pgup`/`pgdn`).
-
-> **Security note:** `quartz serve` binds to `127.0.0.1` by default and requires a 256-bit bearer token. For remote access, use `--tailscale` (or a TLS reverse proxy) — never expose plain HTTP or `--no-auth` to the public internet. See [SECURITY.md](SECURITY.md) for details.
 
 ## Customization & Extensibility
 

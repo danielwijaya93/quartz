@@ -81,7 +81,7 @@ def detect_tailscale_fqdn() -> str | None:
             text=True,
             timeout=5,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         return None
@@ -109,7 +109,7 @@ def detect_port_443_in_use_by_tailscale_serve() -> bool:
             text=True,
             timeout=5,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return False
     if proc.returncode != 0:
         return False
@@ -296,11 +296,11 @@ def generate_native_apply_script(
             'chown -R "${STALWART_USER}:${STALWART_USER}" "${CONFIG_DIR}" "${DATA_DIR}" "${LOG_DIR}" "${CERT_DIR}"',
             'chmod 600 "${KEY_FILE}"',
             "",
-            'RECOVERY_PW="$(python3 -c \'import secrets; print(secrets.token_urlsafe(24))\')"',
+            "RECOVERY_PW=\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')\"",
             'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
             "",
             "start_recovery() {",
-            "  runuser -u \"${STALWART_USER}\" -- env \\",
+            '  runuser -u "${STALWART_USER}" -- env \\',
             "    STALWART_RECOVERY_MODE=true \\",
             '    STALWART_RECOVERY_ADMIN="${STALWART_RECOVERY_ADMIN}" \\',
             "    STALWART_RECOVERY_MODE_BIND=127.0.0.1 \\",
@@ -320,7 +320,7 @@ def generate_native_apply_script(
             "start_recovery",
             '"${QUARTZ_BIN}" channel provision-stalwart --phase configure --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
             "stop_recovery",
-            'unset STALWART_RECOVERY_ADMIN RECOVERY_PW',
+            "unset STALWART_RECOVERY_ADMIN RECOVERY_PW",
             'chown -R "${STALWART_USER}:${STALWART_USER}" "${CONFIG_DIR}" "${DATA_DIR}" "${LOG_DIR}"',
             'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
             "",
@@ -432,7 +432,7 @@ def generate_docker_bootstrap_script(
             "trap cleanup EXIT INT TERM",
             "",
             'mkdir -p "${SCRIPT_DIR}/data" "${SCRIPT_DIR}/etc" "${SCRIPT_DIR}/logs" "${SCRIPT_DIR}/certs"',
-            'RECOVERY_PW="$(python3 -c \'import secrets; print(secrets.token_urlsafe(24))\')"',
+            "RECOVERY_PW=\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')\"",
             'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
             "",
             "run_recovery_container() {",
@@ -863,7 +863,9 @@ def _setup_remote_node(
     if not secret and not yes:
         secret = getpass.getpass(f"JMAP password for {norm_inbox}: ").strip()
     if not secret:
-        raise ValueError("Remote-node setup requires a JMAP password (via password param, QUARTZ_JMAP_PASSWORD, or prompt).")
+        raise ValueError(
+            "Remote-node setup requires a JMAP password (via password param, QUARTZ_JMAP_PASSWORD, or prompt)."
+        )
 
     files: list[Path] = []
     pw_file = _write_private_file(out_dir / "jmap.password", f"{secret}\n", mode=0o600)
@@ -939,7 +941,9 @@ def _setup_agentmail(
         _write_private_file(key_file, f"{secret}\n", mode=0o600)
         files.append(key_file)
     elif not key_file.is_file():
-        raise ValueError("AgentMail setup requires an API key (via api_key param, AGENTMAIL_API_KEY, or existing agentmail.key).")
+        raise ValueError(
+            "AgentMail setup requires an API key (via api_key param, AGENTMAIL_API_KEY, or existing agentmail.key)."
+        )
 
     unit_path, _ = _install_service_files(
         is_macos=is_macos,

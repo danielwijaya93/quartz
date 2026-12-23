@@ -16,33 +16,16 @@ def test_strip_quoted_reply_preserves_forwarded_messages_markdown_quotes_and_pyt
     )
     assert strip_quoted_reply(forwarded) == forwarded
 
-    markdown_quote = (
-        "Here is the relevant section:\n\n"
-        "> The spec says clients must track state strings per type."
-    )
+    markdown_quote = "Here is the relevant section:\n\n> The spec says clients must track state strings per type."
     assert strip_quoted_reply(markdown_quote) == markdown_quote
 
-    python_repl = (
-        "Run this check:\n\n"
-        ">>> x = 40 + 2\n"
-        ">>> x"
-    )
+    python_repl = "Run this check:\n\n>>> x = 40 + 2\n>>> x"
     assert strip_quoted_reply(python_repl) == python_repl
 
-    bare_hr = (
-        "Part 1\n\n"
-        "____________________\n\n"
-        "Part 2"
-    )
+    bare_hr = "Part 1\n\n____________________\n\nPart 2"
     assert strip_quoted_reply(bare_hr) == bare_hr
 
-    fenced_separator = (
-        "Example separator:\n\n"
-        "```\n"
-        "-----Original Message-----\n"
-        "```\n\n"
-        "Still part of the message."
-    )
+    fenced_separator = "Example separator:\n\n```\n-----Original Message-----\n```\n\nStill part of the message."
     assert strip_quoted_reply(fenced_separator) == fenced_separator
 
 
@@ -78,12 +61,7 @@ def test_strip_quoted_reply_handles_thunderbird_android_footer_and_wrapped_attri
     )
     assert strip_quoted_reply(outlook) == "Approved."
 
-    mobile_footer_only = (
-        "Thanks!\n\n"
-        "On Thu, Apr 3, 2026 Alice wrote:\n"
-        "> Old question\n\n"
-        "Sent from my iPhone"
-    )
+    mobile_footer_only = "Thanks!\n\nOn Thu, Apr 3, 2026 Alice wrote:\n> Old question\n\nSent from my iPhone"
     assert strip_quoted_reply(mobile_footer_only) == "Thanks!"
 
     # A standalone signature without a quoted attribution must be preserved.

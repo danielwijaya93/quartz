@@ -82,7 +82,9 @@ def _extract_attachments(raw: Mapping[str, Any]) -> tuple[InboundAttachment, ...
             continue
         att_id = str(_get_first(att, "attachment_id", "attachmentId", "id", default=""))
         filename = str(_get_first(att, "filename", "name", default="attachment"))
-        content_type = str(_get_first(att, "content_type", "contentType", "mime_type", default="application/octet-stream"))
+        content_type = str(
+            _get_first(att, "content_type", "contentType", "mime_type", default="application/octet-stream")
+        )
         raw_size = att.get("size")
         size = int(raw_size) if isinstance(raw_size, int) and not isinstance(raw_size, bool) else None
         download_url = _get_first(att, "download_url", "downloadUrl")
@@ -411,9 +413,7 @@ class AgentMailAdapter:
                 break
             page_token = next_token
 
-        candidates.sort(
-            key=lambda m: str(_get_first(m, "timestamp", "created_at", "createdAt", "date", default=""))
-        )
+        candidates.sort(key=lambda m: str(_get_first(m, "timestamp", "created_at", "createdAt", "date", default="")))
 
         count = 0
         for item in candidates:

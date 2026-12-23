@@ -1231,8 +1231,10 @@ async def test_session_locked_error_does_not_mark_processed_and_recovers(tmp_pat
     def factory(*, resume_id: str | None = None) -> AgentRuntime:
         rt, session, _ = _make_runtime(tmp_path, resume_id or "sess-locked")
         if locked:
+
             def raise_locked() -> Any:
                 raise SessionLockedError("active in terminal")
+
             session.acquire_lock = raise_locked  # type: ignore[method-assign]
         return rt
 
@@ -1344,9 +1346,7 @@ async def test_empty_message_or_thread_id_dropped(tmp_path: Path) -> None:
         await gw.shutdown()
 
 
-async def test_gateway_default_config_reloads_config_json_between_threads(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
+async def test_gateway_default_config_reloads_config_json_between_threads(tmp_path: Path, monkeypatch: Any) -> None:
     import json
 
     import quartz.bootstrap as bootstrap

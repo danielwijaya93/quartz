@@ -612,9 +612,7 @@ async def configure_stalwart(
 
         l_create, l_update, l_destroy = _plan_listener_changes(existing_listeners, spec)
         domain_id = _find_domain_id(domains, spec.domain)
-        a_create, a_update, a_created_names, a_updated_names = _plan_account_changes(
-            accounts, domain_id, spec.accounts
-        )
+        a_create, a_update, a_created_names, a_updated_names = _plan_account_changes(accounts, domain_id, spec.accounts)
 
         mutate_calls: list[list[Any]] = []
         if l_create or l_update or l_destroy:

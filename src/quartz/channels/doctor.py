@@ -867,7 +867,7 @@ def _probe_port_25(
         rc, stdout, _stderr = run_cmd(["ss", "-tln"], _PROBE_TIMEOUT_S)
         if rc == 0:
             return _find_listening_port_25(stdout), "ss"
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    except FileNotFoundError, subprocess.TimeoutExpired, OSError:
         pass
     if tcp_connect("127.0.0.1", 25, _CONNECT_TIMEOUT_S):
         return ["127.0.0.1:25"], "tcp"
@@ -1316,14 +1316,9 @@ def _check_state_db(cfg: _ResolvedConfig) -> DoctorCheck:
         conn = sqlite3.connect(uri, uri=True, timeout=5.0)
         try:
             tables = {
-                str(row[0])
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            thread_count = (
-                int(conn.execute("SELECT COUNT(*) FROM threads").fetchone()[0])
-                if "threads" in tables
-                else 0
-            )
+            thread_count = int(conn.execute("SELECT COUNT(*) FROM threads").fetchone()[0]) if "threads" in tables else 0
             initialized = (
                 sorted(str(row[0]) for row in conn.execute("SELECT channel FROM channel_meta").fetchall())
                 if "channel_meta" in tables
@@ -1445,12 +1440,8 @@ async def run_channel_doctor(
     try:
         if cfg.transport == "jmap":
             local_names = get_local_names() | ts_self_names
-            checks.append(
-                await asyncio.to_thread(_check_local_ports, cfg, options, local_names, run_cmd, tcp_connect)
-            )
-            checks.append(
-                await asyncio.to_thread(_check_tls_mail_ports, cfg, options, inspect_tls, now_ts)
-            )
+            checks.append(await asyncio.to_thread(_check_local_ports, cfg, options, local_names, run_cmd, tcp_connect))
+            checks.append(await asyncio.to_thread(_check_tls_mail_ports, cfg, options, inspect_tls, now_ts))
             if config_check.status == "fail":
                 checks.append(
                     DoctorCheck(
@@ -1476,9 +1467,7 @@ async def run_channel_doctor(
                 am_check, adapter = await _check_agentmail_api(cfg, secret, http_client)
                 checks.append(am_check)
 
-        checks.append(
-            await asyncio.to_thread(_check_service, cfg, run_cmd, is_default_runner=is_default_runner)
-        )
+        checks.append(await asyncio.to_thread(_check_service, cfg, run_cmd, is_default_runner=is_default_runner))
         checks.append(await asyncio.to_thread(_check_state_db, cfg))
 
         if options.send_test:

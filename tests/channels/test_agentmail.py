@@ -471,7 +471,9 @@ async def test_send_reply_hygiene_recipient_pin_oversized_note_and_retry(tmp_pat
                 recipient="alice@example.com",
                 text="Here is the file.",
                 html=None,
-                attachments=(OutboundAttachment(path=big_file, filename="big.bin", content_type="application/octet-stream"),),
+                attachments=(
+                    OutboundAttachment(path=big_file, filename="big.bin", content_type="application/octet-stream"),
+                ),
             )
         )
     finally:

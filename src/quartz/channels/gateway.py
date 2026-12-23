@@ -227,7 +227,7 @@ def _load_media_if_supported(
         return None
     try:
         return load_media_file(path)
-    except (ValueError, OSError):
+    except ValueError, OSError:
         logger.debug("Could not load %s as media; falling back to path reference", path, exc_info=True)
         return None
 
@@ -567,7 +567,9 @@ class ThreadActor:
             else:
                 await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "error")
         except _SessionBusyInThreadError:
-            logger.warning("Session busy in another email thread for %s while handling %s", self.thread_id, msg.message_id)
+            logger.warning(
+                "Session busy in another email thread for %s while handling %s", self.thread_id, msg.message_id
+            )
             await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "locked")
             await self._safe_send_error(
                 in_reply_to=msg.message_id,
@@ -1050,9 +1052,8 @@ class ChannelGateway:
         catchup_task: asyncio.Task[None] | None = None
         stop_task: asyncio.Task[bool] | None = None
         try:
-            needs_baseline_seed = (
-                not self.config.process_backlog
-                and not await asyncio.to_thread(self.store.is_channel_initialized, self._init_key())
+            needs_baseline_seed = not self.config.process_backlog and not await asyncio.to_thread(
+                self.store.is_channel_initialized, self._init_key()
             )
             if needs_baseline_seed:
                 await self._initial_sync()
