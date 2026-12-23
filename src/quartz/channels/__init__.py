@@ -23,6 +23,7 @@ from quartz.channels.jmap import (
     load_password,
     parse_jmap_email,
 )
+from quartz.channels.outbound import send_proactive_email
 from quartz.channels.store import ChannelStore, ThreadRecord
 from quartz.channels.types import (
     ChannelAdapter,
@@ -30,7 +31,9 @@ from quartz.channels.types import (
     InboundMessage,
     MessageHandler,
     OutboundAttachment,
+    OutboundMessage,
     OutboundReply,
+    OutboundSent,
 )
 
 __all__ = [
@@ -52,7 +55,9 @@ __all__ = [
     "JmapSession",
     "MessageHandler",
     "OutboundAttachment",
+    "OutboundMessage",
     "OutboundReply",
+    "OutboundSent",
     "ThreadActor",
     "ThreadRecord",
     "extract_email_address",
@@ -65,6 +70,7 @@ __all__ = [
     "parse_jmap_email",
     "render_markdown_html",
     "sanitize_filename",
+    "send_proactive_email",
     "strip_html",
     "strip_quoted_reply",
 ]

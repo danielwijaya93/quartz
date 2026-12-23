@@ -13,7 +13,9 @@ __all__ = [
     "InboundMessage",
     "MessageHandler",
     "OutboundAttachment",
+    "OutboundMessage",
     "OutboundReply",
+    "OutboundSent",
 ]
 
 type MessageHandler = Callable[["InboundMessage"], Awaitable[None]]
@@ -72,6 +74,25 @@ class OutboundReply:
     recipient: str | None = None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class OutboundMessage:
+    """Normalized proactive outbound message that starts a new channel thread."""
+
+    recipient: str
+    subject: str
+    text: str
+    html: str | None = None
+    attachments: tuple[OutboundAttachment, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class OutboundSent:
+    """Identifiers returned after a channel adapter sends a new outbound thread."""
+
+    thread_id: str
+    message_id: str | None = None
+
+
 @runtime_checkable
 class ChannelAdapter(Protocol):
     """Transport adapter connecting an external channel (email, chat, etc.) to Quartz."""
@@ -92,6 +113,10 @@ class ChannelAdapter(Protocol):
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
         """Send an outbound reply; return the provider's sent message ID if available."""
+        ...
+
+    async def send_new_thread(self, message: OutboundMessage) -> OutboundSent:
+        """Send a proactive outbound message starting a new thread; return thread/message IDs."""
         ...
 
     async def mark_processed(self, message: InboundMessage) -> None:

@@ -25,7 +25,9 @@ from quartz.channels.types import (
     InboundMessage,
     MessageHandler,
     OutboundAttachment,
+    OutboundMessage,
     OutboundReply,
+    OutboundSent,
 )
 from quartz.channels.ws_client import AsyncWebSocketClient, WebSocketError
 
@@ -248,6 +250,24 @@ def _is_message_received_event(event: Mapping[str, Any]) -> bool:
     event_type = str(event.get("type") or "")
     sub_type = str(_get_first(event, "event_type", "eventType", default=""))
     return event_type in {"message_received", "message.received"} or sub_type == "message.received"
+
+
+def _apply_skipped_notes(
+    text: str,
+    html_body: str | None,
+    skipped_notes: list[str],
+    *,
+    has_attachments: bool,
+) -> tuple[str, str | None]:
+    if skipped_notes:
+        note_block = "\n".join(skipped_notes)
+        text = f"{text}\n\n{note_block}" if text else note_block
+        if html_body is not None:
+            escaped = "<br>".join(html.escape(note) for note in skipped_notes)
+            html_body = f"{html_body}<p>{escaped}</p>"
+    if not text and has_attachments:
+        text = "(See attached file(s).)"
+    return text, html_body
 
 
 class AgentMailAdapter:
@@ -486,16 +506,12 @@ class AgentMailAdapter:
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
         encoded_atts, skipped_notes = await self._encode_attachments(reply.attachments)
-        text = reply.text
-        html_body = reply.html
-        if skipped_notes:
-            note_block = "\n".join(skipped_notes)
-            text = f"{text}\n\n{note_block}" if text else note_block
-            if html_body is not None:
-                escaped = "<br>".join(html.escape(note) for note in skipped_notes)
-                html_body = f"{html_body}<p>{escaped}</p>"
-        if not text and encoded_atts:
-            text = "(See attached file(s).)"
+        text, html_body = _apply_skipped_notes(
+            reply.text,
+            reply.html,
+            skipped_notes,
+            has_attachments=bool(encoded_atts),
+        )
 
         body: dict[str, Any]
         if reply.in_reply_to:
@@ -521,6 +537,42 @@ class AgentMailAdapter:
             msg_id = _get_first(data, "message_id", "messageId", "id")
             return str(msg_id) if msg_id else None
         return None
+
+    async def send_new_thread(self, message: OutboundMessage) -> OutboundSent:
+        """Send a proactive outbound message starting a new AgentMail thread."""
+        recipient = message.recipient.strip()
+        if not recipient:
+            raise ValueError("Cannot send AgentMail message without a recipient email address")
+        encoded_atts, skipped_notes = await self._encode_attachments(message.attachments)
+        text, html_body = _apply_skipped_notes(
+            message.text,
+            message.html,
+            skipped_notes,
+            has_attachments=bool(encoded_atts),
+        )
+
+        url = f"{self._api_base}/inboxes/{self._quoted_inbox()}/messages/send"
+        body: dict[str, Any] = {
+            "to": [recipient],
+            "subject": message.subject.strip() or "Quartz update",
+            "text": text,
+        }
+        if html_body is not None:
+            body["html"] = html_body
+        if encoded_atts:
+            body["attachments"] = encoded_atts
+
+        resp = await self._post_with_retry(url, body)
+        data = resp.json()
+        if not isinstance(data, Mapping):
+            raise RuntimeError("Invalid AgentMail send response: expected JSON object")
+        raw_msg_id = _get_first(data, "message_id", "messageId", "id")
+        raw_thread_id = _get_first(data, "thread_id", "threadId")
+        message_id = str(raw_msg_id) if raw_msg_id else None
+        thread_id = str(raw_thread_id) if raw_thread_id else message_id
+        if not thread_id:
+            raise RuntimeError("AgentMail send response missing thread_id and message_id")
+        return OutboundSent(thread_id=thread_id, message_id=message_id)
 
     async def mark_processed(self, message: InboundMessage) -> None:
         url = f"{self._api_base}/inboxes/{self._quoted_inbox()}/messages/{quote(message.message_id, safe='')}"

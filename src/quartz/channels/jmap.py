@@ -25,7 +25,9 @@ from quartz.channels.types import (
     InboundMessage,
     MessageHandler,
     OutboundAttachment,
+    OutboundMessage,
     OutboundReply,
+    OutboundSent,
 )
 
 __all__ = [
@@ -542,6 +544,24 @@ def _dedupe_strings(items: list[str]) -> list[str]:
             seen.add(item)
             out.append(item)
     return out
+
+
+def _apply_skipped_notes(
+    text: str,
+    html_body: str | None,
+    skipped_notes: list[str],
+    *,
+    has_attachments: bool,
+) -> tuple[str, str | None]:
+    if skipped_notes:
+        note_block = "\n".join(skipped_notes)
+        text = f"{text}\n\n{note_block}" if text else note_block
+        if html_body is not None:
+            escaped = "<br>".join(html.escape(note) for note in skipped_notes)
+            html_body = f"{html_body}<p>{escaped}</p>"
+    if not text and has_attachments:
+        text = "(See attached file(s).)"
+    return text, html_body
 
 
 class JmapAdapter:
@@ -1067,9 +1087,47 @@ class JmapAdapter:
                 uploaded.append(blob_ref)
         return uploaded, skipped_notes
 
-    async def send_reply(self, reply: OutboundReply) -> str | None:
-        """Upload attachments and send a reply atomically via ``Email/set`` + ``EmailSubmission/set``."""
-        session = await self._ensure_session()
+    async def _fetch_email_thread_id(self, session: JmapSession, email_id: str) -> str | None:
+        try:
+            resp = await self._jmap_call(
+                session,
+                [
+                    [
+                        "Email/get",
+                        {
+                            "accountId": session.account_id,
+                            "ids": [email_id],
+                            "properties": ["threadId"],
+                        },
+                        "tid",
+                    ]
+                ],
+            )
+            name, body = _find_method_response(resp, "tid")
+            if name == "error":
+                logger.debug("Email/get for threadId of %s failed: %s", email_id, body)
+                return None
+            raw_list = body.get("list")
+            if isinstance(raw_list, list) and raw_list and isinstance(raw_list[0], Mapping):
+                tid = raw_list[0].get("threadId")
+                if tid:
+                    return str(tid)
+        except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
+            logger.debug("Failed fetching threadId for JMAP email %s: %s", email_id, exc)
+        return None
+
+    async def _submit_email(
+        self,
+        session: JmapSession,
+        *,
+        recipient: str,
+        subject: str,
+        text: str,
+        html_body: str | None,
+        attachments: tuple[OutboundAttachment, ...],
+        in_reply_to: str | None = None,
+        parent: _ThreadMeta | None = None,
+    ) -> tuple[str | None, str | None]:
         if not session.identity_id:
             raise ValueError("Cannot send JMAP email: no sender Identity resolved")
 
@@ -1079,22 +1137,13 @@ class JmapAdapter:
         if not initial_mailbox_id:
             raise ValueError("Cannot send JMAP email: neither 'drafts' nor 'sent' mailbox found")
 
-        parent = await self._resolve_parent_meta(session, reply.in_reply_to)
-        recipient = (reply.recipient or "").strip() or (parent.reply_address if parent is not None else "") or ""
-        if not recipient:
-            raise ValueError("Cannot send JMAP reply without a recipient email address")
-
-        uploaded_atts, skipped_notes = await self._upload_all_attachments(session, reply.attachments)
-        text = reply.text
-        html_body = reply.html
-        if skipped_notes:
-            note_block = "\n".join(skipped_notes)
-            text = f"{text}\n\n{note_block}" if text else note_block
-            if html_body is not None:
-                escaped = "<br>".join(html.escape(note) for note in skipped_notes)
-                html_body = f"{html_body}<p>{escaped}</p>"
-        if not text and uploaded_atts:
-            text = "(See attached file(s).)"
+        uploaded_atts, skipped_notes = await self._upload_all_attachments(session, attachments)
+        text, html_body = _apply_skipped_notes(
+            text,
+            html_body,
+            skipped_notes,
+            has_attachments=bool(uploaded_atts),
+        )
 
         body_values: dict[str, dict[str, str]] = {"text": {"value": text}}
         email_obj: dict[str, Any] = {
@@ -1102,11 +1151,11 @@ class JmapAdapter:
             "keywords": {"$draft": True, "$seen": True},
             "from": [{"email": self.self_address}],
             "to": [{"email": recipient}],
-            "subject": _format_reply_subject(reply.subject, parent, bool(reply.in_reply_to)),
+            "subject": subject,
             "textBody": [{"partId": "text", "type": "text/plain"}],
             "bodyValues": body_values,
         }
-        in_reply_ids, references_ids = _build_threading_headers(reply.in_reply_to, parent)
+        in_reply_ids, references_ids = _build_threading_headers(in_reply_to, parent)
         if in_reply_ids:
             email_obj["inReplyTo"] = in_reply_ids
         if references_ids:
@@ -1146,9 +1195,52 @@ class JmapAdapter:
 
         created = email_res.get("created")
         if isinstance(created, Mapping) and isinstance(created.get("draft"), Mapping):
-            created_id = created["draft"].get("id")
-            return str(created_id) if created_id else None
-        return None
+            draft = created["draft"]
+            raw_id = draft.get("id")
+            raw_tid = draft.get("threadId")
+            return (str(raw_id) if raw_id else None), (str(raw_tid) if raw_tid else None)
+        return None, None
+
+    async def send_reply(self, reply: OutboundReply) -> str | None:
+        """Upload attachments and send a reply atomically via ``Email/set`` + ``EmailSubmission/set``."""
+        session = await self._ensure_session()
+        parent = await self._resolve_parent_meta(session, reply.in_reply_to)
+        recipient = (reply.recipient or "").strip() or (parent.reply_address if parent is not None else "") or ""
+        if not recipient:
+            raise ValueError("Cannot send JMAP reply without a recipient email address")
+
+        created_id, _ = await self._submit_email(
+            session,
+            recipient=recipient,
+            subject=_format_reply_subject(reply.subject, parent, bool(reply.in_reply_to)),
+            text=reply.text,
+            html_body=reply.html,
+            attachments=reply.attachments,
+            in_reply_to=reply.in_reply_to,
+            parent=parent,
+        )
+        return created_id
+
+    async def send_new_thread(self, message: OutboundMessage) -> OutboundSent:
+        """Upload attachments and send a new email thread without reply headers or ``Re:`` prefix."""
+        recipient = message.recipient.strip()
+        if not recipient:
+            raise ValueError("Cannot send JMAP message without a recipient email address")
+        session = await self._ensure_session()
+        subject = message.subject.strip() or "Quartz update"
+        created_id, thread_id = await self._submit_email(
+            session,
+            recipient=recipient,
+            subject=subject,
+            text=message.text,
+            html_body=message.html,
+            attachments=message.attachments,
+        )
+        if not thread_id and created_id:
+            thread_id = await self._fetch_email_thread_id(session, created_id) or created_id
+        if not thread_id:
+            raise RuntimeError("JMAP Email/set did not return a created email id or threadId")
+        return OutboundSent(thread_id=thread_id, message_id=created_id)
 
     async def mark_processed(self, message: InboundMessage) -> None:
         """Best-effort set ``$seen`` keyword on the remote JMAP message."""

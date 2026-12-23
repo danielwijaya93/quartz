@@ -351,6 +351,64 @@ class ChannelStore:
             )
             self._conn.commit()
 
+    def bind_outbound_thread(
+        self,
+        channel: str,
+        thread_id: str,
+        session_id: str,
+        subject: str,
+        *,
+        recipient: str,
+        message_id: str | None = None,
+        sent_at: float | None = None,
+    ) -> ThreadRecord:
+        """Bind a newly initiated outbound thread to *session_id* and log it in ``outbox``.
+
+        Upserts the ``threads`` row with ``status='idle'`` so a subsequent inbound reply on
+        *thread_id* resumes *session_id* seamlessly in :class:`ChannelGateway`, and records an
+        ``outbox`` row so rate-limit accounting stays consistent.
+        """
+        now = _utc_now_iso()
+        ts = time.time() if sent_at is None else sent_at
+        normalized_recipient = recipient.strip().lower() or None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO threads (
+                    channel, thread_id, session_id, subject, last_message_id,
+                    last_sender, status, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                ON CONFLICT(channel, thread_id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    subject = excluded.subject,
+                    last_message_id = COALESCE(excluded.last_message_id, threads.last_message_id),
+                    last_sender = COALESCE(excluded.last_sender, threads.last_sender),
+                    status = 'idle',
+                    updated_at = excluded.updated_at
+                """,
+                (channel, thread_id, session_id, subject, message_id, normalized_recipient, now, now),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO outbox (channel, thread_id, in_reply_to, provider_message_id, sent_at)
+                VALUES (?, ?, NULL, ?, ?)
+                """,
+                (channel, thread_id, message_id, ts),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT channel, thread_id, session_id, subject, last_message_id,
+                       last_sender, status, created_at, updated_at
+                FROM threads
+                WHERE channel = ? AND thread_id = ?
+                """,
+                (channel, thread_id),
+            ).fetchone()
+        assert row is not None
+        return _row_to_thread(row)
+
     def count_recent_outbound(
         self,
         channel: str,

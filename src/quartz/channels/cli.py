@@ -35,7 +35,7 @@ SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
 SUPPORTED_TRANSPORTS = ("agentmail", "jmap")
 
 
-def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
+def _add_transport_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
     default_transport = (os.getenv("QUARTZ_CHANNEL_TRANSPORT") or "agentmail").strip().lower()
     parser.add_argument(
         "--transport",
@@ -47,12 +47,6 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         "--inbox",
         default=os.getenv("QUARTZ_CHANNEL_INBOX"),
         help="Email inbox ID/address (or QUARTZ_CHANNEL_INBOX).",
-    )
-    parser.add_argument(
-        "--allow",
-        action="append",
-        default=[],
-        help="Allowed sender email address (repeatable; falls back to QUARTZ_CHANNEL_ALLOW comma-separated).",
     )
     parser.add_argument(
         "--api-key-file",
@@ -83,6 +77,29 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         help="Max attachment size in MB for JMAP inbound/outbound (default: adapter default, 50 MB).",
     )
     parser.add_argument(
+        "--state-db",
+        type=Path,
+        default=None if for_systemd else DEFAULT_STATE_DB,
+        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
+    )
+    if not for_systemd:
+        parser.add_argument(
+            "--insecure-tls",
+            action="store_true",
+            default=False,
+            help="Disable TLS certificate verification for JMAP local dev testing (UNSAFE).",
+        )
+
+
+def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
+    _add_transport_options(parser, for_systemd=for_systemd)
+    parser.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        help="Allowed sender email address (repeatable; falls back to QUARTZ_CHANNEL_ALLOW comma-separated).",
+    )
+    parser.add_argument(
         "--cwd",
         type=Path,
         default=Path.home(),
@@ -109,12 +126,6 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         default=None if for_systemd else 10,
         help="Maximum outbound replies allowed per hour per thread (default: 10).",
     )
-    parser.add_argument(
-        "--state-db",
-        type=Path,
-        default=None if for_systemd else DEFAULT_STATE_DB,
-        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
-    )
     if not for_systemd:
         parser.add_argument(
             "--allow-unauthenticated",
@@ -127,12 +138,6 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
             action="store_true",
             default=False,
             help="Process existing inbox history on first startup instead of starting from a clean baseline.",
-        )
-        parser.add_argument(
-            "--insecure-tls",
-            action="store_true",
-            default=False,
-            help="Disable TLS certificate verification for JMAP local dev testing (UNSAFE).",
         )
 
 
@@ -149,6 +154,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the email channel gateway daemon (AgentMail or JMAP).",
     )
     _add_email_options(email_parser)
+
+    send_parser = sub.add_parser(
+        "send",
+        help="Send a proactive email starting a new thread and optionally bind it to a session.",
+    )
+    _add_transport_options(send_parser)
+    send_parser.add_argument(
+        "--to",
+        default=None,
+        help="Recipient email address (defaults to QUARTZ_CHANNEL_TO or first QUARTZ_CHANNEL_ALLOW entry).",
+    )
+    send_parser.add_argument(
+        "--subject",
+        required=True,
+        help="Subject line for the new email thread.",
+    )
+    send_parser.add_argument(
+        "--body",
+        default=None,
+        help="Plain-text/Markdown body (omit or pass '-' to read from stdin).",
+    )
+    send_parser.add_argument(
+        "--attach",
+        action="append",
+        type=Path,
+        default=[],
+        help="Local file path to attach (repeatable).",
+    )
+    send_parser.add_argument(
+        "--session-id",
+        default=None,
+        help="Bind the new thread to this Quartz session ID in state.db.",
+    )
+    send_parser.add_argument(
+        "--bind-current-session",
+        action="store_true",
+        default=False,
+        help="Bind to QUARTZ_SESSION_ID from the environment when --session-id is not provided.",
+    )
 
     status_parser = sub.add_parser(
         "status",
@@ -528,12 +572,99 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
     print(f"  systemctl --user enable --now {SYSTEMD_UNIT_NAME}")
 
 
+def _resolve_send_recipient(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:
+    explicit = (getattr(args, "to", None) or "").strip()
+    if explicit:
+        return explicit
+    env_to = os.getenv("QUARTZ_CHANNEL_TO", "").strip()
+    if env_to:
+        return env_to
+    allow_env = [s.strip() for s in os.getenv("QUARTZ_CHANNEL_ALLOW", "").split(",") if s.strip()]
+    if allow_env:
+        return allow_env[0]
+    parser.error("--to is required (or set QUARTZ_CHANNEL_TO or QUARTZ_CHANNEL_ALLOW).")
+
+
+def _resolve_send_session_id(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str | None:
+    explicit = (getattr(args, "session_id", None) or "").strip()
+    if explicit:
+        return explicit
+    if getattr(args, "bind_current_session", False):
+        env_sid = os.getenv("QUARTZ_SESSION_ID", "").strip()
+        if not env_sid:
+            parser.error("--bind-current-session requires QUARTZ_SESSION_ID to be set.")
+        return env_sid
+    return None
+
+
+async def _execute_send(
+    *,
+    adapter: ChannelAdapter,
+    state_db: Path,
+    recipient: str,
+    subject: str,
+    text: str,
+    attachments: list[Path],
+    session_id: str | None,
+) -> None:
+    from quartz.channels.outbound import send_proactive_email
+    from quartz.channels.store import ChannelStore
+
+    store = ChannelStore(state_db)
+    try:
+        sent = await send_proactive_email(
+            adapter=adapter,
+            store=store,
+            recipient=recipient,
+            subject=subject,
+            text=text,
+            attachments=attachments,
+            session_id=session_id,
+        )
+    finally:
+        with suppress(Exception):
+            await adapter.close()
+        store.close()
+
+    bound = f" session={session_id}" if session_id else ""
+    print(f"Sent thread={sent.thread_id} message={sent.message_id or '-'} to={recipient}{bound}")
+
+
+def _run_send_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    inbox = (args.inbox or "").strip()
+    if not inbox:
+        parser.error("--inbox is required (or set QUARTZ_CHANNEL_INBOX).")
+    recipient = _resolve_send_recipient(parser, args)
+    session_id = _resolve_send_session_id(parser, args)
+    body = sys.stdin.read() if args.body is None or args.body == "-" else args.body
+    if not body.strip() and not args.attach:
+        parser.error("Provide --body (or pipe via stdin) or at least one --attach file.")
+    for att_path in args.attach:
+        if not Path(att_path).expanduser().is_file():
+            parser.error(f"Attachment file not found: {att_path}")
+
+    adapter = build_channel_adapter(parser, args, inbox=inbox)
+    asyncio.run(
+        _execute_send(
+            adapter=adapter,
+            state_db=args.state_db,
+            recipient=recipient,
+            subject=args.subject,
+            text=body,
+            attachments=list(args.attach),
+            session_id=session_id,
+        )
+    )
+
+
 def _handle_channel_cli(argv: list[str]) -> None:
     """Dispatch `quartz channel <subcommand>` CLI invocations."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.subcommand in {"email", "run"}:
         _run_email_command(parser, args)
+    elif args.subcommand == "send":
+        _run_send_command(parser, args)
     elif args.subcommand == "status":
         _run_status_command(args)
     elif args.subcommand == "systemd":
