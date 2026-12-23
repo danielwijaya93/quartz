@@ -34,10 +34,9 @@ _POOL_LIMITS = httpx2.Limits(
 _HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
 
 _ASYNC_POOL_LOCK = threading.Lock()
-_ASYNC_POOL: dict[
-    tuple[Any, ...],
-    tuple[weakref.ref[asyncio.AbstractEventLoop], httpx2.AsyncClient],
-] = {}
+_ASYNC_POOL: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[Any, ...], httpx2.AsyncClient]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _timeout_key(timeout: httpx2.Timeout | float) -> tuple[Any, ...]:
@@ -70,30 +69,45 @@ def get_shared_async_http_client(
     """Return a shared ``httpx2.AsyncClient`` keyed by running event loop and timeout."""
     loop = asyncio.get_running_loop()
     resolved = resolve_http_timeout() if timeout is None else timeout
-    key = (id(loop), _timeout_key(resolved))
+    tkey = _timeout_key(resolved)
     with _ASYNC_POOL_LOCK:
-        dead_keys = [k for k, (ref, _) in _ASYNC_POOL.items() if ref() is None]
-        for k in dead_keys:
-            _ASYNC_POOL.pop(k, None)
-        entry = _ASYNC_POOL.get(key)
-        if entry is not None:
-            loop_ref, client = entry
-            if loop_ref() is loop and not getattr(client, "is_closed", False):
+        closed_loops = [lp for lp in _ASYNC_POOL if lp.is_closed()]
+        for lp in closed_loops:
+            _ASYNC_POOL.pop(lp, None)
+        per_loop = _ASYNC_POOL.get(loop)
+        if per_loop is not None:
+            client = per_loop.get(tkey)
+            if client is not None and not getattr(client, "is_closed", False):
                 return client
+        else:
+            per_loop = {}
+            _ASYNC_POOL[loop] = per_loop
         client = httpx2.AsyncClient(
             timeout=resolved,
             limits=_POOL_LIMITS,
             http2=_HTTP2_AVAILABLE,
         )
-        _ASYNC_POOL[key] = (weakref.ref(loop), client)
+        per_loop[tkey] = client
         return client
 
 
 async def close_shared_async_http_clients() -> None:
-    """Close and clear all pooled ``httpx2.AsyncClient`` instances."""
+    """Close clients owned by the current loop and drop closed/cross-loop entries safely."""
+    current_loop = asyncio.get_running_loop()
+    to_close_here: list[httpx2.AsyncClient] = []
+    other_loops: list[tuple[asyncio.AbstractEventLoop, list[httpx2.AsyncClient]]] = []
     with _ASYNC_POOL_LOCK:
-        entries = list(_ASYNC_POOL.values())
-        _ASYNC_POOL.clear()
-    for _, client in entries:
+        for lp, per_loop in list(_ASYNC_POOL.items()):
+            clients = list(per_loop.values())
+            _ASYNC_POOL.pop(lp, None)
+            if lp is current_loop:
+                to_close_here.extend(clients)
+            elif not lp.is_closed() and lp.is_running():
+                other_loops.append((lp, clients))
+    for client in to_close_here:
         with contextlib.suppress(Exception):
             await client.aclose()
+    for lp, clients in other_loops:
+        for client in clients:
+            with contextlib.suppress(RuntimeError):
+                lp.call_soon_threadsafe(lambda c=client, target_lp=lp: target_lp.create_task(c.aclose()))

@@ -276,7 +276,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         if not spec.validator(value):
             formatted = f"{value:,}" if parts[0] in ("reserve", "keep") else str(value)
             return CommandResult.error(f"Invalid value {formatted}: must be {spec.range_msg}.", body=spec.usage)
-        save_settings(dataclasses.replace(current, **{spec.field: value}))
+        save_settings(dataclasses.replace(stored_settings, **{spec.field: value}))
         if spec.rt_attr is not None:
             setattr(rt, spec.rt_attr, value)
         return CommandResult.text(spec.format_saved(value))
@@ -287,7 +287,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         name = parts[1].strip()
         if not name:
             return CommandResult.error("Theme name cannot be empty.", body="Usage: /theme [name]")
-        save_settings(dataclasses.replace(current, theme=name))
+        save_settings(dataclasses.replace(stored_settings, theme=name))
         return CommandResult.text(f"Saved. theme = {name}.")
 
     if len(parts) == 2 and parts[0] == "agents":
@@ -298,7 +298,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
                 f"Unknown agents profile {name!r}. Available: {', '.join(available)}.",
                 body="Usage: /settings agents <default|name|off>",
             )
-        save_settings(dataclasses.replace(current, agents_profile=name))
+        save_settings(dataclasses.replace(stored_settings, agents_profile=name))
         _rebuild_system_prompt(rt)
         return CommandResult.text(f"Saved. agents_profile = {name}. Applies from your next message.")
 
@@ -314,7 +314,7 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
                 f"Invalid value {parts[1]!r}: expected on or off.",
                 body=f"Usage: /settings {parts[0]} <on|off>",
             )
-        save_settings(dataclasses.replace(current, **{field_name: enabled}))
+        save_settings(dataclasses.replace(stored_settings, **{field_name: enabled}))
         if rt_attr is not None:
             setattr(rt, rt_attr, enabled)
         return CommandResult.text(f"Saved. {parts[0]} = {'on' if enabled else 'off'}.")

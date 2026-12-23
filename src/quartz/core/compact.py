@@ -220,7 +220,9 @@ def _is_tool_images_msg(msg: dict[str, Any]) -> bool:
     content = msg.get("content")
     if isinstance(content, list) and content:
         first = content[0]
-        return isinstance(first, dict) and str(first.get("text", "")).startswith("[tool-images]")
+        if isinstance(first, dict):
+            text = str(first.get("text", ""))
+            return text.startswith(("[tool-images]", "[tool-media]"))
     return False
 
 

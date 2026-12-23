@@ -220,7 +220,7 @@ def discover_models(
         api_key, base_url, _ = resolve_provider_credentials(provider)
         if not api_key:
             return fallback, "No API key configured"
-        cache_key = (provider, base_url or "")
+        cache_key = (provider, (base_url or "").rstrip("/"))
         if use_cache:
             with _MODELS_CACHE_LOCK:
                 cached = _MODELS_CACHE.get(cache_key)
@@ -235,6 +235,10 @@ def discover_models(
             extra_headers=provider_request_headers(provider),
         )
         client = owned_client
+    else:
+        client_base = (getattr(client, "base_url", None) or "").rstrip("/")
+        if client_base:
+            cache_key = (provider, client_base)
 
     raw_items: list[Any] = []
     details_list: list[Any] | None = None
@@ -248,7 +252,7 @@ def discover_models(
                 raw_items = [
                     getattr(d, "id", None) for d in details_list if not spec.chat_models_only or _serves_chat(d)
                 ]
-        if not raw_items:
+        if details_list is None:
             raw_items = list(client.list_models() or [])
     except Exception as exc:
         return fallback, str(exc)

@@ -181,6 +181,8 @@ class SteeringQueue(asyncio.Queue[str]):
         self._nonempty = asyncio.Event()
 
     def put_nowait(self, item: str) -> None:
+        if not item or not item.strip():
+            return
         super().put_nowait(item)
         self._nonempty.set()
 
@@ -243,9 +245,18 @@ def _is_transient_provider_error(exc: BaseException) -> bool:
         return True
     if isinstance(exc, (AuthenticationError, ContextOverflowError)):
         return False
+    transient_transport = (
+        ConnectionError,
+        TimeoutError,
+        *_httpx2_error_types("TransportError", "TimeoutException"),
+    )
     if isinstance(exc, ProviderError):
-        return exc.status_code in _TRANSIENT_HTTP_STATUSES
-    return isinstance(exc, (ConnectionError, TimeoutError, *_httpx2_error_types("TransportError", "TimeoutException")))
+        if exc.status_code in _TRANSIENT_HTTP_STATUSES:
+            return True
+        if exc.status_code is None and exc.__cause__ is not None:
+            return isinstance(exc.__cause__, transient_transport)
+        return False
+    return isinstance(exc, transient_transport)
 
 
 def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
@@ -395,6 +406,14 @@ async def _consume_stream_handle(
         )
         try:
             done, _ = await asyncio.wait({drain_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED)
+            if abort_event is not None and abort_event.is_set():
+                if not drain_task.done():
+                    drain_task.cancel()
+                with contextlib.suppress(Exception):
+                    await stream_handle.aclose()
+                with contextlib.suppress(BaseException):
+                    await drain_task
+                raise TurnAborted()
             if preempt_task in done and drain_task not in done:
                 drain_task.cancel()
                 with contextlib.suppress(Exception):
@@ -414,6 +433,44 @@ async def _consume_stream_handle(
             raise
 
 
+async def _await_or_preempt[T](
+    coro: Any,
+    preempt_task: asyncio.Task[str] | None,
+    abort_event: asyncio.Event | None,
+    *,
+    cleanup_handle: bool = False,
+) -> tuple[T | None, bool]:
+    """Await ``coro``, racing against ``preempt_task`` if provided."""
+    if preempt_task is None:
+        return await coro, False
+    call_task: asyncio.Task[T] = asyncio.create_task(coro)
+    try:
+        done, _ = await asyncio.wait({call_task, preempt_task}, return_when=asyncio.FIRST_COMPLETED)
+        if abort_event is not None and abort_event.is_set():
+            if not call_task.done():
+                call_task.cancel()
+            with contextlib.suppress(BaseException):
+                res = await call_task
+                aclose_fn = getattr(res, "aclose", None) if cleanup_handle else None
+                if callable(aclose_fn):
+                    await cast(Any, aclose_fn)()
+            raise TurnAborted()
+        if preempt_task in done and call_task not in done:
+            call_task.cancel()
+            with contextlib.suppress(BaseException):
+                await call_task
+            if preempt_task.result() == "abort":
+                raise TurnAborted()
+            return None, True
+        return call_task.result(), False
+    except BaseException:
+        if not call_task.done():
+            call_task.cancel()
+        with contextlib.suppress(BaseException):
+            await call_task
+        raise
+
+
 async def _call_model_once(
     client: LLMProvider,
     model: str,
@@ -430,12 +487,31 @@ async def _call_model_once(
     """Execute a single async provider call (streaming or non-streaming)."""
     if abort_event is not None and abort_event.is_set():
         raise TurnAborted()
+    preempt_task: asyncio.Task[str] | None = (
+        asyncio.create_task(_wait_preempt(abort_event, steering_queue))
+        if (abort_event is not None or steering_queue is not None)
+        else None
+    )
     if not stream:
         observer.on_status("Thinking...")
         try:
-            result = await client.complete(model=model, messages=full_messages, tools=tools, effort=effort)
+            result, preempted = await _await_or_preempt(
+                client.complete(model=model, messages=full_messages, tools=tools, effort=effort),
+                preempt_task,
+                abort_event,
+            )
+        except asyncio.CancelledError:
+            if abort_event is not None and abort_event.is_set():
+                raise TurnAborted() from None
+            raise
         finally:
+            if preempt_task is not None and not preempt_task.done():
+                preempt_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await preempt_task
             observer.on_status(None)
+        if preempted or result is None:
+            return {"role": "assistant", "content": None}, None
         if abort_event is not None and abort_event.is_set():
             raise TurnAborted()
         return _completion_to_dict(result), result.usage
@@ -444,20 +520,23 @@ async def _call_model_once(
     preempted = False
     acc = _CompletionAccumulator()
     usage: Usage | None = None
-    preempt_task: asyncio.Task[str] | None = None
     try:
-        stream_handle = await client.stream(model=model, messages=full_messages, tools=tools, effort=effort)
-        if abort_event is not None or steering_queue is not None:
-            preempt_task = asyncio.create_task(_wait_preempt(abort_event, steering_queue))
-        usage, preempted = await _consume_stream_handle(
-            stream_handle,
-            acc=acc,
-            observer=observer,
-            abort_event=abort_event,
-            steering_queue=steering_queue,
-            preempt_task=preempt_task,
-            emitted=emitted,
+        stream_handle, preempted = await _await_or_preempt(
+            client.stream(model=model, messages=full_messages, tools=tools, effort=effort),
+            preempt_task,
+            abort_event,
+            cleanup_handle=True,
         )
+        if not preempted and stream_handle is not None:
+            usage, preempted = await _consume_stream_handle(
+                stream_handle,
+                acc=acc,
+                observer=observer,
+                abort_event=abort_event,
+                steering_queue=steering_queue,
+                preempt_task=preempt_task,
+                emitted=emitted,
+            )
     except TurnAborted:
         raise
     except asyncio.CancelledError:
@@ -516,11 +595,12 @@ async def _call_model(
                 raise
             delay = _retry_delay_seconds(exc, attempt)
             if isinstance(exc, ProviderError):
-                label = (
-                    f"Rate limited; retrying in {delay:.1f}s..."
-                    if exc.status_code == 429
-                    else f"Provider error ({exc.status_code}); retrying in {delay:.1f}s..."
-                )
+                if exc.status_code == 429:
+                    label = f"Rate limited; retrying in {delay:.1f}s..."
+                elif exc.status_code is None and exc.__cause__ is not None:
+                    label = f"Network error ({exc.__cause__.__class__.__name__}); retrying in {delay:.1f}s..."
+                else:
+                    label = f"Provider error ({exc.status_code}); retrying in {delay:.1f}s..."
             else:
                 label = f"Network error ({exc.__class__.__name__}); retrying in {delay:.1f}s..."
             observer.on_status(label)
@@ -606,6 +686,39 @@ def _parse_tool_calls(
     return parsed, errors
 
 
+async def _await_cells_or_abort(
+    cell_tasks: list[asyncio.Task[CellResult]],
+    abort_event: asyncio.Event | None,
+) -> list[CellResult]:
+    abort_task: asyncio.Task[bool] | None = (
+        asyncio.create_task(abort_event.wait()) if abort_event is not None else None
+    )
+    pending: set[asyncio.Task[Any]] = set(cell_tasks)
+    if abort_task is not None:
+        pending.add(abort_task)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if abort_task is not None and abort_task in done:
+                raise TurnAborted()
+            for task in done:
+                if task.cancelled():
+                    raise asyncio.CancelledError()
+                exc = task.exception()
+                if exc is not None:
+                    raise exc
+            if all(t.done() for t in cell_tasks):
+                break
+        return [t.result() for t in cell_tasks]
+    finally:
+        to_cancel = [t for t in (*cell_tasks, *( (abort_task,) if abort_task is not None else () )) if not t.done()]
+        for task in to_cancel:
+            task.cancel()
+        for task in to_cancel:
+            with contextlib.suppress(BaseException):
+                await task
+
+
 async def _execute_ipython_calls(
     kernel: Kernel,
     parsed_calls: list[tuple[str, str, str | None, float]],
@@ -651,13 +764,12 @@ async def _execute_ipython_calls(
         return cell_res
 
     try:
-        if len(ipython_indices) > 1:
-            results = await asyncio.gather(*(_run_one_cell(i) for i in ipython_indices))
-            for i, cell_res in zip(ipython_indices, results, strict=True):
-                results_by_idx[i] = cell_res
-        else:
-            i = ipython_indices[0]
-            results_by_idx[i] = await _run_one_cell(i)
+        if abort_event is not None and abort_event.is_set():
+            raise TurnAborted()
+        cell_tasks = [asyncio.create_task(_run_one_cell(i)) for i in ipython_indices]
+        results = await _await_cells_or_abort(cell_tasks, abort_event)
+        for i, cell_res in zip(ipython_indices, results, strict=True):
+            results_by_idx[i] = cell_res
     except (KeyboardInterrupt, TurnAborted, asyncio.CancelledError) as exc:
         observer.on_status(None)
         kernel.interrupt()
@@ -778,6 +890,9 @@ def _bind_todo_handler(
     caller_loop = asyncio.get_running_loop()
 
     def _apply_on_caller(raw_todos: Any) -> dict[str, Any]:
+        sink_todos = getattr(todo_sink, "todos", None)
+        if isinstance(sink_todos, list) and not sink_todos and current_todos:
+            current_todos.clear()
         stored, message = apply_todo_update(
             raw_todos,
             current_todos=current_todos,
@@ -794,10 +909,16 @@ def _bind_todo_handler(
         cfut: concurrent.futures.Future[dict[str, Any]] = concurrent.futures.Future()
 
         def _run() -> None:
+            if cfut.cancelled() or cfut.done():
+                return
             try:
-                cfut.set_result(_apply_on_caller(raw_todos))
+                result = _apply_on_caller(raw_todos)
             except BaseException as exc:
-                cfut.set_exception(exc)
+                if not cfut.done():
+                    cfut.set_exception(exc)
+            else:
+                if not cfut.done():
+                    cfut.set_result(result)
 
         caller_loop.call_soon_threadsafe(_run)
         return await asyncio.wrap_future(cfut)
@@ -916,16 +1037,18 @@ async def agent_loop(
                 raise TurnAborted()
             if notice := drain_bash_events(kernel, messages):
                 observer.on_bash_notice(notice)
-            if (
-                last_prompt_tokens + estimate_context_tokens(messages[measured_count:]) >= compact_threshold
-                and len(messages) > 1
-            ):
+            current_tokens = (
+                last_prompt_tokens + estimate_context_tokens(messages[measured_count:])
+                if last_prompt_tokens > 0
+                else system_tokens + estimate_context_tokens(messages)
+            )
+            if current_tokens >= compact_threshold and len(messages) > 1:
                 _, new_tokens = await _compact_and_update(
                     client,
                     model,
                     messages,
                     kernel,
-                    budget=compact_threshold,
+                    budget=max(0, compact_threshold - system_tokens),
                     keep_tokens=keep_recent_tokens,
                     system_tokens=system_tokens,
                     observer=observer,

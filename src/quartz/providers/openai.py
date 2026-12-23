@@ -320,6 +320,16 @@ def _parse_completion_payload(payload: dict[str, Any]) -> CompletionResult:
     )
 
 
+def _body_has_video_url(body: dict[str, Any]) -> bool:
+    for msg in body.get("messages") or ():
+        if not isinstance(msg, Mapping):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list) and any(isinstance(p, Mapping) and p.get("type") == "video_url" for p in content):
+            return True
+    return False
+
+
 class OpenAIProvider:
     """OpenAI-compatible LLMProvider backed by persistent httpx2.AsyncClient."""
 
@@ -427,7 +437,7 @@ class OpenAIProvider:
         if "reasoning_effort" in lowered and "reasoning_effort" in body:
             self.capabilities = dataclasses.replace(self.capabilities, reasoning_effort=False)
             changed = True
-        if "video_url" in lowered and not self.capabilities.video_as_file:
+        if "video_url" in lowered and not self.capabilities.video_as_file and _body_has_video_url(body):
             self.capabilities = dataclasses.replace(self.capabilities, video_as_file=True)
             changed = True
         return changed
@@ -443,7 +453,7 @@ class OpenAIProvider:
         url = f"{self.base_url}/chat/completions"
         headers = self._headers()
         client = self._get_async_http()
-        for _ in range(3):
+        for _ in range(4):
             body = self._build_body(
                 model=model,
                 messages=messages,
@@ -486,7 +496,7 @@ class OpenAIProvider:
         client = self._get_async_http()
         resp = None
         last_err_text = ""
-        for _ in range(3):
+        for _ in range(4):
             body = self._build_body(
                 model=model,
                 messages=messages,

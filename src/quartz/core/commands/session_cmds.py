@@ -20,7 +20,7 @@ from quartz.core.scratch import (
     session_scratch_dir,
 )
 from quartz.core.session import Session
-from quartz.core.session_naming import emit_session_title
+from quartz.core.session_naming import cancel_pending_auto_name, emit_session_title
 from quartz.core.todo import format_todo_progress_line, is_todo_complete, render_todo_lines
 from quartz.storage.usage import (
     ModelUsageSummary,
@@ -45,12 +45,17 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     stored triple -- or one whose provider is no longer available -- keeps the
     current runtime's model untouched.
     """
-    new_session, new_messages = Session.load(session_id)
+    old_session = rt.active_session
+    sessions_dir = getattr(old_session, "sessions_dir", None)
+    new_session, new_messages = Session.load(session_id, sessions_dir=sessions_dir)
+    if getattr(old_session, "id", None) and old_session.id != new_session.id:
+        cancel_pending_auto_name(old_session.id)
     rt.active_session = new_session
     herdr.session_changed(new_session.id)
     emit_session_title(new_session, new_messages)
     rt.messages = new_messages
     rt.cell_history.clear()
+    rt.pending_images.clear()
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
     await asyncio.to_thread(rt.kernel.restart)
@@ -389,15 +394,18 @@ def _cmd_prompt(rt: AgentRuntime, arg: str) -> CommandResult | None:
     "/reset",
     "Clear history, start a new session, and restart the kernel",
 )
-def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
+async def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
     del arg
+    old_session_id = getattr(rt.active_session, "id", None)
+    if isinstance(old_session_id, str) and old_session_id:
+        cancel_pending_auto_name(old_session_id)
     rt.messages.clear()
     rt.cell_history.clear()
     rt.pending_images.clear()
     rt.usage_stats = TurnUsage()
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
-    rt.kernel.restart()
+    await asyncio.to_thread(rt.kernel.restart)
     rt.active_session = Session.create(
         rt.cwd,
         sessions_dir=rt.active_session.sessions_dir,

@@ -137,6 +137,7 @@ class QuartzDB:
             with contextlib.suppress(sqlite3.Error):
                 stale.close()
 
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(
                 str(self.path),
@@ -145,8 +146,13 @@ class QuartzDB:
                 check_same_thread=False,
             )
             self._configure_connection(conn)
-        except sqlite3.DatabaseError as exc:
-            raise StorageError(f"Failed to open SQLite database at {self.path}: {exc}") from exc
+        except BaseException as exc:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.close()
+            if isinstance(exc, sqlite3.DatabaseError):
+                raise StorageError(f"Failed to open SQLite database at {self.path}: {exc}") from exc
+            raise
 
         cur_thread = threading.current_thread()
         with self._lock:
@@ -253,9 +259,6 @@ class QuartzDB:
                 local_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             self._local.conn = None
             self._local.tx_depth = 0
-        elif conns:
-            with contextlib.suppress(sqlite3.Error):
-                conns[0].execute("PRAGMA wal_checkpoint(PASSIVE)")
 
         for conn in conns:
             try:

@@ -170,7 +170,7 @@ def _maybe_refresh_context_tokens(
     def _refresh() -> None:
         try:
             discovered = resolve_context_tokens(provider_name, model, client)
-            if discovered > 0:
+            if discovered > 0 and runtime.client is client and runtime.model == model:
                 runtime.max_context_tokens = discovered
         except Exception:
             logger.debug("Background context token refresh failed", exc_info=True)

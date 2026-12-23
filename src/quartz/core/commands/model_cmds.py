@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import inspect
 import logging
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any
 
 from quartz.core.commands.registry import COMMAND_REGISTRY, CommandResult
 
@@ -11,6 +15,45 @@ if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
 logger = logging.getLogger(__name__)
+
+_BG_CLOSE_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _close_old_client(old_client: Any) -> None:
+    aclose_fn = getattr(old_client, "aclose", None)
+    if callable(aclose_fn):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None and not loop.is_closed():
+
+            async def _run_aclose() -> None:
+                with contextlib.suppress(Exception):
+                    res = aclose_fn()
+                    if inspect.isawaitable(res):
+                        await res
+
+            task = loop.create_task(_run_aclose())
+            _BG_CLOSE_TASKS.add(task)
+            task.add_done_callback(_BG_CLOSE_TASKS.discard)
+            return
+
+        try:
+            res = aclose_fn()
+            if inspect.isawaitable(res):
+                asyncio.run(res)
+            return
+        except Exception:
+            logger.debug("Failed to aclose previous client", exc_info=True)
+            return
+
+    close_fn = getattr(old_client, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            logger.debug("Failed to close previous client", exc_info=True)
 
 __all__ = ["apply_effort_switch", "apply_model_switch", "resolve_model_arg"]
 
@@ -114,12 +157,7 @@ def apply_model_switch(
     rt.effort = new_effort
 
     if old_client is not None and old_client is not rt.client:
-        close_fn = getattr(old_client, "close", None)
-        if callable(close_fn):
-            try:
-                close_fn()
-            except Exception:
-                logger.debug("Failed to close previous client", exc_info=True)
+        _close_old_client(old_client)
 
     _persist_session_model_config(rt)
 
@@ -131,8 +169,6 @@ def apply_model_switch(
         logger.debug("Failed to resolve offline context tokens", exc_info=True)
 
     if callable(getattr(rt.client, "list_model_details", None)) or callable(getattr(rt.client, "list_models", None)):
-        import threading
-
         target_client = rt.client
         target_provider = rt.provider_name
         target_model = rt.model

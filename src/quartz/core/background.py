@@ -121,7 +121,8 @@ def all_bash_jobs(rt: AgentRuntime, *, finished_limit: int = 20) -> list[dict[st
 
 def query_running_bash(rt: AgentRuntime) -> tuple[int, list[dict[str, Any]]]:
     """Return ``(count, jobs)`` for running background bash jobs."""
-    return running_bash_count(rt), running_bash_jobs(rt)
+    jobs = running_bash_jobs(rt)
+    return len(jobs), jobs
 
 
 def read_bash_tail(rt: AgentRuntime, pid: int | str, lines: int = 200) -> str:

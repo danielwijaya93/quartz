@@ -20,7 +20,7 @@ __all__ = [
 
 MigrationStep = str | Callable[[sqlite3.Connection], None]
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 
 
 @dataclasses.dataclass(frozen=True)
@@ -163,12 +163,37 @@ def _apply_v12_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+_V13_STATEMENTS: tuple[str, ...] = (
+    # Drop superseded indexes made redundant by v12 composite/covering indexes.
+    "DROP INDEX IF EXISTS idx_sessions_updated",
+    "DROP INDEX IF EXISTS idx_sessions_cwd_updated",
+    "DROP INDEX IF EXISTS idx_sessions_cwd_name_updated",
+    "DROP INDEX IF EXISTS idx_usage_events_session_ts",
+    # Widen covering indexes to include provider and model so GROUP BY queries stay index-only.
+    "DROP INDEX IF EXISTS idx_usage_events_session_cover",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_session_cover ON usage_events (session_id, provider, model, cost_usd, input_tokens, output_tokens, cache_read_tokens)",
+    "DROP INDEX IF EXISTS idx_usage_events_ts_cover",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_ts_cover ON usage_events (ts, provider, model, cost_usd, input_tokens, output_tokens, cache_read_tokens)",
+)
+
+
+def _apply_v13_indexes(conn: sqlite3.Connection) -> None:
+    """Drop unused indexes and widen usage_events covering indexes to include provider/model."""
+    for stmt in _V13_STATEMENTS:
+        conn.execute(stmt)
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=11, name="consolidated_core_schema_v11", up=_apply_v11_schema),
     Migration(
-        version=CURRENT_SCHEMA_VERSION,
+        version=12,
         name="add_usage_and_session_covering_indexes_v12",
         up=_apply_v12_indexes,
+    ),
+    Migration(
+        version=CURRENT_SCHEMA_VERSION,
+        name="drop_unused_and_widen_usage_covering_indexes_v13",
+        up=_apply_v13_indexes,
     ),
 )
 

@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import dataclasses
-import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from quartz.core.images import content_to_text
 from quartz.kernel.records import (
     COMPACTION,
     MESSAGE,
@@ -25,21 +22,6 @@ if TYPE_CHECKING:
 #: older versions may carry `"web"`, which now reads as `ORIGIN_CLI`.
 ORIGIN_CLI = "cli"
 _ORIGINS = frozenset({ORIGIN_CLI})
-
-
-@dataclasses.dataclass(frozen=True)
-class _SessionFacts:
-    """What a session list needs, without loading the full transcript."""
-
-    has_messages: bool
-    cwd: str | None
-    origin: str
-    preview: str = ""
-
-
-_SESSION_FACTS_LOCK = threading.Lock()
-_SESSION_FACTS_CACHE: dict[str, tuple[int, int, _SessionFacts]] = {}
-_SESSION_FACTS_MAX = 4096
 
 
 def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
@@ -83,67 +65,6 @@ def _safe_int_dict(mapping: dict[Any, Any]) -> dict[str, int]:
         except TypeError, ValueError:
             continue
     return out
-
-
-@dataclasses.dataclass
-class _Facts:
-    """Mutable accumulator for the single-pass listing scan."""
-
-    has_messages: bool = False
-    cwd: str | None = None
-    origin: str = ORIGIN_CLI
-    seen_meta: bool = False
-    preview: str = ""
-
-    def to_facts(self) -> _SessionFacts:
-        return _SessionFacts(self.has_messages, self.cwd, self.origin, self.preview)
-
-
-def _preview_from_message(msg: Any) -> str:
-    """Extract a one-line preview from a user message dict, or `""`."""
-    if not isinstance(msg, dict) or msg.get("role") != "user":
-        return ""
-    text = content_to_text(msg.get("content", "")).strip().replace("\n", " ")
-    if text and not text.startswith("["):
-        return (text[:70] + "...") if len(text) > 70 else text
-    return ""
-
-
-def _absorb_meta_fields(facts: _Facts, fields: dict[str, Any]) -> None:
-    """Apply a `meta`/`meta_patch` payload to the facts being gathered."""
-    if "cwd" in fields:
-        facts.cwd = fields.get("cwd")
-    if "origin" in fields:
-        raw_origin = fields.get("origin")
-        facts.origin = raw_origin if raw_origin in _ORIGINS else ORIGIN_CLI
-
-
-def _absorb_record(facts: _Facts, rec: dict[str, Any]) -> None:
-    rec_type = type_of(rec)
-    if rec_type == META:
-        if not facts.seen_meta:
-            facts.seen_meta = True
-            fields = meta_fields(rec)
-            if fields is not None:
-                _absorb_meta_fields(facts, fields)
-        return
-    if rec_type == META_PATCH:
-        fields = meta_fields(rec)
-        if fields is not None:
-            _absorb_meta_fields(facts, fields)
-        return
-    if rec_type == MESSAGE:
-        facts.has_messages = True
-        if not facts.preview:
-            facts.preview = _preview_from_message(rec.get("message"))
-        return
-    if rec_type == COMPACTION:
-        facts.has_messages = True
-        if not facts.preview:
-            for msg in rec.get("messages") or ():
-                facts.preview = _preview_from_message(msg)
-                if facts.preview:
-                    break
 
 
 def _resolve_session_jsonl(session_id: str, sessions_dir: Path) -> Path:
