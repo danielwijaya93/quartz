@@ -707,9 +707,7 @@ def _run_status_command(args: argparse.Namespace) -> None:
     for rec in threads:
         subject = rec.subject or ""
         session_id = rec.session_id or "-"
-        print(
-            f"{rec.channel:<10} {rec.thread_id:<36} {session_id:<24} {rec.status:<10} {rec.updated_at:<25} {subject}"
-        )
+        print(f"{rec.channel:<10} {rec.thread_id:<36} {session_id:<24} {rec.status:<10} {rec.updated_at:<25} {subject}")
 
 
 def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

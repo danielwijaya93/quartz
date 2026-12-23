@@ -357,9 +357,7 @@ async def login_mcp_server(
     cached_client_info = await storage.get_client_info()
     preferred_port: int | None = None
     if cached_client_info is not None:
-        preferred_port = _extract_loopback_port(
-            getattr(cached_client_info, "redirect_uris", None)
-        )
+        preferred_port = _extract_loopback_port(getattr(cached_client_info, "redirect_uris", None))
 
     async with _LocalOAuthCallbackServer(timeout=timeout, preferred_port=preferred_port) as cb:
         if cached_client_info is not None:

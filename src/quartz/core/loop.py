@@ -690,9 +690,7 @@ async def _await_cells_or_abort(
     cell_tasks: list[asyncio.Task[CellResult | KeyboardInterrupt]],
     abort_event: asyncio.Event | None,
 ) -> list[CellResult]:
-    abort_task: asyncio.Task[bool] | None = (
-        asyncio.create_task(abort_event.wait()) if abort_event is not None else None
-    )
+    abort_task: asyncio.Task[bool] | None = asyncio.create_task(abort_event.wait()) if abort_event is not None else None
     pending: set[asyncio.Task[Any]] = set(cell_tasks)
     if abort_task is not None:
         pending.add(abort_task)

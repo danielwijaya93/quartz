@@ -55,6 +55,7 @@ def _close_old_client(old_client: Any) -> None:
         except Exception:
             logger.debug("Failed to close previous client", exc_info=True)
 
+
 __all__ = ["apply_effort_switch", "apply_model_switch", "resolve_model_arg"]
 
 

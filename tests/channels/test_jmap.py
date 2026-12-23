@@ -141,12 +141,7 @@ def test_format_helpers_strip_html_and_quotes() -> None:
     outlook = "Approved.\n\n-----Original Message-----\nFrom: Alice\nOld body"
     assert strip_quoted_reply(outlook) == "Approved."
 
-    multiline_attr = (
-        "Got it.\n\n"
-        "On Wed, Jan 2, 2026 at 10:00 AM\n"
-        "Alice <alice@example.com> wrote:\n"
-        "> Quoted text"
-    )
+    multiline_attr = "Got it.\n\nOn Wed, Jan 2, 2026 at 10:00 AM\nAlice <alice@example.com> wrote:\n> Quoted text"
     assert strip_quoted_reply(multiline_attr) == "Got it."
 
     only_quote = "> Only quoted content"
@@ -168,15 +163,7 @@ def test_parse_jmap_email_text_html_attachments_and_spam() -> None:
         "mailboxIds": {"mb-inbox": True},
         "headers": [{"name": "X-Custom", "value": "42"}],
         "textBody": [{"partId": "p1", "type": "text/plain"}],
-        "bodyValues": {
-            "p1": {
-                "value": (
-                    "Please review.\n\n"
-                    "On Tue, Mar 31, 2026 Alice wrote:\n"
-                    "> old line\n"
-                )
-            }
-        },
+        "bodyValues": {"p1": {"value": ("Please review.\n\nOn Tue, Mar 31, 2026 Alice wrote:\n> old line\n")}},
         "attachments": [
             {"blobId": "blob-1", "name": "q1.pdf", "type": "application/pdf", "size": 2048},
         ],
@@ -302,11 +289,19 @@ async def test_catch_up_paginates_dedupes_and_filters_known() -> None:
             if pos == 0:
                 return httpx2.Response(
                     200,
-                    json={"methodResponses": [["Email/query", {"ids": ["e-1", "e-2"], "total": 3, "queryState": "s1"}, call_id]]},
+                    json={
+                        "methodResponses": [
+                            ["Email/query", {"ids": ["e-1", "e-2"], "total": 3, "queryState": "s1"}, call_id]
+                        ]
+                    },
                 )
             return httpx2.Response(
                 200,
-                json={"methodResponses": [["Email/query", {"ids": ["e-2", "e-3"], "total": 3, "queryState": "s1"}, call_id]]},
+                json={
+                    "methodResponses": [
+                        ["Email/query", {"ids": ["e-2", "e-3"], "total": 3, "queryState": "s1"}, call_id]
+                    ]
+                },
             )
         if name == "Email/get":
             fetched_ids.extend(args["ids"])
@@ -372,7 +367,7 @@ async def test_start_sse_state_change_reconnect_and_cancel() -> None:
             if sse_hits == 1:
                 stream = _AsyncSSEStream(
                     [
-                        b"event: ping\ndata: {\"interval\":30}\n\n",
+                        b'event: ping\ndata: {"interval":30}\n\n',
                         b'event: state\ndata: {"@type":"StateChange","changed":{"acc-1":{"Email":"s2"}}}\n\n',
                     ],
                     fail_with=httpx2.ReadError("stream dropped"),
@@ -398,14 +393,20 @@ async def test_start_sse_state_change_reconnect_and_cancel() -> None:
             ids = ["e-live-1"] if query_hits == 1 else []
             return httpx2.Response(
                 200,
-                json={"methodResponses": [["Email/query", {"ids": ids, "total": len(ids), "queryState": "s2"}, call_id]]},
+                json={
+                    "methodResponses": [["Email/query", {"ids": ids, "total": len(ids), "queryState": "s2"}, call_id]]
+                },
             )
         if name == "Email/changes":
             return httpx2.Response(
                 200,
                 json={
                     "methodResponses": [
-                        ["Email/changes", {"oldState": args["sinceState"], "newState": "s3", "created": ["e-live-2"]}, call_id]
+                        [
+                            "Email/changes",
+                            {"oldState": args["sinceState"], "newState": "s3", "created": ["e-live-2"]},
+                            call_id,
+                        ]
                     ]
                 },
             )
@@ -482,7 +483,9 @@ async def test_send_reply_with_attachments_threading_and_retry(tmp_path: Path) -
             if upload_attempts == 1:
                 return httpx2.Response(503, json={"error": "temporary upload outage"})
             uploaded_bytes.append(request.content)
-            return httpx2.Response(201, json={"blobId": "blob-up-1", "type": "text/plain", "size": len(request.content)})
+            return httpx2.Response(
+                201, json={"blobId": "blob-up-1", "type": "text/plain", "size": len(request.content)}
+            )
 
         body = json.loads(request.content.decode("utf-8"))
         calls = body["methodCalls"]
@@ -670,7 +673,9 @@ async def test_mark_processed_sets_seen_and_ignores_http_error() -> None:
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     adapter = JmapAdapter(
-        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw", send_retry_attempts=1),
+        JmapConfig(
+            server_url="https://mail.example.com", username="bot@example.com", password="pw", send_retry_attempts=1
+        ),
         http_client=client,
     )
     msg = InboundMessage(
@@ -761,7 +766,9 @@ async def test_download_attachment_sanitizes_dedupes_and_enforces_size(tmp_path:
         )
         p_stream_big = await adapter.download_attachment(
             msg,
-            InboundAttachment(attachment_id="blob-stream-big", filename="big2.bin", content_type="application/octet-stream"),
+            InboundAttachment(
+                attachment_id="blob-stream-big", filename="big2.bin", content_type="application/octet-stream"
+            ),
             tmp_path,
         )
     finally:
@@ -1050,7 +1057,9 @@ async def test_catch_up_and_state_change_do_not_confuse_query_state_with_email_s
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     adapter = JmapAdapter(
-        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50),
+        JmapConfig(
+            server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50
+        ),
         http_client=client,
     )
     adapter.set_known_check(lambda mid: mid != "em-55")
@@ -1132,7 +1141,9 @@ async def test_catch_up_chunks_email_get_and_preserves_chronological_order() -> 
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     adapter = JmapAdapter(
-        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50),
+        JmapConfig(
+            server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50
+        ),
         http_client=client,
     )
     received: list[str] = []
@@ -1272,7 +1283,9 @@ async def test_send_reply_does_not_retry_non_idempotent_submission_after_transpo
             return httpx2.Response(200, json=_bootstrap_responses(calls))
         if calls[0][0] == "Email/set" and "destroy" in calls[0][1]:
             destroyed_ids.extend(calls[0][1]["destroy"])
-            return httpx2.Response(200, json={"methodResponses": [["Email/set", {"destroyed": destroyed_ids}, "cleanup"]]})
+            return httpx2.Response(
+                200, json={"methodResponses": [["Email/set", {"destroyed": destroyed_ids}, "cleanup"]]}
+            )
         if calls[0][0] == "Email/set":
             submit_attempts += 1
             if mode == "transport_error":

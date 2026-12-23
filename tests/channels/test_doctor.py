@@ -49,11 +49,7 @@ def _make_jmap_transport(
         if mailboxes is None
         else mailboxes
     )
-    id_list = (
-        [{"id": "id-bot", "email": "bot@mail.ts.net", "name": "Quartz"}]
-        if identities is None
-        else identities
-    )
+    id_list = [{"id": "id-bot", "email": "bot@mail.ts.net", "name": "Quartz"}] if identities is None else identities
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET" and request.url.path.endswith(("/.well-known/jmap", "/jmap/session")):
@@ -100,10 +96,7 @@ def _make_jmap_transport(
                     }
                     responses.append(["Email/set", {"accountId": "acc-1", "created": created}, call_id])
                 elif name == "EmailSubmission/set":
-                    created = {
-                        create_id: {"id": "sub-1"}
-                        for create_id in (_args.get("create") or {})
-                    }
+                    created = {create_id: {"id": "sub-1"} for create_id in (_args.get("create") or {})}
                     responses.append(["EmailSubmission/set", {"accountId": "acc-1", "created": created}, call_id])
             return httpx2.Response(200, json={"methodResponses": responses})
         return httpx2.Response(404, json={"detail": "not found"})
@@ -237,7 +230,14 @@ def test_parse_systemd_unit_execstart_agentmail_and_edge_cases(tmp_path: Path) -
 
 
 def test_run_channel_doctor_jmap_happy_path_autodiscovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in ("QUARTZ_CHANNEL_TRANSPORT", "QUARTZ_CHANNEL_INBOX", "QUARTZ_JMAP_URL", "QUARTZ_JMAP_USERNAME", "QUARTZ_CHANNEL_ALLOW", "QUARTZ_JMAP_PASSWORD"):
+    for var in (
+        "QUARTZ_CHANNEL_TRANSPORT",
+        "QUARTZ_CHANNEL_INBOX",
+        "QUARTZ_JMAP_URL",
+        "QUARTZ_JMAP_USERNAME",
+        "QUARTZ_CHANNEL_ALLOW",
+        "QUARTZ_JMAP_PASSWORD",
+    ):
         monkeypatch.delenv(var, raising=False)
 
     pw_file = _write_secret(tmp_path / "jmap.pw", _SECRET_PW, mode=0o600)
@@ -425,9 +425,7 @@ def test_port_25_warning_and_tls_expiry_states(tmp_path: Path) -> None:
     assert "EXPIRED" in _checks_by_name(expired_report)["tls_mail_ports"].summary
 
     # SSL verification error -> fail
-    ssl_err_report = asyncio.run(
-        _run(_make_probes(cert_error=ssl.SSLCertVerificationError("hostname mismatch")))
-    )
+    ssl_err_report = asyncio.run(_run(_make_probes(cert_error=ssl.SSLCertVerificationError("hostname mismatch"))))
     assert ssl_err_report.ok is False
     assert _checks_by_name(ssl_err_report)["tls_mail_ports"].status == "fail"
 

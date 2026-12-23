@@ -184,7 +184,9 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
                 responses.append([method, {"ids": list(state["listeners"].keys())}, call_id])
             elif method == "x:NetworkListener/get":
                 ids = args.get("ids") or list(state["listeners"].keys())
-                responses.append([method, {"list": [state["listeners"][i] for i in ids if i in state["listeners"]]}, call_id])
+                responses.append(
+                    [method, {"list": [state["listeners"][i] for i in ids if i in state["listeners"]]}, call_id]
+                )
             elif method == "x:Certificate/get":
                 responses.append([method, {"list": list(state["certs"])}, call_id])
             elif method == "x:Certificate/set":
@@ -411,7 +413,11 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
                     "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
                     "methodCalls": [
                         ["x:NetworkListener/query", {}, "lq"],
-                        ["x:NetworkListener/get", {"#ids": {"resultOf": "lq", "name": "x:NetworkListener/query", "path": "/ids"}}, "lg"],
+                        [
+                            "x:NetworkListener/get",
+                            {"#ids": {"resultOf": "lq", "name": "x:NetworkListener/query", "path": "/ids"}},
+                            "lg",
+                        ],
                         ["x:Account/get", {}, "ag"],
                     ],
                 },

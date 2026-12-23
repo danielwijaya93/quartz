@@ -777,7 +777,9 @@ def test_concurrent_channel_send_process_writes_to_wal_state_db_while_gateway_ac
             "s.bind_outbound_thread('email', 't-sub', 'sess-sub', 'Sub', recipient='owner@example.com', message_id='m-sub'); "
             "s.close()"
         )
-        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
         # Release the gateway write lock shortly so busy_timeout lets the child succeed cleanly.
         import time as _t
 

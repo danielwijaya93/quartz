@@ -1286,7 +1286,9 @@ class JmapAdapter:
                 return
             backoff = min(backoff * 2, self._config.reconnect_max_s)
 
-    async def _upload_attachment(self, session: JmapSession, att: OutboundAttachment) -> tuple[dict[str, str] | None, str | None]:
+    async def _upload_attachment(
+        self, session: JmapSession, att: OutboundAttachment
+    ) -> tuple[dict[str, str] | None, str | None]:
         if not session.upload_url:
             raise ValueError("JMAP session missing uploadUrl")
         data, note = await asyncio.to_thread(

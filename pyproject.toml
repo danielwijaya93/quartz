@@ -27,10 +27,7 @@ dependencies = [
     "httpx2>=2.16.2",
     "mcp>=2.3.0",
     "rich>=15.0.0",
-    "segno>=1.6.1",
     "socksio>=1.0.0",
-    "starlette>=0.45.0",
-    "uvicorn>=0.34.0",
 ]
 
 [project.urls]
@@ -50,7 +47,6 @@ packages = ["src/quartz"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28",
     "pytest>=9.2.0",
     "pytest-asyncio>=0.26",
     "ruff>=0.11",

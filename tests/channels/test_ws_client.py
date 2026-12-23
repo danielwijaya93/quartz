@@ -215,7 +215,7 @@ async def test_pong_timeout_closes_transport_and_wakes_recv() -> None:
                 saw_ping.set()
             # Intentionally never send a pong and stay open until aborted.
             await asyncio.sleep(5)
-        except (asyncio.IncompleteReadError, OSError):
+        except asyncio.IncompleteReadError, OSError:
             pass
         finally:
             writer.close()

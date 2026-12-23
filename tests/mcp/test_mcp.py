@@ -446,9 +446,7 @@ def _wait_closed(mgr: Any, timeout: float = 2.0) -> None:
         time.sleep(0.01)
 
 
-def test_shared_mcp_pool_reloads_on_global_config_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shared_mcp_pool_reloads_on_global_config_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import quartz.mcp.client as mcp_client
 
     created: list[Any] = []
@@ -948,9 +946,7 @@ def test_shared_mcp_pool_concurrent_reload_does_not_evict_newer_manager_with_sta
         pool.close()
 
 
-def test_shared_mcp_pool_ignores_malformed_json_during_edit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shared_mcp_pool_ignores_malformed_json_during_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     global_cfg = tmp_path / "mcp.json"
     _write_cfg(global_cfg, {"alpha": {"command": "echo"}})
     monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
