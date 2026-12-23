@@ -109,6 +109,7 @@ class JmapConfig:
     send_retry_base_s: float = 0.5
     sse_ping_s: int = 30
     catchup_page_size: int = 50
+    verify_tls: bool = True
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -555,7 +556,7 @@ class JmapAdapter:
     ) -> None:
         self._config = config
         self._owns_client = http_client is None
-        self._client = http_client or httpx2.AsyncClient(timeout=30.0)
+        self._client = http_client or httpx2.AsyncClient(timeout=30.0, verify=config.verify_tls)
         self._is_known = is_known
         self._session: JmapSession | None = None
         self._last_email_state: str | None = None

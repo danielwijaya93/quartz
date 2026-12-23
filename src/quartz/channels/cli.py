@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import shlex
 import shutil
@@ -13,12 +14,17 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit, urlunsplit
+
+from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
 
 if TYPE_CHECKING:
     from quartz.channels.gateway import ChannelGateway
+    from quartz.channels.types import ChannelAdapter
 
 __all__ = [
     "_handle_channel_cli",
+    "build_channel_adapter",
     "build_parser",
     "render_systemd_unit",
 ]
@@ -26,13 +32,21 @@ __all__ = [
 DEFAULT_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
 DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
 SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
+SUPPORTED_TRANSPORTS = ("agentmail", "jmap")
 
 
 def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
+    default_transport = (os.getenv("QUARTZ_CHANNEL_TRANSPORT") or "agentmail").strip().lower()
+    parser.add_argument(
+        "--transport",
+        choices=SUPPORTED_TRANSPORTS,
+        default=default_transport,
+        help="Email channel transport backend (default: QUARTZ_CHANNEL_TRANSPORT or 'agentmail').",
+    )
     parser.add_argument(
         "--inbox",
         default=os.getenv("QUARTZ_CHANNEL_INBOX"),
-        help="AgentMail inbox ID/address (or QUARTZ_CHANNEL_INBOX).",
+        help="Email inbox ID/address (or QUARTZ_CHANNEL_INBOX).",
     )
     parser.add_argument(
         "--allow",
@@ -45,6 +59,28 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         type=Path,
         default=DEFAULT_KEY_FILE,
         help=f"Path to file containing AgentMail API key (default: {DEFAULT_KEY_FILE}).",
+    )
+    parser.add_argument(
+        "--jmap-url",
+        default=os.getenv("QUARTZ_JMAP_URL"),
+        help="JMAP server base URL or session URL (required when --transport jmap; or QUARTZ_JMAP_URL).",
+    )
+    parser.add_argument(
+        "--jmap-username",
+        default=os.getenv("QUARTZ_JMAP_USERNAME"),
+        help="JMAP login username (defaults to --inbox; or QUARTZ_JMAP_USERNAME).",
+    )
+    parser.add_argument(
+        "--password-file",
+        type=Path,
+        default=DEFAULT_PASSWORD_FILE,
+        help=f"Path to file containing JMAP password (default: {DEFAULT_PASSWORD_FILE}).",
+    )
+    parser.add_argument(
+        "--max-attachment-mb",
+        type=float,
+        default=None,
+        help="Max attachment size in MB for JMAP inbound/outbound (default: adapter default, 50 MB).",
     )
     parser.add_argument(
         "--cwd",
@@ -92,6 +128,12 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
             default=False,
             help="Process existing inbox history on first startup instead of starting from a clean baseline.",
         )
+        parser.add_argument(
+            "--insecure-tls",
+            action="store_true",
+            default=False,
+            help="Disable TLS certificate verification for JMAP local dev testing (UNSAFE).",
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     email_parser = sub.add_parser(
         "email",
         aliases=["run"],
-        help="Run the AgentMail email channel gateway daemon.",
+        help="Run the email channel gateway daemon (AgentMail or JMAP).",
     )
     _add_email_options(email_parser)
 
@@ -133,6 +175,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_transport(args: argparse.Namespace) -> str:
+    return str(getattr(args, "transport", None) or "agentmail").strip().lower()
+
+
 def _resolve_allowlist(explicit: list[str]) -> list[str]:
     senders = [s.strip().lower() for s in explicit if s.strip()]
     if not senders:
@@ -151,6 +197,69 @@ def _require_inbox_and_allow(parser: argparse.ArgumentParser, args: argparse.Nam
     return inbox, senders
 
 
+def _validate_max_attachment_mb(parser: argparse.ArgumentParser, value: float | None) -> int | None:
+    if value is None:
+        return None
+    if not math.isfinite(value) or value <= 0:
+        parser.error("--max-attachment-mb must be greater than 0.")
+    return max(1, int(value * 1024 * 1024))
+
+
+def _sanitize_url_for_display(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if not parsed.scheme or not parsed.netloc:
+        return url.strip()
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def build_channel_adapter(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    *,
+    inbox: str,
+) -> ChannelAdapter:
+    """Construct the configured :class:`ChannelAdapter` for `quartz channel` commands."""
+    transport = _resolve_transport(args)
+    if transport == "agentmail":
+        from quartz.channels.agentmail import AgentMailAdapter, load_api_key
+
+        api_key = load_api_key(api_key_file=getattr(args, "api_key_file", None))
+        return AgentMailAdapter(inbox_id=inbox, api_key=api_key)
+
+    if transport == "jmap":
+        from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
+
+        jmap_url = (getattr(args, "jmap_url", None) or "").strip()
+        if not jmap_url:
+            parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
+        max_bytes = _validate_max_attachment_mb(parser, getattr(args, "max_attachment_mb", None))
+        effective_max = max_bytes if max_bytes is not None else DEFAULT_MAX_ATTACHMENT_BYTES
+        username = (getattr(args, "jmap_username", None) or "").strip() or inbox
+        password = load_password(password_file=getattr(args, "password_file", None))
+        insecure_tls = bool(getattr(args, "insecure_tls", False))
+        if insecure_tls:
+            print(
+                "WARNING: --insecure-tls is enabled. TLS certificate verification is DISABLED for JMAP!",
+                file=sys.stderr,
+            )
+        config = JmapConfig(
+            server_url=jmap_url,
+            username=username,
+            password=password,
+            self_address=inbox,
+            max_attachment_bytes=effective_max,
+            max_inbound_attachment_bytes=effective_max,
+            verify_tls=not insecure_tls,
+        )
+        return JmapAdapter(config)
+
+    parser.error(f"Unsupported transport {transport!r}. Choose one of: {', '.join(SUPPORTED_TRANSPORTS)}.")
+
+
 def render_systemd_unit(
     *,
     inbox: str,
@@ -165,20 +274,56 @@ def render_systemd_unit(
     max_replies_per_hour: int | None = None,
     state_db: Path | None = None,
     executable: str = "quartz",
+    transport: str = "agentmail",
+    jmap_url: str | None = None,
+    jmap_username: str | None = None,
+    password_file: Path = DEFAULT_PASSWORD_FILE,
+    max_attachment_mb: float | None = None,
 ) -> str:
     """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
     work_dir = cwd if cwd is not None else Path.home()
-    cmd: list[str] = [
-        executable,
-        "channel",
-        "email",
-        "--inbox",
-        inbox,
-        "--api-key-file",
-        str(api_key_file),
-        "--cwd",
-        str(work_dir),
-    ]
+    norm_transport = transport.strip().lower()
+    if norm_transport == "agentmail":
+        cmd: list[str] = [
+            executable,
+            "channel",
+            "email",
+            "--inbox",
+            inbox,
+            "--api-key-file",
+            str(api_key_file),
+            "--cwd",
+            str(work_dir),
+        ]
+    elif norm_transport == "jmap":
+        url = (jmap_url or "").strip()
+        if not url:
+            raise ValueError("jmap_url is required when transport='jmap'")
+        if max_attachment_mb is not None and (not math.isfinite(max_attachment_mb) or max_attachment_mb <= 0):
+            raise ValueError("max_attachment_mb must be greater than 0")
+        cmd = [
+            executable,
+            "channel",
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            inbox,
+            "--jmap-url",
+            url,
+            "--password-file",
+            str(password_file),
+            "--cwd",
+            str(work_dir),
+        ]
+        username = (jmap_username or "").strip()
+        if username and username != inbox:
+            cmd.extend(["--jmap-username", username])
+        if max_attachment_mb is not None:
+            cmd.extend(["--max-attachment-mb", str(max_attachment_mb)])
+    else:
+        raise ValueError(f"Unsupported transport: {transport!r}")
+
     for sender in allowed_senders:
         cmd.extend(["--allow", sender])
     if provider:
@@ -270,7 +415,6 @@ def _attach_channel_stderr_logging() -> None:
 
 
 def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    from quartz.channels.agentmail import AgentMailAdapter, load_api_key
     from quartz.channels.gateway import ChannelGateway, GatewayConfig
     from quartz.channels.guard import InboundGuard
     from quartz.channels.store import ChannelStore
@@ -286,7 +430,8 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             file=sys.stderr,
         )
 
-    api_key = load_api_key(api_key_file=args.api_key_file)
+    transport = _resolve_transport(args)
+    adapter = build_channel_adapter(parser, args, inbox=inbox)
     store = ChannelStore(args.state_db)
     guard = InboundGuard(
         self_address=inbox,
@@ -294,7 +439,6 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         require_auth=not args.allow_unauthenticated,
         max_replies_per_hour=args.max_replies_per_hour,
     )
-    adapter = AgentMailAdapter(inbox_id=inbox, api_key=api_key)
     config = GatewayConfig(
         cwd=args.cwd,
         provider=args.provider,
@@ -305,8 +449,12 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         max_replies_per_hour=args.max_replies_per_hour,
         process_backlog=args.process_backlog,
     )
+    server_info = ""
+    if transport == "jmap" and args.jmap_url:
+        server_info = f", server={_sanitize_url_for_display(args.jmap_url)}"
     print(
-        f"quartz channel email listening on {inbox} (allow={', '.join(senders)}, state={args.state_db}) — Ctrl-C to stop",
+        f"quartz channel email listening on {inbox} "
+        f"(transport={transport}{server_info}, allow={', '.join(senders)}, state={args.state_db}) — Ctrl-C to stop",
         file=sys.stderr,
         flush=True,
     )
@@ -343,6 +491,11 @@ def _run_status_command(args: argparse.Namespace) -> None:
 
 def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     inbox, senders = _require_inbox_and_allow(parser, args)
+    transport = _resolve_transport(args)
+    if transport == "jmap":
+        if not (args.jmap_url or "").strip():
+            parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
+        _validate_max_attachment_mb(parser, args.max_attachment_mb)
     unit = render_systemd_unit(
         inbox=inbox,
         allowed_senders=senders,
@@ -356,6 +509,11 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         max_replies_per_hour=args.max_replies_per_hour,
         state_db=args.state_db,
         executable=shutil.which("quartz") or "quartz",
+        transport=transport,
+        jmap_url=args.jmap_url,
+        jmap_username=args.jmap_username,
+        password_file=args.password_file,
+        max_attachment_mb=args.max_attachment_mb,
     )
     if not args.install:
         print(unit, end="")
