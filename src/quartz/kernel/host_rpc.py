@@ -46,7 +46,15 @@ class HostRpcHandler:
         self._todo_handler: Callable[[Any], Any] | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._owner_loop: asyncio.AbstractEventLoop | None = None
-        self._server_cache: tuple[int, tuple[int | None, int | None], frozenset[str] | None, list[str]] | None = None
+        self._server_cache: (
+            tuple[
+                int,
+                tuple[tuple[int, int, int] | None, tuple[int, int, int] | None],
+                frozenset[str] | None,
+                list[str],
+            ]
+            | None
+        ) = None
 
     def set_todo_handler(self, handler: Callable[[Any], Any] | None) -> None:
         self._todo_handler = handler
@@ -58,15 +66,14 @@ class HostRpcHandler:
             sink.append(img)
 
     def get_host_mcp(self) -> Any:
+        if self.shared_host_mcp:
+            from quartz.mcp.pool import get_shared_host_mcp_pool
+
+            return get_shared_host_mcp_pool().get_manager(self.cwd, on_image=self._dispatch_host_image)
         if self._host_mcp is None:
-            if self.shared_host_mcp:
-                from quartz.mcp.pool import get_shared_host_mcp_pool
+            from quartz.mcp.client import MCPManager
 
-                self._host_mcp = get_shared_host_mcp_pool().get_manager(self.cwd, on_image=self._dispatch_host_image)
-            else:
-                from quartz.mcp.client import MCPManager
-
-                self._host_mcp = MCPManager(cwd=self.cwd, on_image=self._dispatch_host_image)
+            self._host_mcp = MCPManager(cwd=self.cwd, on_image=self._dispatch_host_image)
         return self._host_mcp
 
     def cancel_request(self, req_id: str) -> None:
@@ -88,16 +95,19 @@ class HostRpcHandler:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
 
-    def _mcp_config_mtimes(self) -> tuple[int | None, int | None]:
-        def _mtime(p: Path) -> int | None:
+    def _mcp_config_mtimes(self) -> tuple[tuple[int, int, int] | None, tuple[int, int, int] | None]:
+        from quartz.mcp.config import default_mcp_config_path, project_mcp_config_path
+
+        def _sig(p: Path) -> tuple[int, int, int] | None:
             try:
-                return p.stat().st_mtime_ns
+                st = p.stat()
+                return (st.st_ino, st.st_mtime_ns, st.st_size)
             except OSError:
                 return None
 
         return (
-            _mtime(Path.home() / ".quartz" / "mcp.json"),
-            _mtime(self.cwd / ".quartz" / "mcp.json"),
+            _sig(default_mcp_config_path()),
+            _sig(project_mcp_config_path(self.cwd)),
         )
 
     def _invalidate_server_cache(self) -> None:
@@ -250,9 +260,12 @@ class HostRpcHandler:
                     }
                 )
             return
+        from quartz.mcp.client import _IMAGE_CALLBACK
+
         mgr = self.get_host_mcp()
         images: list[dict[str, str]] = []
         token = _HOST_IMAGE_SINK.set(images)
+        cb_token = _IMAGE_CALLBACK.set(self._dispatch_host_image)
         try:
             if method == "mcp.list_tools":
                 req_server = params.get("server")
@@ -311,6 +324,7 @@ class HostRpcHandler:
                 }
             )
         finally:
+            _IMAGE_CALLBACK.reset(cb_token)
             _HOST_IMAGE_SINK.reset(token)
 
     def _filter_mcp_servers(self, servers: Any) -> Any:
