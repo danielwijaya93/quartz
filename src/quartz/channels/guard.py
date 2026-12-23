@@ -12,8 +12,18 @@ from quartz.channels.types import InboundMessage
 __all__ = ["ControlIntent", "GuardAction", "GuardDecision", "InboundGuard"]
 
 _AUTO_PRECEDENCE = frozenset({"bulk", "junk", "auto_reply", "list"})
-_AUTO_SENDER_PREFIXES = ("mailer-daemon@", "postmaster@", "noreply@", "no-reply@")
+_AUTO_SENDER_PREFIXES = (
+    "mailer-daemon@",
+    "postmaster@",
+    "noreply@",
+    "no-reply@",
+    "bounce@",
+    "donotreply@",
+    "do-not-reply@",
+)
 _ABORT_COMMANDS = frozenset({"stop", "cancel", "abort", "/stop", "/cancel"})
+_SIGNATURE_DELIMITERS = frozenset({"--", "—", "___"})
+_MOBILE_FOOTER_PREFIXES = ("sent from my ", "get outlook for ")
 
 
 class GuardAction(enum.Enum):
@@ -67,6 +77,15 @@ def _is_auto_message(sender: str, headers: dict[str, str]) -> str | None:
     precedence = _header_value(headers, "precedence")
     if precedence in _AUTO_PRECEDENCE:
         return f"Precedence header: {precedence}"
+    x_autoreply = _header_value(headers, "x-autoreply")
+    if x_autoreply is not None and x_autoreply not in ("", "no", "false", "0"):
+        return f"X-Autoreply header: {x_autoreply}"
+    x_suppress = _header_value(headers, "x-auto-response-suppress")
+    if x_suppress:
+        return f"X-Auto-Response-Suppress header: {x_suppress}"
+    list_id = _header_value(headers, "list-id")
+    if list_id:
+        return f"List-Id header: {list_id}"
     return None
 
 
@@ -100,6 +119,14 @@ class InboundGuard:
             return GuardDecision(GuardAction.REJECT_UNAUTHENTICATED, "sender failed authentication")
         if sender not in self.allowlist:
             return GuardDecision(GuardAction.REJECT_UNTRUSTED, f"sender not in allowlist: {sender}")
+        reply_to = _header_value(msg.headers, "reply-to")
+        if reply_to:
+            reply_to_addr = extract_email_address(reply_to)
+            if reply_to_addr and reply_to_addr not in self.allowlist:
+                return GuardDecision(
+                    GuardAction.REJECT_UNTRUSTED,
+                    f"Reply-To header not in allowlist: {reply_to_addr}",
+                )
         return GuardDecision(GuardAction.ALLOW, "allowed")
 
     def check_outbound_rate(self, recent_count: int) -> GuardDecision:
@@ -113,7 +140,16 @@ class InboundGuard:
 
     def classify_mid_turn(self, text: str) -> ControlIntent:
         """Classify a mid-turn follow-up message as an abort command or normal steering."""
-        normalized = text.strip().lower().rstrip(".!")
-        if normalized in _ABORT_COMMANDS:
-            return ControlIntent.ABORT
+        body_lines: list[str] = []
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            lowered = stripped.lower()
+            if stripped in _SIGNATURE_DELIMITERS or lowered.startswith(_MOBILE_FOOTER_PREFIXES):
+                break
+            if stripped:
+                body_lines.append(stripped)
+        if len(body_lines) == 1:
+            normalized = body_lines[0].lower().rstrip(".!")
+            if normalized in _ABORT_COMMANDS:
+                return ControlIntent.ABORT
         return ControlIntent.NORMAL

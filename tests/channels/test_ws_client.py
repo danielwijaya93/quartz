@@ -188,3 +188,50 @@ async def test_bad_accept_header_rejected() -> None:
     async with server:
         with pytest.raises(WebSocketError, match="Sec-WebSocket-Accept"):
             await AsyncWebSocketClient.connect(f"ws://127.0.0.1:{port}/", ping_interval=0)
+
+
+async def test_handshake_incomplete_read_raises_websocket_error() -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"HTTP/1.1 101 Switching")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        with pytest.raises(WebSocketError, match="handshake read failed"):
+            await AsyncWebSocketClient.connect(f"ws://127.0.0.1:{port}/", ping_interval=0)
+
+
+async def test_pong_timeout_closes_transport_and_wakes_recv() -> None:
+    saw_ping = asyncio.Event()
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await _server_handshake(reader, writer)
+            _, opcode, _, _ = await _read_client_frame(reader)
+            if opcode == 0x9:
+                saw_ping.set()
+            # Intentionally never send a pong and stay open until aborted.
+            await asyncio.sleep(5)
+        except (asyncio.IncompleteReadError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        ws = await AsyncWebSocketClient.connect(
+            f"ws://127.0.0.1:{port}/",
+            ping_interval=0.05,
+            pong_timeout=0.05,
+        )
+        try:
+            with pytest.raises(WebSocketError):
+                await asyncio.wait_for(ws.recv_text(), timeout=2.0)
+        finally:
+            await ws.close()
+
+    assert saw_ping.is_set()

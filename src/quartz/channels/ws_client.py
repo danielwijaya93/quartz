@@ -10,6 +10,7 @@ import logging
 import os
 import ssl
 import struct
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
@@ -126,13 +127,16 @@ def _build_handshake_request(
 
 async def _read_http_headers(reader: asyncio.StreamReader) -> tuple[int, dict[str, str]]:
     buf = bytearray()
-    while b"\r\n\r\n" not in buf:
-        chunk = await reader.readuntil(b"\r\n")
-        buf.extend(chunk)
-        if len(buf) > _MAX_HEADER_BYTES:
-            raise WebSocketError("WebSocket handshake response headers exceed limit")
-        if buf.endswith(b"\r\n\r\n"):
-            break
+    try:
+        while b"\r\n\r\n" not in buf:
+            chunk = await reader.readuntil(b"\r\n")
+            buf.extend(chunk)
+            if len(buf) > _MAX_HEADER_BYTES:
+                raise WebSocketError("WebSocket handshake response headers exceed limit")
+            if buf.endswith(b"\r\n\r\n"):
+                break
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError) as exc:
+        raise WebSocketError(f"WebSocket handshake read failed: {exc}") from exc
 
     raw_text = bytes(buf).decode("latin-1")
     lines = [line for line in raw_text.split("\r\n") if line]
@@ -181,11 +185,15 @@ class AsyncWebSocketClient:
         writer: asyncio.StreamWriter,
         *,
         ping_interval: float = 30.0,
+        pong_timeout: float = 15.0,
     ) -> None:
         self._reader = reader
         self._writer = writer
         self._write_lock = asyncio.Lock()
         self._ping_interval = ping_interval
+        self._pong_timeout = pong_timeout
+        self._last_rx = time.monotonic()
+        self._pong_event = asyncio.Event()
         self._closed = False
         self._ping_task: asyncio.Task[None] | None = None
         if ping_interval > 0:
@@ -199,6 +207,7 @@ class AsyncWebSocketClient:
         headers: Mapping[str, str] | None = None,
         connect_timeout: float = 15.0,
         ping_interval: float = 30.0,
+        pong_timeout: float = 15.0,
     ) -> AsyncWebSocketClient:
         host_header, port, target, use_tls = _parse_ws_url(url)
         parsed = urlsplit(url)
@@ -237,7 +246,7 @@ class AsyncWebSocketClient:
                 await writer.wait_closed()
             raise
 
-        return cls(reader, writer, ping_interval=ping_interval)
+        return cls(reader, writer, ping_interval=ping_interval, pong_timeout=pong_timeout)
 
     async def __aenter__(self) -> AsyncWebSocketClient:
         return self
@@ -245,17 +254,30 @@ class AsyncWebSocketClient:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
+    def _force_close_transport(self) -> None:
+        with suppress(OSError):
+            self._writer.close()
+        transport = getattr(self._writer, "transport", None)
+        if transport is not None and hasattr(transport, "abort"):
+            with suppress(OSError):
+                transport.abort()
+
     async def _keepalive_loop(self) -> None:
         try:
             while not self._closed:
                 await asyncio.sleep(self._ping_interval)
                 if self._closed:
                     return
+                self._pong_event.clear()
                 await self.send_ping()
+                if self._pong_timeout > 0:
+                    await asyncio.wait_for(self._pong_event.wait(), timeout=self._pong_timeout)
         except asyncio.CancelledError:
             return
-        except (OSError, WebSocketError) as exc:
-            logger.debug("WebSocket keepalive ping stopped: %s", exc)
+        except (TimeoutError, OSError, WebSocketError) as exc:
+            logger.warning("WebSocket keepalive failed (%s); closing transport", exc)
+            self._closed = True
+            self._force_close_transport()
 
     async def _send_frame(self, opcode: int, payload: bytes) -> None:
         if self._closed:
@@ -280,7 +302,7 @@ class AsyncWebSocketClient:
     async def _read_exact(self, n: int) -> bytes:
         try:
             return await self._reader.readexactly(n)
-        except asyncio.IncompleteReadError as exc:
+        except (asyncio.IncompleteReadError, OSError) as exc:
             raise WebSocketError("Unexpected EOF while reading WebSocket frame") from exc
 
     async def _read_frame(self) -> tuple[bool, int, bytes]:
@@ -309,6 +331,7 @@ class AsyncWebSocketClient:
             await self.send_pong(payload)
             return
         if opcode == _OP_PONG:
+            self._pong_event.set()
             return
         if opcode == _OP_CLOSE:
             code, reason = _decode_close_payload(payload)
@@ -323,6 +346,7 @@ class AsyncWebSocketClient:
 
         while True:
             fin, opcode, payload = await self._read_frame()
+            self._last_rx = time.monotonic()
             if opcode >= 0x8:
                 await self._handle_control_frame(opcode, payload)
                 continue
@@ -363,12 +387,12 @@ class AsyncWebSocketClient:
                 await ping_task
 
         close_payload = struct.pack("!H", code) + reason.encode("utf-8")[:123]
-        with suppress(OSError, WebSocketError):
+        with suppress(TimeoutError, OSError, WebSocketError):
             frame = _encode_frame(_OP_CLOSE, close_payload, masked=True)
             async with self._write_lock:
                 self._writer.write(frame)
-                await self._writer.drain()
+                await asyncio.wait_for(self._writer.drain(), timeout=2.0)
 
         self._writer.close()
-        with suppress(OSError):
-            await self._writer.wait_closed()
+        with suppress(TimeoutError, OSError):
+            await asyncio.wait_for(self._writer.wait_closed(), timeout=2.0)

@@ -74,9 +74,9 @@ class DetachedJobRegistry:
                 out.append((child, meta))
         return out
 
-    def find(self, pid: int) -> _Detached | None:
+    def find(self, pid: int, *, session_id: str | None = None) -> _Detached | None:
         for job_dir, meta in self._metas():
-            if int(meta["pid"]) == pid:
+            if int(meta["pid"]) == pid and self._matches_session(meta, session_id):
                 return job_dir, meta
         return None
 

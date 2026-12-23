@@ -21,15 +21,17 @@ from quartz.channels.format import (
 )
 from quartz.channels.guard import ControlIntent, InboundGuard
 from quartz.channels.store import ChannelStore
-from quartz.channels.types import ChannelAdapter, InboundMessage, OutboundAttachment, OutboundReply
+from quartz.channels.types import ChannelAdapter, InboundMessage, MessageHandler, OutboundAttachment, OutboundReply
 from quartz.core.background import drain_runtime_bash_events, running_bash_count
 from quartz.core.images import build_user_content
 from quartz.core.loop import AbortSignal, SteeringQueue
+from quartz.core.providers_service import discovered_input_modalities
 from quartz.core.runtime import AgentRuntime
 from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
-from quartz.errors import SessionLockedError
+from quartz.errors import SessionLockedError, SessionNotFoundError
 from quartz.kernel.base import CellResult
-from quartz.media import MEDIA_MIME_TYPES, MediaAttachment, load_media_file
+from quartz.kernel.detached_jobs import DetachedJobRegistry
+from quartz.media import MEDIA_MIME_TYPES, MediaAttachment, load_media_file, modality_for_mime
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,7 @@ class GatewayConfig:
     idle_timeout_s: float = 1800.0
     catchup_interval_s: float = 300.0
     max_replies_per_hour: int = 10
+    process_backlog: bool = False
 
 
 def _build_bootstrap_options(config: GatewayConfig, resume_id: str | None) -> BootstrapOptions:
@@ -161,6 +164,13 @@ class ChannelTurnView(TurnView):
         del tool_call_id, code
         # Narration before an ipython tool call is intermediate, not the final reply.
         self._turn_text_parts.clear()
+        self.streamed_any[0] = False
+
+    def on_steering(self, text: str) -> None:
+        del text
+        # Abandoned partial text before mid-turn steering is not the final reply.
+        self._turn_text_parts.clear()
+        self.streamed_any[0] = False
 
     def on_tool_result(self, tool_call_id: str, cell: CellResult) -> None:
         del tool_call_id
@@ -185,8 +195,24 @@ class ChannelTurnView(TurnView):
         return tuple(self._attached_paths)
 
 
-def _load_media_if_supported(path: Path) -> MediaAttachment | None:
-    if path.suffix.lower() not in MEDIA_MIME_TYPES:
+def _get_allowed_modalities(rt: AgentRuntime) -> set[str]:
+    mods = discovered_input_modalities(
+        getattr(rt, "provider_name", ""),
+        getattr(rt, "model", ""),
+    )
+    return set(mods) if mods else {"image"}
+
+
+def _load_media_if_supported(
+    path: Path,
+    *,
+    allowed_modalities: set[str] | frozenset[str] | None = None,
+) -> MediaAttachment | None:
+    mime = MEDIA_MIME_TYPES.get(path.suffix.lower())
+    if mime is None:
+        return None
+    effective = allowed_modalities if allowed_modalities else {"image"}
+    if modality_for_mime(mime) not in effective:
         return None
     try:
         return load_media_file(path)
@@ -215,6 +241,10 @@ class ThreadActor:
         config: GatewayConfig,
         runtime_factory: RuntimeFactory,
         loop_fn: Any = None,
+        last_reply_to: str | None = None,
+        last_sender: str | None = None,
+        subject: str = "",
+        on_parked: Callable[[str], None] | None = None,
     ) -> None:
         self.channel = channel
         self.thread_id = thread_id
@@ -224,6 +254,7 @@ class ThreadActor:
         self.config = config
         self._runtime_factory = runtime_factory
         self._loop_fn = loop_fn
+        self._on_parked = on_parked
 
         self.runtime: AgentRuntime | None = None
         self._lock_handle: Any = None
@@ -232,12 +263,29 @@ class ThreadActor:
         self._abort: AbortSignal | None = None
         self._turn_in_progress = False
         self._task: asyncio.Task[None] | None = None
-        self._last_reply_to: str | None = None
-        self._last_sender: str | None = None
-        self._subject = ""
+        self._last_reply_to: str | None = last_reply_to
+        self._last_sender: str | None = last_sender
+        self._subject = subject
         self._last_activity = time.monotonic()
+        self._steered_records: list[tuple[str, InboundMessage]] = []
+        self._pending_abort_messages: list[InboundMessage] = []
 
-    def enqueue(self, msg: InboundMessage) -> None:
+    async def _enqueue_mid_turn(self, msg: InboundMessage) -> bool:
+        if self.guard.classify_mid_turn(msg.text) is ControlIntent.ABORT and self._abort is not None:
+            self._pending_abort_messages.append(msg)
+            self._abort.trigger("user cancelled via channel")
+            return True
+        if self._steering is not None:
+            saved_files: list[Path] = []
+            if msg.attachments and self.runtime is not None:
+                saved_files = await self._download_attachments_raw(self.runtime, msg)
+            steered_text = format_inbound_prompt(msg, downloaded_files=saved_files or None)
+            self._steered_records.append((steered_text, msg))
+            self._steering.put_nowait(steered_text)
+            return True
+        return False
+
+    async def enqueue(self, msg: InboundMessage) -> None:
         """Accept an inbound message, steering/aborting mid-turn or queueing for the worker."""
         self._last_reply_to = msg.message_id
         self._last_sender = msg.sender
@@ -245,13 +293,8 @@ class ThreadActor:
             self._subject = msg.subject.strip()
         self._last_activity = time.monotonic()
 
-        if self._turn_in_progress:
-            if self.guard.classify_mid_turn(msg.text) is ControlIntent.ABORT and self._abort is not None:
-                self._abort.trigger("user cancelled via channel")
-                return
-            if self._steering is not None:
-                self._steering.put_nowait(format_inbound_prompt(msg))
-                return
+        if self._turn_in_progress and await self._enqueue_mid_turn(msg):
+            return
 
         self._inbox.put_nowait(msg)
         self._ensure_worker()
@@ -276,7 +319,14 @@ class ThreadActor:
         Returns ``(should_continue, next_message)`` without re-queueing popped messages.
         """
         remaining = max(0.0, (self._last_activity + self.config.idle_timeout_s) - time.monotonic())
-        wait_timeout = min(remaining, 0.25) if self.runtime is not None else remaining
+        checked_busy = False
+        if self.runtime is not None and remaining <= 0:
+            if self._can_evict():
+                return False, None
+            checked_busy = True
+            wait_timeout = min(1.0, max(0.05, self.config.idle_timeout_s))
+        else:
+            wait_timeout = min(remaining, 0.25) if self.runtime is not None else remaining
         inbox_task: asyncio.Task[InboundMessage] = asyncio.create_task(self._inbox.get())
         wait_tasks: list[asyncio.Task[Any]] = [inbox_task]
         kernel_task: asyncio.Task[bool] | None = None
@@ -300,6 +350,8 @@ class ThreadActor:
         if kernel_task is not None and kernel_task in done and kernel_task.result():
             return True, None
 
+        if checked_busy:
+            return True, None
         idle_elapsed = (time.monotonic() - self._last_activity) >= self.config.idle_timeout_s
         return (not (idle_elapsed and self._can_evict())), None
 
@@ -321,7 +373,25 @@ class ThreadActor:
                 continue
             if not should_continue:
                 await self._park_runtime()
+                if not self._inbox.empty():
+                    continue
+                if self._on_parked is not None:
+                    self._on_parked(self.thread_id)
                 return
+
+    async def _load_runtime_with_recovery(self, resume_id: str | None) -> tuple[AgentRuntime, bool]:
+        if resume_id is None:
+            return await asyncio.to_thread(self._runtime_factory, resume_id=None), False
+        try:
+            return await asyncio.to_thread(self._runtime_factory, resume_id=resume_id), False
+        except (SessionNotFoundError, FileNotFoundError) as exc:
+            logger.warning(
+                "Session %s for thread %s missing (%s); creating a fresh session",
+                resume_id,
+                self.thread_id,
+                exc,
+            )
+            return await asyncio.to_thread(self._runtime_factory, resume_id=None), True
 
     async def _ensure_runtime(self, subject: str) -> tuple[AgentRuntime, bool]:
         """Load or resume the thread's runtime. Return ``(runtime, is_first_turn)``."""
@@ -330,9 +400,9 @@ class ThreadActor:
 
         existing = await asyncio.to_thread(self.store.get_thread, self.channel, self.thread_id)
         resume_id = existing.session_id if existing is not None else None
-        rt = await asyncio.to_thread(self._runtime_factory, resume_id=resume_id)
+        rt, recovered = await self._load_runtime_with_recovery(resume_id)
         is_first_turn = existing is None
-        if is_first_turn:
+        if is_first_turn or recovered:
             title = normalize_session_title(subject)
             set_name = getattr(rt.active_session, "set_name", None)
             if callable(set_name):
@@ -344,6 +414,8 @@ class ThreadActor:
                 self.thread_id,
                 rt.active_session.id,
                 title,
+                last_message_id=self._last_reply_to,
+                last_sender=self._last_sender,
                 status="idle",
             )
         try:
@@ -355,6 +427,15 @@ class ThreadActor:
         self.runtime = rt
         return rt, is_first_turn
 
+    async def _close_runtime_client(self, rt: AgentRuntime) -> None:
+        aclose = getattr(rt.client, "aclose", None)
+        if not callable(aclose):
+            return
+        with contextlib.suppress(Exception):
+            result = aclose()
+            if asyncio.iscoroutine(result) or hasattr(result, "__await__"):
+                await result
+
     async def _park_runtime(self) -> None:
         rt = self.runtime
         lock_handle = self._lock_handle
@@ -365,33 +446,66 @@ class ThreadActor:
                 await asyncio.to_thread(rt.persist)
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(rt.kernel.close)
+            await self._close_runtime_client(rt)
         if lock_handle is not None:
             await asyncio.to_thread(_release_session_lock, lock_handle)
 
-    async def _download_attachments(
-        self,
-        rt: AgentRuntime,
-        msg: InboundMessage,
-    ) -> tuple[list[MediaAttachment], list[Path]]:
+    async def _download_attachments_raw(self, rt: AgentRuntime, msg: InboundMessage) -> list[Path]:
         if not msg.attachments:
-            return [], []
+            return []
         dest_dir = await asyncio.to_thread(_ensure_inbound_dir, rt.scratch_dir, self.config.cwd)
-        media_atts: list[MediaAttachment] = []
-        file_paths: list[Path] = []
+        saved_paths: list[Path] = []
         for att in msg.attachments:
             try:
                 saved = await self.adapter.download_attachment(msg, att, dest_dir)
             except Exception:
                 logger.warning("Failed downloading attachment %s", att.filename, exc_info=True)
                 continue
-            if saved is None:
-                continue
-            media = await asyncio.to_thread(_load_media_if_supported, saved)
+            if saved is not None:
+                saved_paths.append(saved)
+        return saved_paths
+
+    async def _download_attachments(
+        self,
+        rt: AgentRuntime,
+        msg: InboundMessage,
+    ) -> tuple[list[MediaAttachment], list[Path]]:
+        saved_paths = await self._download_attachments_raw(rt, msg)
+        if not saved_paths:
+            return [], []
+        allowed_mods = _get_allowed_modalities(rt)
+        media_atts: list[MediaAttachment] = []
+        file_paths: list[Path] = []
+        for saved in saved_paths:
+            media = await asyncio.to_thread(_load_media_if_supported, saved, allowed_modalities=allowed_mods)
             if media is not None:
                 media_atts.append(media)
             else:
                 file_paths.append(saved)
         return media_atts, file_paths
+
+    async def _safe_send_error(
+        self,
+        *,
+        in_reply_to: str | None,
+        recipient: str | None,
+        subject: str,
+        text: str,
+    ) -> None:
+        try:
+            await self._send_rate_limited(
+                in_reply_to=in_reply_to,
+                recipient=recipient,
+                subject=subject,
+                text=text,
+            )
+        except Exception:
+            logger.warning("Failed sending error reply for thread %s", self.thread_id, exc_info=True)
+
+    async def _mark_inbound_processed(self, msg: InboundMessage) -> None:
+        await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "processed")
+        with contextlib.suppress(Exception):
+            await self.adapter.mark_processed(msg)
 
     async def _handle_inbound_message(self, msg: InboundMessage) -> None:
         try:
@@ -403,25 +517,38 @@ class ThreadActor:
                 is_first_turn=is_first_turn,
             )
             rt.messages.append({"role": "user", "content": build_user_content(prompt_text, media_atts)})
-            await self._execute_turn(
+            status = await self._execute_turn(
                 rt,
                 in_reply_to=msg.message_id,
                 recipient=msg.sender,
                 subject=msg.subject or self._subject,
             )
-            await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "processed")
-            with contextlib.suppress(Exception):
-                await self.adapter.mark_processed(msg)
+            if status in (TurnStatus.OK, TurnStatus.ABORTED):
+                await self._mark_inbound_processed(msg)
+            else:
+                await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "error")
+        except SessionLockedError:
+            logger.warning("Session locked for thread %s while handling %s", self.thread_id, msg.message_id)
+            await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "locked")
+            await self._safe_send_error(
+                in_reply_to=msg.message_id,
+                recipient=msg.sender,
+                subject=msg.subject or self._subject,
+                text=(
+                    "This thread's Quartz session is currently active in a terminal. "
+                    "Close it there and reply to retry (this message has not been applied yet)."
+                ),
+            )
         except Exception as exc:
             logger.exception("Unhandled error handling inbound message %s", msg.message_id)
             await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "error")
-            await self._send_rate_limited(
+            await self._safe_send_error(
                 in_reply_to=msg.message_id,
                 recipient=msg.sender,
                 subject=msg.subject or self._subject,
                 text=(
                     f"Quartz hit an error while handling this thread: {exc}\n\n"
-                    "Your message is saved; reply here to retry."
+                    "This message was not completed; reply here to retry."
                 ),
             )
 
@@ -429,15 +556,45 @@ class ThreadActor:
         rt = self.runtime
         if rt is None:
             return
-        notice = drain_runtime_bash_events(rt)
-        if not notice:
-            return
-        await self._execute_turn(
-            rt,
-            in_reply_to=self._last_reply_to,
-            recipient=self._last_sender,
-            subject=self._subject,
-        )
+        try:
+            notice = drain_runtime_bash_events(rt)
+            if not notice:
+                return
+            await self._execute_turn(
+                rt,
+                in_reply_to=self._last_reply_to,
+                recipient=self._last_sender,
+                subject=self._subject,
+            )
+        except Exception:
+            logger.exception("Error handling kernel events for thread %s", self.thread_id)
+
+    async def _finalize_mid_turn_messages(self, unconsumed_texts: list[str]) -> None:
+        records = list(self._steered_records)
+        aborts = list(self._pending_abort_messages)
+        self._steered_records.clear()
+        self._pending_abort_messages.clear()
+
+        remaining_unconsumed: dict[str, int] = {}
+        for text in unconsumed_texts:
+            remaining_unconsumed[text] = remaining_unconsumed.get(text, 0) + 1
+
+        requeue: list[InboundMessage] = []
+        consumed: list[InboundMessage] = []
+        for text, msg in reversed(records):
+            count = remaining_unconsumed.get(text, 0)
+            if count > 0:
+                remaining_unconsumed[text] = count - 1
+                requeue.append(msg)
+            else:
+                consumed.append(msg)
+
+        for msg in reversed(requeue):
+            self._inbox.put_nowait(msg)
+        for msg in consumed:
+            await self._mark_inbound_processed(msg)
+        for msg in aborts:
+            await self._mark_inbound_processed(msg)
 
     async def _execute_turn(
         self,
@@ -446,7 +603,7 @@ class ThreadActor:
         in_reply_to: str | None,
         recipient: str | None,
         subject: str,
-    ) -> None:
+    ) -> TurnStatus:
         view = ChannelTurnView()
         abort = AbortSignal()
         steering = SteeringQueue()
@@ -459,6 +616,7 @@ class ThreadActor:
             self.thread_id,
             "working",
             last_message_id=in_reply_to,
+            last_sender=self._last_sender,
         )
         try:
             outcome = await run_interactive_turn(
@@ -469,6 +627,11 @@ class ThreadActor:
                 loop_fn=self._loop_fn,
             )
         finally:
+            unconsumed: list[str] = []
+            while not steering.empty():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    unconsumed.append(steering.get_nowait())
+            await self._finalize_mid_turn_messages(unconsumed)
             self._turn_in_progress = False
             self._abort = None
             self._steering = None
@@ -477,6 +640,7 @@ class ThreadActor:
                 self.channel,
                 self.thread_id,
                 "idle",
+                last_sender=self._last_sender,
             )
 
         await self._deliver_outcome(
@@ -487,6 +651,7 @@ class ThreadActor:
             recipient=recipient,
             subject=subject,
         )
+        return outcome.status
 
     async def _deliver_outcome(
         self,
@@ -498,41 +663,44 @@ class ThreadActor:
         recipient: str | None,
         subject: str,
     ) -> None:
-        if status is TurnStatus.OK:
-            final_text = view.final_text
-            attachments = view.attachments
-            if is_no_reply(final_text) and not attachments:
+        try:
+            if status is TurnStatus.OK:
+                final_text = view.final_text
+                attachments = view.attachments
+                if is_no_reply(final_text) and not attachments:
+                    return
+                reply_text = "" if is_no_reply(final_text) else final_text
+                await self._send_rate_limited(
+                    in_reply_to=in_reply_to,
+                    recipient=recipient,
+                    subject=subject,
+                    text=reply_text,
+                    html=render_markdown_html(reply_text) if reply_text else None,
+                    attachments=attachments,
+                )
                 return
-            reply_text = "" if is_no_reply(final_text) else final_text
-            await self._send_rate_limited(
-                in_reply_to=in_reply_to,
-                recipient=recipient,
-                subject=subject,
-                text=reply_text,
-                html=render_markdown_html(reply_text) if reply_text else None,
-                attachments=attachments,
-            )
-            return
 
-        if status is TurnStatus.ABORTED:
-            await self._send_rate_limited(
-                in_reply_to=in_reply_to,
-                recipient=recipient,
-                subject=subject,
-                text="Stopped the current turn as requested.",
-            )
-            return
+            if status is TurnStatus.ABORTED:
+                await self._send_rate_limited(
+                    in_reply_to=in_reply_to,
+                    recipient=recipient,
+                    subject=subject,
+                    text="Stopped the current turn as requested.",
+                )
+                return
 
-        if status is TurnStatus.ERROR:
-            await self._send_rate_limited(
-                in_reply_to=in_reply_to,
-                recipient=recipient,
-                subject=subject,
-                text=(
-                    f"Quartz hit an error while handling this thread: {error}\n\n"
-                    "Your message is saved; reply here to retry."
-                ),
-            )
+            if status is TurnStatus.ERROR:
+                await self._send_rate_limited(
+                    in_reply_to=in_reply_to,
+                    recipient=recipient,
+                    subject=subject,
+                    text=(
+                        f"Quartz hit an error while handling this thread: {error}\n\n"
+                        "This message was not completed; reply here to retry."
+                    ),
+                )
+        except Exception:
+            logger.exception("Failed delivering turn outcome for thread %s", self.thread_id)
 
     async def _send_rate_limited(
         self,
@@ -596,6 +764,7 @@ class ChannelGateway:
         config: GatewayConfig,
         runtime_factory: RuntimeFactory | None = None,
         loop_fn: Any = None,
+        detached_jobs_fn: Callable[[], list[tuple[Path, dict[str, Any]]]] | None = None,
     ) -> None:
         self.adapter = adapter
         self.store = store
@@ -603,13 +772,31 @@ class ChannelGateway:
         self.config = config
         self._runtime_factory = runtime_factory or _default_runtime_factory(config)
         self._loop_fn = loop_fn
+        self._detached_jobs_fn = detached_jobs_fn or DetachedJobRegistry(lambda _: (None, {})).running_detached
         self._actors: dict[str, ThreadActor] = {}
         self._stop_event = asyncio.Event()
 
-    def _get_or_create_actor(self, thread_id: str) -> ThreadActor:
+    def _on_actor_parked(self, thread_id: str, actor: ThreadActor) -> None:
+        if self._actors.get(thread_id) is actor and actor._inbox.empty():
+            self._actors.pop(thread_id, None)
+
+    def _get_or_create_actor(
+        self,
+        thread_id: str,
+        *,
+        last_reply_to: str | None = None,
+        last_sender: str | None = None,
+        subject: str = "",
+    ) -> ThreadActor:
         actor = self._actors.get(thread_id)
         if actor is None:
-            actor = ThreadActor(
+            created: ThreadActor | None = None
+
+            def _on_parked(tid: str) -> None:
+                if created is not None:
+                    self._on_actor_parked(tid, created)
+
+            created = ThreadActor(
                 channel=self.adapter.name,
                 thread_id=thread_id,
                 adapter=self.adapter,
@@ -618,12 +805,24 @@ class ChannelGateway:
                 config=self.config,
                 runtime_factory=self._runtime_factory,
                 loop_fn=self._loop_fn,
+                last_reply_to=last_reply_to,
+                last_sender=last_sender,
+                subject=subject,
+                on_parked=_on_parked,
             )
-            self._actors[thread_id] = actor
+            self._actors[thread_id] = created
+            return created
         return actor
 
     async def handle_message(self, msg: InboundMessage) -> None:
         """Validate, deduplicate, and dispatch a single inbound message."""
+        if not msg.message_id.strip() or not msg.thread_id.strip():
+            logger.warning(
+                "Dropping inbound message with empty id (message_id=%r, thread_id=%r)",
+                msg.message_id,
+                msg.thread_id,
+            )
+            return
         decision = self.guard.check_inbound(msg)
         if not decision.allowed:
             if decision.action.value != "ignore_self":
@@ -650,7 +849,75 @@ class ChannelGateway:
         if not claimed:
             return
         actor = self._get_or_create_actor(msg.thread_id)
-        actor.enqueue(msg)
+        await actor.enqueue(msg)
+
+    async def _seed_history_message(self, msg: InboundMessage) -> None:
+        if not msg.message_id.strip() or not msg.thread_id.strip():
+            return
+        await asyncio.to_thread(
+            self.store.claim_inbound,
+            msg.channel,
+            msg.message_id,
+            msg.thread_id,
+            msg.sender,
+            status="skipped_history",
+        )
+
+    async def _rehydrate_detached_threads(self) -> None:
+        try:
+            jobs = await asyncio.to_thread(self._detached_jobs_fn)
+        except Exception:
+            logger.warning("Failed scanning detached jobs on startup", exc_info=True)
+            return
+        for _job_dir, meta in jobs:
+            sid = meta.get("session_id")
+            if not sid:
+                continue
+            rec = await asyncio.to_thread(self.store.get_thread_by_session_id, str(sid))
+            if rec is None or rec.channel != self.adapter.name or rec.thread_id in self._actors:
+                continue
+            actor = self._get_or_create_actor(
+                rec.thread_id,
+                last_reply_to=rec.last_message_id,
+                last_sender=rec.last_sender,
+                subject=rec.subject,
+            )
+            try:
+                await actor._ensure_runtime(rec.subject)
+                actor._ensure_worker()
+            except Exception:
+                logger.warning("Failed rehydrating thread %s for detached job %s", rec.thread_id, sid, exc_info=True)
+                self._actors.pop(rec.thread_id, None)
+
+    async def _retry_catchup(self, handler: MessageHandler) -> None:
+        backoffs = (0.2, 0.5)
+        for attempt in range(3):
+            try:
+                await self.adapter.catch_up(handler)
+                return
+            except Exception:
+                if attempt < len(backoffs):
+                    logger.warning(
+                        "Initial catch-up attempt %d failed for channel %s; retrying",
+                        attempt + 1,
+                        self.adapter.name,
+                        exc_info=True,
+                    )
+                    await asyncio.sleep(backoffs[attempt])
+                else:
+                    logger.exception("Initial catch-up failed after retries for channel %s", self.adapter.name)
+
+    async def _initial_sync(self) -> None:
+        channel = self.adapter.name
+        if not await asyncio.to_thread(self.store.is_channel_initialized, channel):
+            if not self.config.process_backlog:
+                await self._retry_catchup(self._seed_history_message)
+                await asyncio.to_thread(self.store.mark_channel_initialized, channel)
+            else:
+                await asyncio.to_thread(self.store.mark_channel_initialized, channel)
+                await self._retry_catchup(self.handle_message)
+            return
+        await self._retry_catchup(self.handle_message)
 
     async def _catchup_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -665,10 +932,19 @@ class ChannelGateway:
                 logger.exception("Periodic catch-up failed for channel %s", self.adapter.name)
 
     async def run(self) -> None:
-        """Start catch-up, live stream listening, and periodic reconciliation until stopped."""
+        """Start recovery, WS stream listening, catch-up, and periodic reconciliation."""
         self._stop_event.clear()
-        await self.adapter.catch_up(self.handle_message)
+        channel = self.adapter.name
+        await asyncio.to_thread(self.store.reset_stale_working_threads, channel)
+        await asyncio.to_thread(self.store.reset_queued_inbound, channel)
+        set_known = getattr(self.adapter, "set_known_check", None)
+        if callable(set_known):
+            set_known(lambda mid: self.store.is_inbound_known(channel, mid))
+        await self._rehydrate_detached_threads()
+
         start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
+        await asyncio.sleep(0)
+        await self._initial_sync()
         catchup_task = asyncio.create_task(self._catchup_loop(), name="channel-catchup-loop")
         stop_task = asyncio.create_task(self._stop_event.wait(), name="channel-stop-wait")
         try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import quartz.bootstrap as bootstrap
+import quartz.cli.app as cli
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.core.loop import TurnUsage
 from quartz.core.prompt import build_system_prompt
@@ -23,6 +25,7 @@ from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.detached_watcher import DetachedJobWatchers
 from quartz.kernel.fake import FakeKernel
 from quartz.kernel.host_bash import HostBashManager
+from quartz.mcp.pool import SharedHostMCPPool
 
 
 def test_session_locked_error_fields_and_default_message(tmp_path: Path) -> None:
@@ -69,12 +72,13 @@ def _write_fake_job(
     session_id: str | None = None,
     finished: bool = False,
     started_at: float | None = None,
+    pid: int | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     job_dir = root / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     meta: dict[str, Any] = {
         "id": job_id,
-        "pid": os.getpid(),  # alive process for running_detached checks
+        "pid": pid if pid is not None else os.getpid(),  # alive process for running_detached checks
         "command": f"echo {job_id}",
         "cwd": str(root),
         "started_at": started_at if started_at is not None else time.time(),
@@ -263,3 +267,121 @@ def test_bootstrap_channel_options_and_kernel_wiring(tmp_path: Path, monkeypatch
         assert rt.kernel.configured["session_id"] == rt.active_session.id  # type: ignore[attr-defined]
     finally:
         rt.kernel.close()
+
+
+def test_shared_host_mcp_pool_close_and_aclose_without_loop() -> None:
+    class _FakeManager:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    pool = SharedHostMCPPool()
+    mgr_sync = _FakeManager()
+    pool._managers["__global__"] = mgr_sync
+    assert pool._bridge is None
+    assert pool.manager_count() == 1
+
+    pool.close()
+    assert mgr_sync.closed == 1
+    assert pool.manager_count() == 0
+
+    mgr_async = _FakeManager()
+    pool._managers["__global__"] = mgr_async
+    asyncio.run(pool.aclose())
+    assert mgr_async.closed == 1
+    assert pool.manager_count() == 0
+
+
+def test_bootstrap_channel_passes_shared_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SESSION_DIR", str(tmp_path / "sessions"))
+    (tmp_path / "home").mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def _recording_provider(**kw: Any) -> tuple[object, str, str, str]:
+        seen_kwargs.append(dict(kw))
+        return object(), "stub", "stub-model", "medium"
+
+    monkeypatch.setattr(bootstrap, "build_provider", _recording_provider)
+
+    rt_chan, _ = build_runtime(BootstrapOptions(cwd=proj, channel=True, kernel_factory=FakeKernel))
+    rt_chan.kernel.close()
+    assert seen_kwargs[-1].get("shared_http") is True
+
+    rt_norm, _ = build_runtime(BootstrapOptions(cwd=proj, channel=False, kernel_factory=FakeKernel))
+    rt_norm.kernel.close()
+    assert "shared_http" not in seen_kwargs[-1]
+
+
+def test_cli_main_acquires_and_releases_session_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    session = Session.create(tmp_path, sessions_dir=tmp_path / "sessions")
+    fake_rt = MagicMock()
+    fake_rt.active_session = session
+    fake_rt.messages = []
+    fake_rt.kernel = MagicMock()
+    fake_rt.client = object()
+
+    lock_seen_inside: list[bool] = []
+
+    def _fake_interactive(_rt: Any, _resumed: bool) -> None:
+        lock_seen_inside.append(session.is_locked())
+
+    monkeypatch.setattr(cli, "_load_env_files", lambda: None)
+    monkeypatch.setattr(cli, "_build_runtime", lambda _args: (fake_rt, True))
+    monkeypatch.setattr(cli, "_run_interactive", _fake_interactive)
+    monkeypatch.setattr(cli, "herdr", MagicMock())
+    monkeypatch.setattr(cli, "emit_session_title", lambda *_a: None)
+    monkeypatch.setattr(cli.sys, "argv", ["quartz", "-r", session.id])
+
+    cli.main()
+    assert lock_seen_inside == [True]
+    assert session.is_locked() is False
+
+    # When already held by another handle, main() exits 1 with a clear error message.
+    existing = session.acquire_lock()
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        combined = captured.err + captured.out
+        assert session.id in combined
+        assert "another process" in combined
+    finally:
+        existing.release()
+
+
+def test_host_bash_manager_find_session_scoped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs_root = tmp_path / "bg-jobs"
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(jobs_root))
+    job_a_dir, _ = _write_fake_job(jobs_root, "job-a", session_id="sess-a", pid=111111, finished=True)
+    job_b_dir, _ = _write_fake_job(jobs_root, "job-b", session_id="sess-b", pid=222222, finished=False)
+    (job_a_dir / "output.log").write_text("from-a\n", encoding="utf-8")
+    (job_b_dir / "output.log").write_text("from-b\n", encoding="utf-8")
+
+    manager = HostBashManager(
+        cwd=tmp_path,
+        spawn_spec=lambda _cmd: (None, dict(os.environ)),
+        on_bg_update=lambda _c, _j: None,
+        on_event=lambda _ev: None,
+        session_id="sess-a",
+        adopt_detached=False,
+    )
+    try:
+        assert manager.poll_job(111111)["found"] is True
+        assert manager.tail_job(111111) == (True, "from-a\n")
+
+        assert manager.poll_job(222222)["found"] is False
+        assert manager.tail_job(222222) == (False, "")
+        assert manager.kill_job(222222) is False
+    finally:
+        manager.close_all()

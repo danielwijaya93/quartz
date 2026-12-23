@@ -127,14 +127,17 @@ def _resolve_provider_client(
             max_ctx = resolve_context_tokens(provider_name, model, client)
         return client, provider_name, model, effort, options.max_context_tokens or max_ctx
 
-    client, provider_name, model, effort = build_provider(
-        provider=options.provider or "auto",
-        model_override=options.model,
-        effort_override=options.effort,
-        session_provider=session_provider,
-        session_model=session_model,
-        session_effort=session_effort,
-    )
+    build_kwargs: dict[str, Any] = {
+        "provider": options.provider or "auto",
+        "model_override": options.model,
+        "effort_override": options.effort,
+        "session_provider": session_provider,
+        "session_model": session_model,
+        "session_effort": session_effort,
+    }
+    if options.channel:
+        build_kwargs["shared_http"] = True
+    client, provider_name, model, effort = build_provider(**build_kwargs)
     # Resolve from the offline table immediately so startup never blocks on /models;
     # refreshed in the background once the runtime is built.
     max_ctx = resolve_context_tokens(provider_name, model, client=None)

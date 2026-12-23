@@ -54,36 +54,42 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
     parser.add_argument("--provider", default=None, help="LLM provider override.")
     parser.add_argument("--model", default=None, help="Model override.")
     parser.add_argument("--effort", default=None, help="Reasoning effort override.")
+    parser.add_argument(
+        "--idle-minutes",
+        type=float,
+        default=None if for_systemd else 30.0,
+        help="Idle timeout in minutes before closing an inactive thread session (default: 30).",
+    )
+    parser.add_argument(
+        "--catchup-seconds",
+        type=float,
+        default=None if for_systemd else 300.0,
+        help="Periodic catch-up poll interval in seconds (default: 300).",
+    )
+    parser.add_argument(
+        "--max-replies-per-hour",
+        type=int,
+        default=None if for_systemd else 10,
+        help="Maximum outbound replies allowed per hour per thread (default: 10).",
+    )
+    parser.add_argument(
+        "--state-db",
+        type=Path,
+        default=None if for_systemd else DEFAULT_STATE_DB,
+        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
+    )
     if not for_systemd:
-        parser.add_argument(
-            "--idle-minutes",
-            type=float,
-            default=30.0,
-            help="Idle timeout in minutes before closing an inactive thread session (default: 30).",
-        )
-        parser.add_argument(
-            "--catchup-seconds",
-            type=float,
-            default=300.0,
-            help="Periodic catch-up poll interval in seconds (default: 300).",
-        )
-        parser.add_argument(
-            "--max-replies-per-hour",
-            type=int,
-            default=10,
-            help="Maximum outbound replies allowed per hour per thread (default: 10).",
-        )
-        parser.add_argument(
-            "--state-db",
-            type=Path,
-            default=DEFAULT_STATE_DB,
-            help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
-        )
         parser.add_argument(
             "--allow-unauthenticated",
             action="store_true",
             default=False,
             help="Allow messages lacking authentication checks (UNSAFE).",
+        )
+        parser.add_argument(
+            "--process-backlog",
+            action="store_true",
+            default=False,
+            help="Process existing inbox history on first startup instead of starting from a clean baseline.",
         )
 
 
@@ -153,6 +159,10 @@ def render_systemd_unit(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    idle_minutes: float | None = None,
+    catchup_seconds: float | None = None,
+    max_replies_per_hour: int | None = None,
+    state_db: Path | None = None,
     executable: str = "quartz",
 ) -> str:
     """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
@@ -176,8 +186,18 @@ def render_systemd_unit(
         cmd.extend(["--model", model])
     if effort:
         cmd.extend(["--effort", effort])
+    if idle_minutes is not None:
+        cmd.extend(["--idle-minutes", str(idle_minutes)])
+    if catchup_seconds is not None:
+        cmd.extend(["--catchup-seconds", str(catchup_seconds)])
+    if max_replies_per_hour is not None:
+        cmd.extend(["--max-replies-per-hour", str(max_replies_per_hour)])
+    if state_db is not None:
+        cmd.extend(["--state-db", str(state_db)])
 
-    exec_start = shlex.join(cmd)
+    wd_str = str(work_dir)
+    wd_line = f'WorkingDirectory="{wd_str}"' if " " in wd_str else f"WorkingDirectory={wd_str}"
+    exec_start = shlex.join(cmd).replace("%", "%%")
     return "\n".join(
         [
             "[Unit]",
@@ -187,7 +207,7 @@ def render_systemd_unit(
             "",
             "[Service]",
             "Type=simple",
-            f"WorkingDirectory={work_dir}",
+            wd_line,
             f"ExecStart={exec_start}",
             "Restart=always",
             "RestartSec=5",
@@ -221,6 +241,10 @@ async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
         for sig in installed_signals:
             with suppress(NotImplementedError, ValueError):
                 loop.remove_signal_handler(sig)
+        from quartz.providers.http_pool import close_shared_async_http_clients
+
+        with suppress(Exception):
+            await close_shared_async_http_clients()
 
 
 def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -230,7 +254,6 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     from quartz.channels.store import ChannelStore
     from quartz.logging_config import configure_logging
     from quartz.mcp.pool import close_shared_host_mcp_pool
-    from quartz.providers.http_pool import close_shared_async_http_clients
 
     configure_logging()
     inbox, senders = _require_inbox_and_allow(parser, args)
@@ -257,6 +280,7 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         idle_timeout_s=args.idle_minutes * 60.0,
         catchup_interval_s=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
+        process_backlog=args.process_backlog,
     )
     gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config)
     try:
@@ -264,8 +288,6 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     finally:
         with suppress(Exception):
             close_shared_host_mcp_pool()
-        with suppress(Exception):
-            asyncio.run(close_shared_async_http_clients())
 
 
 def _run_status_command(args: argparse.Namespace) -> None:
@@ -301,6 +323,10 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         provider=args.provider,
         model=args.model,
         effort=args.effort,
+        idle_minutes=args.idle_minutes,
+        catchup_seconds=args.catchup_seconds,
+        max_replies_per_hour=args.max_replies_per_hour,
+        state_db=args.state_db,
         executable=shutil.which("quartz") or "quartz",
     )
     if not args.install:

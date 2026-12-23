@@ -12,12 +12,13 @@ import httpx2
 import pytest
 
 from quartz.channels.agentmail import (
+    MAX_INLINE_ATTACHMENT_BYTES,
     AgentMailAdapter,
     load_api_key,
     parse_agentmail_message,
 )
 from quartz.channels.types import InboundAttachment, InboundMessage, OutboundAttachment, OutboundReply
-from quartz.channels.ws_client import WebSocketClosed
+from quartz.channels.ws_client import WebSocketClosed, WebSocketError
 
 
 class _FakeWebSocket:
@@ -308,11 +309,13 @@ async def test_send_reply_in_thread_and_fallback_send(tmp_path: Path) -> None:
     assert id1 == "sent-1"
     assert id2 == "sent-2"
     assert requests[0][0] == "/v0/inboxes/bot%40example.com/messages/m-1/reply"
-    assert requests[0][1]["reply_all"] is False
+    assert "reply_all" not in requests[0][1]
+    assert "html" in requests[0][1]
     assert requests[0][1]["attachments"][0]["content"] == base64.b64encode(b"hello attachment").decode("ascii")
     assert requests[1][0] == "/v0/inboxes/bot%40example.com/messages/send"
     assert requests[1][1]["to"] == "alice@example.com"
     assert requests[1][1]["subject"] == "Subject line"
+    assert "html" not in requests[1][1]
 
 
 async def test_download_attachment_raw_json_and_path_sanitization(tmp_path: Path) -> None:
@@ -358,3 +361,349 @@ async def test_download_attachment_raw_json_and_path_sanitization(tmp_path: Path
     assert p1.read_bytes() == b"raw-bytes"
     assert p2 == tmp_path / "nested.bin"
     assert p2.read_bytes() == b"redirected-bytes"
+
+
+async def test_catch_up_paginates_and_skips_known_hydration() -> None:
+    hydrated_ids: list[str] = []
+    seen_page_tokens: list[str | None] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raw_path = request.url.raw_path.decode("ascii").split("?", 1)[0]
+        if raw_path == "/v0/inboxes/bot%40example.com/messages":
+            token = request.url.params.get("page_token")
+            seen_page_tokens.append(token)
+            if token is None:
+                items = [
+                    {
+                        "thread_id": "t-1",
+                        "message_id": f"m-{i:02d}",
+                        "from": "alice@example.com",
+                        "timestamp": f"2026-01-01T00:{i:02d}:00Z",
+                        "labels": ["received"],
+                    }
+                    for i in range(50)
+                ]
+                return httpx2.Response(200, json={"messages": items, "next_page_token": "page-2"})
+            items = [
+                {
+                    "thread_id": "t-2",
+                    "message_id": "m-50",
+                    "from": "alice@example.com",
+                    "timestamp": "2026-01-01T01:00:00Z",
+                    "labels": ["received"],
+                },
+                {
+                    "thread_id": "t-2",
+                    "message_id": "m-51",
+                    "from": "alice@example.com",
+                    "timestamp": "2026-01-01T01:01:00Z",
+                    "labels": ["received"],
+                },
+            ]
+            return httpx2.Response(200, json={"messages": items})
+
+        if raw_path.startswith("/v0/inboxes/bot%40example.com/messages/"):
+            msg_id = raw_path.rsplit("/", 1)[-1]
+            hydrated_ids.append(msg_id)
+            return httpx2.Response(
+                200,
+                json={
+                    "thread_id": "t-2",
+                    "message_id": msg_id,
+                    "from": "alice@example.com",
+                    "text": f"body for {msg_id}",
+                    "timestamp": "2026-01-01T01:00:00Z",
+                    "labels": ["received"],
+                },
+            )
+        return httpx2.Response(404)
+
+    known = {f"m-{i:02d}" for i in range(50)} | {"m-50"}
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = AgentMailAdapter(inbox_id="bot@example.com", api_key="k", http_client=client)
+    adapter.set_known_check(lambda msg_id: msg_id in known)
+    received: list[InboundMessage] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg)
+
+    try:
+        count = await adapter.catch_up(on_message)
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert seen_page_tokens == [None, "page-2"]
+    assert hydrated_ids == ["m-51"]
+    assert count == 1
+    assert [m.message_id for m in received] == ["m-51"]
+    assert received[0].text == "body for m-51"
+
+
+async def test_send_reply_hygiene_recipient_pin_oversized_note_and_retry(tmp_path: Path) -> None:
+    big_file = tmp_path / "big.bin"
+    big_file.write_bytes(b"x" * (MAX_INLINE_ATTACHMENT_BYTES + 1))
+
+    attempts = 0
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        captured.append(json.loads(request.content.decode("utf-8")))
+        if attempts < 3:
+            return httpx2.Response(503, json={"error": "temporary"})
+        return httpx2.Response(200, json={"message_id": "sent-ok"})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = AgentMailAdapter(
+        inbox_id="bot@example.com",
+        api_key="k",
+        http_client=client,
+        send_retry_attempts=3,
+        send_retry_base_s=0.0,
+    )
+    try:
+        msg_id = await adapter.send_reply(
+            OutboundReply(
+                thread_id="t-1",
+                in_reply_to="m-1",
+                recipient="alice@example.com",
+                text="Here is the file.",
+                html=None,
+                attachments=(OutboundAttachment(path=big_file, filename="big.bin", content_type="application/octet-stream"),),
+            )
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert msg_id == "sent-ok"
+    assert attempts == 3
+    body = captured[-1]
+    assert "html" not in body
+    assert "reply_all" not in body
+    assert body["to"] == ["alice@example.com"]
+    assert "attachments" not in body
+    assert "Skipped attachment 'big.bin'" in body["text"]
+
+
+async def test_send_reply_attachment_only_fallback_text(tmp_path: Path) -> None:
+    att = tmp_path / "note.txt"
+    att.write_bytes(b"hi")
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx2.Response(200, json={"message_id": "sent-att"})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = AgentMailAdapter(inbox_id="bot@example.com", api_key="k", http_client=client)
+    try:
+        await adapter.send_reply(
+            OutboundReply(
+                thread_id="t-1",
+                in_reply_to="m-1",
+                recipient="alice@example.com",
+                text="",
+                html=None,
+                attachments=(OutboundAttachment(path=att, filename="note.txt", content_type="text/plain"),),
+            )
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert captured[0]["text"] == "(See attached file(s).)"
+    assert "html" not in captured[0]
+
+
+async def test_real_payload_angle_bracket_id_date_html_and_filename_collisions(tmp_path: Path) -> None:
+    angle_id = "<CABc+1/2@mail.gmail.com>"
+    parsed = parse_agentmail_message(
+        {
+            "thread_id": "t-real",
+            "messageId": angle_id,
+            "from": "Alice <alice@example.com>",
+            "subject": "HTML only",
+            "date": "2026-03-01T12:00:00Z",
+            "extracted_html": "<style>.x{color:red}</style><script>alert(1)</script><p>Hello</p><div>World<br>Line 2</div>",
+        }
+    )
+    assert parsed.message_id == angle_id
+    assert parsed.timestamp == "2026-03-01T12:00:00Z"
+    assert "alert(1)" not in parsed.text
+    assert ".x{color:red}" not in parsed.text
+    assert "Hello" in parsed.text
+    assert "World\nLine 2" in parsed.text
+
+    requested_paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raw_path = request.url.raw_path.decode("ascii")
+        requested_paths.append(raw_path)
+        return httpx2.Response(
+            200,
+            content=raw_path.rsplit("/", 1)[-1].encode("ascii"),
+            headers={"content-type": "image/png"},
+        )
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = AgentMailAdapter(inbox_id="bot@example.com", api_key="k", http_client=client)
+    saved: list[Path] = []
+    try:
+        for att_id in ("att-1", "att-2", "att-3"):
+            p = await adapter.download_attachment(
+                parsed,
+                InboundAttachment(attachment_id=att_id, filename="image.png", content_type="image/png"),
+                tmp_path,
+            )
+            assert p is not None
+            saved.append(p)
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert len({p.name for p in saved}) == 3
+    assert "%3CCABc%2B1%2F2%40mail.gmail.com%3E" in requested_paths[0]
+    assert [p.read_bytes() for p in saved] == [b"att-1", b"att-2", b"att-3"]
+
+
+async def test_download_attachment_rejects_oversized_inbound(tmp_path: Path) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            content=b"0123456789ABCDEF",
+            headers={"content-type": "application/octet-stream", "content-length": "16"},
+        )
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = AgentMailAdapter(
+        inbox_id="bot@example.com",
+        api_key="k",
+        http_client=client,
+        max_inbound_attachment_bytes=8,
+    )
+    msg = InboundMessage(
+        channel="email",
+        thread_id="t-1",
+        message_id="m-1",
+        sender="alice@example.com",
+        sender_name=None,
+        subject="Huge",
+        text="",
+        raw_text="",
+        timestamp="",
+    )
+    try:
+        result = await adapter.download_attachment(
+            msg,
+            InboundAttachment(attachment_id="a-big", filename="huge.bin"),
+            tmp_path,
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert result is None
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_ws_ping_replies_pong_and_hydrates_missing_body() -> None:
+    ws = _FakeWebSocket(
+        [
+            {"type": "subscribed"},
+            {"type": "ping"},
+            {"type": "error", "message": "transient notice"},
+            {
+                "type": "message_received",
+                "message": {
+                    "thread_id": "t-ws",
+                    "message_id": "m-ws-1",
+                    "from": "alice@example.com",
+                },
+            },
+        ]
+    )
+
+    async def fake_connect(url: str, *, headers: dict[str, str] | None = None) -> _FakeWebSocket:
+        return ws
+
+    def http_handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/messages/m-ws-1"):
+            return httpx2.Response(
+                200,
+                json={
+                    "thread_id": "t-ws",
+                    "message_id": "m-ws-1",
+                    "from": "alice@example.com",
+                    "text": "hydrated via REST",
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(http_handler))
+    adapter = AgentMailAdapter(
+        inbox_id="bot@example.com",
+        api_key="k",
+        http_client=client,
+        ws_connect=fake_connect,
+    )
+    received: list[InboundMessage] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg)
+        await adapter.close()
+
+    await asyncio.wait_for(adapter.start(on_message), timeout=2.0)
+    await client.aclose()
+
+    assert {"type": "pong"} in ws.sent
+    assert len(received) == 1
+    assert received[0].text == "hydrated via REST"
+
+
+async def test_ws_handshake_error_reconnects() -> None:
+    ws_ok = _FakeWebSocket(
+        [
+            {"type": "subscribed"},
+            {
+                "type": "message_received",
+                "message": {
+                    "thread_id": "t-1",
+                    "message_id": "m-after-err",
+                    "from": "alice@example.com",
+                    "text": "recovered",
+                },
+            },
+        ]
+    )
+    attempts = 0
+
+    async def fake_connect(url: str, *, headers: dict[str, str] | None = None) -> _FakeWebSocket:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise WebSocketError("WebSocket handshake read failed: EOF")
+        return ws_ok
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"messages": []})))
+    adapter = AgentMailAdapter(
+        inbox_id="bot@example.com",
+        api_key="k",
+        http_client=client,
+        ws_connect=fake_connect,
+        reconnect_base_s=0.01,
+        reconnect_max_s=0.02,
+    )
+    received: list[str] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg.message_id)
+        await adapter.close()
+
+    await asyncio.wait_for(adapter.start(on_message), timeout=2.0)
+    await client.aclose()
+
+    assert attempts == 2
+    assert received == ["m-after-err"]
