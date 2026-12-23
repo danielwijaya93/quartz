@@ -15,11 +15,11 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx2
 
-from quartz.channels.format import sanitize_filename, strip_html, strip_quoted_reply
+from quartz.channels.format import extract_email_address, sanitize_filename, strip_html, strip_quoted_reply
 from quartz.channels.types import (
     InboundAttachment,
     InboundMessage,
@@ -54,9 +54,18 @@ DEFAULT_MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_BODY_VALUE_BYTES = 1 * 1024 * 1024
 DEFAULT_PASSWORD_FILE = Path.home() / ".quartz" / "channels" / "jmap.password"
 MAX_CATCHUP_PAGES = 10
+_MAX_CHANGES_PAGES = 10
+_EMAIL_GET_CHUNK_SIZE = 50
+_MAX_REFERENCES_LENGTH = 20
+_MAX_REDIRECTS = 5
 _MAX_THREAD_META_CACHE = 500
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_SESSION_INVALIDATE_STATUS_CODES = frozenset({401, 404})
+_AUTO_PRECEDENCE = frozenset({"bulk", "junk", "auto_reply", "list"})
 _REPLY_PREFIX_RE = re.compile(r"^\s*re\s*:", re.IGNORECASE)
+_AUTH_FAIL_RE = re.compile(r"\b(?:spf|dkim|dmarc)\s*=\s*(?:fail|softfail)\b", re.IGNORECASE)
+_RFC6570_QUERY_RE = re.compile(r"\{([?&])([^}]+)\}")
 
 _EMAIL_GET_PROPERTIES = (
     "id",
@@ -184,8 +193,42 @@ def _resolve_session_url(server_url: str) -> str:
     return cleaned.rstrip("/")
 
 
+def _is_same_origin(url_a: str, url_b: str) -> bool:
+    a = urlsplit(url_a)
+    b = urlsplit(url_b)
+    scheme_a, scheme_b = a.scheme.lower(), b.scheme.lower()
+    default_a = 443 if scheme_a == "https" else 80 if scheme_a == "http" else None
+    default_b = 443 if scheme_b == "https" else 80 if scheme_b == "http" else None
+    port_a = a.port if a.port is not None else default_a
+    port_b = b.port if b.port is not None else default_b
+    return scheme_a == scheme_b and (a.hostname or "").lower() == (b.hostname or "").lower() and port_a == port_b
+
+
+def _resolve_redirect_url(current_url: str, location: str) -> str:
+    next_url = urljoin(current_url, location)
+    scheme = urlsplit(next_url).scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported redirect scheme in JMAP redirect URL: {next_url!r}")
+    return next_url
+
+
+def _resolve_session_field_url(base_url: str, raw_value: Any) -> str:
+    value = str(raw_value or "").strip()
+    if not value:
+        return ""
+    return urljoin(base_url, value)
+
+
 def _expand_url_template(template: str, variables: Mapping[str, str]) -> str:
-    result = template
+    def _replace_query(match: re.Match[str]) -> str:
+        op = match.group(1)
+        names = [part.strip() for part in match.group(2).split(",") if part.strip()]
+        pairs = [(name, variables[name]) for name in names if name in variables]
+        if not pairs:
+            return ""
+        return op + urlencode(pairs)
+
+    result = _RFC6570_QUERY_RE.sub(_replace_query, template)
     for key, value in variables.items():
         result = result.replace(f"{{{key}}}", value)
     return result
@@ -265,6 +308,42 @@ def _collect_body_part_text(parts: Any, body_values: Mapping[str, Any]) -> str:
     return "\n".join(chunks)
 
 
+def _merge_jmap_header(headers: dict[str, str], name: str, value: str) -> None:
+    if name not in headers:
+        headers[name] = value
+        return
+    existing = headers[name]
+    if name == "authentication-results":
+        if value:
+            headers[name] = f"{existing}\n{value}" if existing else value
+        return
+    if name == "auto-submitted":
+        if existing.lower() in {"", "no"} and value.lower() not in {"", "no"}:
+            headers[name] = value
+        return
+    if name == "x-autoreply":
+        if existing.lower() in {"", "no", "false", "0"} and value.lower() not in {"", "no", "false", "0"}:
+            headers[name] = value
+        return
+    if name == "x-auto-response-suppress":
+        if existing.lower() in {"", "none"} and value.lower() not in {"", "none"}:
+            headers[name] = value
+        return
+    if name == "precedence":
+        if existing.lower() not in _AUTO_PRECEDENCE and value.lower() in _AUTO_PRECEDENCE:
+            headers[name] = value
+        return
+    if name == "list-id":
+        if not existing and value:
+            headers[name] = value
+        return
+    if name == "reply-to":
+        if value and value.lower() not in existing.lower():
+            headers[name] = f"{existing}, {value}" if existing else value
+        return
+    headers[name] = value
+
+
 def _extract_jmap_headers(raw: Mapping[str, Any]) -> dict[str, str]:
     headers: dict[str, str] = {}
     raw_headers = raw.get("headers")
@@ -276,7 +355,7 @@ def _extract_jmap_headers(raw: Mapping[str, Any]) -> dict[str, str]:
             if not name:
                 continue
             value = str(entry.get("value") or "").strip()
-            headers[name] = value
+            _merge_jmap_header(headers, name, value)
     elif isinstance(raw_headers, Mapping):
         headers = {str(k).lower(): str(v).strip() for k, v in raw_headers.items()}
 
@@ -292,7 +371,24 @@ def _extract_jmap_headers(raw: Mapping[str, Any]) -> dict[str, str]:
         references = _extract_id_list(raw.get("references"))
         if references:
             headers["references"] = " ".join(_format_header_msgid(mid) for mid in references)
+    if "reply-to" not in headers:
+        raw_reply_to = raw.get("replyTo")
+        if isinstance(raw_reply_to, list):
+            addrs = [
+                str(entry.get("email") or "").strip().lower()
+                for entry in raw_reply_to
+                if isinstance(entry, Mapping) and str(entry.get("email") or "").strip()
+            ]
+            if addrs:
+                headers["reply-to"] = ", ".join(_dedupe_strings(addrs))
     return headers
+
+
+def _check_is_authenticated(headers: Mapping[str, str]) -> bool:
+    auth_results = headers.get("authentication-results", "")
+    if not auth_results:
+        return True
+    return _AUTH_FAIL_RE.search(auth_results) is None
 
 
 def _extract_jmap_attachments(raw: Mapping[str, Any]) -> tuple[InboundAttachment, ...]:
@@ -383,6 +479,7 @@ def parse_jmap_email(
         text = preview
 
     keywords = _extract_keywords(raw)
+    headers = _extract_jmap_headers(raw)
     return InboundMessage(
         channel=channel,
         thread_id=thread_id,
@@ -394,9 +491,9 @@ def parse_jmap_email(
         raw_text=raw_text,
         timestamp=timestamp,
         labels=keywords,
-        headers=_extract_jmap_headers(raw),
+        headers=headers,
         attachments=_extract_jmap_attachments(raw),
-        is_authenticated=True,
+        is_authenticated=_check_is_authenticated(headers),
         is_spam=_is_spam_email(raw, keywords, junk_mailbox_ids),
     )
 
@@ -445,13 +542,14 @@ def _choose_identity(
 ) -> tuple[str | None, str | None]:
     if not isinstance(raw_list, list):
         return None, None
-    preferred = preferred_email.strip().lower()
+    preferred = extract_email_address(preferred_email) if preferred_email.strip() else ""
     fallback: tuple[str | None, str | None] = (None, None)
     for ident in raw_list:
         if not isinstance(ident, Mapping):
             continue
         ident_id = str(ident.get("id") or "").strip()
-        email = str(ident.get("email") or "").strip().lower()
+        raw_email = str(ident.get("email") or "").strip()
+        email = extract_email_address(raw_email) if raw_email else ""
         if not ident_id:
             continue
         if fallback[0] is None:
@@ -461,33 +559,52 @@ def _choose_identity(
     return fallback
 
 
-def _unique_dest_path(dest_dir: Path, safe_name: str, attachment_id: str) -> Path:
-    candidate = dest_dir / safe_name
-    if not candidate.exists():
-        return candidate
-    p = Path(safe_name)
-    stem, suffix = p.stem, p.suffix
-    short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
-    if short_id:
-        alt = dest_dir / f"{stem}_{short_id}{suffix}"
-        if not alt.exists():
-            return alt
-    n = 1
-    while True:
-        alt = dest_dir / f"{stem}_{n}{suffix}"
-        if not alt.exists():
-            return alt
-        n += 1
+def _try_write_exclusive(
+    dest_dir: Path,
+    resolved_dir: Path,
+    candidate_name: str,
+    safe_name: str,
+    data: bytes,
+) -> Path | None:
+    candidate = dest_dir / candidate_name
+    if resolved_dir not in candidate.resolve().parents:
+        raise ValueError(f"Refusing to write attachment outside {dest_dir}: {safe_name!r}")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(candidate, flags, 0o600)
+    except FileExistsError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except Exception:
+        with suppress(OSError):
+            candidate.unlink()
+        raise
+    return candidate
 
 
 def _write_unique_bytes(dest_dir: Path, safe_name: str, attachment_id: str, data: bytes) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = _unique_dest_path(dest_dir, safe_name, attachment_id)
     resolved_dir = dest_dir.resolve()
-    if resolved_dir not in dest.resolve().parents:
-        raise ValueError(f"Refusing to write attachment outside {dest_dir}: {safe_name!r}")
-    dest.write_bytes(data)
-    return dest
+    p = Path(safe_name)
+    stem, suffix = p.stem, p.suffix
+    short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
+    initial = [safe_name]
+    if short_id:
+        initial.append(f"{stem}_{short_id}{suffix}")
+    for name in initial:
+        written = _try_write_exclusive(dest_dir, resolved_dir, name, safe_name, data)
+        if written is not None:
+            return written
+    n = 1
+    while True:
+        written = _try_write_exclusive(dest_dir, resolved_dir, f"{stem}_{n}{suffix}", safe_name, data)
+        if written is not None:
+            return written
+        n += 1
 
 
 def _read_outbound_attachment(att: OutboundAttachment, max_bytes: int) -> tuple[bytes | None, str | None]:
@@ -520,11 +637,17 @@ def _build_threading_headers(
         for mid in (*parent.references, *parent.message_ids):
             if mid and mid not in refs:
                 refs.append(mid)
+        if len(refs) > _MAX_REFERENCES_LENGTH:
+            refs = [refs[0], *refs[-(_MAX_REFERENCES_LENGTH - 1) :]]
         return in_reply_ids, refs
     if "@" in in_reply_to:
         bare = _strip_angle_brackets(in_reply_to)
         return ([bare], [bare]) if bare else ([], [])
     return [], []
+
+
+def _email_sort_key(raw: Mapping[str, Any]) -> str:
+    return str(raw.get("receivedAt") or raw.get("sentAt") or "")
 
 
 def _format_reply_subject(reply_subject: str | None, parent: _ThreadMeta | None, is_reply: bool) -> str:
@@ -559,7 +682,7 @@ def _apply_skipped_notes(
         if html_body is not None:
             escaped = "<br>".join(html.escape(note) for note in skipped_notes)
             html_body = f"{html_body}<p>{escaped}</p>"
-    if not text and has_attachments:
+    if not text.strip() and has_attachments:
         text = "(See attached file(s).)"
     return text, html_body
 
@@ -582,6 +705,9 @@ class JmapAdapter:
         self._last_email_state: str | None = None
         self._thread_meta: OrderedDict[str, _ThreadMeta] = OrderedDict()
         self._closed = False
+        self._close_event = asyncio.Event()
+        self._sse_connected_once = False
+        self._sse_healthy = False
         self._active_sse_response: httpx2.Response | None = None
 
     def set_known_check(self, fn: Callable[[str], bool] | None) -> None:
@@ -595,10 +721,10 @@ class JmapAdapter:
     @property
     def self_address(self) -> str:
         if self._config.self_address:
-            return self._config.self_address.strip().lower()
+            return extract_email_address(self._config.self_address)
         if self._session is not None and self._session.identity_email:
-            return self._session.identity_email.lower()
-        return self._config.username.strip().lower()
+            return extract_email_address(self._session.identity_email)
+        return extract_email_address(self._config.username)
 
     @property
     def session(self) -> JmapSession | None:
@@ -615,6 +741,48 @@ class JmapAdapter:
         base = self._config.send_retry_base_s * (2**attempt)
         return base * random.uniform(0.75, 1.25)
 
+    def _invalidate_session_if_needed(self, status_code: int) -> None:
+        if status_code in _SESSION_INVALIDATE_STATUS_CODES:
+            self._session = None
+
+    async def _request_once_following_redirects(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> tuple[httpx2.Response, str]:
+        auth, auth_headers = self._request_auth()
+        base_headers = dict(extra_headers) if extra_headers else {}
+        origin_url = url
+        current_url = url
+        strip_auth = False
+
+        for _ in range(_MAX_REDIRECTS + 1):
+            hop_headers = base_headers if strip_auth else {**auth_headers, **base_headers}
+            hop_auth = None if strip_auth else auth
+            resp = await self._client.request(
+                method,
+                current_url,
+                json=json_body,
+                content=content,
+                headers=hop_headers,
+                auth=hop_auth,
+                follow_redirects=False,
+            )
+            if resp.status_code not in _REDIRECT_STATUS_CODES:
+                return resp, current_url
+            location = resp.headers.get("location", "").strip()
+            if not location:
+                return resp, current_url
+            next_url = _resolve_redirect_url(current_url, location)
+            if not _is_same_origin(origin_url, next_url):
+                strip_auth = True
+            current_url = next_url
+        raise RuntimeError(f"Too many redirects ({_MAX_REDIRECTS}) requesting {url}")
+
     async def _request_with_retry(
         self,
         method: str,
@@ -623,21 +791,53 @@ class JmapAdapter:
         json_body: Mapping[str, Any] | None = None,
         content: bytes | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        follow_safe_redirects: bool = False,
     ) -> httpx2.Response:
+        resp, _ = await self._request_with_retry_url(
+            method,
+            url,
+            json_body=json_body,
+            content=content,
+            extra_headers=extra_headers,
+            follow_safe_redirects=follow_safe_redirects,
+        )
+        return resp
+
+    async def _request_with_retry_url(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        follow_safe_redirects: bool = False,
+    ) -> tuple[httpx2.Response, str]:
         auth, auth_headers = self._request_auth()
         headers = {**auth_headers, **(dict(extra_headers) if extra_headers else {})}
         attempts = max(1, self._config.send_retry_attempts)
         last_attempt = attempts - 1
         for attempt in range(attempts):
             try:
-                resp = await self._client.request(
-                    method,
-                    url,
-                    json=json_body,
-                    content=content,
-                    headers=headers,
-                    auth=auth,
-                )
+                if follow_safe_redirects:
+                    resp, final_url = await self._request_once_following_redirects(
+                        method,
+                        url,
+                        json_body=json_body,
+                        content=content,
+                        extra_headers=extra_headers,
+                    )
+                else:
+                    resp = await self._client.request(
+                        method,
+                        url,
+                        json=json_body,
+                        content=content,
+                        headers=headers,
+                        auth=auth,
+                        follow_redirects=False,
+                    )
+                    final_url = url
             except httpx2.TransportError as exc:
                 if attempt >= last_attempt:
                     raise
@@ -650,9 +850,34 @@ class JmapAdapter:
                 logger.warning("JMAP %s returned HTTP %d; retrying in %.2fs", method, resp.status_code, delay)
                 await asyncio.sleep(delay)
                 continue
+            self._invalidate_session_if_needed(resp.status_code)
             resp.raise_for_status()
-            return resp
+            return resp, final_url
         raise RuntimeError("unreachable retry loop termination")
+
+    async def _jmap_call_once(
+        self,
+        session: JmapSession,
+        method_calls: list[list[Any]],
+        *,
+        using: tuple[str, ...] = (JMAP_CORE_CAPABILITY, JMAP_MAIL_CAPABILITY),
+    ) -> dict[str, Any]:
+        payload = {"using": list(using), "methodCalls": method_calls}
+        auth, auth_headers = self._request_auth()
+        resp = await self._client.request(
+            "POST",
+            session.api_url,
+            json=payload,
+            headers=auth_headers,
+            auth=auth,
+            follow_redirects=False,
+        )
+        self._invalidate_session_if_needed(resp.status_code)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid JMAP response: expected JSON object")
+        return data
 
     async def _jmap_call(
         self,
@@ -671,7 +896,11 @@ class JmapAdapter:
     async def discover_session(self) -> JmapSession:
         """Discover the JMAP session, mailbox role IDs, and sender identity."""
         session_url = _resolve_session_url(self._config.server_url)
-        resp = await self._request_with_retry("GET", session_url)
+        resp, final_session_url = await self._request_with_retry_url(
+            "GET",
+            session_url,
+            follow_safe_redirects=True,
+        )
         data = resp.json()
         if not isinstance(data, Mapping):
             raise RuntimeError("Invalid JMAP session payload: expected JSON object")
@@ -683,10 +912,10 @@ class JmapAdapter:
         if not account_id:
             raise ValueError(f"JMAP session missing primary account for {JMAP_MAIL_CAPABILITY}")
 
-        api_url = str(data.get("apiUrl") or "").strip()
-        upload_url = str(data.get("uploadUrl") or "").strip()
-        download_url = str(data.get("downloadUrl") or "").strip()
-        event_source_url = str(data.get("eventSourceUrl") or "").strip()
+        api_url = _resolve_session_field_url(final_session_url, data.get("apiUrl"))
+        upload_url = _resolve_session_field_url(final_session_url, data.get("uploadUrl"))
+        download_url = _resolve_session_field_url(final_session_url, data.get("downloadUrl"))
+        event_source_url = _resolve_session_field_url(final_session_url, data.get("eventSourceUrl"))
         if not api_url:
             raise ValueError("JMAP session missing apiUrl")
 
@@ -763,33 +992,40 @@ class JmapAdapter:
     async def _fetch_emails_by_ids(self, session: JmapSession, email_ids: list[str]) -> list[dict[str, Any]]:
         if not email_ids:
             return []
-        resp = await self._jmap_call(
-            session,
-            [
+        collected: list[dict[str, Any]] = []
+        for start in range(0, len(email_ids), _EMAIL_GET_CHUNK_SIZE):
+            chunk = email_ids[start : start + _EMAIL_GET_CHUNK_SIZE]
+            resp = await self._jmap_call(
+                session,
                 [
-                    "Email/get",
-                    {
-                        "accountId": session.account_id,
-                        "ids": email_ids,
-                        "properties": list(_EMAIL_GET_PROPERTIES),
-                        "fetchTextBodyValues": True,
-                        "fetchHTMLBodyValues": True,
-                        "maxBodyValueBytes": DEFAULT_MAX_BODY_VALUE_BYTES,
-                    },
-                    "get",
-                ]
-            ],
-        )
-        name, body = _find_method_response(resp, "get")
-        if name == "error":
-            raise RuntimeError(f"Email/get failed: {body}")
-        raw_list = body.get("list")
-        if not isinstance(raw_list, list):
-            return []
-        items = [item for item in raw_list if isinstance(item, dict)]
-        for item in items:
-            self._cache_thread_meta(str(item.get("id") or ""), item)
-        return items
+                    [
+                        "Email/get",
+                        {
+                            "accountId": session.account_id,
+                            "ids": chunk,
+                            "properties": list(_EMAIL_GET_PROPERTIES),
+                            "fetchTextBodyValues": True,
+                            "fetchHTMLBodyValues": True,
+                            "maxBodyValueBytes": DEFAULT_MAX_BODY_VALUE_BYTES,
+                        },
+                        "get",
+                    ]
+                ],
+            )
+            name, body = _find_method_response(resp, "get")
+            if name == "error":
+                raise RuntimeError(f"Email/get failed: {body}")
+            raw_state = body.get("state")
+            if raw_state:
+                self._last_email_state = str(raw_state)
+            raw_list = body.get("list")
+            if not isinstance(raw_list, list):
+                continue
+            chunk_items = [item for item in raw_list if isinstance(item, dict)]
+            for item in chunk_items:
+                self._cache_thread_meta(str(item.get("id") or ""), item)
+            collected.extend(chunk_items)
+        return collected
 
     async def _query_unseen_inbox_ids(
         self,
@@ -798,7 +1034,7 @@ class JmapAdapter:
         *,
         position: int = 0,
         limit: int | None = None,
-    ) -> tuple[list[str], int | None, str | None]:
+    ) -> tuple[list[str], int | None]:
         page_limit = limit if limit is not None else self._config.catchup_page_size
         resp = await self._jmap_call(
             session,
@@ -808,9 +1044,10 @@ class JmapAdapter:
                     {
                         "accountId": session.account_id,
                         "filter": {"inMailbox": inbox_id, "notKeyword": "$seen"},
-                        "sort": [{"property": "receivedAt", "isAscending": True}],
+                        "sort": [{"property": "receivedAt", "isAscending": False}],
                         "position": position,
                         "limit": page_limit,
+                        "calculateTotal": True,
                     },
                     "q",
                 ]
@@ -823,9 +1060,33 @@ class JmapAdapter:
         ids = [str(x) for x in raw_ids if x] if isinstance(raw_ids, list) else []
         raw_total = body.get("total")
         total = int(raw_total) if isinstance(raw_total, int) and not isinstance(raw_total, bool) else None
-        raw_state = body.get("queryState")
-        query_state = str(raw_state) if raw_state else None
-        return ids, total, query_state
+        return ids, total
+
+    async def _query_all_unknown_unseen_inbox_ids(
+        self,
+        session: JmapSession,
+        inbox_id: str,
+    ) -> list[str]:
+        candidate_ids: list[str] = []
+        seen_ids: set[str] = set()
+        page_size = max(1, self._config.catchup_page_size)
+        for page_idx in range(MAX_CATCHUP_PAGES):
+            position = page_idx * page_size
+            page_ids, total = await self._query_unseen_inbox_ids(
+                session,
+                inbox_id,
+                position=position,
+                limit=page_size,
+            )
+            deduped = _dedupe_strings([mid for mid in page_ids if mid not in seen_ids])
+            seen_ids.update(deduped)
+            unknown_ids = await self._filter_unknown_ids(deduped)
+            candidate_ids.extend(unknown_ids)
+            if len(page_ids) < page_size:
+                break
+            if total is not None and position + len(page_ids) >= total:
+                break
+        return candidate_ids
 
     async def _dispatch_emails(
         self,
@@ -834,7 +1095,8 @@ class JmapAdapter:
         on_message: MessageHandler,
     ) -> int:
         count = 0
-        for item in raw_emails:
+        ordered = sorted(raw_emails, key=_email_sort_key)
+        for item in ordered:
             msg = parse_jmap_email(
                 item,
                 channel=self.name,
@@ -845,35 +1107,14 @@ class JmapAdapter:
         return count
 
     async def catch_up(self, on_message: MessageHandler) -> int:
-        """Query unseen inbox messages (paginated) and dispatch them oldest-first."""
+        """Query unseen inbox messages (newest-first, paginated) and dispatch oldest-first."""
         session = await self._ensure_session()
         inbox_id = session.mailboxes_by_role.get("inbox")
         if not inbox_id:
             logger.warning("JMAP account %s has no mailbox with role 'inbox'", session.account_id)
             return 0
 
-        candidate_ids: list[str] = []
-        seen_ids: set[str] = set()
-        page_size = max(1, self._config.catchup_page_size)
-        for page_idx in range(MAX_CATCHUP_PAGES):
-            position = page_idx * page_size
-            page_ids, total, query_state = await self._query_unseen_inbox_ids(
-                session,
-                inbox_id,
-                position=position,
-                limit=page_size,
-            )
-            if query_state and self._last_email_state is None:
-                self._last_email_state = query_state
-            deduped = _dedupe_strings([mid for mid in page_ids if mid not in seen_ids])
-            seen_ids.update(deduped)
-            unknown_ids = await self._filter_unknown_ids(deduped)
-            candidate_ids.extend(unknown_ids)
-            if len(page_ids) < page_size:
-                break
-            if total is not None and position + len(page_ids) >= total:
-                break
-
+        candidate_ids = await self._query_all_unknown_unseen_inbox_ids(session, inbox_id)
         raw_emails = await self._fetch_emails_by_ids(session, candidate_ids)
         return await self._dispatch_emails(session, raw_emails, on_message)
 
@@ -890,29 +1131,44 @@ class JmapAdapter:
         since_state: str,
         inbox_id: str,
     ) -> tuple[list[dict[str, Any]] | None, str | None]:
-        resp = await self._jmap_call(
-            session,
-            [
+        cursor = since_state
+        collected_ids: list[str] = []
+        latest_state: str | None = None
+
+        for _ in range(_MAX_CHANGES_PAGES):
+            resp = await self._jmap_call(
+                session,
                 [
-                    "Email/changes",
-                    {"accountId": session.account_id, "sinceState": since_state, "maxChanges": 50},
-                    "ch",
-                ]
-            ],
-        )
-        name, body = _find_method_response(resp, "ch")
-        if name == "error":
-            return None, None
-        raw_new_state = body.get("newState")
-        new_state = str(raw_new_state) if raw_new_state else None
-        raw_created = body.get("created")
-        created_ids = [str(x) for x in raw_created if x] if isinstance(raw_created, list) else []
-        unknown_ids = await self._filter_unknown_ids(_dedupe_strings(created_ids))
+                    [
+                        "Email/changes",
+                        {"accountId": session.account_id, "sinceState": cursor, "maxChanges": 50},
+                        "ch",
+                    ]
+                ],
+            )
+            name, body = _find_method_response(resp, "ch")
+            if name == "error":
+                return None, None
+            raw_new_state = body.get("newState")
+            new_state = str(raw_new_state) if raw_new_state else None
+            if new_state:
+                latest_state = new_state
+            raw_created = body.get("created")
+            raw_updated = body.get("updated")
+            if isinstance(raw_created, list):
+                collected_ids.extend(str(x) for x in raw_created if x)
+            if isinstance(raw_updated, list):
+                collected_ids.extend(str(x) for x in raw_updated if x)
+            if not body.get("hasMoreChanges") or not new_state or new_state == cursor:
+                break
+            cursor = new_state
+
+        unknown_ids = await self._filter_unknown_ids(_dedupe_strings(collected_ids))
         if not unknown_ids:
-            return [], new_state
+            return [], latest_state
         emails = await self._fetch_emails_by_ids(session, unknown_ids)
         filtered = [item for item in emails if self._is_unseen_inbox_email(item, inbox_id)]
-        return filtered, new_state
+        return filtered, latest_state
 
     async def _handle_state_change(
         self,
@@ -945,10 +1201,11 @@ class JmapAdapter:
                 await self._dispatch_emails(session, changed_emails, on_message)
                 return
 
-        page_ids, _, _ = await self._query_unseen_inbox_ids(session, inbox_id)
-        unknown_ids = await self._filter_unknown_ids(_dedupe_strings(page_ids))
+        prev_state = self._last_email_state
+        unknown_ids = await self._query_all_unknown_unseen_inbox_ids(session, inbox_id)
         emails = await self._fetch_emails_by_ids(session, unknown_ids)
-        self._last_email_state = new_state
+        if self._last_email_state == prev_state:
+            self._last_email_state = new_state
         await self._dispatch_emails(session, emails, on_message)
 
     async def _consume_sse_stream(self, session: JmapSession, on_message: MessageHandler) -> None:
@@ -959,10 +1216,13 @@ class JmapAdapter:
         timeout = httpx2.Timeout(connect=30.0, read=read_timeout, write=30.0, pool=30.0)
         async with self._client.stream("GET", sse_url, headers=headers, auth=auth, timeout=timeout) as resp:
             self._active_sse_response = resp
+            self._invalidate_session_if_needed(resp.status_code)
             resp.raise_for_status()
+            self._sse_connected_once = True
             async for sse in httpx2.EventSource(resp):
                 if self._closed:
                     return
+                self._sse_healthy = True
                 if sse.event != "state" or not sse.data:
                     continue
                 payload = sse.json()
@@ -977,30 +1237,41 @@ class JmapAdapter:
         with suppress(Exception):
             await resp.aclose()
 
+    async def _sleep_or_close(self, delay: float) -> bool:
+        if self._closed:
+            return True
+        try:
+            await asyncio.wait_for(self._close_event.wait(), timeout=delay)
+            return True
+        except TimeoutError:
+            return False
+
     async def start(self, on_message: MessageHandler) -> None:
         """Listen to JMAP SSE state changes and reconnect with backoff until closed."""
         backoff = self._config.reconnect_base_s
-        connected_once = False
+        self._sse_connected_once = False
 
         while not self._closed:
+            self._sse_healthy = False
             try:
                 session = await self._ensure_session()
                 if not session.event_source_url:
                     raise ValueError("JMAP session missing eventSourceUrl")
-                if connected_once:
+                if self._sse_connected_once:
                     await self.catch_up(on_message)
-                connected_once = True
-                backoff = self._config.reconnect_base_s
                 await self._consume_sse_stream(session, on_message)
             except asyncio.CancelledError:
                 raise
             except (httpx2.HTTPError, OSError, ValueError, RuntimeError) as exc:
                 if self._closed:
                     return
+                if self._sse_healthy:
+                    backoff = self._config.reconnect_base_s
                 delay = backoff * random.uniform(0.75, 1.25)
                 logger.warning("JMAP SSE disconnected (%s); reconnecting in %.2fs", exc, delay)
                 await self._close_active_sse()
-                await asyncio.sleep(delay)
+                if await self._sleep_or_close(delay):
+                    return
                 backoff = min(backoff * 2, self._config.reconnect_max_s)
                 continue
             finally:
@@ -1008,8 +1279,11 @@ class JmapAdapter:
 
             if self._closed:
                 return
+            if self._sse_healthy:
+                backoff = self._config.reconnect_base_s
             delay = backoff * random.uniform(0.75, 1.25)
-            await asyncio.sleep(delay)
+            if await self._sleep_or_close(delay):
+                return
             backoff = min(backoff * 2, self._config.reconnect_max_s)
 
     async def _upload_attachment(self, session: JmapSession, att: OutboundAttachment) -> tuple[dict[str, str] | None, str | None]:
@@ -1116,6 +1390,15 @@ class JmapAdapter:
             logger.debug("Failed fetching threadId for JMAP email %s: %s", email_id, exc)
         return None
 
+    async def _destroy_orphan_draft(self, session: JmapSession, draft_id: str) -> None:
+        try:
+            await self._jmap_call_once(
+                session,
+                [["Email/set", {"accountId": session.account_id, "destroy": [draft_id]}, "cleanup"]],
+            )
+        except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
+            logger.warning("Failed to destroy orphan JMAP draft %s: %s", draft_id, exc)
+
     async def _submit_email(
         self,
         session: JmapSession,
@@ -1137,6 +1420,11 @@ class JmapAdapter:
         if not initial_mailbox_id:
             raise ValueError("Cannot send JMAP email: neither 'drafts' nor 'sent' mailbox found")
 
+        from_addr = extract_email_address(self.self_address)
+        to_addr = extract_email_address(recipient)
+        if not to_addr:
+            raise ValueError("Cannot send JMAP email without a recipient email address")
+
         uploaded_atts, skipped_notes = await self._upload_all_attachments(session, attachments)
         text, html_body = _apply_skipped_notes(
             text,
@@ -1149,8 +1437,8 @@ class JmapAdapter:
         email_obj: dict[str, Any] = {
             "mailboxIds": {initial_mailbox_id: True},
             "keywords": {"$draft": True, "$seen": True},
-            "from": [{"email": self.self_address}],
-            "to": [{"email": recipient}],
+            "from": [{"email": from_addr}],
+            "to": [{"email": to_addr}],
             "subject": subject,
             "textBody": [{"partId": "text", "type": "text/plain"}],
             "bodyValues": body_values,
@@ -1170,7 +1458,7 @@ class JmapAdapter:
         if sent_id:
             success_patch["mailboxIds"] = {sent_id: True}
 
-        resp = await self._jmap_call(
+        resp = await self._jmap_call_once(
             session,
             [
                 ["Email/set", {"accountId": session.account_id, "create": {"draft": email_obj}}, "0"],
@@ -1189,17 +1477,24 @@ class JmapAdapter:
         email_name, email_res = _find_method_response(resp, "0")
         if email_name == "error" or email_res.get("notCreated"):
             raise RuntimeError(f"JMAP Email/set failed: {email_res}")
-        sub_name, sub_res = _find_method_response(resp, "1")
-        if sub_name == "error" or sub_res.get("notCreated"):
-            raise RuntimeError(f"JMAP EmailSubmission/set failed: {sub_res}")
 
+        created_id: str | None = None
+        created_tid: str | None = None
         created = email_res.get("created")
         if isinstance(created, Mapping) and isinstance(created.get("draft"), Mapping):
             draft = created["draft"]
             raw_id = draft.get("id")
             raw_tid = draft.get("threadId")
-            return (str(raw_id) if raw_id else None), (str(raw_tid) if raw_tid else None)
-        return None, None
+            created_id = str(raw_id) if raw_id else None
+            created_tid = str(raw_tid) if raw_tid else None
+
+        sub_name, sub_res = _find_method_response(resp, "1")
+        if sub_name == "error" or sub_res.get("notCreated"):
+            if created_id:
+                await self._destroy_orphan_draft(session, created_id)
+            raise RuntimeError(f"JMAP EmailSubmission/set failed: {sub_res}")
+
+        return created_id, created_tid
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
         """Upload attachments and send a reply atomically via ``Email/set`` + ``EmailSubmission/set``."""
@@ -1286,6 +1581,35 @@ class JmapAdapter:
             chunks.append(chunk)
         return b"".join(chunks)
 
+    async def _download_with_safe_redirects(self, url: str, safe_name: str) -> bytes | None:
+        auth, auth_headers = self._request_auth()
+        origin_url = url
+        current_url = url
+        strip_auth = False
+
+        for _ in range(_MAX_REDIRECTS + 1):
+            hop_headers = {} if strip_auth else dict(auth_headers)
+            hop_auth = None if strip_auth else auth
+            async with self._client.stream(
+                "GET",
+                current_url,
+                headers=hop_headers,
+                auth=hop_auth,
+                follow_redirects=False,
+            ) as resp:
+                if resp.status_code in _REDIRECT_STATUS_CODES:
+                    location = resp.headers.get("location", "").strip()
+                    if location:
+                        next_url = _resolve_redirect_url(current_url, location)
+                        if not _is_same_origin(origin_url, next_url):
+                            strip_auth = True
+                        current_url = next_url
+                        continue
+                self._invalidate_session_if_needed(resp.status_code)
+                resp.raise_for_status()
+                return await self._read_bounded_bytes(resp, safe_name)
+        raise RuntimeError(f"Too many redirects ({_MAX_REDIRECTS}) downloading {safe_name!r}")
+
     async def download_attachment(
         self,
         message: InboundMessage,
@@ -1307,10 +1631,7 @@ class JmapAdapter:
                     "type": quote(attachment.content_type, safe=""),
                 },
             )
-            auth, auth_headers = self._request_auth()
-            async with self._client.stream("GET", url, headers=auth_headers, auth=auth) as resp:
-                resp.raise_for_status()
-                data = await self._read_bounded_bytes(resp, safe_name)
+            data = await self._download_with_safe_redirects(url, safe_name)
         except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
             logger.warning("Failed to download JMAP attachment %s: %s", safe_name, exc)
             return None
@@ -1321,6 +1642,7 @@ class JmapAdapter:
     async def close(self) -> None:
         """Stop SSE listening and release HTTP client resources."""
         self._closed = True
+        self._close_event.set()
         await self._close_active_sse()
         if self._owns_client:
             await self._client.aclose()
