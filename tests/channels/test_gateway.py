@@ -12,7 +12,14 @@ from unittest.mock import patch
 from quartz.channels.gateway import ChannelGateway, ChannelTurnView, GatewayConfig
 from quartz.channels.guard import InboundGuard
 from quartz.channels.store import ChannelStore
-from quartz.channels.types import InboundAttachment, InboundMessage, MessageHandler, OutboundReply
+from quartz.channels.types import (
+    InboundAttachment,
+    InboundMessage,
+    MessageHandler,
+    OutboundMessage,
+    OutboundReply,
+    OutboundSent,
+)
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
 from quartz.errors import SessionLockedError, SessionNotFoundError
@@ -76,6 +83,7 @@ class FakeAdapter:
         self._name = "email"
         self._self_address = self_address
         self.sent: list[OutboundReply] = []
+        self.sent_threads: list[OutboundMessage] = []
         self.processed: list[str] = []
         self.closed = False
 
@@ -98,6 +106,11 @@ class FakeAdapter:
     async def send_reply(self, reply: OutboundReply) -> str | None:
         self.sent.append(reply)
         return f"sent-{len(self.sent)}"
+
+    async def send_new_thread(self, message: OutboundMessage) -> OutboundSent:
+        self.sent_threads.append(message)
+        idx = len(self.sent_threads)
+        return OutboundSent(thread_id=f"out-thread-{idx}", message_id=f"out-msg-{idx}")
 
     async def mark_processed(self, message: InboundMessage) -> None:
         self.processed.append(message.message_id)
