@@ -7,6 +7,7 @@ import dataclasses
 import datetime
 import json
 import os
+import plistlib
 import re
 import shlex
 import socket
@@ -16,7 +17,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -31,13 +32,16 @@ from quartz.channels.store import DEFAULT_STORE_PATH
 from quartz.channels.types import ChannelAdapter
 
 __all__ = [
+    "DEFAULT_LAUNCHD_PLIST_PATH",
     "DEFAULT_SYSTEMD_UNIT_PATH",
+    "LAUNCHD_LABEL",
     "SYSTEMD_UNIT_NAME",
     "CheckStatus",
     "DoctorCheck",
     "DoctorOptions",
     "DoctorProbes",
     "DoctorReport",
+    "parse_launchd_plist_args",
     "parse_systemd_unit_execstart",
     "run_channel_doctor",
 ]
@@ -46,6 +50,8 @@ CheckStatus = Literal["pass", "warn", "fail", "skip"]
 
 SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
 DEFAULT_SYSTEMD_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
+LAUNCHD_LABEL = "com.quartz.channel.email"
+DEFAULT_LAUNCHD_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 _SUPPORTED_TRANSPORTS = frozenset({"jmap", "agentmail"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _TLS_WARN_DAYS = 21.0
@@ -119,6 +125,7 @@ class DoctorOptions:
     send_test: bool = False
     send_test_to: str | None = None
     systemd_unit_path: Path | None = None
+    launchd_plist_path: Path | None = None
     check_local_ports: bool = True
 
 
@@ -199,6 +206,8 @@ class _ResolvedConfig:
     state_db: Path
     allow_senders: tuple[str, ...]
     unit_path: Path
+    launchd_plist_path: Path
+    service_kind: Literal["systemd", "launchd"]
     sources: dict[str, str]
 
 
@@ -248,6 +257,35 @@ def _split_flag_token(tokens: list[str], idx: int) -> tuple[str, str | None, int
     return token, None, idx + 1
 
 
+def _parse_channel_cli_tokens(tokens: Sequence[str]) -> dict[str, Any]:
+    parsed: dict[str, Any] = {}
+    allows: list[str] = []
+    token_list = list(tokens)
+    idx = 0
+    while idx < len(token_list):
+        token = token_list[idx]
+        if not token.startswith("--"):
+            idx += 1
+            continue
+        flag, value, next_idx = _split_flag_token(token_list, idx)
+        idx = next_idx
+        if value is None:
+            continue
+        if flag in _UNIT_VALUE_FLAGS:
+            key = _UNIT_VALUE_FLAGS[flag]
+            parsed[key] = value.strip().lower() if key == "transport" else value.strip()
+        elif flag in _UNIT_PATH_FLAGS:
+            parsed[_UNIT_PATH_FLAGS[flag]] = Path(value).expanduser()
+        elif flag == "--allow":
+            sender = value.strip().lower()
+            if sender:
+                allows.append(sender)
+
+    if allows:
+        parsed["allow_senders"] = tuple(allows)
+    return parsed
+
+
 def parse_systemd_unit_execstart(source: str | Path) -> dict[str, Any]:
     """Parse ``ExecStart=`` from a systemd user unit file or text.
 
@@ -273,31 +311,34 @@ def parse_systemd_unit_execstart(source: str | Path) -> dict[str, Any]:
     except ValueError:
         return {}
 
-    parsed: dict[str, Any] = {}
-    allows: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        token = tokens[idx]
-        if not token.startswith("--"):
-            idx += 1
-            continue
-        flag, value, next_idx = _split_flag_token(tokens, idx)
-        idx = next_idx
-        if value is None:
-            continue
-        if flag in _UNIT_VALUE_FLAGS:
-            key = _UNIT_VALUE_FLAGS[flag]
-            parsed[key] = value.strip().lower() if key == "transport" else value.strip()
-        elif flag in _UNIT_PATH_FLAGS:
-            parsed[_UNIT_PATH_FLAGS[flag]] = Path(value).expanduser()
-        elif flag == "--allow":
-            sender = value.strip().lower()
-            if sender:
-                allows.append(sender)
+    return _parse_channel_cli_tokens(tokens)
 
-    if allows:
-        parsed["allow_senders"] = tuple(allows)
-    return parsed
+
+def parse_launchd_plist_args(source: str | bytes | Path) -> dict[str, Any]:
+    """Parse ``ProgramArguments`` from a macOS ``launchd`` plist file or XML payload."""
+    raw_bytes: bytes
+    if isinstance(source, Path):
+        if not source.is_file():
+            return {}
+        try:
+            raw_bytes = source.read_bytes()
+        except OSError:
+            return {}
+    elif isinstance(source, str):
+        raw_bytes = source.encode("utf-8")
+    else:
+        raw_bytes = source
+
+    try:
+        data = plistlib.loads(raw_bytes)
+    except plistlib.InvalidFileException, ValueError, OSError:
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    prog_args = data.get("ProgramArguments")
+    if not isinstance(prog_args, list):
+        return {}
+    return _parse_channel_cli_tokens([str(item) for item in prog_args])
 
 
 def _sanitize_url(url: str | None) -> str | None:
@@ -333,11 +374,13 @@ def _pick_str(
     cli_val: str | None,
     unit_val: str | None,
     env_name: str,
+    *,
+    service_source: str = "systemd",
 ) -> tuple[str | None, str]:
     if cli_val and cli_val.strip():
         return cli_val.strip(), "cli"
     if unit_val and unit_val.strip():
-        return unit_val.strip(), "systemd"
+        return unit_val.strip(), service_source
     env_val = os.getenv(env_name, "").strip()
     if env_val:
         return env_val, "env"
@@ -348,24 +391,28 @@ def _pick_path(
     cli_val: Path | None,
     unit_val: Path | None,
     default_val: Path,
+    *,
+    service_source: str = "systemd",
 ) -> tuple[Path, str]:
     if cli_val is not None:
         return Path(cli_val).expanduser(), "cli"
     if unit_val is not None:
-        return Path(unit_val).expanduser(), "systemd"
+        return Path(unit_val).expanduser(), service_source
     return default_val.expanduser(), "default"
 
 
 def _resolve_allow_senders(
     cli_allow: tuple[str, ...],
     unit_allow: tuple[str, ...],
+    *,
+    service_source: str = "systemd",
 ) -> tuple[tuple[str, ...], str]:
     cleaned_cli = tuple(s.strip().lower() for s in cli_allow if s.strip())
     if cleaned_cli:
         return cleaned_cli, "cli"
     cleaned_unit = tuple(s.strip().lower() for s in unit_allow if s.strip())
     if cleaned_unit:
-        return cleaned_unit, "systemd"
+        return cleaned_unit, service_source
     env_raw = os.getenv("QUARTZ_CHANNEL_ALLOW", "")
     cleaned_env = tuple(s.strip().lower() for s in env_raw.split(",") if s.strip())
     if cleaned_env:
@@ -373,16 +420,48 @@ def _resolve_allow_senders(
     return (), "missing"
 
 
-def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
+def _load_service_config(options: DoctorOptions) -> tuple[dict[str, Any], Path, Path, Literal["systemd", "launchd"]]:
     unit_path = (options.systemd_unit_path or DEFAULT_SYSTEMD_UNIT_PATH).expanduser()
-    unit_data = parse_systemd_unit_execstart(unit_path)
+    plist_path = (options.launchd_plist_path or DEFAULT_LAUNCHD_PLIST_PATH).expanduser()
 
-    inbox, inbox_src = _pick_str(options.inbox, unit_data.get("inbox"), "QUARTZ_CHANNEL_INBOX")
-    jmap_url, url_src = _pick_str(options.jmap_url, unit_data.get("jmap_url"), "QUARTZ_JMAP_URL")
+    if options.launchd_plist_path is not None and options.systemd_unit_path is None:
+        return parse_launchd_plist_args(plist_path), unit_path, plist_path, "launchd"
+    if options.systemd_unit_path is not None:
+        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd"
+    if sys.platform == "darwin":
+        plist_data = parse_launchd_plist_args(plist_path)
+        if plist_data or not unit_path.is_file():
+            return plist_data, unit_path, plist_path, "launchd"
+        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd"
+    unit_data = parse_systemd_unit_execstart(unit_path)
+    if unit_data:
+        return unit_data, unit_path, plist_path, "systemd"
+    plist_data = parse_launchd_plist_args(plist_path)
+    if plist_data:
+        return plist_data, unit_path, plist_path, "launchd"
+    return {}, unit_path, plist_path, "systemd"
+
+
+def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
+    unit_data, unit_path, plist_path, service_kind = _load_service_config(options)
+
+    inbox, inbox_src = _pick_str(
+        options.inbox,
+        unit_data.get("inbox"),
+        "QUARTZ_CHANNEL_INBOX",
+        service_source=service_kind,
+    )
+    jmap_url, url_src = _pick_str(
+        options.jmap_url,
+        unit_data.get("jmap_url"),
+        "QUARTZ_JMAP_URL",
+        service_source=service_kind,
+    )
     raw_transport, transport_src = _pick_str(
         options.transport,
         unit_data.get("transport"),
         "QUARTZ_CHANNEL_TRANSPORT",
+        service_source=service_kind,
     )
     if raw_transport:
         transport = raw_transport.lower()
@@ -403,6 +482,7 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         options.jmap_username,
         unit_data.get("jmap_username"),
         "QUARTZ_JMAP_USERNAME",
+        service_source=service_kind,
     )
     if not jmap_username and inbox:
         jmap_username = inbox
@@ -412,21 +492,25 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         options.password_file,
         unit_data.get("password_file"),
         DEFAULT_PASSWORD_FILE,
+        service_source=service_kind,
     )
     api_key_file, key_src = _pick_path(
         options.api_key_file,
         unit_data.get("api_key_file"),
         DEFAULT_API_KEY_FILE,
+        service_source=service_kind,
     )
     state_db, db_src = _pick_path(
         options.state_db,
         unit_data.get("state_db"),
         DEFAULT_STORE_PATH,
+        service_source=service_kind,
     )
     unit_allow = unit_data.get("allow_senders")
     allow_senders, allow_src = _resolve_allow_senders(
         options.allow_senders,
         unit_allow if isinstance(unit_allow, tuple) else (),
+        service_source=service_kind,
     )
 
     return _ResolvedConfig(
@@ -439,6 +523,8 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         state_db=state_db,
         allow_senders=allow_senders,
         unit_path=unit_path,
+        launchd_plist_path=plist_path,
+        service_kind=service_kind,
         sources={
             "transport": transport_src,
             "inbox": inbox_src,
@@ -827,8 +913,16 @@ def _check_tailscale(
             self_names,
         )
 
-    route_status, route_note, route_fix, route_details = _check_tailscale_serve_routes(run_cmd, host_str, port)
-    details.update(route_details)
+    is_local_ts_host = bool(host_str) and host_str.rstrip(".") in self_names
+    if is_local_ts_host:
+        route_status, route_note, route_fix, route_details = _check_tailscale_serve_routes(run_cmd, host_str, port)
+        details.update(route_details)
+    else:
+        route_status, route_note, route_fix = (
+            "pass",
+            f"remote host {host_str}" if is_ts_host else None,
+            None,
+        )
     summary = "Tailscale connected"
     if route_note:
         summary = f"{summary}; {route_note}"
@@ -1240,12 +1334,72 @@ async def _check_agentmail_api(
     return check, adapter
 
 
+def _check_launchd_service(
+    cfg: _ResolvedConfig,
+    run_cmd: Callable[[list[str], float], tuple[int, str, str]],
+) -> DoctorCheck:
+    plist_exists = cfg.launchd_plist_path.is_file()
+    try:
+        rc, stdout, stderr = run_cmd(["launchctl", "list", LAUNCHD_LABEL], _PROBE_TIMEOUT_S)
+    except FileNotFoundError:
+        return DoctorCheck(
+            name="service",
+            status="skip",
+            summary="launchctl not available on this platform",
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return DoctorCheck(
+            name="service",
+            status="warn",
+            summary=f"Could not query launchd agent: {exc}",
+        )
+
+    details = {
+        "plist_path": str(cfg.launchd_plist_path),
+        "plist_installed": plist_exists,
+        "label": LAUNCHD_LABEL,
+        "rc": rc,
+    }
+    if rc == 0:
+        return DoctorCheck(
+            name="service",
+            status="pass",
+            summary=f"{LAUNCHD_LABEL} is loaded (launchd)",
+            details=details,
+        )
+    if not plist_exists:
+        return DoctorCheck(
+            name="service",
+            status="warn",
+            summary=f"{LAUNCHD_LABEL} is not installed ({cfg.launchd_plist_path})",
+            remediation="Install it with `quartz channel setup --mode remote-node`.",
+            details=details,
+        )
+    err_hint = (stderr or stdout).strip().splitlines()[0] if (stderr or stdout).strip() else f"exit {rc}"
+    return DoctorCheck(
+        name="service",
+        status="warn",
+        summary=f"{LAUNCHD_LABEL} is not loaded ({err_hint})",
+        remediation=f"Load it with: launchctl load -w {cfg.launchd_plist_path}",
+        details=details,
+    )
+
+
 def _check_service(
     cfg: _ResolvedConfig,
     run_cmd: Callable[[list[str], float], tuple[int, str, str]],
     *,
     is_default_runner: bool,
 ) -> DoctorCheck:
+    if cfg.service_kind == "launchd":
+        if is_default_runner and sys.platform != "darwin":
+            return DoctorCheck(
+                name="service",
+                status="skip",
+                summary="launchd user agents are only checked on macOS",
+            )
+        return _check_launchd_service(cfg, run_cmd)
+
     if is_default_runner and sys.platform != "linux":
         return DoctorCheck(
             name="service",

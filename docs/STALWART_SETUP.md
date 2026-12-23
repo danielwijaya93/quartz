@@ -25,7 +25,18 @@ systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-e
 quartz channel doctor --send-test
 ```
 
-For secondary machines (like Mac Mini), run `quartz channel setup --mode remote-node`.
+For secondary machines added later (like Mac Mini), create the mailbox on the Stalwart host first, then link the remote machine:
+
+```bash
+# 1. On the Stalwart host (native Linux or Docker — leaves existing accounts untouched):
+quartz channel add-account macmini@q.internal
+sudo ~/.quartz/channels/add-account-macmini.sh
+
+# 2. On the secondary machine (paste the password from ~/.quartz/channels/stalwart-credentials.txt):
+quartz channel setup --mode remote-node
+quartz channel doctor --send-test
+```
+
 For day-2 operations and troubleshooting, see [CHANNEL_MAINTENANCE.md](CHANNEL_MAINTENANCE.md).
 
 ---

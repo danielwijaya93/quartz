@@ -190,10 +190,19 @@ quartz channel doctor --send-test
 Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card and secondary-machine command.
 
 **Adding a second machine (e.g. Mac Mini):**
-```bash
-quartz channel setup --mode remote-node
-quartz channel doctor --send-test
-```
+
+1. On your Stalwart host, create the new mailbox (auto-detects native vs Docker, leaves existing accounts untouched):
+   ```bash
+   quartz channel add-account macmini@q.internal
+   sudo ~/.quartz/channels/add-account-macmini.sh
+   ```
+   Copy the generated password (and pre-filled remote command) from `~/.quartz/channels/stalwart-credentials.txt`.
+
+2. On the second machine, link it and verify:
+   ```bash
+   quartz channel setup --mode remote-node
+   quartz channel doctor --send-test
+   ```
 
 **Proactive outbound threads (cron / background jobs emailing you first):**
 ```bash

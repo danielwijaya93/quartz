@@ -23,6 +23,7 @@ __all__ = [
     "StalwartAccountSpec",
     "StalwartProvisionError",
     "StalwartProvisionSpec",
+    "add_stalwart_accounts",
     "bootstrap_stalwart",
     "configure_stalwart",
     "load_provision_spec",
@@ -648,6 +649,60 @@ async def configure_stalwart(
         "listeners_created": sorted(l_create),
         "listeners_updated": sorted(l_update),
         "listeners_destroyed": sorted(l_destroy),
+        "accounts_created": sorted(a_created_names),
+        "accounts_updated": sorted(a_updated_names),
+    }
+
+
+async def add_stalwart_accounts(
+    url: str,
+    admin_user: str,
+    admin_pass: str,
+    spec: StalwartProvisionSpec,
+    *,
+    allow_update: bool = False,
+    client: httpx2.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Surgically create (or optionally rotate) accounts in *spec* without touching listeners or certs."""
+    if not spec.accounts:
+        raise StalwartProvisionError("No accounts provided in provision spec")
+
+    endpoint = _normalize_jmap_endpoint(url)
+    auth = httpx2.BasicAuth(admin_user, admin_pass)
+
+    async with _client_scope(client) as http:
+        initial = await _jmap_call(
+            http,
+            endpoint,
+            auth,
+            [
+                ["x:Domain/get", {}, "domains"],
+                ["x:Account/get", {}, "accounts"],
+            ],
+        )
+        domains = list(initial.get("domains", {}).get("list") or [])
+        accounts = list(initial.get("accounts", {}).get("list") or [])
+
+        domain_id = _find_domain_id(domains, spec.domain)
+        a_create, a_update, a_created_names, a_updated_names = _plan_account_changes(accounts, domain_id, spec.accounts)
+        if a_updated_names and not allow_update:
+            existing_list = ", ".join(f"{name}@{spec.domain}" for name in sorted(a_updated_names))
+            raise StalwartProvisionError(
+                f"Account(s) already exist: {existing_list} (pass --reset-password to rotate an existing password)"
+            )
+
+        a_args: dict[str, Any] = {}
+        if a_create:
+            a_args["create"] = a_create
+        if a_update:
+            a_args["update"] = a_update
+        if a_args:
+            mutated = await _jmap_call(http, endpoint, auth, [["x:Account/set", a_args, "as"]])
+            _check_set_errors("x:Account/set", mutated.get("as", {}))
+
+    return {
+        "domain": spec.domain,
+        "domain_id": domain_id,
         "accounts_created": sorted(a_created_names),
         "accounts_updated": sorted(a_updated_names),
     }
