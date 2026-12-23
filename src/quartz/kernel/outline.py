@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import Any
 
 __all__ = ["outline"]
 
@@ -72,20 +73,67 @@ _JAVA_METHOD_RE = re.compile(
 _JAVA_CONTROL_KW = frozenset({"if", "for", "while", "switch", "catch", "return", "new", "throw"})
 
 
+def _scan_braces_in_line(line: str, state: dict[str, Any]) -> tuple[int, bool]:
+    """Scan one line ignoring strings and // or /* */ comments; returns (delta, saw_open)."""
+    delta = 0
+    saw_open = False
+    i = 0
+    n = len(line)
+    in_block = bool(state["block_comment"])
+    quote: str | None = state["quote"]
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if in_block:
+            if ch == "*" and nxt == "/":
+                in_block = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            break
+        if ch == "/" and nxt == "*":
+            in_block = True
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            delta += 1
+            saw_open = True
+        elif ch == "}":
+            delta -= 1
+        i += 1
+    state["block_comment"] = in_block
+    if quote != "`":
+        state["quote"] = None
+    else:
+        state["quote"] = quote
+    return delta, saw_open
+
+
 def _brace_block_end(lines: list[str], start_idx: int) -> int:
     """Estimate 1-based end line of a brace-delimited declaration."""
     depth = 0
     seen_brace = False
+    state: dict[str, Any] = {"block_comment": False, "quote": None}
     for idx in range(start_idx, len(lines)):
         line = lines[idx]
-        for ch in line:
-            if ch == "{":
-                depth += 1
-                seen_brace = True
-            elif ch == "}":
-                depth -= 1
-                if seen_brace and depth <= 0:
-                    return idx + 1
+        delta, saw_open = _scan_braces_in_line(line, state)
+        if saw_open:
+            seen_brace = True
+        depth += delta
+        if seen_brace and depth <= 0:
+            return idx + 1
         if not seen_brace and line.rstrip().endswith(";"):
             return idx + 1
     return min(len(lines), start_idx + 1)
@@ -206,7 +254,22 @@ def outline(path: str | Path) -> str:
 
     if suffix == ".md":
         out = [f"{path} ({total_lines} lines)"]
+        fence_char: str | None = None
+        fence_len = 0
         for idx, line in enumerate(source.splitlines(), 1):
+            stripped = line.lstrip()
+            if fence_char is not None:
+                if stripped.startswith(fence_char * fence_len) and stripped[fence_len:].strip() == "":
+                    fence_char = None
+                    fence_len = 0
+                continue
+            if stripped.startswith(("```", "~~~")):
+                ch = stripped[0]
+                run = len(stripped) - len(stripped.lstrip(ch))
+                if run >= 3:
+                    fence_char = ch
+                    fence_len = run
+                    continue
             m = _MD_HEADING_RE.match(line)
             if m:
                 out.append(f"L{idx}: {m.group(1)} {m.group(2)}")

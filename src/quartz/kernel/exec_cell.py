@@ -18,6 +18,7 @@ import os
 import re
 import symtable
 import sys
+import textwrap
 import warnings
 from collections.abc import Awaitable
 from pathlib import Path
@@ -46,17 +47,33 @@ MAX_REPR_CHARS = 24_000
 __all__ = ["MAX_OUTPUT_CHARS", "MAX_REPR_CHARS", "eval_cell", "result_frame"]
 
 
+def _build_symtable(code: str) -> symtable.SymbolTable | None:
+    try:
+        return symtable.symtable(code, "<ipython>", "exec")
+    except SyntaxError:
+        wrapped = "async def _quartz_cell_():\n" + textwrap.indent(code, "    ")
+        try:
+            return symtable.symtable(wrapped, "<ipython>", "exec")
+        except SyntaxError:
+            return None
+
+
 def _auto_import_for_ast(tree: ast.AST, code: str, namespace: dict[str, Any]) -> None:
     allowed = frozenset(namespace) | frozenset(dir(builtins))
-    try:
-        unbound = unresolved_global_names(symtable.symtable(code, "<ipython>", "exec"), allowed)
-    except SyntaxError:
+    table = _build_symtable(code)
+    if table is None:
         return
+    unbound = unresolved_global_names(table, allowed)
     if not unbound:
         return
+    auto_imported_roots: set[str] = set()
     for parts in _dotted_chains(tree):
         root = parts[0]
-        if root not in unbound or root in _AUTO_IMPORT_BLOCKLIST or root not in sys.stdlib_module_names:
+        if (
+            (root not in unbound and root not in auto_imported_roots)
+            or root in _AUTO_IMPORT_BLOCKLIST
+            or root not in sys.stdlib_module_names
+        ):
             continue
         for end in range(len(parts), 0, -1):
             try:
@@ -69,6 +86,7 @@ def _auto_import_for_ast(tree: ast.AST, code: str, namespace: dict[str, Any]) ->
             if mod is not None:
                 namespace[root] = mod
                 unbound.discard(root)
+                auto_imported_roots.add(root)
             break
     for sym_name in list(unbound):
         if sym_name not in _LAZY_STDLIB_SYMBOLS:

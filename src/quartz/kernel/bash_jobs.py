@@ -76,6 +76,7 @@ class BashHandle:
     """
 
     MAX_LINES = 20_000
+    MAX_BUFFER_BYTES = 4 * 1024 * 1024
     _READ_CHUNK = 65_536
     _MAX_PARTIAL_CHARS = 65_536
     MAX_OUTPUT_LOG_BYTES = 25 * 1024 * 1024
@@ -101,6 +102,7 @@ class BashHandle:
         self._started_cell_id = started_cell_id
         self._on_done_callback = on_done_callback
         self._lines: deque[str] = deque(maxlen=self.MAX_LINES)
+        self._buffer_bytes = 0
         self.dropped_lines = 0
         self._partial = ""
         self._start_time = time.monotonic()
@@ -172,6 +174,9 @@ class BashHandle:
         if not self.running:
             return
         self._signal_targets(sig)
+        if self._escalate_task is not None and not self._escalate_task.done():
+            self._escalate_task.cancel()
+            self._escalate_task = None
         if sig != signal.SIGKILL and grace > 0:
             loop = self._task.get_loop()
             if not loop.is_closed():
@@ -196,9 +201,17 @@ class BashHandle:
             self._signal_targets(signal.SIGKILL)
 
     def _append_line(self, line: str) -> None:
-        if len(self._lines) == self._lines.maxlen:
+        line_bytes = len(line.encode("utf-8", errors="ignore"))
+        if self._lines.maxlen is not None and len(self._lines) == self._lines.maxlen:
+            evicted = self._lines.popleft()
+            self._buffer_bytes -= len(evicted.encode("utf-8", errors="ignore"))
+            self.dropped_lines += 1
+        while self._lines and self._buffer_bytes + line_bytes > self.MAX_BUFFER_BYTES:
+            evicted = self._lines.popleft()
+            self._buffer_bytes -= len(evicted.encode("utf-8", errors="ignore"))
             self.dropped_lines += 1
         self._lines.append(line)
+        self._buffer_bytes += line_bytes
 
     def _write_output_sink(self, text: str) -> None:
         sink = self._output_sink
@@ -263,8 +276,9 @@ class BashHandle:
             self._flush_partial()
         finally:
             transport.close()
-        while (code := self._proc.poll()) is None:
-            await asyncio.sleep(0.01)
+        code = self._proc.poll()
+        if code is None:
+            code = await asyncio.to_thread(self._proc.wait)
         return code
 
     async def _monitor(self) -> BashResult:
@@ -279,10 +293,17 @@ class BashHandle:
             except TimeoutError:
                 self._timed_out = True
                 self.kill(signal.SIGTERM, grace=3.0)
-                exit_code = await waiter
+                try:
+                    exit_code = await asyncio.wait_for(asyncio.shield(waiter), timeout=5.0)
+                except TimeoutError:
+                    self.kill(signal.SIGKILL, grace=0.0)
+                    with contextlib.suppress(TimeoutError):
+                        exit_code = await asyncio.wait_for(asyncio.shield(waiter), timeout=1.0)
         finally:
             if not waiter.done():
                 waiter.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await waiter
             if self._escalate_task is not None and not self._escalate_task.done():
                 self._escalate_task.cancel()
             if self._output_sink is not None:
@@ -298,6 +319,7 @@ class BashHandle:
                 pid=self.pid,
             )
             self._lines.clear()
+            self._buffer_bytes = 0
             try:
                 self._on_done_callback(self)
             except Exception:
@@ -334,12 +356,13 @@ class RemoteBashHandle:
         self.dropped_lines: int = 0
 
     @staticmethod
-    def _to_result(data: dict[str, Any]) -> BashResult:
+    def _to_result(data: dict[str, Any], default_pid: int | None = None) -> BashResult:
+        raw_pid = data.get("pid")
         return BashResult(
             exit_code=int(data.get("exit_code", -1)),
             output=str(data.get("output", "")),
             duration=float(data.get("duration", 0.0)),
-            pid=int(data["pid"]) if data.get("pid") else None,
+            pid=int(raw_pid) if raw_pid else default_pid,
             timed_out=bool(data.get("timed_out", False)),
         )
 
@@ -351,7 +374,7 @@ class RemoteBashHandle:
             self.dropped_lines = int(resp["dropped_lines"])
         res = resp.get("result") if isinstance(resp, dict) else None
         if isinstance(res, dict):
-            self._result = self._to_result(res)
+            self._result = self._to_result(res, default_pid=self.pid)
         return self._result
 
     @property
@@ -392,7 +415,7 @@ class RemoteBashHandle:
             raise RuntimeError("Invalid bash.wait response from host")
         if "dropped_lines" in resp:
             self.dropped_lines = int(resp["dropped_lines"])
-        self._result = self._to_result(resp)
+        self._result = self._to_result(resp, default_pid=self.pid)
         return self._result
 
     def __await__(self) -> Any:

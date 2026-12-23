@@ -16,9 +16,6 @@ import warnings
 logger = logging.getLogger(__name__)
 
 
-logger = logging.getLogger(__name__)
-
-
 _CATEGORY_ORDER = ("list_dir", "find", "read", "edit", "mcp", "run")
 
 

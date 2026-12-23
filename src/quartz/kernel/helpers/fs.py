@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import os
 import stat
@@ -86,14 +87,17 @@ def _read_single(
                 continue
             clean = raw_line.rstrip("\n").rstrip("\r")
             formatted = clean if raw else f"{idx}: {clean}"
-            if out and char_count + len(formatted) + 1 > char_budget:
-                if truncated_at is None:
-                    truncated_at = idx
-                continue
-            if truncated_at is None:
-                out.append(formatted)
-                char_count += len(formatted) + 1
+            if not out and len(formatted) > char_budget:
+                out.append(f"{formatted[:char_budget]}... [line truncated]")
                 last_read = idx
+                truncated_at = idx + 1
+                break
+            if out and char_count + len(formatted) + 1 > char_budget:
+                truncated_at = idx
+                break
+            out.append(formatted)
+            char_count += len(formatted) + 1
+            last_read = idx
     return "\n".join(out), s, last_read, total_lines, truncated_at
 
 
@@ -156,10 +160,16 @@ def read(*paths: str | Path | int | None, start: int = 1, end: int | None = 200,
         if s > total_lines:
             blocks.append(f"=== {path_str} ===\n(EOF: file has {total_lines} lines)")
             continue
-        header = f"=== {path_str} ({s}-{last_read} of {total_lines} lines) ==="
+        stopped_early = truncated_at is not None or (stop_end is not None and total_lines > stop_end)
+        if stopped_early:
+            header = f"=== {path_str} ({s}-{last_read}; more lines follow) ==="
+        else:
+            header = f"=== {path_str} ({s}-{last_read} of {total_lines} lines) ==="
         remaining = total_lines - last_read
         if truncated_at is not None:
             body += f"\n--- [truncated at char cap; continue with read({path_str!r}, start={truncated_at})] ---"
+        elif stop_end is not None and total_lines > stop_end:
+            body += f"\n--- [more lines; continue with read({path_str!r}, start={last_read + 1})] ---"
         elif remaining > 0:
             body += f"\n--- [{remaining} more lines] ---"
         blocks.append(f"{header}\n{body}")
@@ -172,9 +182,10 @@ def _atomic_write(path: Path, content: str, newline: str | None = None) -> None:
     New files get the process umask applied by the kernel at `open(2)` time (no global
     `os.umask` mutation); existing files keep their current permission bits.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existing_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
-    tmp_path = path.parent / f".{path.name}.{os.urandom(16).hex()}.tmp"
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+    tmp_path = target.parent / f".{target.name}.{os.urandom(16).hex()}.tmp"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as tmp:
@@ -183,7 +194,7 @@ def _atomic_write(path: Path, content: str, newline: str | None = None) -> None:
             if existing_mode is not None:
                 os.fchmod(tmp.fileno(), existing_mode)
             os.fsync(tmp.fileno())
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -210,8 +221,11 @@ def _find_unique_rstrip_span(text: str, old: str) -> tuple[int, int] | None:
     start = sum(len(line) for line in raw_lines[:start_idx])
     span = "".join(raw_lines[start_idx : start_idx + n])
     # Preserve whether `old` ended with a newline so surrounding line breaks stay intact.
-    if not old.endswith(("\n", "\r")) and span.endswith(("\r\n", "\n")):
-        span = span.rstrip("\r\n")
+    if not old.endswith(("\n", "\r")):
+        if span.endswith("\r\n"):
+            span = span[:-2]
+        elif span.endswith(("\n", "\r")):
+            span = span[:-1]
     return start, start + len(span)
 
 
@@ -242,11 +256,11 @@ def _closest_match_hint(text: str, old: str) -> str:
     old_joined = "\n".join(old_lines)
     # Cap scan on huge files to keep failure diagnostics instantaneous.
     max_start = min(len(text_lines) - window + 1, 2000)
+    matcher = difflib.SequenceMatcher(None, old_joined, "")
     for i in range(max_start):
         cand = "\n".join(text_lines[i : i + window])
-        import difflib
-
-        ratio = difflib.SequenceMatcher(None, old_joined, cand).quick_ratio()
+        matcher.set_seq2(cand)
+        ratio = matcher.quick_ratio()
         if ratio > best_ratio:
             best_ratio = ratio
             best_idx = i
@@ -337,7 +351,6 @@ def edit(path: str, edits: list[tuple[str, str]]) -> str:
     parts.append(text[pos:])
     updated = "".join(parts)
     _atomic_write(p, updated, newline="")
-    import difflib
 
     diff_lines = list(
         difflib.unified_diff(

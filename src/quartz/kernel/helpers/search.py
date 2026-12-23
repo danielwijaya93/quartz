@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from ._shared import _IGNORE_DIRS, _closest_path_hint, _resolve_with_cwd
@@ -25,9 +27,19 @@ _RG_DEFAULT_EXCLUDES = (
 _RG_MAX_COLUMNS = 200
 
 _RG_TIMEOUT = 15
+_PY_MAX_FILE_BYTES = 5 * 1024 * 1024
 
 
-def _rg_external(pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int) -> str:
+def _rg_external(
+    pattern: str,
+    path: str,
+    glob: str | None,
+    max_hits: int,
+    fixed: bool,
+    context: int,
+    *,
+    raw_path: str | None = None,
+) -> str:
     cmd = [
         "rg",
         "-n",
@@ -44,24 +56,65 @@ def _rg_external(pattern: str, path: str, glob: str | None, max_hits: int, fixed
     if context > 0:
         cmd.extend(["-C", str(context)])
     # Exclude noisy build/vendor artifacts unless the caller explicitly targets one of them.
-    path_parts = set(Path(path).parts)
-    if not (path_parts & _IGNORE_DIRS):
+    check_path = raw_path if raw_path is not None else path
+    if not (set(Path(check_path).parts) & _IGNORE_DIRS):
         for excl in _RG_DEFAULT_EXCLUDES:
             cmd.extend(["-g", excl])
     if glob:
         cmd.extend(["-g", glob])
     cmd.extend(["--", pattern, path])
 
+    line_cap = max_hits * (2 * context + 2) if context > 0 else max_hits
+    deadline = time.monotonic() + _RG_TIMEOUT
+    lines: list[str] = []
+    truncated = False
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_RG_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
-    if proc.returncode == 0:
-        line_cap = max_hits * (2 * context + 2) if context > 0 else max_hits
-        return "\n".join(proc.stdout.strip().splitlines()[:line_cap])
-    if proc.returncode == 1:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        return f"rg failed to start: {exc}"
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait(timeout=1.0)
+                return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
+            lines.append(raw_line.rstrip("\r\n"))
+            if len(lines) >= line_cap:
+                truncated = True
+                proc.terminate()
+                break
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            stderr_text = proc.stderr.read() if proc.stderr is not None and not truncated else ""
+            rc = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                proc.wait(timeout=1.0)
+            if not truncated:
+                return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
+            rc = 0
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+    if lines:
+        return "\n".join(lines)
+    if rc == 1:
         return "(no matches)"
-    return proc.stderr.strip() or f"rg exited with code {proc.returncode}"
+    return (stderr_text or "").strip() or f"rg exited with code {rc}"
+
+
+def _is_binary_or_oversized(fpath: Path) -> bool:
+    try:
+        if fpath.stat().st_size > _PY_MAX_FILE_BYTES:
+            return True
+        with fpath.open("rb") as fh:
+            return b"\x00" in fh.read(8192)
+    except OSError:
+        return True
 
 
 def _rg_python(pattern: str, path: str, glob: str | None, max_hits: int, fixed: bool, context: int) -> str:
@@ -74,6 +127,8 @@ def _rg_python(pattern: str, path: str, glob: str | None, max_hits: int, fixed: 
     hits: list[str] = []
     match_count = 0
     for fpath in files:
+        if _is_binary_or_oversized(fpath):
+            continue
         try:
             file_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -115,5 +170,5 @@ def rg(
     if not Path(expanded_path).exists():
         return f"Path not found: {path}{_closest_path_hint(Path(expanded_path))}"
     if shutil.which("rg"):
-        return _rg_external(pattern, expanded_path, glob, max_hits, fixed, ctx)
+        return _rg_external(pattern, expanded_path, glob, max_hits, fixed, ctx, raw_path=path)
     return _rg_python(pattern, expanded_path, glob, max_hits, fixed, ctx)

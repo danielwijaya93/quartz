@@ -40,12 +40,6 @@ _DONE_TAIL_LINES = 30
 _DONE_TAIL_CHARS = 4000
 
 
-def _tail_lines(output: str, lines: int) -> str:
-    if lines <= 0:
-        return ""
-    return "".join(output.splitlines(keepends=True)[-lines:])
-
-
 def _done_event(
     *,
     pid: int,

@@ -77,13 +77,11 @@ class KernelClient(BaseKernel):
         self._bash_manager = HostBashManager(
             cwd=self.cwd,
             spawn_spec=self._build_bash_spawn_spec,
-            on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
             session_id=session_id,
             adopt_detached=adopt_detached,
         )
         self._cron_manager = HostCronManager(
-            on_bg_update=self._on_cron_bg_update,
             on_event=self._push_event,
         )
         self._host_rpc = HostRpcHandler(
@@ -353,17 +351,6 @@ class KernelClient(BaseKernel):
         finally:
             await self._cleanup_oneshot_proc(cell_id, proc, rpc_tasks, stdout_task, stderr_task)
 
-    def _on_host_bg_update(self, count: int, jobs: list[BashJobInfo]) -> None:
-        del count
-        cron_jobs = cast(list[BashJobInfo], self._cron_manager.running_jobs())
-        merged = [*cron_jobs, *jobs]
-        self._update_bg_jobs(merged)
-        self._update_bg_count(len(merged))
-
-    def _on_cron_bg_update(self) -> None:
-        bash_jobs = cast(list[BashJobInfo], self._bash_manager.running_jobs())
-        self._on_host_bg_update(len(bash_jobs), bash_jobs)
-
     def _get_host_mcp(self) -> Any:
         return self._host_rpc.get_host_mcp()
 
@@ -478,33 +465,8 @@ class KernelClient(BaseKernel):
         return self._bash_manager.running_count() + self._cron_manager.running_count()
 
     def running_bash_jobs(self) -> list[BashJobInfo]:
-        """Return the live merged job list: cron jobs + bash manager jobs + pushed extras.
-
-        The manager list is read fresh on every query because detached jobs
-        cannot refresh this client's pushed cache: their supervisor is an
-        independent process with no channel back, so a detached start in
-        another session, a fresh session's first query, and a detached
-        finish are all invisible to a cache-only read. The manager merges
-        tracked jobs with the on-disk detached registry. Pushed entries the
-        manager does not know (legacy ``bg_jobs`` frames) are kept, except
-        stale ``bash-detached`` or ``cron`` copies, which the live list supersedes.
-        """
-        live = [*self._cron_manager.running_jobs(), *self._bash_manager.running_jobs()]
-        # Compare pids as strings: a pushed frame may carry a pid as text
-        # while the manager carries it as an int (or the other way round).
-        live_pids = {str(job.get("pid")) for job in live if job.get("pid") is not None}
-        extra = []
-        for job in self._live_bash_jobs():
-            if job.get("kind") in ("bash-detached", "cron"):
-                continue
-            pid = job.get("pid")
-            if isinstance(pid, (int, str)) and not isinstance(pid, bool) and str(pid) in live_pids:
-                continue
-            extra.append(job)
-        merged: list[BashJobInfo] = cast(list[BashJobInfo], [*live, *extra])
-        self._update_bg_jobs(merged)
-        self._update_bg_count(len(merged))
-        return merged
+        """Return the live merged job list: cron jobs + bash manager jobs."""
+        return cast(list[BashJobInfo], [*self._cron_manager.running_jobs(), *self._bash_manager.running_jobs()])
 
     def all_bash_jobs(self, *, finished_limit: int = 20) -> list[BashJobInfo]:
         """Return running background jobs followed by recently finished jobs."""

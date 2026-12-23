@@ -109,7 +109,13 @@ class HostChannel:
             self._host_pending.pop(req_id, None)
         if method.startswith("bash."):
             if not raw.get("ok"):
-                raise RuntimeError(str(raw.get("error", "Host bash RPC failed")))
+                err_type = raw.get("error_type")
+                msg = str(raw.get("error", "Host bash RPC failed"))
+                if err_type == "KeyError":
+                    raise KeyError(msg)
+                if err_type == "ValueError":
+                    raise ValueError(msg)
+                raise RuntimeError(msg)
             result = raw.get("result")
             return result if isinstance(result, dict) else {}
         return raw

@@ -43,7 +43,7 @@ class HostBashManager:
         *,
         cwd: Path,
         spawn_spec: Callable[[str], tuple[list[str] | None, dict[str, str]]],
-        on_bg_update: Callable[[int, list[Any]], None],
+        on_bg_update: Callable[[int, list[Any]], None] | None = None,
         on_event: Callable[[dict[str, Any]], None],
         session_id: str | None = None,
         adopt_detached: bool = True,
@@ -51,7 +51,7 @@ class HostBashManager:
         self._cwd = cwd
         self._spawn_spec = spawn_spec
         self._detached = DetachedJobRegistry(spawn_spec)
-        self._on_bg_update = on_bg_update
+        del on_bg_update
         self._on_event = on_event
         self.session_id = session_id
         self._detached_watchers = DetachedJobWatchers(
@@ -104,9 +104,17 @@ class HostBashManager:
     def _lookup(self, pid: int) -> BashHandle | None:
         return self._running.get(pid) or self._finished.get(pid)
 
-    def _notify_bg_state(self) -> None:
-        jobs = self.running_jobs()
-        self._on_bg_update(len(jobs), jobs)
+    def _resolve_job(
+        self,
+        pid: int,
+        *,
+        running_only: bool = False,
+    ) -> tuple[BashHandle | None, tuple[Path, dict[str, Any]] | None]:
+        handle = self._running.get(pid) if running_only else self._lookup(pid)
+        if handle is not None:
+            return handle, None
+        det = self._detached.find(pid, session_id=self.session_id)
+        return None, det
 
     def running_count(self) -> int:
         # len(running_jobs()) includes detached registry entries, so the count
@@ -188,10 +196,7 @@ class HostBashManager:
         )
 
     def _emit_detached_event(self, event: dict[str, Any]) -> None:
-        """Relay a detached watcher event; refresh bg state first on completion."""
-        if event.get("event") == "bash_done":
-            with contextlib.suppress(Exception):
-                self._notify_bg_state()
+        """Relay a detached watcher event."""
         self._on_event(event)
 
     # Public alias used by tests/callers that need adoption after restart.
@@ -204,7 +209,6 @@ class HostBashManager:
         self._finished.move_to_end(handle.pid)
         while len(self._finished) > _MAX_FINISHED_CACHE:
             self._finished.popitem(last=False)
-        self._notify_bg_state()
         if handle._awaited:
             return
         cid = handle._started_cell_id
@@ -247,10 +251,6 @@ class HostBashManager:
             det = self._detached.find(int(info["pid"]), session_id=self.session_id)
             if det is not None:
                 self._detached_watchers.watch(det[0], det[1])
-            # Refresh the pushed cache now: detached starts emit no tracked
-            # start/done callback, so without this the cache stays empty
-            # until some unrelated tracked job starts or finishes.
-            self._notify_bg_state()
             return info
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
@@ -268,20 +268,21 @@ class HostBashManager:
             is_worker=worker_flag,
         )
         self._running[handle.pid] = handle
-        self._notify_bg_state()
         return {"pid": handle.pid, "command": handle.command}
 
     async def wait_job(self, pid: int) -> dict[str, Any]:
-        handle = self._lookup(pid)
+        handle, det = self._resolve_job(pid)
         if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
             if det is not None:
                 # Caller is awaiting the result itself; suppress the duplicate wake.
                 self._detached_watchers.suppress(pid)
-                return await self._detached.wait(det)
+                res_dict = await self._detached.wait(det)
+                res_dict.setdefault("pid", pid)
+                return res_dict
             raise KeyError(f"Unknown bash job pid: {pid}")
         res: BashResult = await handle
         return {
+            "pid": handle.pid,
             "exit_code": res.exit_code,
             "output": res.output,
             "duration": res.duration,
@@ -290,28 +291,44 @@ class HostBashManager:
         }
 
     def poll_job(self, pid: int) -> dict[str, Any]:
-        handle = self._lookup(pid)
+        handle, det = self._resolve_job(pid)
         if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
-            if det is not None:
-                job_dir, _meta = det
+            if det is None:
+                return {"found": False, "running": False, "dropped_lines": 0, "result": None}
+            job_dir, meta = det
+            res = self._detached.read_result(job_dir)
+            if res is None and not self._detached.is_alive(job_dir, meta):
                 res = self._detached.read_result(job_dir)
-                return {
-                    "found": True,
-                    "running": res is None,
-                    "dropped_lines": 0,
-                    "result": (
-                        {
-                            "exit_code": int(res.get("exit_code", -1)),
+                if res is None:
+                    started = float(meta.get("started_at") or time.time())
+                    return {
+                        "found": True,
+                        "running": False,
+                        "dropped_lines": 0,
+                        "result": {
+                            "pid": pid,
+                            "exit_code": -1,
                             "output": self._detached.output(job_dir),
-                            "duration": float(res.get("duration", 0.0)),
-                            "timed_out": bool(res.get("timed_out", False)),
-                        }
-                        if res is not None
-                        else None
-                    ),
-                }
-            return {"found": False, "running": False, "dropped_lines": 0, "result": None}
+                            "duration": max(0.0, time.time() - started),
+                            "timed_out": False,
+                        },
+                    }
+            return {
+                "found": True,
+                "running": res is None,
+                "dropped_lines": 0,
+                "result": (
+                    {
+                        "pid": pid,
+                        "exit_code": int(res.get("exit_code", -1)),
+                        "output": self._detached.output(job_dir),
+                        "duration": float(res.get("duration", 0.0)),
+                        "timed_out": bool(res.get("timed_out", False)),
+                    }
+                    if res is not None
+                    else None
+                ),
+            }
         res = handle.poll()
         return {
             "found": True,
@@ -319,6 +336,7 @@ class HostBashManager:
             "dropped_lines": handle.dropped_lines,
             "result": (
                 {
+                    "pid": handle.pid,
                     "exit_code": res.exit_code,
                     "output": res.output,
                     "duration": res.duration,
@@ -330,37 +348,33 @@ class HostBashManager:
         }
 
     def tail_job(self, pid: int, lines: int = 50) -> tuple[bool, str]:
-        handle = self._lookup(pid)
-        if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
-            if det is None:
-                return False, ""
+        handle, det = self._resolve_job(pid)
+        if handle is not None:
+            return True, handle.tail(lines)
+        if det is not None:
             return True, self._detached.tail(det[0], lines)
-        return True, handle.tail(lines)
+        return False, ""
 
     def output_job(self, pid: int) -> tuple[bool, str]:
-        handle = self._lookup(pid)
-        if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
-            if det is None:
-                return False, ""
+        handle, det = self._resolve_job(pid)
+        if handle is not None:
+            return True, handle.output()
+        if det is not None:
             return True, self._detached.output(det[0])
-        return True, handle.output()
+        return False, ""
 
     def kill_job(self, pid: int, *, sig: int = signal.SIGTERM, grace: float = 5.0) -> bool:
-        handle = self._running.get(pid)
-        if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
-            if det is None:
-                return False
+        handle, det = self._resolve_job(pid, running_only=True)
+        if handle is not None:
+            handle.kill(sig=sig, grace=grace)
+            return True
+        if det is not None:
             return self._detached.signal(det[0], det[1], sig)
-        handle.kill(sig=sig, grace=grace)
-        return True
+        return False
 
     async def akill_job(self, pid: int, *, sig: int = signal.SIGTERM, grace: float = 1.5) -> bool:
-        handle = self._running.get(pid)
+        handle, det = self._resolve_job(pid, running_only=True)
         if handle is None:
-            det = self._detached.find(pid, session_id=self.session_id)
             if det is None:
                 return False
             return await self._detached.akill(det, sig=sig, grace=grace)
@@ -444,4 +458,5 @@ class HostBashManager:
             handle._awaited = True
             with contextlib.suppress(Exception):
                 handle.kill(sig=signal.SIGKILL, grace=0.0)
-        self._notify_bg_state()
+            with contextlib.suppress(Exception):
+                handle._proc.wait(timeout=0.2)

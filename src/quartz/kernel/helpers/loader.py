@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import inspect
 import os
@@ -24,6 +25,13 @@ from .todo import update_todo
 PROTECTED_NAMES: frozenset[str] = frozenset(
     {
         "bash",
+        "bash_jobs",
+        "job_output",
+        "wait_job",
+        "kill_job",
+        "list_sessions",
+        "search_history",
+        "read_session",
         "BashHandle",
         "BashResult",
         "cron",
@@ -118,7 +126,8 @@ def _load_helper_file(
 ) -> None:
     if not file_path.is_file():
         return
-    mod_name = f"_quartz_helpers_{source}_{file_path.stem}"
+    path_hash = hashlib.sha256(str(file_path.resolve()).encode("utf-8")).hexdigest()[:10]
+    mod_name = f"_quartz_helpers_{source}_{file_path.stem}_{path_hash}"
     mod = None
     try:
         spec = importlib.util.spec_from_file_location(mod_name, file_path)

@@ -29,6 +29,12 @@ type _SpawnSpec = Callable[[str], "tuple[list[str] | None, dict[str, str]]"]
 MAX_OUTPUT_READ_BYTES = 2 * 1024 * 1024
 
 
+def _write_atomic_text(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class DetachedJobRegistry:
     """Start and inspect detached jobs whose supervisor outlives the session."""
 
@@ -75,10 +81,23 @@ class DetachedJobRegistry:
         return out
 
     def find(self, pid: int, *, session_id: str | None = None) -> _Detached | None:
-        for job_dir, meta in self._metas():
-            if int(meta["pid"]) == pid and self._matches_session(meta, session_id):
-                return job_dir, meta
-        return None
+        matches = [
+            (job_dir, meta)
+            for job_dir, meta in self._metas()
+            if int(meta["pid"]) == pid and self._matches_session(meta, session_id)
+        ]
+        if not matches:
+            return None
+        if len(matches) == 1:
+            return matches[0]
+        matches.sort(
+            key=lambda pair: (
+                self.read_result(pair[0]) is None and self.is_alive(pair[0], pair[1]),
+                float(pair[1].get("started_at") or 0.0),
+            ),
+            reverse=True,
+        )
+        return matches[0]
 
     @staticmethod
     def read_result(job_dir: Path) -> dict[str, Any] | None:
@@ -188,6 +207,7 @@ class DetachedJobRegistry:
     async def wait(self, det: _Detached) -> dict[str, Any]:
         job_dir, meta = det
         started = float(meta.get("started_at") or time.time())
+        delay = 0.05
         while True:
             res = self.read_result(job_dir)
             if res is not None:
@@ -215,25 +235,30 @@ class DetachedJobRegistry:
                     "timed_out": False,
                     "dropped_lines": 0,
                 }
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(delay)
+            delay = min(0.5, delay * 1.5)
 
     async def akill(self, det: _Detached, *, sig: int, grace: float) -> bool:
         job_dir, meta = det
         if not self.signal(job_dir, meta, sig):
             return False
         deadline = time.monotonic() + grace + 1.0
+        delay = 0.05
         while time.monotonic() < deadline:
             if self.read_result(job_dir) is not None or not self._alive(job_dir, meta):
                 return True
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(delay)
+            delay = min(0.5, delay * 1.5)
         import signal as _signal
 
         self.signal(job_dir, meta, _signal.SIGKILL)
         deadline = time.monotonic() + 1.0
+        delay = 0.05
         while time.monotonic() < deadline:
             if self.read_result(job_dir) is not None or not self._alive(job_dir, meta):
                 break
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(delay)
+            delay = min(0.5, delay * 1.5)
         return True
 
     @staticmethod
@@ -328,7 +353,7 @@ class DetachedJobRegistry:
         if session_id:
             meta["session_id"] = session_id
         meta_path = job_dir / "meta.json"
-        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        _write_atomic_text(meta_path, json.dumps(meta))
         log_path = job_dir / "output.log"
         log_path.touch(exist_ok=True)
         log_fh = log_path.open("ab")
@@ -345,7 +370,7 @@ class DetachedJobRegistry:
         finally:
             log_fh.close()
         meta["pid"] = proc.pid
-        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        _write_atomic_text(meta_path, json.dumps(meta))
         # Reap the supervisor when it exits so it never lingers as a zombie.
         threading.Thread(target=proc.wait, daemon=True).start()
         return {

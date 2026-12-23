@@ -56,9 +56,6 @@ class JobOps:
     async def wait_job(self, pid: int, timeout: float | None = None) -> BashResult:
         """Await a job by pid from any later cell; survives stateless cell boundaries."""
         target = int(pid)
-        info = self._channel.rpc_sync("bash.poll", {"pid": target}, 15.0)
-        if not (isinstance(info, dict) and info.get("found")):
-            raise KeyError(f"Unknown bash job pid: {target}")
         res = await asyncio.wait_for(
             self._channel.rpc("bash.wait", {"pid": target}, timeout),
             timeout=timeout,
