@@ -112,6 +112,8 @@ def test_native_setup_port_443_shared_no_reset(tmp_path: Path) -> None:
     passwords = _collect_passwords(spec_file)
     assert len(passwords) == 3  # daniel, quartz, macmini
     unit_text = unit_file.read_text(encoding="utf-8")
+    assert res.jmap_url == "https://laptop.tail999.ts.net"
+    assert "--jmap-url https://laptop.tail999.ts.net" in unit_text
     for pw in passwords:
         assert pw not in script
         assert pw not in unit_text
