@@ -6,7 +6,7 @@ import contextlib
 import io
 import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, TextIO
 
@@ -39,20 +39,35 @@ class _RawEntry:
 type _ScrollbackEntry = _RenderableEntry | _RawEntry
 
 
+_ANSI_CONSOLE_CACHE_LOCK = threading.Lock()
+_ANSI_CONSOLE_CACHE: tuple[int, Any, io.StringIO, Console] | None = None
+
+
 def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> str:
     """Render Rich object(s) to an ANSI string at ``width`` columns."""
-    buf = io.StringIO()
-    offscreen = Console(
-        file=buf,
-        width=max(20, width),
-        height=25,
-        force_terminal=True,
-        color_system="truecolor",
-        legacy_windows=False,
-        theme=rich_theme(active_palette()),
-    )
-    offscreen.print(*objects, **kwargs)
-    raw = buf.getvalue()
+    global _ANSI_CONSOLE_CACHE
+    w = max(20, width)
+    palette = active_palette()
+    with _ANSI_CONSOLE_CACHE_LOCK:
+        cached = _ANSI_CONSOLE_CACHE
+        if cached is not None and cached[0] == w and cached[1] == palette:
+            buf, offscreen = cached[2], cached[3]
+            buf.seek(0)
+            buf.truncate(0)
+        else:
+            buf = io.StringIO()
+            offscreen = Console(
+                file=buf,
+                width=w,
+                height=25,
+                force_terminal=True,
+                color_system="truecolor",
+                legacy_windows=False,
+                theme=rich_theme(palette),
+            )
+            _ANSI_CONSOLE_CACHE = (w, palette, buf, offscreen)
+        offscreen.print(*objects, **kwargs)
+        raw = buf.getvalue()
     if leading_newline:
         raw = "\n" + raw
     return raw
@@ -61,13 +76,16 @@ def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **k
 def _clip_cells(text: str, max_cells: int) -> str:
     if max_cells <= 0:
         return ""
+    from quartz.tui.native_editor import _grapheme_spans
+
     out: list[str] = []
     used = 0
-    for ch in text:
-        w = cell_len(ch)
+    for s_idx, e_idx in _grapheme_spans(text):
+        cluster = text[s_idx:e_idx]
+        w = cell_len(cluster)
         if used + w > max_cells:
             break
-        out.append(ch)
+        out.append(cluster)
         used += w
     return "".join(out)
 
@@ -221,18 +239,6 @@ def build_progress_renderable(
     return None
 
 
-class _CompletionsSlot:
-    """Adapter matching CompletionsPane.show() for DockInputFlowMixin."""
-
-    def __init__(self, on_change: Callable[[], None]) -> None:
-        self.content: Text | None = None
-        self._on_change = on_change
-
-    def show(self, content: Text | None) -> None:
-        self.content = content
-        self._on_change()
-
-
 @dataclass(frozen=True, slots=True)
 class CommandOutputWindow:
     """Where the transient command-output pane landed after clamping a scroll offset."""
@@ -300,6 +306,33 @@ class DockFrame:
         return len(self.lines)
 
 
+_CMD_OUT_CACHE_LOCK = threading.Lock()
+_CMD_OUT_CACHE: deque[tuple[tuple[Any, ...], int, Any, list[str]]] = deque(maxlen=4)
+
+
+def _cached_command_output_lines(items: Sequence[Any], width: int) -> list[str]:
+    palette = active_palette()
+    items_tuple = items if isinstance(items, tuple) else tuple(items)
+    with _CMD_OUT_CACHE_LOCK:
+        for cached_items, cached_w, cached_pal, cached_lines in _CMD_OUT_CACHE:
+            if (
+                cached_w == width
+                and cached_pal == palette
+                and len(cached_items) == len(items_tuple)
+                and all(a is b for a, b in zip(cached_items, items_tuple, strict=True))
+            ):
+                return cached_lines
+    body_lines: list[str] = []
+    for item in items_tuple:
+        rendered = render_rich_lines(item, width)
+        while rendered and not rendered[-1].strip():
+            rendered.pop()
+        body_lines.extend(rendered)
+    with _CMD_OUT_CACHE_LOCK:
+        _CMD_OUT_CACHE.append((items_tuple, width, palette, body_lines))
+    return body_lines
+
+
 def render_command_output_window(
     items: Sequence[Any],
     width: int,
@@ -315,12 +348,7 @@ def render_command_output_window(
     lines plus the clamped window so the dock can paginate against real
     totals instead of accumulating an unbounded offset.
     """
-    body_lines: list[str] = []
-    for item in items:
-        rendered = render_rich_lines(item, width)
-        while rendered and not rendered[-1].strip():
-            rendered.pop()
-        body_lines.extend(rendered)
+    body_lines = _cached_command_output_lines(items, width)
 
     content_budget = max(1, max_lines - 1)
     total = len(body_lines)
@@ -553,6 +581,7 @@ class InlineRenderer:
         self._lock = threading.Lock()
         self._frame = _PaintedFrame()
         self._cursor_row = 0
+        self._cursor_col = 0
         self._cursor_visible = True
         self._scrollback_width: int | None = None
         self._history: deque[_ScrollbackEntry] = deque(maxlen=_MAX_SCROLLBACK_ENTRIES)
@@ -610,6 +639,16 @@ class InlineRenderer:
             self._pending_scrollback.clear()
 
         new_lines = tuple(lines)
+        if height is not None:
+            max_rows = max(1, height)
+            if len(new_lines) > max_rows:
+                if cursor is not None:
+                    c_row = max(0, min(cursor[0], len(new_lines) - 1))
+                    start = max(0, min(c_row - max_rows + 1, len(new_lines) - max_rows))
+                    cursor = (c_row - start, cursor[1])
+                else:
+                    start = len(new_lines) - max_rows
+                new_lines = new_lines[start : start + max_rows]
         prev = self._frame
         next_vh = height if height is not None else prev.viewport_height
         height_changed = height is not None and prev.viewport_height is not None and prev.viewport_height != height
@@ -694,12 +733,18 @@ class InlineRenderer:
         parts.append(f"\r\x1b[{target_col}C" if target_col > 0 else "\r")
         parts.append(_SHOW_CURSOR)
         self._cursor_row = target_row
+        self._cursor_col = target_col
         self._cursor_visible = True
         return parts
 
     def _park_cursor(self, cursor: tuple[int, int] | None) -> None:
         if cursor is None and not self._cursor_visible:
             return
+        if cursor is not None and self._cursor_visible and self._frame.row_count > 0:
+            target_row = max(0, min(cursor[0], self._frame.row_count - 1))
+            target_col = max(0, cursor[1])
+            if target_row == self._cursor_row and target_col == self._cursor_col:
+                return
         seq = self._cursor_move_seq(cursor, self._frame.row_count)
         if seq:
             self._write("".join(seq))
@@ -734,6 +779,7 @@ class InlineRenderer:
         self._write("\x1b[3J\x1b[2J\x1b[H" + body)
         self._frame = _PaintedFrame(lines=(), viewport_width=columns, viewport_height=self._frame.viewport_height)
         self._cursor_row = 0
+        self._cursor_col = 0
         self._scrollback_width = columns
         return True
 
@@ -749,6 +795,7 @@ class InlineRenderer:
             viewport_height=self._frame.viewport_height,
         )
         self._cursor_row = 0
+        self._cursor_col = 0
         self._cursor_visible = True
         self._write("".join(seq))
 

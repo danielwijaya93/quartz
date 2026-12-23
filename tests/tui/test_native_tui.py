@@ -579,3 +579,130 @@ async def test_native_dock_debounces_rapid_typing_and_flushes_on_tab(tmp_path: P
     assert dock.input.text == "/help"
     assert not dock.completions_visible()
     assert not dock._completion_debouncer.has_pending
+
+
+def test_key_decoder_skips_osc_dcs_apc_and_x10_mouse() -> None:
+    from quartz.tui.native_keys import KeyDecoder, KeyEvent
+
+    dec = KeyDecoder()
+    # OSC terminated by BEL, DCS terminated by ST, APC terminated by ST, X10 mouse (3 bytes), then 'a'
+    stream = b"\x1b]0;title\x07\x1bPpayload\x1b\\\x1b_Gdata\x1b\\\x1b[M !#a"
+    events = dec.feed(stream)
+    assert events == [KeyEvent("a", text="a")]
+
+    # Split OSC across chunks
+    assert dec.feed(b"\x1b]52;c;abc") == []
+    assert dec.feed(b"\x1b\\b") == [KeyEvent("b", text="b")]
+
+
+def test_key_decoder_discards_overlong_csi_and_ignores_release_and_surrogates() -> None:
+    from quartz.tui.native_keys import KeyDecoder, KeyEvent
+
+    dec = KeyDecoder()
+    # Overlong CSI sequence (>32 bytes) followed by 'z'
+    assert dec.feed(b"\x1b[" + b"1;" * 20 + b"Hz") == [KeyEvent("z", text="z")]
+    # Kitty key-release (:3) ignored
+    assert dec.feed(b"\x1b[97;1:3u") == []
+    # UTF-16 surrogate rejected
+    assert dec.feed(b"\x1b[55296;1u") == []
+    # Valid press still works
+    assert dec.feed(b"\x1b[97;1:1u") == [KeyEvent("a", text="a")]
+
+
+def test_inline_renderer_clamps_height_and_skips_noop_park_cursor() -> None:
+    import io
+
+    from quartz.tui.native_renderer import InlineRenderer
+
+    buf = io.StringIO()
+    renderer = InlineRenderer(buf)
+    lines = [f"row {i}" for i in range(10)]
+    renderer.paint(lines, (8, 3), width=40, height=4)
+    assert renderer.painted_height == 4
+    assert renderer.cursor_row == 3
+    buf.seek(0)
+    buf.truncate(0)
+    # Identical repaint + cursor position should emit zero bytes
+    renderer.paint(lines, (8, 3), width=40, height=4)
+    assert buf.getvalue() == ""
+
+
+def test_modal_frame_preserves_wrapped_lines_and_cursor_row() -> None:
+    from rich.text import Text
+
+    from quartz.tui.native_modals import _modal_frame
+
+    body = [Text("A" * 30), Text("target")]
+    lines, cursor = _modal_frame("Title", body, "", width=20, cursor_in_body=(1, 2))
+    # First body line wraps to 2 physical lines, pushing row 1 down by 1
+    assert len(lines) >= 6
+    assert cursor == (5, 4)
+
+
+def test_text_buffer_tabs_and_zwj_emoji_wrap() -> None:
+    from quartz.tui.native_editor import TextBuffer
+
+    buf = TextBuffer("\tfoo", multiline=True)
+    rendered = buf.render(20)
+    assert rendered.lines[0].plain == "    foo"
+    assert rendered.cursor == (0, 7)
+
+    emoji = "👨‍👩‍👧‍👦"
+    ebuf = TextBuffer(emoji + "x", multiline=True)
+    erendered = ebuf.render(4)
+    assert len(erendered.lines) == 1
+    assert erendered.lines[0].plain == emoji + "x"
+
+
+def test_markdown_streamer_nested_four_backtick_fence() -> None:
+    from quartz.tui.render import MarkdownBlockStreamer
+
+    blocks: list[str] = []
+    streamer = MarkdownBlockStreamer(blocks.append)
+    streamer.feed("````md\n```py\nprint(1)\n```\n\nstill inside\n````\n\nafter\n\n")
+    streamer.flush()
+    assert len(blocks) == 2
+    assert "still inside" in blocks[0]
+    assert blocks[1] == "after"
+
+
+def test_completion_trigger_and_engine_across_newline_and_tab(tmp_path: Any) -> None:
+    from quartz.tui.completion import CompletionEngine
+    from quartz.tui.dock_completions import is_completion_trigger
+
+    (tmp_path / "notes.md").write_text("hi", encoding="utf-8")
+    eng = CompletionEngine(tmp_path, commands={})
+    assert is_completion_trigger("hello\n@no") is True
+    assert is_completion_trigger("hello\t@no") is True
+    assert is_completion_trigger("@notes.md ") is False
+    assert is_completion_trigger("/usage ") is True
+    assert [c.value for c in eng.complete("hi\n@no")] == ["@notes.md"]
+    assert eng.complete("@notes.md ") == []
+
+
+def test_mcp_screen_handles_bad_shlex_and_empty_command() -> None:
+    from quartz.tui.native_screens import NativeMcpScreen
+
+    screen = object.__new__(NativeMcpScreen)
+    screen._add_transport_idx = 0
+    screen._status = ""
+    from quartz.tui.native_editor import TextBuffer
+
+    screen._add_fields = [TextBuffer("srv"), TextBuffer('"unterminated'), TextBuffer("")]
+    screen._save_new_server()
+    assert "Invalid command" in screen._status
+
+    screen._add_fields = [TextBuffer("srv"), TextBuffer("   "), TextBuffer("")]
+    screen._save_new_server()
+    assert "required" in screen._status.lower() or "empty" in screen._status.lower()
+
+
+def test_run_standalone_async_returns_none_when_not_tty(monkeypatch: Any) -> None:
+    import asyncio
+    import sys
+
+    from quartz.tui.native_modals import NativeOptionPicker, run_standalone_async
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    result = asyncio.run(run_standalone_async(NativeOptionPicker("Pick", [("a", "A")])))
+    assert result is None

@@ -540,7 +540,7 @@ def test_kitty_chunking() -> None:
     seq = kitty_sequence("A" * 10000, 30)
     parts = seq.split("\x1b\\")[:-1]
     assert len(parts) == 3
-    assert parts[0].startswith("\x1b_Ga=T,f=100,c=30,m=1;")
+    assert parts[0].startswith("\x1b_Ga=T,f=100,c=30,q=2,m=1;")
     assert parts[1].startswith("\x1b_Gm=1;")
     assert parts[2].startswith("\x1b_Gm=0;")
 

@@ -76,13 +76,21 @@ def _modal_frame(
         out_rich.append(hint_line)
 
     ansi_lines: list[str] = []
-    for item in out_rich:
+    body_row_offsets: list[int] = []
+    for idx, item in enumerate(out_rich):
+        if idx >= body_start_row and idx < body_start_row + len(body_lines):
+            body_row_offsets.append(len(ansi_lines))
         rendered = render_rich_lines(item, width)
-        ansi_lines.append(rendered[0] if rendered else "")
+        if rendered:
+            ansi_lines.extend(rendered)
+        else:
+            ansi_lines.append("")
 
     cursor: tuple[int, int] | None = None
     if cursor_in_body is not None:
-        cursor = (body_start_row + cursor_in_body[0], 2 + cursor_in_body[1])
+        b_row = max(0, cursor_in_body[0])
+        row = body_row_offsets[b_row] if b_row < len(body_row_offsets) else body_start_row + b_row
+        cursor = (row, 2 + cursor_in_body[1])
     return ansi_lines, cursor
 
 
@@ -453,6 +461,9 @@ async def run_standalone_async(modal: NativeModal) -> Any:
     """Run a NativeModal inline without an active dock (e.g. ``quartz login`` / plain REPL)."""
     import sys
 
+    if not sys.stdin.isatty():
+        return None
+
     from quartz.tui.native_keys import KeyDecoder
     from quartz.tui.native_renderer import InlineRenderer
     from quartz.tui.native_terminal import TerminalSession, terminal_size
@@ -466,9 +477,11 @@ async def run_standalone_async(modal: NativeModal) -> Any:
     fut = modal.attach(None, loop)
 
     def _paint() -> None:
-        width = max(20, terminal_size()[0])
+        cols, rows = terminal_size()
+        width = max(20, cols)
+        height = max(1, rows)
         lines, cursor = modal.render(width)
-        renderer.paint(lines, cursor, width=width)
+        renderer.paint(lines, cursor, width=width, height=height)
 
     def _flush_esc() -> None:
         esc_timer[0] = None

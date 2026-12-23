@@ -206,10 +206,15 @@ class DockInputFlowMixin:
             return False
         if not self.has_command_output:
             return False
-        render_frame = getattr(self, "render_frame", None)
-        if callable(render_frame):
-            with contextlib.suppress(Exception):
-                render_frame()
+        with self._lock:
+            frame = getattr(self, "_last_frame", None)
+            window = frame.command_output_window if frame is not None else None
+        if window is None:
+            render_frame = getattr(self, "render_frame", None)
+            if callable(render_frame):
+                with contextlib.suppress(Exception):
+                    render_frame()
+        changed = False
         with self._lock:
             current = int(getattr(self, "_command_output_scroll_offset", 0) or 0)
             frame = getattr(self, "_last_frame", None)
@@ -217,9 +222,11 @@ class DockInputFlowMixin:
             if window is None:
                 window = CommandOutputWindow(total_lines=0, content_budget=0, scroll_offset=current)
             next_offset = window.scrolled(key)
-            if next_offset is not None:
+            if next_offset is not None and next_offset != current:
                 self._command_output_scroll_offset = next_offset
-        self._invalidate()
+                changed = True
+        if changed:
+            self._invalidate()
         return True
 
     def clear_command_output(self) -> None:
@@ -360,7 +367,16 @@ class DockInputFlowMixin:
             return
         if self.modal_open:
             return
-        self._launch_immediate(lambda: self._run_slash_command_async(text))
+        if self.is_turn_running:
+            self._handle_local_command(text)
+            return
+        from quartz.core.commands import COMMAND_REGISTRY
+
+        cmd = COMMAND_REGISTRY.lookup(text)
+        if cmd is not None and cmd.immediate:
+            self._launch_immediate(lambda: self._run_slash_command_async(text))
+            return
+        self._launch_worker(lambda: self._handle_submitted_idle(text))
 
     def _announce_queued(self, name: str) -> None:
         with contextlib.suppress(Exception):

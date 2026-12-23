@@ -323,6 +323,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
     if chosen_id == rt.active_session.id:
         with bypass_command_output_capture():
             console_print(f"[dim]Already on session {rt.active_session.id} — replaying transcript.[/dim]")
+            rt.cell_history.clear()
             await _areplay_session(
                 rt.messages,
                 rt.cell_history,

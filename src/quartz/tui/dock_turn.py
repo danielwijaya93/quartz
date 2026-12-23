@@ -251,7 +251,7 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
     while not stop_event.is_set():
         dock._refresh_bg_count()
         with dock._lock:
-            busy = dock._turn_running or dock.modal_open
+            busy = dock._turn_running or dock.modal_open or getattr(dock, "_replaying", False)
             bg = dock._bg_count
         if not busy:
             has_events = False
@@ -288,13 +288,12 @@ def refresh_tick(dock: DockHost) -> None:
         turn_running = dock._turn_running
         tracker = dock._active_tracker
         has_status = dock._transient_status is not None
-        has_jobs = bool(dock._bg_jobs)
     if turn_running:
         if tracker is not None:
             tracker.tick()
         else:
             dock._invalidate()
-    elif has_status or has_jobs:
+    elif has_status:
         dock._invalidate()
 
 
@@ -378,10 +377,19 @@ async def replay_and_drain(dock: DockHost) -> None:
         for text in buffered:
             if dock._stop_event is not None and dock._stop_event.is_set():
                 break
-            if COMMAND_REGISTRY.lookup(text) is not None:
+            cmd = COMMAND_REGISTRY.lookup(text)
+            if cmd is not None and cmd.immediate:
                 await dock._run_slash_command_async(text)
             else:
-                await dock._handle_submitted_idle(text)
+                lock = dock._worker_lock
+                if lock is None:
+                    lock = asyncio.Lock()
+                    dock._worker_lock = lock
+                async with lock:
+                    if cmd is not None:
+                        await dock._run_slash_command_async(text)
+                    else:
+                        await dock._handle_submitted_idle(text)
             if dock._stop_event is not None and dock._stop_event.is_set():
                 break
     dock._invalidate()

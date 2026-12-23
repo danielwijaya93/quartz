@@ -65,17 +65,30 @@ class CompletionEngine:
         self._warming = False
 
     def prewarm(self) -> None:
-        """Start filling the file cache on a daemon thread, if not already warm.
+        """Start filling the file and skill caches on daemon threads, if not already warm.
 
         Safe to call repeatedly: a no-op while a warm is in flight or while the
         cache is still fresh.
         """
+        now = time.monotonic()
+        start_files = False
+        start_skills = False
         with self._cache_lock:
-            fresh = self._files_cache is not None and (time.monotonic() - self._files_cache_ts) < self._cache_ttl_s
-            if self._warming or fresh:
-                return
-            self._warming = True
-        threading.Thread(target=self._scan_into_cache, daemon=True, name="quartz-completion-prewarm").start()
+            fresh_files = self._files_cache is not None and (now - self._files_cache_ts) < self._cache_ttl_s
+            if not self._warming and not fresh_files:
+                self._warming = True
+                start_files = True
+            if self.commands is None:
+                fresh_skills = self._skills_cache is not None and (now - self._skills_cache_ts) < self._cache_ttl_s
+                if not self._skills_warming and not fresh_skills:
+                    self._skills_warming = True
+                    start_skills = True
+        if start_files:
+            threading.Thread(target=self._scan_into_cache, daemon=True, name="quartz-completion-prewarm").start()
+        if start_skills:
+            threading.Thread(
+                target=self._scan_skills_into_cache, daemon=True, name="quartz-skill-completion-prewarm"
+            ).start()
 
     def _store_files_locked(self, files: list[str]) -> None:
         self._files_cache = files
@@ -87,7 +100,13 @@ class CompletionEngine:
         self._cache_lock.notify_all()
 
     def _scan_into_cache(self) -> None:
-        files = _iter_workspace_files(self.cwd)
+        try:
+            files = _iter_workspace_files(self.cwd)
+        except Exception:
+            with self._cache_lock:
+                self._warming = False
+                self._cache_lock.notify_all()
+            return
         with self._cache_lock:
             self._store_files_locked(files)
 
@@ -122,13 +141,20 @@ class CompletionEngine:
             return self._files_cache or []
 
     def _scan_skills_into_cache(self) -> None:
-        from quartz.core.prompt import skill_slash_commands
+        try:
+            from quartz.core.prompt import skill_slash_commands
 
-        skills = skill_slash_commands(cwd=self.cwd)
+            skills = skill_slash_commands(cwd=self.cwd)
+        except Exception:
+            with self._cache_lock:
+                self._skills_warming = False
+                self._cache_lock.notify_all()
+            return
         with self._cache_lock:
             self._skills_cache = skills
             self._skills_cache_ts = time.monotonic()
             self._skills_warming = False
+            self._cache_lock.notify_all()
 
     def _skill_commands(self) -> dict[str, str]:
         now = time.monotonic()
@@ -145,14 +171,13 @@ class CompletionEngine:
                         name="quartz-skill-completion-refresh",
                     ).start()
                 return self._skills_cache
-        from quartz.core.prompt import skill_slash_commands
-
-        skills = skill_slash_commands(cwd=self.cwd)
+            if self._skills_warming:
+                # Don't block or duplicate an in-flight prewarm scan.
+                return {}
+            self._skills_warming = True
+        self._scan_skills_into_cache()
         with self._cache_lock:
-            self._skills_cache = skills
-            self._skills_cache_ts = time.monotonic()
-            self._skills_warming = False
-        return skills
+            return self._skills_cache or {}
 
     def _resolve_command_entries(self) -> list[tuple[str, str, str]]:
         if self.commands is not None:
@@ -209,13 +234,14 @@ class CompletionEngine:
                 if arg_matches:
                     return arg_matches
 
-        stripped = text_before_cursor.rstrip()
-        if not stripped:
+        if not text_before_cursor or text_before_cursor[-1].isspace():
             return []
-        word_start = text_before_cursor.rfind(" ", 0, len(stripped))
-        word = text_before_cursor[word_start + 1 :]
+        word_idx = len(text_before_cursor) - 1
+        while word_idx >= 0 and not text_before_cursor[word_idx].isspace():
+            word_idx -= 1
+        word = text_before_cursor[word_idx + 1 :]
         if not word.startswith("@"):
             return []
         needle = word[1:].lower()
-        start = len(text_before_cursor) - len(word)
+        start = word_idx + 1
         return [Completion(value=f"@{rel}", start=start, display=rel) for rel, _low in self._filter_files(needle)]

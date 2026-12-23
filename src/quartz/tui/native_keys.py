@@ -95,6 +95,8 @@ def _decode_csi_u(params: list[int]) -> KeyEvent | None:
         return KeyEvent(f"{prefix}escape")
     if cp in (127, 8):
         return KeyEvent(f"{prefix}backspace")
+    if 0xD800 <= cp <= 0xDFFF:
+        return None
     if 32 <= cp <= 0x10FFFF:
         ch = chr(cp)
         if not prefix:
@@ -109,14 +111,22 @@ def _decode_csi(param_str: str, final: str) -> KeyEvent | None:
     """Decode a complete CSI sequence ``ESC [ <params> <final>``."""
     raw_parts = param_str.split(";") if param_str else []
     params: list[int] = []
-    for part in raw_parts:
-        sub = part.split(":")[0]
+    event_type = 1
+    for idx, part in enumerate(raw_parts):
+        sub_parts = part.split(":")
+        sub = sub_parts[0]
+        if idx == 1 and len(sub_parts) >= 2 and sub_parts[1].isdigit():
+            event_type = int(sub_parts[1])
         if not sub:
             params.append(0)
         elif sub.isdigit():
             params.append(int(sub))
         else:
             return None
+
+    # Ignore Kitty key-release events (:3).
+    if event_type == 3:
+        return None
 
     if final == "u":
         return _decode_csi_u(params)
@@ -161,6 +171,8 @@ class KeyDecoder:
         self._buf = bytearray()
         self._in_paste = False
         self._paste_buf = bytearray()
+        self._discarding_csi = False
+        self._discarding_string_esc = False
 
     @property
     def has_pending_escape(self) -> bool:
@@ -181,6 +193,14 @@ class KeyDecoder:
         self._buf.extend(data)
         events: list[InputEvent] = []
         while self._buf:
+            if self._discarding_string_esc:
+                if not self._consume_string_discard():
+                    break
+                continue
+            if self._discarding_csi:
+                if not self._consume_csi_discard():
+                    break
+                continue
             if self._in_paste:
                 if not self._consume_paste(events):
                     break
@@ -227,6 +247,10 @@ class KeyDecoder:
         b1 = self._buf[1]
         if b1 == ord("["):
             return self._consume_csi(events)
+        if b1 in (ord("]"), ord("P"), ord("_")):
+            del self._buf[:2]
+            self._discarding_string_esc = True
+            return self._consume_string_discard()
         if b1 == ord("O"):
             if len(self._buf) < 3:
                 return False
@@ -256,11 +280,55 @@ class KeyDecoder:
             events.append(KeyEvent(f"alt+{chr(b1).lower()}"))
         return True
 
+    def _consume_string_discard(self) -> bool:
+        """Discard OSC/DCS/APC string payload until BEL (0x07) or ST (ESC \\)."""
+        buf = self._buf
+        i = 0
+        n = len(buf)
+        while i < n:
+            b = buf[i]
+            if b == 0x07:
+                del buf[: i + 1]
+                self._discarding_string_esc = False
+                return True
+            if b == 0x1B:
+                if i + 1 >= n:
+                    del buf[:i]
+                    return False
+                if buf[i + 1] == ord("\\"):
+                    del buf[: i + 2]
+                    self._discarding_string_esc = False
+                    return True
+            i += 1
+        del buf[:]
+        return False
+
+    def _consume_csi_discard(self) -> bool:
+        """Discard remaining bytes of an overlong/invalid CSI sequence until its final byte."""
+        buf = self._buf
+        for i, byte in enumerate(buf):
+            if 0x40 <= byte <= 0x7E:
+                del buf[: i + 1]
+                self._discarding_csi = False
+                return True
+            if byte == 0x1B or byte < 0x20:
+                del buf[:i]
+                self._discarding_csi = False
+                return True
+        del buf[:]
+        return False
+
     def _consume_csi(self, events: list[InputEvent]) -> bool:
         if self._buf.startswith(_PASTE_START):
             del self._buf[: len(_PASTE_START)]
             self._in_paste = True
             self._paste_buf.clear()
+            return True
+        # X10 mouse report: ESC [ M <btn> <x> <y> (6 bytes total).
+        if len(self._buf) >= 3 and self._buf[2] == ord("M"):
+            if len(self._buf) < 6:
+                return False
+            del self._buf[:6]
             return True
         # Scan until final byte in 0x40..0x7E
         limit = min(len(self._buf), 32)
@@ -276,7 +344,8 @@ class KeyDecoder:
                 return True
         if len(self._buf) >= 32:
             del self._buf[:2]
-            return True
+            self._discarding_csi = True
+            return self._consume_csi_discard()
         return False
 
     @staticmethod

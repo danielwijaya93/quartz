@@ -120,6 +120,7 @@ class TerminalSession:
         self._stdin_fd: int | None = None
         self._old_termios: Any = None
         self._win_vt_saved: tuple[Any, int] | None = None
+        self._bracketed_paste_enabled = False
         self._win_stop: threading.Event | None = None
         self._win_thread: threading.Thread | None = None
         self._previous_sigwinch: Any = None
@@ -148,6 +149,7 @@ class TerminalSession:
             raw[6][termios.VTIME] = 0
             termios.tcsetattr(fd, termios.TCSADRAIN, raw)
             self._write_raw(_BRACKETED_PASTE_ON)
+            self._bracketed_paste_enabled = True
 
             def _read_posix() -> None:
                 try:
@@ -162,7 +164,9 @@ class TerminalSession:
             try:
                 loop.add_reader(fd, _read_posix)
             except BaseException:
-                self._write_raw(_BRACKETED_PASTE_OFF)
+                if self._bracketed_paste_enabled:
+                    self._write_raw(_BRACKETED_PASTE_OFF)
+                    self._bracketed_paste_enabled = False
                 with contextlib.suppress(Exception):
                     termios.tcsetattr(fd, termios.TCSADRAIN, self._old_termios)
                 self._old_termios = None
@@ -181,6 +185,7 @@ class TerminalSession:
         if not sys.stdin.isatty():
             return
         self._write_raw(_BRACKETED_PASTE_ON)
+        self._bracketed_paste_enabled = True
         stop = threading.Event()
         self._win_stop = stop
         last_size = terminal_size()
@@ -222,8 +227,10 @@ class TerminalSession:
         if self._win_thread is not None:
             self._win_thread.join(timeout=0.2)
             self._win_thread = None
-        if self._win_vt_saved is not None:
+        if self._bracketed_paste_enabled:
             self._write_raw(_BRACKETED_PASTE_OFF)
+            self._bracketed_paste_enabled = False
+        if self._win_vt_saved is not None:
             _restore_windows_vt(self._win_vt_saved)
             self._win_vt_saved = None
         if self._stdin_fd is not None:
@@ -236,7 +243,6 @@ class TerminalSession:
         if self._stdin_fd is not None and self._old_termios is not None:
             import termios
 
-            self._write_raw(_BRACKETED_PASTE_OFF)
             with contextlib.suppress(Exception):
                 termios.tcsetattr(self._stdin_fd, termios.TCSADRAIN, self._old_termios)
         self._stdin_fd = None
