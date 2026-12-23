@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from quartz.core.runtime import AgentRuntime
 
 logger = logging.getLogger(__name__)
+_BG_MCP_CLOSE_TASKS: set[asyncio.Task[Any]] = set()
 
 __all__ = [
     "areload_runtime_mcp",
@@ -61,7 +62,8 @@ async def areload_runtime_mcp(rt: AgentRuntime) -> None:
                             await awaitable
 
                     task = asyncio.create_task(_close_bg(res))
-                    task.add_done_callback(lambda _t: None)
+                    _BG_MCP_CLOSE_TASKS.add(task)
+                    task.add_done_callback(_BG_MCP_CLOSE_TASKS.discard)
     except Exception:
         logger.debug("Failed to close kernel MCP sessions", exc_info=True)
     try:

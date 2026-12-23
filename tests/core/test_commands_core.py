@@ -400,9 +400,11 @@ def test_settings_errors_are_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_reset_starts_a_new_session_on_the_same_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
     rt = _make_rt(tmp_path, monkeypatch)
     old_session_id = rt.active_session.id
-    result = _run(rt, "/reset")
+    result = asyncio.run(_run_async(rt, "/reset"))
     assert isinstance(result, CommandResult)
     assert result.kind == "text"
     assert rt.messages == []

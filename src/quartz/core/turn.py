@@ -79,6 +79,20 @@ class TurnOutcome:
     error: BaseException | None = None
 
 
+_BG_USAGE_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _schedule_record_usage(record: UsageRecord) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        record_usage_event(record)
+        return
+    task = loop.create_task(asyncio.to_thread(record_usage_event, record))
+    _BG_USAGE_TASKS.add(task)
+    task.add_done_callback(_BG_USAGE_TASKS.discard)
+
+
 async def run_turn(
     rt: AgentRuntime,
     view: TurnView,
@@ -108,7 +122,7 @@ async def run_turn(
     view.reset()
 
     def _record_usage(usage: Any, step_cost: float) -> None:
-        record_usage_event(
+        _schedule_record_usage(
             UsageRecord(
                 session_id=rt.active_session.id,
                 provider=rt.provider_name,
@@ -183,6 +197,7 @@ async def run_interactive_turn(
     started = time.monotonic()
     before_messages = list(rt.messages)
     before_todos = [dict(item) for item in (getattr(rt.active_session, "todos", None) or ())]
+    before_prompt_tokens = rt.usage_stats.prompt_tokens
     start_completion_tokens = rt.usage_stats.total_completion_tokens
     try:
         _, rt.messages, tokens = await run_turn(
@@ -207,6 +222,7 @@ async def run_interactive_turn(
         return TurnOutcome(TurnStatus.INTERRUPTED, elapsed_s=time.monotonic() - started)
     except Exception as exc:
         rt.messages[:] = before_messages
+        rt.usage_stats.prompt_tokens = before_prompt_tokens
         session = rt.active_session
         if hasattr(session, "set_todos") and getattr(session, "todos", None) != before_todos:
             session.set_todos(before_todos)

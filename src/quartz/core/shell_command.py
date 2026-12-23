@@ -10,6 +10,7 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import sys
@@ -216,22 +217,26 @@ class SudoAskpassBridge:
         self._prompt_lock = asyncio.Lock()
 
     async def __aenter__(self) -> str:
-        tmpdir = tempfile.mkdtemp(prefix="quartz-askpass-")
-        os.chmod(tmpdir, 0o700)
-        self._tmpdir = tmpdir
-        self._sock_path = os.path.join(tmpdir, "askpass.sock")
-        self._server = await asyncio.start_unix_server(self._handle_client, path=self._sock_path)
-        os.chmod(self._sock_path, 0o600)
+        try:
+            tmpdir = tempfile.mkdtemp(prefix="quartz-askpass-")
+            os.chmod(tmpdir, 0o700)
+            self._tmpdir = tmpdir
+            self._sock_path = os.path.join(tmpdir, "askpass.sock")
+            self._server = await asyncio.start_unix_server(self._handle_client, path=self._sock_path)
+            os.chmod(self._sock_path, 0o600)
 
-        py_path = os.path.join(tmpdir, "askpass.py")
-        py_src = _ASKPASS_PY_TEMPLATE.format(sock_path=self._sock_path, token=self._token)
-        self._write_private_file(py_path, py_src, 0o600)
+            py_path = os.path.join(tmpdir, "askpass.py")
+            py_src = _ASKPASS_PY_TEMPLATE.format(sock_path=self._sock_path, token=self._token)
+            self._write_private_file(py_path, py_src, 0o600)
 
-        script_path = os.path.join(tmpdir, "askpass.sh")
-        sh_src = f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(py_path)} "$@"\n'
-        self._write_private_file(script_path, sh_src, 0o700)
-        self._script_path = script_path
-        return script_path
+            script_path = os.path.join(tmpdir, "askpass.sh")
+            sh_src = f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(py_path)} "$@"\n'
+            self._write_private_file(script_path, sh_src, 0o700)
+            self._script_path = script_path
+            return script_path
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
 
     async def __aexit__(self, *_: Any) -> None:
         if self._server is not None:
@@ -311,13 +316,22 @@ async def _read_bounded(stream: asyncio.StreamReader | None, max_bytes: int) -> 
 async def _terminate_proc(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is not None:
         return
-    with contextlib.suppress(ProcessLookupError, OSError):
-        proc.terminate()
+    use_pg = os.name == "posix" and hasattr(os, "killpg")
+    if use_pg:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+    else:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.terminate()
     try:
         await asyncio.wait_for(proc.wait(), timeout=1.0)
     except TimeoutError, asyncio.CancelledError:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
+        if use_pg:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
         with contextlib.suppress(Exception):
             await proc.wait()
 
@@ -330,6 +344,9 @@ async def _spawn_and_collect(
     env: dict[str, str] | None,
     max_output_bytes: int,
 ) -> ShellCommandResult:
+    spawn_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        spawn_kwargs["start_new_session"] = True
     proc = await asyncio.create_subprocess_shell(
         shell_cmd,
         cwd=str(cwd),
@@ -337,6 +354,7 @@ async def _spawn_and_collect(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
+        **spawn_kwargs,
     )
     try:
         stdout, stderr = await asyncio.gather(

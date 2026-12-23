@@ -152,12 +152,13 @@ class _Scanner:
             self.cwd, self.origin, self.name = _normalize_meta(fields, cwd=self.cwd, origin=self.origin, name=self.name)
 
     def absorb_patch(self, record: dict[str, Any]) -> None:
-        if self.tail:
-            self.meta_patches.update(record.get("patch") or ())
-            return
         fields = meta_fields(record)
-        if fields is not None:
-            self.cwd, self.origin, self.name = _normalize_meta(fields, cwd=self.cwd, origin=self.origin, name=self.name)
+        if fields is None:
+            return
+        if self.tail:
+            self.meta_patches.update(fields)
+            return
+        self.cwd, self.origin, self.name = _normalize_meta(fields, cwd=self.cwd, origin=self.origin, name=self.name)
 
     def absorb_message(self, record: dict[str, Any]) -> None:
         self.message_count += 1

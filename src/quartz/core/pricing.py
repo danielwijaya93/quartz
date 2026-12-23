@@ -52,10 +52,15 @@ MODEL_PRICING: dict[str, ModelPricing] = {
     "deepseek-v4-pro": ModelPricing(input_per_m=1.32, cached_input_per_m=0.044, output_per_m=3.96),
     # OpenAI
     "gpt-5": ModelPricing(input_per_m=1.25, cached_input_per_m=0.125, output_per_m=10.0),
+    "gpt-5-mini": ModelPricing(input_per_m=0.25, cached_input_per_m=0.025, output_per_m=2.0),
+    "gpt-5-nano": ModelPricing(input_per_m=0.05, cached_input_per_m=0.005, output_per_m=0.4),
     "gpt-4.1": ModelPricing(input_per_m=2.0, cached_input_per_m=0.5, output_per_m=8.0),
     "gpt-4.1-mini": ModelPricing(input_per_m=0.4, cached_input_per_m=0.1, output_per_m=1.6),
+    "gpt-4.1-nano": ModelPricing(input_per_m=0.1, cached_input_per_m=0.025, output_per_m=0.4),
     "gpt-4o": ModelPricing(input_per_m=2.5, cached_input_per_m=1.25, output_per_m=10.0),
+    "gpt-4o-mini": ModelPricing(input_per_m=0.15, cached_input_per_m=0.075, output_per_m=0.6),
     "o3": ModelPricing(input_per_m=2.0, cached_input_per_m=0.5, output_per_m=8.0),
+    "o3-mini": ModelPricing(input_per_m=1.1, cached_input_per_m=0.55, output_per_m=4.4),
     "o4-mini": ModelPricing(input_per_m=1.1, cached_input_per_m=0.275, output_per_m=4.4),
     # Anthropic
     "claude-opus-4": ModelPricing(input_per_m=15.0, cached_input_per_m=1.5, output_per_m=75.0),
@@ -64,8 +69,39 @@ MODEL_PRICING: dict[str, ModelPricing] = {
 }
 
 
+_DISTINCT_TIER_TOKENS: frozenset[str] = frozenset(
+    {
+        "mini",
+        "nano",
+        "micro",
+        "tiny",
+        "small",
+        "lite",
+        "flash",
+        "haiku",
+        "sonnet",
+        "opus",
+        "pro",
+        "turbo",
+        "codex",
+        "realtime",
+        "audio",
+        "image",
+        "search",
+    }
+)
+
+
+def _is_version_alias_suffix(suffix: str) -> bool:
+    """True when a prefix-match suffix looks like a date/version/preview tag rather than a cheaper tier."""
+    tokens = [t for t in suffix.split("-") if t]
+    if not tokens:
+        return False
+    return not any(tok in _DISTINCT_TIER_TOKENS for tok in tokens)
+
+
 def lookup_pricing(model: str) -> ModelPricing | None:
-    """Resolve model pricing by exact name, provider-stripped name, or longest base prefix."""
+    """Resolve model pricing by exact name, provider-stripped name, or longest safe base prefix."""
     normalized = model.strip().lower()
     if not normalized:
         return None
@@ -77,10 +113,16 @@ def lookup_pricing(model: str) -> ModelPricing | None:
     if bare in MODEL_PRICING:
         return MODEL_PRICING[bare]
 
-    # Match dated/versioned aliases like "gemini-2.5-pro-05-06" by longest prefix
+    # Match dated/versioned aliases like "gemini-2.5-pro-05-06" by longest prefix,
+    # refusing suffixes that name a different pricing tier (e.g. "-mini", "-nano", "-lite").
     best_match: str | None = None
     for key in MODEL_PRICING:
-        if bare.startswith(f"{key}-") and (best_match is None or len(key) > len(best_match)):
+        prefix = f"{key}-"
+        if (
+            bare.startswith(prefix)
+            and _is_version_alias_suffix(bare[len(prefix) :])
+            and (best_match is None or len(key) > len(best_match))
+        ):
             best_match = key
     return MODEL_PRICING[best_match] if best_match is not None else None
 

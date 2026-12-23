@@ -20,14 +20,8 @@ except ImportError:  # pragma: no cover - non-Unix fallback
 
 from quartz.core.session_codec import (
     _ORIGINS,
-    _SESSION_FACTS_CACHE,
-    _SESSION_FACTS_LOCK,
-    _SESSION_FACTS_MAX,
     _absorb_load_record,
-    _absorb_record,
-    _Facts,
     _resolve_session_jsonl,
-    _SessionFacts,
 )
 from quartz.core.session_codec import (
     ORIGIN_CLI as ORIGIN_CLI,
@@ -176,8 +170,6 @@ class Session:
             if not self.jsonl_path.is_file():
                 return
             self._append_record({"type": "meta_patch", "patch": dict(patch)})
-            with _SESSION_FACTS_LOCK:
-                _SESSION_FACTS_CACHE.pop(str(self.jsonl_path), None)
 
     def _update_meta_field(self, key: str, value: Any) -> None:
         """Update a field in pending meta or append an O(1) `meta_patch` record to JSONL."""
@@ -241,55 +233,10 @@ class Session:
         return normalized
 
     @classmethod
-    def _read_session_facts(cls, jsonl_path: Path) -> _SessionFacts:
-        """Parse session metadata and preview from *jsonl_path* in a single pass."""
-        facts = _Facts()
-        try:
-            with jsonl_path.open("r", encoding="utf-8") as handle:
-                for raw_line in handle:
-                    # Skip JSON parsing on large message/tool lines once base facts are found,
-                    # while still catching appended meta_patch lines at the tail of the log.
-                    if facts.seen_meta and facts.has_messages and '"meta_patch"' not in raw_line:
-                        continue
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(rec, dict):
-                        continue
-                    _absorb_record(facts, rec)
-        except OSError:
-            return _SessionFacts(False, None, ORIGIN_CLI, "")
-        return facts.to_facts()
-
-    @classmethod
-    def _inspect_session(cls, jsonl_path: Path) -> _SessionFacts:
-        """Read what a listing needs, reusing cached facts when (mtime_ns, size) is unchanged."""
-        key = str(jsonl_path)
-        try:
-            st = jsonl_path.stat()
-        except OSError:
-            return _SessionFacts(False, None, ORIGIN_CLI, "")
-        sig = (st.st_mtime_ns, st.st_size)
-        with _SESSION_FACTS_LOCK:
-            cached = _SESSION_FACTS_CACHE.get(key)
-            if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
-                return cached[2]
-        facts = cls._read_session_facts(jsonl_path)
-        with _SESSION_FACTS_LOCK:
-            if len(_SESSION_FACTS_CACHE) >= _SESSION_FACTS_MAX:
-                _SESSION_FACTS_CACHE.clear()
-            _SESSION_FACTS_CACHE[key] = (sig[0], sig[1], facts)
-        return facts
-
-    @classmethod
     def recorded_cwd(cls, session_id: str, sessions_dir: Path | None = None) -> str | None:
         """The ``cwd`` a session's own `meta` record names, or ``None``.
 
-        Read from the first line rather than by loading the transcript, because the
+        Read from the first `meta` line rather than by loading the transcript, because the
         caller only needs to know where to *build*: a resume that paid for the whole
         history first would start its kernel in the wrong folder and then find out.
 
@@ -301,7 +248,22 @@ class Session:
         path = _resolve_session_jsonl(session_id, root)
         if not path.is_file():
             return None
-        return cls._inspect_session(path).cwd
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for raw_line in handle:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    record = decode_line(line)
+                    if record is None:
+                        continue
+                    if record.get("type") == "meta":
+                        raw_cwd = record.get("cwd")
+                        return raw_cwd if isinstance(raw_cwd, str) and raw_cwd else None
+                    return None
+        except OSError:
+            return None
+        return None
 
     @classmethod
     def resolve_resume_target(
@@ -406,17 +368,18 @@ class Session:
             raise FileNotFoundError(f"Session not found: {session.jsonl_path}")
 
         messages: list[dict[str, Any]] = []
-        for raw_line in session.jsonl_path.read_text(encoding="utf-8").splitlines():
-            if not raw_line.strip():
-                continue
-            record = decode_line(raw_line)
-            if record is None:
-                warnings.warn(
-                    f"Skipping corrupt JSONL line in {session.jsonl_path}: {raw_line.strip()!r}",
-                    stacklevel=2,
-                )
-                continue
-            _absorb_load_record(session, messages, record)
+        with session.jsonl_path.open("r", encoding="utf-8") as handle:
+            for raw_line in handle:
+                if not raw_line.strip():
+                    continue
+                record = decode_line(raw_line)
+                if record is None:
+                    warnings.warn(
+                        f"Skipping corrupt JSONL line in {session.jsonl_path}: {raw_line.strip()!r}",
+                        stacklevel=2,
+                    )
+                    continue
+                _absorb_load_record(session, messages, record)
 
         if not session._seen_todo_meta and not session.todos:
             from quartz.core.todo import todo_items_from_messages

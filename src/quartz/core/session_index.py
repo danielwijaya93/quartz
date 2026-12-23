@@ -319,27 +319,38 @@ class SessionIndex:
         FTS5 re-indexing is deferred (marked via ``_FTS_DIRTY``) so per-turn saves
         avoid O(N^2) delete+reinsert churn in ``sessions_fts``.
         """
-        try:
-            st = jsonl_path.stat()
-        except OSError:
-            return
         session_id = jsonl_path.stem
-        with self._sync_lock, self._db.write_transaction() as conn:
-            row = conn.execute(
-                "SELECT mtime_ns, file_size, inode FROM sessions_index WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
+        with self._sync_lock:
+            try:
+                st = jsonl_path.stat()
+            except OSError:
+                return
+            row = (
+                self._db.read_connection()
+                .execute(
+                    "SELECT mtime_ns, file_size, inode FROM sessions_index WHERE session_id = ?",
+                    (session_id,),
+                )
+                .fetchone()
+            )
             if row is not None and (
                 int(row["mtime_ns"]) == st.st_mtime_ns
                 and int(row["file_size"]) == st.st_size
                 and int(row["inode"]) == st.st_ino
             ):
                 return
+            delta: _TailDelta | None = None
+            full_item: _ParsedSession | None = None
             if row is not None and int(row["inode"]) == st.st_ino and st.st_size > int(row["file_size"]) > 0:
                 delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
+            if delta is None:
+                full_item = _parse_jsonl_for_index(jsonl_path, st)
+            with self._db.write_transaction() as conn:
                 if delta is not None and self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None:
                     return
-            self._upsert_full_locked(conn, _parse_jsonl_for_index(jsonl_path, st), update_fts=False)
+                if full_item is None:
+                    full_item = _parse_jsonl_for_index(jsonl_path, st)
+                self._upsert_full_locked(conn, full_item, update_fts=False)
 
     def refresh_dirty_fts(self, sessions_dir: Path) -> None:
         """Materialize any sessions marked ``_FTS_DIRTY`` into ``sessions_fts``."""
@@ -350,7 +361,7 @@ class SessionIndex:
             rows = (
                 self._db.read_connection()
                 .execute(
-                    "SELECT session_id FROM sessions_index WHERE content_chars = ?",
+                    "SELECT rowid, session_id FROM sessions_index WHERE content_chars = ?",
                     (_FTS_DIRTY,),
                 )
                 .fetchall()
@@ -358,17 +369,23 @@ class SessionIndex:
             if not rows:
                 return
             updates: list[_ParsedSession] = []
+            missing: list[tuple[int, str]] = []
             for r in rows:
+                rowid = int(r["rowid"])
                 sid = str(r["session_id"])
                 path = root / f"{sid}.jsonl"
                 try:
                     st = path.stat()
                 except OSError:
+                    missing.append((rowid, sid))
                     continue
                 updates.append(_parse_jsonl_for_index(path, st))
-            if not updates:
+            if not updates and not missing:
                 return
             with self._db.write_transaction() as conn:
+                if missing:
+                    conn.executemany("DELETE FROM sessions_fts WHERE rowid = ?", [(rowid,) for rowid, _ in missing])
+                    conn.executemany("DELETE FROM sessions_index WHERE session_id = ?", [(sid,) for _, sid in missing])
                 for item in updates:
                     self._upsert_full_locked(conn, item, update_fts=True)
 

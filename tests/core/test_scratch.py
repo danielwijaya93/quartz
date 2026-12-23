@@ -161,7 +161,9 @@ def test_reset_and_switch_session_rebind_scratch_and_prompt(tmp_path: Path, monk
 
     reset_cmd = COMMAND_REGISTRY.get("/reset")
     assert reset_cmd is not None and reset_cmd.handler is not None
-    reset_cmd.handler(rt, "")
+    res = reset_cmd.handler(rt, "")
+    if asyncio.iscoroutine(res):
+        asyncio.run(res)
 
     new_id = rt.active_session.id
     assert new_id != old_id
@@ -174,7 +176,12 @@ def test_reset_and_switch_session_rebind_scratch_and_prompt(tmp_path: Path, monk
     monkeypatch.setattr(
         Session,
         "load",
-        classmethod(lambda cls, sid: (Session.create(tmp_path, sessions_dir=tmp_path / "sessions"), [])),
+        classmethod(
+            lambda cls, sid, sessions_dir=None: (
+                Session.create(tmp_path, sessions_dir=sessions_dir or (tmp_path / "sessions")),
+                [],
+            )
+        ),
     )
     switched = asyncio.run(switch_session(rt, old_id))
     switched_sdir = session_scratch_dir(switched.id)

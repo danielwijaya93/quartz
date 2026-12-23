@@ -38,7 +38,15 @@ __all__ = [
 
 _LAST_EMITTED_SESSION_META: tuple[str | None, str | None] | None = None
 _PENDING_AUTO_NAME_TASKS: dict[str, asyncio.Task[str | None]] = {}
-_BG_ATTEMPTED_SESSIONS: set[str] = set()
+_BG_ATTEMPTED_SESSIONS: dict[str, None] = {}
+_MAX_BG_ATTEMPTED_SESSIONS = 512
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> bytes:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+    return raw[:max_bytes].decode("utf-8", errors="ignore").encode("utf-8")
 
 
 def format_osc7501_session(session_id: str | None = None, *, title: str | None = None) -> str:
@@ -48,7 +56,7 @@ def format_osc7501_session(session_id: str | None = None, *, title: str | None =
         parts.append(f"session_id={session_id}")
     cleaned = " ".join(title.split()) if isinstance(title, str) and title.strip() else ""
     if cleaned:
-        encoded = base64.b64encode(cleaned.encode("utf-8")[:192]).decode("ascii")
+        encoded = base64.b64encode(_truncate_utf8(cleaned, 192)).decode("ascii")
         parts.append(f"title_b64={encoded}")
     else:
         parts.append("title_b64=")
@@ -299,7 +307,7 @@ async def _run_auto_name(
     if isinstance(existing, str) and existing.strip():
         return None
     try:
-        saved = target_session.set_name(title)
+        saved = await asyncio.to_thread(target_session.set_name, title)
     except Exception:
         logger.info("Persisting auto-generated session name failed", exc_info=True)
         return None
@@ -329,7 +337,10 @@ def schedule_auto_name(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    _BG_ATTEMPTED_SESSIONS.add(sid)
+    if len(_BG_ATTEMPTED_SESSIONS) >= _MAX_BG_ATTEMPTED_SESSIONS:
+        oldest = next(iter(_BG_ATTEMPTED_SESSIONS))
+        _BG_ATTEMPTED_SESSIONS.pop(oldest, None)
+    _BG_ATTEMPTED_SESSIONS[sid] = None
     messages_snapshot = list(rt.messages)
     task: asyncio.Task[str | None] = loop.create_task(
         _run_auto_name(rt, target_session, messages_snapshot, timeout_s=timeout_s),

@@ -156,11 +156,7 @@ def _parse_sse_frame(data_lines: list[str], *, provider: str) -> dict[str, Any] 
             detail=data_str[:500],
         ) from exc
 
-    if (
-        isinstance(payload, dict)
-        and "error" in payload
-        and not any(k in payload for k in ("choices", "candidates", "response"))
-    ):
+    if isinstance(payload, dict) and payload.get("error") is not None:
         err = payload["error"]
         if isinstance(err, dict):
             serialized = json.dumps(err)
@@ -347,19 +343,39 @@ def _find_matching_detail(
     return None
 
 
-def _merge_reasoning_detail(target: dict[str, Any], delta: dict[str, Any]) -> None:
+def _clone_value(val: Any) -> Any:
+    if val is None or isinstance(val, (str, int, float, bool, bytes)):
+        return val
+    return copy.deepcopy(val)
+
+
+def _merge_reasoning_detail(
+    target: dict[str, Any],
+    delta: dict[str, Any],
+    append_bufs: dict[str, list[str]] | None = None,
+) -> None:
     for key, val in delta.items():
         if key in _REASONING_APPEND_KEYS:
             if val is None:
-                if key not in target:
+                if key not in target and (append_bufs is None or key not in append_bufs):
                     target[key] = None
             elif isinstance(val, str):
-                existing = target.get(key)
-                target[key] = (existing + val) if isinstance(existing, str) else val
+                if append_bufs is not None:
+                    buf = append_bufs.get(key)
+                    if buf is None:
+                        existing = target.get(key)
+                        buf = [existing] if isinstance(existing, str) else []
+                        append_bufs[key] = buf
+                    buf.append(val)
+                else:
+                    existing = target.get(key)
+                    target[key] = (existing + val) if isinstance(existing, str) else val
             else:
-                target[key] = copy.deepcopy(val)
+                if append_bufs is not None:
+                    append_bufs.pop(key, None)
+                target[key] = _clone_value(val)
         elif val is not None or key not in target:
-            target[key] = copy.deepcopy(val)
+            target[key] = _clone_value(val)
 
 
 class ReasoningDetailsAccumulator:
@@ -367,9 +383,11 @@ class ReasoningDetailsAccumulator:
 
     def __init__(self) -> None:
         self._items: list[dict[str, Any]] = []
+        self._append_bufs: dict[int, dict[str, list[str]]] = {}
 
     def clear(self) -> None:
         self._items.clear()
+        self._append_bufs.clear()
 
     def extend(self, details: Sequence[dict[str, Any]]) -> None:
         prior_count = len(self._items)
@@ -384,14 +402,22 @@ class ReasoningDetailsAccumulator:
                 prior_count=prior_count,
             )
             if target is None:
-                self._items.append(copy.deepcopy(detail))
+                self._items.append({k: _clone_value(v) for k, v in detail.items()})
             else:
-                _merge_reasoning_detail(target, detail)
+                bufs = self._append_bufs.setdefault(id(target), {})
+                _merge_reasoning_detail(target, detail, append_bufs=bufs)
 
     def build(self) -> list[dict[str, Any]] | None:
         if not self._items:
             return None
-        items = [copy.deepcopy(item) for item in self._items]
+        items: list[dict[str, Any]] = []
+        for raw in self._items:
+            item = {k: _clone_value(v) for k, v in raw.items()}
+            bufs = self._append_bufs.get(id(raw))
+            if bufs:
+                for key, parts in bufs.items():
+                    item[key] = "".join(parts)
+            items.append(item)
         if all(isinstance(item.get("index"), int) and not isinstance(item.get("index"), bool) for item in items):
             items.sort(key=lambda item: int(item["index"]))
         return items

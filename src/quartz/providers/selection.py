@@ -60,14 +60,15 @@ def resolve_provider_selection(
     same auto-selection as a fresh start rather than failing.
     """
     logged_in = list_logged_in_providers()
+    logged_in_set = set(logged_in)
     saved = load_model_config()
     env_model = model_override or os.getenv("MODEL")
 
     if provider == "auto":
         saved_provider = saved.get("provider")
-        if session_provider in PROVIDERS and _provider_ready(session_provider):
+        if session_provider in PROVIDERS and session_provider in logged_in_set:
             chosen_provider = session_provider
-        elif saved_provider in PROVIDERS and _provider_ready(saved_provider):
+        elif saved_provider in PROVIDERS and saved_provider in logged_in_set:
             chosen_provider = saved_provider
         elif any(p in PROVIDERS for p in logged_in):
             chosen_provider = next(p for p in PROVIDERS if p in logged_in)

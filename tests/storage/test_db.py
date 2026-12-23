@@ -344,7 +344,12 @@ class TestMigrations:
                 r[0]
                 for r in db2.read_connection().execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
             }
-            assert "idx_usage_events_session_ts" in indexes
+            assert "idx_usage_events_session_cover" in indexes
+            assert "idx_usage_events_ts_cover" in indexes
+            assert "idx_usage_events_session_ts" not in indexes
+            assert "idx_sessions_updated" not in indexes
+            assert "idx_sessions_cwd_updated" not in indexes
+            assert "idx_sessions_cwd_name_updated" not in indexes
             row = db2.read_connection().execute("SELECT value FROM meta WHERE key = 'keep'").fetchone()
             assert row is not None
             assert row["value"] == "me"
