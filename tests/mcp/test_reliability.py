@@ -377,3 +377,38 @@ async def test_bounded_stderr_capture_keeps_tail_in_memory() -> None:
         assert len(cap._buf) <= 128
     finally:
         cap.close()
+
+
+@pytest.mark.asyncio
+async def test_file_token_storage_ignores_mismatched_url(tmp_path: Path) -> None:
+    auth_path = tmp_path / "mcp-auth.json"
+    orig = FileTokenStorage("svc", url="https://old.example.com/mcp", path=auth_path)
+    await orig.set_tokens(OAuthToken(access_token="old-tok", token_type="Bearer"))
+
+    moved = FileTokenStorage("svc", url="https://new.example.com/mcp", path=auth_path)
+    assert await moved.get_tokens() is None
+    assert await orig.get_tokens() is not None
+
+
+@pytest.mark.asyncio
+async def test_retry_transport_handles_streaming_request_not_read() -> None:
+    calls = 0
+
+    class _FakeStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"jsonrpc":"2.0"}'
+
+    class _FakeInner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            nonlocal calls
+            calls += 1
+            return httpx2.Response(503, request=request)
+
+        async def aclose(self) -> None:
+            return None
+
+    transport = _build_retry_transport(max_retries=2, base_delay=0.0, inner=_FakeInner())
+    req = httpx2.Request("POST", "https://example.com/mcp", stream=_FakeStream())
+    resp = await transport.handle_async_request(req)
+    assert resp.status_code == 503
+    assert calls == 1

@@ -131,3 +131,19 @@ def test_update_auth_json_is_thread_safe(tmp_path: Path) -> None:
     assert not errors
     listed = list_logged_in_providers(cfg)
     assert listed == {f"p{i}": "api_key" for i in range(8)}
+
+
+def test_atomic_update_json_refuses_to_wipe_corrupt_file(tmp_path: Path) -> None:
+    from quartz._io import atomic_update_json
+
+    cfg = tmp_path / "creds.json"
+    cfg.write_text("{corrupt", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        atomic_update_json(cfg, lambda d: d.__setitem__("openai", {"api_key": "sk-new"}))
+
+    assert cfg.read_text(encoding="utf-8") == "{corrupt"
+
+    cfg.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected JSON object"):
+        atomic_update_json(cfg, lambda d: d.__setitem__("openai", {"api_key": "sk-new"}))

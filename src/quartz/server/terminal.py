@@ -7,6 +7,7 @@ import base64
 import contextlib
 import dataclasses
 import fcntl
+import itertools
 import logging
 import os
 import pty
@@ -38,7 +39,6 @@ from quartz.server.types import (
     TerminalConnectedPayload,
     TerminalExitPayload,
     TerminalOutputPayload,
-    TerminalSSEFrame,
     TerminalSSEPayload,
     TerminalStatus,
     TerminalStatusPayload,
@@ -47,10 +47,26 @@ from quartz.server.types import (
 
 logger = logging.getLogger(__name__)
 
+_OSC7501_PREFIX = b"\x1b]7501;"
 _OSC7501_RE = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)(?:\x07|\x1b\\)")
 _FULL_CLEAR_MARKER = b"\x1b[3J\x1b[2J\x1b[H"
 _RING_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB replay buffer for mobile reconnects
+_DEAD_TERM_TTL_S = 300.0
 _MAX_ARTIFACTS = 50
+MAX_INPUT_BYTES = 1 * 1024 * 1024  # 1 MiB cap per /input request
+
+
+def _trailing_osc_carry(buf: bytes) -> bytes:
+    """Return a trailing partial OSC 7501 introducer prefix if present."""
+    tail = buf[-8:]
+    for prefix_len in range(min(len(tail), len(_OSC7501_PREFIX) - 1), 0, -1):
+        if _OSC7501_PREFIX.startswith(tail[-prefix_len:]):
+            return tail[-prefix_len:]
+    return b""
+
+
+def _clamp_winsize(rows: int, cols: int) -> tuple[int, int]:
+    return max(5, min(300, rows)), max(20, min(400, cols))
 
 
 def _decode_b64_text(raw: str) -> str:
@@ -77,8 +93,7 @@ def _parse_osc7501_payload(raw: bytes) -> dict[str, str]:
 
 
 def _set_pty_winsize(fd: int, rows: int, cols: int) -> None:
-    rows = max(5, min(300, rows))
-    cols = max(20, min(400, cols))
+    rows, cols = _clamp_winsize(rows, cols)
     packed = struct.pack("HHHH", rows, cols, 0, 0)
     with contextlib.suppress(OSError):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, packed)
@@ -103,13 +118,15 @@ class LiveTerminal:
     created_at: float = dataclasses.field(default_factory=time.time)
     last_activity: float = dataclasses.field(default_factory=time.time)
     alive: bool = True
+    closing: bool = False
+    exited_at: float | None = None
     exit_code: int | None = None
     seq: int = 0
     ring: deque[tuple[int, bytes]] = dataclasses.field(default_factory=deque)
     ring_bytes: int = 0
     _osc_carry: bytes = b""
     artifacts: list[ArtifactPayload] = dataclasses.field(default_factory=list)
-    subscribers: set[asyncio.Queue[TerminalSSEFrame]] = dataclasses.field(default_factory=set)
+    subscribers: set[asyncio.Queue[str | None]] = dataclasses.field(default_factory=set)
     proc: subprocess.Popen[bytes] | None = dataclasses.field(default=None, repr=False)
 
     def record_artifact(self, artifact: ArtifactPayload) -> None:
@@ -128,7 +145,7 @@ class LiveTerminal:
             "status_message": self.status_message,
             "status_updated_at": self.status_updated_at,
             "in_inbox": self.in_inbox,
-            "alive": self.alive,
+            "alive": self.alive and not self.closing,
             "exit_code": self.exit_code,
         }
 
@@ -148,7 +165,8 @@ class LiveTerminal:
                 return b"", "delta"
             oldest_seq = self.ring[0][0] if self.ring else self.seq + 1
             if after_seq >= oldest_seq - 1:
-                delta = b"".join(chunk for s, chunk in self.ring if s > after_seq)
+                start_idx = after_seq - oldest_seq + 1
+                delta = b"".join(chunk for _, chunk in itertools.islice(self.ring, start_idx, None))
                 return delta, "delta"
 
         # Full replay (cold load, terminal switch, or gap older than ring).
@@ -159,15 +177,32 @@ class LiveTerminal:
         last_clear = full.rfind(_FULL_CLEAR_MARKER)
         if last_clear > 0:
             full = full[last_clear:]
+        # Skip any orphaned leading UTF-8 continuation bytes after ring eviction.
+        idx = 0
+        limit = min(len(full), 3)
+        while idx < limit and 0x80 <= full[idx] < 0xC0:
+            idx += 1
+        if idx:
+            full = full[idx:]
         return full, "full"
 
     def broadcast(self, event: str, data: TerminalSSEPayload, *, event_id: str | None = None) -> None:
+        if not self.subscribers:
+            return
+        frame = format_sse(event, data, event_id=event_id)
         for q in list(self.subscribers):
             if q.full():
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    q.get_nowait()
+                # Evict slow subscriber so it reconnects for a clean full replay
+                # rather than dropping chunks mid-ANSI/UTF-8 sequence.
+                self.subscribers.discard(q)
+                while not q.empty():
+                    with contextlib.suppress(asyncio.QueueEmpty):
+                        q.get_nowait()
+                with contextlib.suppress(asyncio.QueueFull):
+                    q.put_nowait(None)
+                continue
             with contextlib.suppress(asyncio.QueueFull):
-                q.put_nowait((event, data, event_id))
+                q.put_nowait(frame)
 
 
 class TerminalManager:
@@ -184,10 +219,20 @@ class TerminalManager:
         self.broker = broker
         self._command = command or [sys.executable, "-m", "quartz"]
         self._terminals: dict[str, LiveTerminal] = {}
-        self._closing_tasks: set[asyncio.Task[None]] = set()
+        self._graceful_tasks: set[asyncio.Task[None]] = set()
+        self._reap_tasks: set[asyncio.Task[None]] = set()
+        self._reaping_terms: dict[str, LiveTerminal] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
+    def _evict_stale_rings(self) -> None:
+        now = time.time()
+        for t in self._terminals.values():
+            if not t.alive and t.ring_bytes > 0 and t.exited_at is not None and (now - t.exited_at) > _DEAD_TERM_TTL_S:
+                t.ring.clear()
+                t.ring_bytes = 0
+
     def list_terminals(self) -> list[TerminalSummaryPayload]:
+        self._evict_stale_rings()
         return [
             TerminalSummaryPayload(
                 term_id=t.term_id,
@@ -232,10 +277,42 @@ class TerminalManager:
         rows: int = 24,
         extra_args: list[str] | None = None,
     ) -> LiveTerminal:
+        loop = asyncio.get_running_loop()
+        term = self._spawn_terminal(cwd=cwd, cols=cols, rows=rows, extra_args=extra_args)
+        self._loop = loop
+        loop.add_reader(term.master_fd, self._on_pty_readable, term)
+        self._terminals[term.term_id] = term
+        return term
+
+    async def async_create(
+        self,
+        *,
+        cwd: str | None = None,
+        cols: int = 80,
+        rows: int = 24,
+        extra_args: list[str] | None = None,
+    ) -> LiveTerminal:
+        loop = asyncio.get_running_loop()
+        term = await asyncio.to_thread(self._spawn_terminal, cwd=cwd, cols=cols, rows=rows, extra_args=extra_args)
+        self._loop = loop
+        loop.add_reader(term.master_fd, self._on_pty_readable, term)
+        self._terminals[term.term_id] = term
+        return term
+
+    def _spawn_terminal(
+        self,
+        *,
+        cwd: str | None = None,
+        cols: int = 80,
+        rows: int = 24,
+        extra_args: list[str] | None = None,
+    ) -> LiveTerminal:
+        self._evict_stale_rings()
         target_cwd = Path(cwd).expanduser().resolve() if cwd else self.default_cwd
         if not target_cwd.is_dir():
             raise FileNotFoundError(f"Working directory does not exist: {target_cwd}")
 
+        rows, cols = _clamp_winsize(rows, cols)
         term_id = f"term-{uuid.uuid4().hex[:8]}"
         master_fd, slave_fd = pty.openpty()
         slave_open = True
@@ -269,7 +346,7 @@ class TerminalManager:
             flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-            term = LiveTerminal(
+            return LiveTerminal(
                 term_id=term_id,
                 cwd=target_cwd,
                 pid=pid,
@@ -278,11 +355,6 @@ class TerminalManager:
                 rows=rows,
                 proc=proc,
             )
-            loop = asyncio.get_running_loop()
-            self._loop = loop
-            loop.add_reader(master_fd, self._on_pty_readable, term)
-            self._terminals[term_id] = term
-            return term
         except BaseException:
             if slave_open:
                 with contextlib.suppress(OSError):
@@ -314,15 +386,12 @@ class TerminalManager:
         term.broadcast("output", output_payload, event_id=str(seq))
 
     def _inspect_osc7501(self, term: LiveTerminal, chunk: bytes) -> None:
+        if term.closing or term.term_id not in self._terminals:
+            return
         buf = term._osc_carry + chunk
         term._osc_carry = b""
-        if b"\x1b]7501;" not in buf:
-            # Preserve a trailing partial OSC 7501 introducer across chunk boundaries.
-            tail = buf[-8:]
-            for prefix_len in range(min(len(tail), 7), 0, -1):
-                if b"\x1b]7501;".startswith(tail[-prefix_len:]):
-                    term._osc_carry = tail[-prefix_len:]
-                    break
+        if _OSC7501_PREFIX not in buf:
+            term._osc_carry = _trailing_osc_carry(buf)
             return
 
         last_end = 0
@@ -389,11 +458,13 @@ class TerminalManager:
                 }
                 self.broker.publish_notification(ev_name, notif_payload)
 
-        # Keep an unterminated OSC 7501 sequence at the tail for the next read.
+        # Keep an unterminated OSC 7501 sequence or partial introducer at the tail.
         rem = buf[last_end:]
-        osc_start = rem.rfind(b"\x1b]7501;")
+        osc_start = rem.rfind(_OSC7501_PREFIX)
         if osc_start >= 0 and len(rem) - osc_start <= 4096:
             term._osc_carry = rem[osc_start:]
+        else:
+            term._osc_carry = _trailing_osc_carry(rem)
 
     @staticmethod
     def _build_artifact_payload(term: LiveTerminal, fields: dict[str, str]) -> ArtifactPayload | None:
@@ -479,28 +550,33 @@ class TerminalManager:
             self._poll_term_exit(term)
             return
 
+        self._reaping_terms[term.term_id] = term
+
         async def _reap() -> None:
-            deadline = time.monotonic() + (2.0 if escalate_sigkill else 5.0)
-            while time.monotonic() < deadline:
-                exited, code = self._poll_term_exit(term)
-                if exited:
-                    if code is not None and term.exit_code is None:
-                        term.exit_code = code
-                    return
-                await asyncio.sleep(0.05)
-            if escalate_sigkill:
-                self._signal_term(term, signal.SIGKILL)
-                for _ in range(20):
+            try:
+                deadline = time.monotonic() + (2.0 if escalate_sigkill else 5.0)
+                while time.monotonic() < deadline:
                     exited, code = self._poll_term_exit(term)
                     if exited:
                         if code is not None and term.exit_code is None:
                             term.exit_code = code
                         return
                     await asyncio.sleep(0.05)
+                if escalate_sigkill:
+                    self._signal_term(term, signal.SIGKILL)
+                    for _ in range(20):
+                        exited, code = self._poll_term_exit(term)
+                        if exited:
+                            if code is not None and term.exit_code is None:
+                                term.exit_code = code
+                            return
+                        await asyncio.sleep(0.05)
+            finally:
+                self._reaping_terms.pop(term.term_id, None)
 
         task = loop.create_task(_reap())
-        self._closing_tasks.add(task)
-        task.add_done_callback(self._closing_tasks.discard)
+        self._reap_tasks.add(task)
+        task.add_done_callback(self._reap_tasks.discard)
 
     def _handle_pty_eof(self, term: LiveTerminal) -> None:
         self._close_master_fd(term)
@@ -510,6 +586,7 @@ class TerminalManager:
         elif not exited:
             self._schedule_reap(term, escalate_sigkill=False)
         term.alive = False
+        term.exited_at = time.time()
         term.in_inbox = False
         self._publish_terminal_status(term)
         exit_payload: TerminalExitPayload = {"exit_code": term.exit_code}
@@ -521,7 +598,10 @@ class TerminalManager:
             raise FileNotFoundError(f"Terminal not found: {term_id}")
         if not term.alive or term.master_fd < 0:
             raise ValueError("Terminal process has exited")
-        view = memoryview(data.encode("utf-8"))
+        raw = data.encode("utf-8")
+        if len(raw) > MAX_INPUT_BYTES:
+            raise ValueError(f"Input exceeds {MAX_INPUT_BYTES // (1024 * 1024)} MiB limit")
+        view = memoryview(raw)
         written = 0
         while written < len(view):
             try:
@@ -536,19 +616,64 @@ class TerminalManager:
             written += n
         term.last_activity = time.time()
 
+    async def async_write_input(self, term_id: str, data: str, *, timeout: float = 5.0) -> None:
+        term = self._terminals.get(term_id)
+        if term is None:
+            raise FileNotFoundError(f"Terminal not found: {term_id}")
+        if not term.alive or term.master_fd < 0:
+            raise ValueError("Terminal process has exited")
+        raw = data.encode("utf-8")
+        if len(raw) > MAX_INPUT_BYTES:
+            raise ValueError(f"Input exceeds {MAX_INPUT_BYTES // (1024 * 1024)} MiB limit")
+        view = memoryview(raw)
+        written = 0
+        loop = asyncio.get_running_loop()
+        deadline = time.monotonic() + max(0.1, timeout)
+        while written < len(view):
+            if not term.alive or term.master_fd < 0:
+                raise ValueError("Terminal process has exited")
+            try:
+                n = os.write(term.master_fd, view[written:])
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out writing to terminal PTY") from None
+                fd = term.master_fd
+                ready_fut: asyncio.Future[None] = loop.create_future()
+
+                def _on_writable(fut: asyncio.Future[None] = ready_fut) -> None:
+                    if not fut.done():
+                        fut.set_result(None)
+
+                loop.add_writer(fd, _on_writable)
+                try:
+                    await asyncio.wait_for(ready_fut, timeout=remaining)
+                except TimeoutError:
+                    raise TimeoutError("Timed out writing to terminal PTY") from None
+                finally:
+                    with contextlib.suppress(Exception):
+                        loop.remove_writer(fd)
+                continue
+            if n <= 0:
+                raise OSError("Short write to terminal PTY")
+            written += n
+        term.last_activity = time.time()
+
     def resize(self, term_id: str, cols: int, rows: int) -> None:
         term = self._terminals.get(term_id)
         if term is None:
             raise FileNotFoundError(f"Terminal not found: {term_id}")
-        term.cols = cols
-        term.rows = rows
+        clamped_rows, clamped_cols = _clamp_winsize(rows, cols)
+        term.cols = clamped_cols
+        term.rows = clamped_rows
         if term.alive and term.master_fd >= 0:
-            _set_pty_winsize(term.master_fd, rows, cols)
+            _set_pty_winsize(term.master_fd, clamped_rows, clamped_cols)
 
     def _terminate_now(self, term: LiveTerminal) -> None:
         self._close_master_fd(term)
         if term.alive:
             term.alive = False
+            term.exited_at = time.time()
             self._signal_term(term, signal.SIGTERM)
             exited, code = self._poll_term_exit(term)
             if exited:
@@ -576,6 +701,7 @@ class TerminalManager:
         term = self._terminals.pop(term_id, None)
         if term is None:
             return False
+        term.closing = True
         term.in_inbox = False
         self._publish_terminal_status(term)
         exit_payload: TerminalExitPayload = {"exit_code": term.exit_code}
@@ -590,8 +716,8 @@ class TerminalManager:
         with contextlib.suppress(OSError):
             os.write(term.master_fd, b"\x1b\x15/exit\r")
         task = self._loop.create_task(self._graceful_shutdown(term, grace_s))
-        self._closing_tasks.add(task)
-        task.add_done_callback(self._closing_tasks.discard)
+        self._graceful_tasks.add(task)
+        task.add_done_callback(self._graceful_tasks.discard)
         return True
 
     async def subscribe(
@@ -606,7 +732,7 @@ class TerminalManager:
             yield format_sse("error", {"error": "Terminal not found"})
             return
 
-        q: asyncio.Queue[TerminalSSEFrame] = asyncio.Queue(maxsize=512)
+        q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=512)
         term.subscribers.add(q)
         try:
             replay, replay_mode = term.replay_bytes(after_seq=after_seq)
@@ -619,20 +745,22 @@ class TerminalManager:
                 "status_message": term.status_message,
                 "status_updated_at": term.status_updated_at,
                 "in_inbox": term.in_inbox,
-                "alive": term.alive,
+                "alive": term.alive and not term.closing,
                 "seq": term.seq,
                 "replay_mode": replay_mode,
                 "replay_b64": base64.b64encode(replay).decode("ascii") if replay else "",
             }
             yield format_sse("connected", connected_payload, event_id=str(term.seq))
-            if not term.alive:
+            if not term.alive or term.closing:
                 yield format_sse("exit", {"exit_code": term.exit_code})
                 return
             while True:
                 try:
-                    event, data, event_id = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
-                    yield format_sse(event, data, event_id=event_id)
-                    if event == "exit":
+                    frame = await asyncio.wait_for(q.get(), timeout=ping_interval_s)
+                    if frame is None:
+                        break
+                    yield frame
+                    if "\nevent: exit\n" in f"\n{frame}":
                         break
                 except TimeoutError:
                     yield ": ping\n\n"
@@ -653,8 +781,23 @@ class TerminalManager:
         self._kill_all_now()
 
     async def close_all(self) -> None:
-        self._kill_all_now()
-        for task in list(self._closing_tasks):
+        graceful = list(self._graceful_tasks)
+        for task in graceful:
             task.cancel()
-        if self._closing_tasks:
-            await asyncio.gather(*list(self._closing_tasks), return_exceptions=True)
+        if graceful:
+            await asyncio.gather(*graceful, return_exceptions=True)
+
+        self._kill_all_now()
+
+        reaps = list(self._reap_tasks)
+        if reaps:
+            try:
+                await asyncio.wait_for(asyncio.gather(*reaps, return_exceptions=True), timeout=3.0)
+            except TimeoutError:
+                for term in list(self._reaping_terms.values()):
+                    self._signal_term(term, signal.SIGKILL)
+                    self._poll_term_exit(term)
+                for task in reaps:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*reaps, return_exceptions=True)

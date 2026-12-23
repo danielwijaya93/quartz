@@ -180,7 +180,9 @@ class TestInboundGuard:
             assert decision.allowed is False
             assert decision.action is GuardAction.IGNORE_AUTO
 
-        ok = guard.check_inbound(_msg(headers={"Auto-Submitted": "no", "X-Autoreply": "no"}))
+        ok = guard.check_inbound(
+            _msg(headers={"Auto-Submitted": "no", "X-Autoreply": "no", "X-Auto-Response-Suppress": "None"})
+        )
         assert ok.allowed is True
 
     def test_rejects_spoofed_reply_to(self) -> None:
@@ -192,6 +194,13 @@ class TestInboundGuard:
 
         allowed = guard.check_inbound(_msg(headers={"Reply-To": "Owner <owner@example.com>"}))
         assert allowed.allowed is True
+
+        multi_spoofed = guard.check_inbound(
+            _msg(headers={"Reply-To": "Owner <owner@example.com>, Evil <evil@attacker.test>"})
+        )
+        assert multi_spoofed.allowed is False
+        assert multi_spoofed.action is GuardAction.REJECT_UNTRUSTED
+        assert "evil@attacker.test" in multi_spoofed.reason
 
     def test_rejects_spam(self) -> None:
         decision = self._guard().check_inbound(_msg(is_spam=True))

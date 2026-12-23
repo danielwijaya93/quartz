@@ -10,7 +10,6 @@ import logging
 import os
 import ssl
 import struct
-import time
 from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
@@ -192,9 +191,10 @@ class AsyncWebSocketClient:
         self._write_lock = asyncio.Lock()
         self._ping_interval = ping_interval
         self._pong_timeout = pong_timeout
-        self._last_rx = time.monotonic()
         self._pong_event = asyncio.Event()
+        self._recv_queue: asyncio.Queue[str | BaseException] = asyncio.Queue()
         self._closed = False
+        self._reader_task: asyncio.Task[None] = asyncio.create_task(self._reader_loop(), name="quartz-ws-reader")
         self._ping_task: asyncio.Task[None] | None = None
         if ping_interval > 0:
             self._ping_task = asyncio.create_task(self._keepalive_loop(), name="quartz-ws-ping")
@@ -276,16 +276,23 @@ class AsyncWebSocketClient:
             return
         except (TimeoutError, OSError, WebSocketError) as exc:
             logger.warning("WebSocket keepalive failed (%s); closing transport", exc)
+            err = exc if isinstance(exc, WebSocketError) else WebSocketClosed(None, f"keepalive failed: {exc}")
+            self._recv_queue.put_nowait(err)
             self._closed = True
             self._force_close_transport()
 
-    async def _send_frame(self, opcode: int, payload: bytes) -> None:
+    async def _send_frame(self, opcode: int, payload: bytes, *, drain_timeout: float | None = None) -> None:
         if self._closed:
             raise WebSocketClosed(None, "client already closed")
         frame = _encode_frame(opcode, payload, masked=True)
         async with self._write_lock:
+            if self._closed:
+                raise WebSocketClosed(None, "client already closed")
             self._writer.write(frame)
-            await self._writer.drain()
+            if drain_timeout is not None:
+                await asyncio.wait_for(self._writer.drain(), timeout=drain_timeout)
+            else:
+                await self._writer.drain()
 
     async def send_text(self, text: str) -> None:
         await self._send_frame(_OP_TEXT, text.encode("utf-8"))
@@ -294,10 +301,11 @@ class AsyncWebSocketClient:
         await self.send_text(json.dumps(payload))
 
     async def send_ping(self, payload: bytes = b"") -> None:
-        await self._send_frame(_OP_PING, payload[:125])
+        timeout = self._pong_timeout if self._pong_timeout > 0 else 10.0
+        await self._send_frame(_OP_PING, payload[:125], drain_timeout=timeout)
 
     async def send_pong(self, payload: bytes = b"") -> None:
-        await self._send_frame(_OP_PONG, payload[:125])
+        await self._send_frame(_OP_PONG, payload[:125], drain_timeout=5.0)
 
     async def _read_exact(self, n: int) -> bytes:
         try:
@@ -335,46 +343,64 @@ class AsyncWebSocketClient:
             return
         if opcode == _OP_CLOSE:
             code, reason = _decode_close_payload(payload)
-            await self.close(code=code or 1000, reason=reason)
             raise WebSocketClosed(code, reason)
         raise WebSocketError(f"Unsupported WebSocket control opcode: {opcode:#x}")
 
-    async def recv_text(self) -> str:
+    async def _reader_loop(self) -> None:
         fragments: list[bytes] = []
         total_bytes = 0
         reading_text = False
+        try:
+            while not self._closed:
+                fin, opcode, payload = await self._read_frame()
+                if opcode >= 0x8:
+                    await self._handle_control_frame(opcode, payload)
+                    continue
 
-        while True:
-            fin, opcode, payload = await self._read_frame()
-            self._last_rx = time.monotonic()
-            if opcode >= 0x8:
-                await self._handle_control_frame(opcode, payload)
-                continue
+                if opcode == _OP_TEXT and not reading_text:
+                    reading_text = True
+                elif opcode == _OP_CONT and reading_text:
+                    pass
+                elif opcode == _OP_BINARY:
+                    raise WebSocketError("Unexpected binary WebSocket frame")
+                else:
+                    raise WebSocketError(f"Unexpected WebSocket opcode sequence: {opcode:#x}")
 
-            if opcode == _OP_TEXT and not reading_text:
-                reading_text = True
-            elif opcode == _OP_CONT and reading_text:
-                pass
-            elif opcode == _OP_BINARY:
-                raise WebSocketError("Unexpected binary WebSocket frame")
-            else:
-                raise WebSocketError(f"Unexpected WebSocket opcode sequence: {opcode:#x}")
+                total_bytes += len(payload)
+                if total_bytes > _MAX_FRAME_BYTES:
+                    raise WebSocketError(f"Assembled WebSocket message too large: {total_bytes} bytes")
+                fragments.append(payload)
 
-            total_bytes += len(payload)
-            if total_bytes > _MAX_FRAME_BYTES:
-                raise WebSocketError(f"Assembled WebSocket message too large: {total_bytes} bytes")
-            fragments.append(payload)
+                if fin:
+                    try:
+                        text = b"".join(fragments).decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise WebSocketError("Invalid UTF-8 in WebSocket text frame") from exc
+                    fragments.clear()
+                    total_bytes = 0
+                    reading_text = False
+                    self._recv_queue.put_nowait(text)
+        except asyncio.CancelledError:
+            return
+        except WebSocketClosed as exc:
+            self._recv_queue.put_nowait(exc)
+            await self.close(code=exc.code or 1000, reason=exc.reason, _from_reader=True)
+        except BaseException as exc:
+            self._recv_queue.put_nowait(exc)
+            if not self._closed:
+                self._closed = True
+                self._force_close_transport()
 
-            if fin:
-                try:
-                    return b"".join(fragments).decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    raise WebSocketError("Invalid UTF-8 in WebSocket text frame") from exc
+    async def recv_text(self) -> str:
+        item = await self._recv_queue.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
     async def recv_json(self) -> Any:
         return json.loads(await self.recv_text())
 
-    async def close(self, code: int = 1000, reason: str = "") -> None:
+    async def close(self, code: int = 1000, reason: str = "", *, _from_reader: bool = False) -> None:
         if self._closed:
             return
         self._closed = True
@@ -386,6 +412,13 @@ class AsyncWebSocketClient:
             with suppress(asyncio.CancelledError):
                 await ping_task
 
+        if not _from_reader:
+            reader_task = self._reader_task
+            if reader_task is not asyncio.current_task() and not reader_task.done():
+                reader_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reader_task
+
         close_payload = struct.pack("!H", code) + reason.encode("utf-8")[:123]
         with suppress(TimeoutError, OSError, WebSocketError):
             frame = _encode_frame(_OP_CLOSE, close_payload, masked=True)
@@ -396,3 +429,5 @@ class AsyncWebSocketClient:
         self._writer.close()
         with suppress(TimeoutError, OSError):
             await asyncio.wait_for(self._writer.wait_closed(), timeout=2.0)
+        if self._recv_queue.empty():
+            self._recv_queue.put_nowait(WebSocketClosed(code, reason))

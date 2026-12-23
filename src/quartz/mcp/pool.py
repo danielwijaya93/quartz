@@ -109,15 +109,18 @@ class SharedHostMCPPool:
             self._managers.clear()
             bridge, self._bridge = self._bridge, None
         if managers:
-            await _close_all(managers)
+            if bridge is not None and bridge.running and not bridge.is_loop_thread():
+                with contextlib.suppress(TimeoutError, Exception):
+                    fut = asyncio.run_coroutine_threadsafe(_close_all(managers), bridge.loop)
+                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout=5.0)
+            else:
+                await _close_all(managers)
         if bridge is not None:
             bridge.close()
 
 
 async def _close_all(managers: list[Any]) -> None:
-    for mgr in managers:
-        with contextlib.suppress(Exception):
-            await mgr.close()
+    await asyncio.gather(*(mgr.close() for mgr in managers), return_exceptions=True)
 
 
 _GLOBAL_POOL_LOCK = threading.Lock()

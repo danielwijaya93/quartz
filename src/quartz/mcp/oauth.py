@@ -78,13 +78,20 @@ def has_mcp_tokens(server: str, path: Path | None = None) -> bool:
 
 def delete_mcp_auth(server: str, path: Path | None = None) -> bool:
     """Remove stored OAuth tokens and client registration for `server`."""
+    from quartz._io import atomic_update_json
+
     with _MCP_AUTH_LOCK:
-        data = read_mcp_auth_json(path)
-        if server not in data:
+        cfg = path or default_mcp_auth_path()
+        if not cfg.is_file():
             return False
-        del data[server]
-        write_mcp_auth_json(data, path)
-        return True
+
+        def _delete(data: dict[str, Any]) -> bool:
+            if server not in data:
+                return False
+            del data[server]
+            return True
+
+        return atomic_update_json(cfg, _delete, mode=0o600, write_if=bool)
 
 
 class FileTokenStorage:
@@ -98,22 +105,51 @@ class FileTokenStorage:
     def _read_entry(self) -> dict[str, Any]:
         data = read_mcp_auth_json(self._path)
         entry = data.get(self._server)
-        return entry if isinstance(entry, dict) else {}
+        if not isinstance(entry, dict):
+            return {}
+        stored_url = entry.get("url")
+        if self._url and stored_url and str(stored_url) != self._url:
+            return {}
+        return entry
 
     def _update_entry(self, key: str, value: dict[str, Any]) -> None:
+        from quartz._io import atomic_update_json
+
         with _MCP_AUTH_LOCK:
-            data = read_mcp_auth_json(self._path)
-            entry = data.get(self._server)
-            if not isinstance(entry, dict):
-                entry = {}
-            if self._url:
-                entry["url"] = self._url
-            entry[key] = value
-            data[self._server] = entry
-            write_mcp_auth_json(data, self._path)
+            cfg = self._path or default_mcp_auth_path()
+
+            def _mutate(data: dict[str, Any]) -> None:
+                entry = data.get(self._server)
+                if not isinstance(entry, dict):
+                    entry = {}
+                if self._url and entry.get("url") and str(entry["url"]) != self._url:
+                    entry = {}
+                if self._url:
+                    entry["url"] = self._url
+                entry[key] = value
+                data[self._server] = entry
+
+            atomic_update_json(cfg, _mutate, mode=0o600)
+
+    def _clear_client_info_sync(self) -> None:
+        from quartz._io import atomic_update_json
+
+        with _MCP_AUTH_LOCK:
+            cfg = self._path or default_mcp_auth_path()
+            if not cfg.is_file():
+                return
+
+            def _drop(data: dict[str, Any]) -> bool:
+                entry = data.get(self._server)
+                if not isinstance(entry, dict) or "client_info" not in entry:
+                    return False
+                del entry["client_info"]
+                return True
+
+            atomic_update_json(cfg, _drop, mode=0o600, write_if=bool)
 
     async def get_tokens(self) -> OAuthToken | None:
-        raw = self._read_entry().get("tokens")
+        raw = (await asyncio.to_thread(self._read_entry)).get("tokens")
         if not isinstance(raw, dict):
             return None
         from mcp.shared.auth import OAuthToken
@@ -124,10 +160,11 @@ class FileTokenStorage:
             return None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._update_entry("tokens", tokens.model_dump(mode="json", exclude_none=True))
+        payload = tokens.model_dump(mode="json", exclude_none=True)
+        await asyncio.to_thread(self._update_entry, "tokens", payload)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        raw = self._read_entry().get("client_info")
+        raw = (await asyncio.to_thread(self._read_entry)).get("client_info")
         if not isinstance(raw, dict):
             return None
         from mcp.shared.auth import OAuthClientInformationFull
@@ -138,14 +175,26 @@ class FileTokenStorage:
             return None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        self._update_entry("client_info", client_info.model_dump(mode="json", exclude_none=True))
+        payload = client_info.model_dump(mode="json", exclude_none=True)
+        await asyncio.to_thread(self._update_entry, "client_info", payload)
+
+
+def _extract_loopback_port(redirect_uris: Any) -> int | None:
+    if not isinstance(redirect_uris, list):
+        return None
+    for raw_uri in redirect_uris:
+        parsed = urllib.parse.urlparse(str(raw_uri))
+        if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"} and parsed.port:
+            return parsed.port
+    return None
 
 
 class _LocalOAuthCallbackServer:
     """Ephemeral 127.0.0.1 HTTP server that captures the OAuth redirect callback."""
 
-    def __init__(self, timeout: float = _DEFAULT_TIMEOUT_S) -> None:
+    def __init__(self, timeout: float = _DEFAULT_TIMEOUT_S, *, preferred_port: int | None = None) -> None:
         self._timeout = timeout
+        self._preferred_port = preferred_port
         self._server: asyncio.AbstractServer | None = None
         self._future: asyncio.Future[AuthorizationCodeResult] | None = None
         self.redirect_uri: str = ""
@@ -153,7 +202,12 @@ class _LocalOAuthCallbackServer:
     async def __aenter__(self) -> _LocalOAuthCallbackServer:
         loop = asyncio.get_running_loop()
         self._future = loop.create_future()
-        self._server = await asyncio.start_server(self._handle_conn, "127.0.0.1", 0)
+        self._server = None
+        if self._preferred_port:
+            with contextlib.suppress(OSError):
+                self._server = await asyncio.start_server(self._handle_conn, "127.0.0.1", self._preferred_port)
+        if self._server is None:
+            self._server = await asyncio.start_server(self._handle_conn, "127.0.0.1", 0)
         sock = self._server.sockets[0]
         port = sock.getsockname()[1]
         self.redirect_uri = f"http://127.0.0.1:{port}/callback"
@@ -299,7 +353,19 @@ async def login_mcp_server(
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    async with _LocalOAuthCallbackServer(timeout=timeout) as cb:
+    storage = FileTokenStorage(server, url=url, path=auth_path)
+    cached_client_info = await storage.get_client_info()
+    preferred_port: int | None = None
+    if cached_client_info is not None:
+        preferred_port = _extract_loopback_port(
+            getattr(cached_client_info, "redirect_uris", None)
+        )
+
+    async with _LocalOAuthCallbackServer(timeout=timeout, preferred_port=preferred_port) as cb:
+        if cached_client_info is not None:
+            registered = [str(u) for u in (getattr(cached_client_info, "redirect_uris", None) or ())]
+            if registered and cb.redirect_uri not in registered:
+                await asyncio.to_thread(storage._clear_client_info_sync)
 
         async def _redirect(auth_url: str) -> None:
             if on_auth_url is not None:

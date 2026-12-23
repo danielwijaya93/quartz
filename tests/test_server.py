@@ -422,15 +422,15 @@ def test_terminal_status_osc7501_and_inbox_dismiss(tmp_path: Path) -> None:
         assert t1.alive is True
         assert client.post("/api/terminals/missing/dismiss").status_code == 404
 
-    # Error enters inbox again, and subsequent working clears it.
-    tm._inspect_osc7501(t1, herdr.format_osc7501("error", title="quartz", message="Rate limited").encode("utf-8"))
-    assert t1.status == "error"
-    assert t1.status_message == "Rate limited"
-    assert t1.in_inbox is True
+        # Error enters inbox again, and subsequent working clears it.
+        tm._inspect_osc7501(t1, herdr.format_osc7501("error", title="quartz", message="Rate limited").encode("utf-8"))
+        assert t1.status == "error"
+        assert t1.status_message == "Rate limited"
+        assert t1.in_inbox is True
 
-    tm._inspect_osc7501(t1, herdr.format_osc7501("working", title="quartz").encode("utf-8"))
-    assert t1.status == "working"
-    assert t1.in_inbox is False
+        tm._inspect_osc7501(t1, herdr.format_osc7501("working", title="quartz").encode("utf-8"))
+        assert t1.status == "working"
+        assert t1.in_inbox is False
 
 
 @pytest.mark.asyncio
@@ -820,7 +820,7 @@ def test_svg_preview_and_artifact_osc7501_endpoint(tmp_path: Path) -> None:
         while not sub_q.empty():
             events.append(sub_q.get_nowait())
         assert len(events) == 3
-        assert all(ev[0] == "artifact" for ev in events)
+        assert all(ev.startswith("event: artifact\n") for ev in events)
 
         client.delete(f"/api/terminals/{tid}")
 
@@ -908,3 +908,62 @@ def test_scoped_preview_link_file_dir_and_expiry(tmp_path: Path) -> None:
         assert client.get(f"/p/{tok_dir}/top.html").status_code == 404
 
         client.delete(f"/api/terminals/{tid}")
+
+
+def test_stream_404_input_limit_and_logout_csrf(tmp_path: Path) -> None:
+    from quartz.server.terminal import MAX_INPUT_BYTES
+
+    broker = EventBroker()
+    terminals = TerminalManager(default_cwd=tmp_path, broker=broker)
+    app = create_app(terminals, broker, ServerAuth(token="secret-tok", disabled=False))
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer secret-tok"}
+        assert client.get("/api/terminals/missing/stream", headers=headers).status_code == 404
+
+        oversized = "a" * (MAX_INPUT_BYTES + 1)
+        resp = client.post("/api/terminals/missing/input", json={"data": oversized}, headers=headers)
+        assert resp.status_code == 413
+
+        client.cookies.set("quartz_token", "secret-tok")
+        csrf_resp = client.post("/api/auth/logout", headers={"Origin": "https://evil.example"})
+        assert csrf_resp.status_code == 403
+
+
+def test_live_terminal_evicts_slow_subscriber_and_skips_utf8_cont_bytes(tmp_path: Path) -> None:
+    import asyncio
+
+    from quartz.server.terminal import LiveTerminal
+
+    term = LiveTerminal(term_id="t-ring", cwd=tmp_path, pid=99999, master_fd=-1)
+    q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+    term.subscribers.add(q)
+    term.broadcast("output", {"b64": "YQ==", "seq": 1})
+    term.broadcast("output", {"b64": "Yg==", "seq": 2})
+    assert q not in term.subscribers
+    assert q.get_nowait() is None
+
+    # Leading UTF-8 continuation bytes (\x80\xbf) should be stripped on full replay.
+    term.ring.clear()
+    term.ring_bytes = 0
+    term.append_output(b"\x80\xbfhello")
+    replay, mode = term.replay_bytes()
+    assert mode == "full"
+    assert replay == b"hello"
+
+
+def test_osc7501_preserves_trailing_partial_introducer_after_match(tmp_path: Path) -> None:
+    from quartz.server.terminal import LiveTerminal
+
+    broker = EventBroker()
+    tm = TerminalManager(default_cwd=tmp_path, broker=broker)
+    term = LiveTerminal(term_id="t-osc", cwd=tmp_path, pid=99999, master_fd=-1)
+    tm._terminals[term.term_id] = term
+
+    tm._inspect_osc7501(term, b"\x1b]7501;state=working\x07hello\x1b]75")
+    assert term.status == "working"
+    assert term._osc_carry == b"\x1b]75"
+
+    tm._inspect_osc7501(term, b"01;state=idle\x07")
+    assert term.status == "idle"
+    assert term._osc_carry == b""

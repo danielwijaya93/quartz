@@ -384,30 +384,38 @@ class AgentMailAdapter:
         next_token = _get_first(data, "next_page_token", "nextPageToken") if isinstance(data, Mapping) else None
         return _extract_message_list(data), str(next_token) if next_token else None
 
-    def _should_skip_catchup_item(self, item: Mapping[str, Any], seen_ids: set[str]) -> bool:
-        if _is_pure_sent(item):
-            return True
-        msg_id = str(_get_first(item, "message_id", "messageId", "id", default=""))
-        if not msg_id:
-            return False
-        if msg_id in seen_ids:
-            return True
-        if self._is_known is not None and self._is_known(msg_id):
-            return True
-        seen_ids.add(msg_id)
-        return False
-
-    async def catch_up(self, on_message: MessageHandler) -> int:
+    async def catch_up(self, on_message: MessageHandler, *, hydrate: bool = True) -> int:
         candidates: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         page_token: str | None = None
 
         for _ in range(MAX_CATCHUP_PAGES):
             page_items, next_token = await self._fetch_catchup_page(page_token)
+            page_ids = [
+                str(_get_first(item, "message_id", "messageId", "id", default=""))
+                for item in page_items
+                if not _is_pure_sent(item)
+            ]
+            non_empty_ids = [mid for mid in page_ids if mid and mid not in seen_ids]
+            known_ids: set[str] = set()
+            if non_empty_ids and self._is_known is not None:
+                is_known = self._is_known
+                known_ids = await asyncio.to_thread(
+                    lambda ids, check=is_known: {mid for mid in ids if check(mid)},
+                    non_empty_ids,
+                )
+            saw_unknown = False
             for item in page_items:
-                if not self._should_skip_catchup_item(item, seen_ids):
-                    candidates.append(item)
-            if not next_token:
+                if _is_pure_sent(item):
+                    continue
+                msg_id = str(_get_first(item, "message_id", "messageId", "id", default=""))
+                if msg_id:
+                    if msg_id in seen_ids or msg_id in known_ids:
+                        continue
+                    seen_ids.add(msg_id)
+                saw_unknown = True
+                candidates.append(item)
+            if not next_token or (page_items and non_empty_ids and not saw_unknown):
                 break
             page_token = next_token
 
@@ -417,7 +425,7 @@ class AgentMailAdapter:
 
         count = 0
         for item in candidates:
-            hydrated = await self._hydrate_message(item)
+            hydrated = await self._hydrate_message(item) if hydrate else item
             msg = parse_agentmail_message(hydrated, channel=self.name)
             await on_message(msg)
             count += 1

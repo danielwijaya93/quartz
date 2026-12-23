@@ -223,7 +223,7 @@ def test_save_mcp_tool_cache_is_atomic_and_private(tmp_path: Path) -> None:
     save_mcp_tool_cache({"s2": []}, cache)
     assert set(load_mcp_tool_cache(cache)) == {"s", "s2"}
     assert stat.S_IMODE(cache.stat().st_mode) == 0o600
-    assert [p.name for p in cache.parent.iterdir()] == ["cache.json"]
+    assert [p.name for p in cache.parent.iterdir() if not p.name.endswith(".lock")] == ["cache.json"]
 
 
 class _FakeSession:

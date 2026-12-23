@@ -467,6 +467,8 @@ test('parseArtifactLink handles preview, download, spaces, and rejects traversal
   assert.equal(dl.download_url, '/api/terminals/term-1/files/download?path=data.csv');
 
   assert.equal(parseArtifactLink('quartz-preview:../secret.html', 'term-1'), null);
+  assert.equal(parseArtifactLink('quartz-preview:a/../secret.html', 'term-1'), null);
+  assert.equal(parseArtifactLink('quartz-preview:reports/report..v2.html', 'term-1').name, 'report..v2.html');
   assert.equal(parseArtifactLink('https://example.com', 'term-1'), null);
   assert.equal(parseArtifactLink('quartz-preview:a.html', ''), null);
 });
