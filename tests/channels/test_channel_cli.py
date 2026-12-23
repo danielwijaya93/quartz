@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from quartz.channels.cli import build_parser, render_systemd_unit
+import pytest
+
+from quartz.channels.agentmail import AgentMailAdapter
+from quartz.channels.cli import build_channel_adapter, build_parser, render_systemd_unit
+from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_PASSWORD_FILE, JmapAdapter
 
 
 def test_render_systemd_unit_has_restart_flags_and_no_secrets(tmp_path: Path) -> None:
@@ -131,3 +135,253 @@ def test_status_formats_uuid_threads_and_stderr_logging_is_idempotent(tmp_path: 
     count_after_second = sum(1 for h in ch_logger.handlers if getattr(h, "_quartz_channel_stderr_handler", False))
     assert count_after_first == 1
     assert count_after_second == 1
+
+
+def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pw_file = tmp_path / "jmap.password"
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            "quartz@q.internal",
+            "--jmap-url",
+            "https://laptop.tail.ts.net",
+            "--password-file",
+            str(pw_file),
+            "--max-attachment-mb",
+            "12.5",
+            "--allow",
+            "daniel@q.internal",
+        ]
+    )
+    assert args.transport == "jmap"
+    assert args.jmap_url == "https://laptop.tail.ts.net"
+    assert args.jmap_username is None
+    assert args.password_file == pw_file
+    assert args.max_attachment_mb == 12.5
+    assert args.insecure_tls is False
+
+    default_args = parser.parse_args(
+        ["email", "--transport", "jmap", "--inbox", "quartz@q.internal", "--jmap-url", "http://127.0.0.1:8080"]
+    )
+    assert default_args.password_file == DEFAULT_PASSWORD_FILE
+    assert default_args.max_attachment_mb is None
+
+    monkeypatch.setenv("QUARTZ_CHANNEL_TRANSPORT", "jmap")
+    monkeypatch.setenv("QUARTZ_JMAP_URL", "https://env.tail.ts.net")
+    monkeypatch.setenv("QUARTZ_JMAP_USERNAME", "envuser@q.internal")
+    env_parser = build_parser()
+    env_args = env_parser.parse_args(["email", "--inbox", "quartz@q.internal", "--allow", "daniel@q.internal"])
+    assert env_args.transport == "jmap"
+    assert env_args.jmap_url == "https://env.tail.ts.net"
+    assert env_args.jmap_username == "envuser@q.internal"
+
+
+def test_build_channel_adapter_agentmail_default_and_explicit(tmp_path: Path) -> None:
+    key_file = tmp_path / "agentmail.key"
+    key_file.write_text("secret-agentmail-key\n", encoding="utf-8")
+    parser = build_parser()
+
+    default_args = parser.parse_args(
+        ["email", "--inbox", "bot@example.com", "--api-key-file", str(key_file), "--allow", "alice@example.com"]
+    )
+    default_adapter = build_channel_adapter(parser, default_args, inbox="bot@example.com")
+    assert isinstance(default_adapter, AgentMailAdapter)
+    assert default_adapter.inbox_id == "bot@example.com"
+
+    explicit_args = parser.parse_args(
+        [
+            "email",
+            "--transport",
+            "agentmail",
+            "--inbox",
+            "bot@example.com",
+            "--api-key-file",
+            str(key_file),
+            "--allow",
+            "alice@example.com",
+        ]
+    )
+    explicit_adapter = build_channel_adapter(parser, explicit_args, inbox="bot@example.com")
+    assert isinstance(explicit_adapter, AgentMailAdapter)
+
+
+def test_build_channel_adapter_jmap_config_and_validation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pw_file = tmp_path / "jmap.password"
+    pw_file.write_text("super-secret-pw\n", encoding="utf-8")
+    pw_file.chmod(0o600)
+    parser = build_parser()
+
+    # Missing --jmap-url fails fast via parser.error
+    missing_url_args = parser.parse_args(
+        ["email", "--transport", "jmap", "--inbox", "quartz@q.internal", "--password-file", str(pw_file)]
+    )
+    with pytest.raises(SystemExit):
+        build_channel_adapter(parser, missing_url_args, inbox="quartz@q.internal")
+
+    # Non-positive --max-attachment-mb fails fast via parser.error
+    bad_size_args = parser.parse_args(
+        [
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            "quartz@q.internal",
+            "--jmap-url",
+            "http://127.0.0.1:8080",
+            "--password-file",
+            str(pw_file),
+            "--max-attachment-mb",
+            "0",
+        ]
+    )
+    with pytest.raises(SystemExit):
+        build_channel_adapter(parser, bad_size_args, inbox="quartz@q.internal")
+
+    # Defaults: username falls back to inbox, attachment limit is adapter default, verify_tls=True
+    jmap_args = parser.parse_args(
+        [
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            "quartz@q.internal",
+            "--jmap-url",
+            "http://127.0.0.1:8080",
+            "--password-file",
+            str(pw_file),
+        ]
+    )
+    adapter = build_channel_adapter(parser, jmap_args, inbox="quartz@q.internal")
+    assert isinstance(adapter, JmapAdapter)
+    assert adapter._config.server_url == "http://127.0.0.1:8080"
+    assert adapter._config.username == "quartz@q.internal"
+    assert adapter._config.self_address == "quartz@q.internal"
+    assert adapter._config.password == "super-secret-pw"
+    assert adapter._config.max_attachment_bytes == DEFAULT_MAX_ATTACHMENT_BYTES
+    assert adapter._config.max_inbound_attachment_bytes == DEFAULT_MAX_ATTACHMENT_BYTES
+    assert adapter._config.verify_tls is True
+
+    # Custom username, attachment limit scaling, and --insecure-tls warning
+    custom_args = parser.parse_args(
+        [
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            "quartz@q.internal",
+            "--jmap-url",
+            "https://localhost:8443",
+            "--jmap-username",
+            "login-user",
+            "--password-file",
+            str(pw_file),
+            "--max-attachment-mb",
+            "10",
+            "--insecure-tls",
+        ]
+    )
+    custom_adapter = build_channel_adapter(parser, custom_args, inbox="quartz@q.internal")
+    assert isinstance(custom_adapter, JmapAdapter)
+    assert custom_adapter._config.username == "login-user"
+    assert custom_adapter._config.max_attachment_bytes == 10 * 1024 * 1024
+    assert custom_adapter._config.max_inbound_attachment_bytes == 10 * 1024 * 1024
+    assert custom_adapter._config.verify_tls is False
+    assert "WARNING: --insecure-tls" in capsys.readouterr().err
+
+
+def test_render_systemd_unit_jmap_omits_secrets_and_api_key_file(tmp_path: Path) -> None:
+    pw_file = tmp_path / "jmap.password"
+    pw_file.write_text("never-leak-this-password\n", encoding="utf-8")
+
+    unit = render_systemd_unit(
+        inbox="quartz@q.internal",
+        allowed_senders=["daniel@q.internal"],
+        cwd=tmp_path,
+        transport="jmap",
+        jmap_url="https://laptop.tail.ts.net",
+        password_file=pw_file,
+    )
+    assert "--transport jmap" in unit
+    assert "--inbox quartz@q.internal" in unit
+    assert "--jmap-url https://laptop.tail.ts.net" in unit
+    assert f"--password-file {pw_file}" in unit
+    assert "--allow daniel@q.internal" in unit
+    assert "--api-key-file" not in unit
+    assert "--jmap-username" not in unit
+    assert "--max-attachment-mb" not in unit
+    assert "never-leak-this-password" not in unit
+    assert "QUARTZ_JMAP_PASSWORD=" not in unit
+
+    custom_unit = render_systemd_unit(
+        inbox="quartz@q.internal",
+        allowed_senders=["daniel@q.internal"],
+        cwd=tmp_path,
+        transport="jmap",
+        jmap_url="https://laptop.tail.ts.net",
+        jmap_username="custom-user",
+        password_file=pw_file,
+        max_attachment_mb=25.0,
+    )
+    assert "--jmap-username custom-user" in custom_unit
+    assert "--max-attachment-mb 25.0" in custom_unit
+
+    with pytest.raises(ValueError, match="jmap_url is required"):
+        render_systemd_unit(
+            inbox="quartz@q.internal",
+            allowed_senders=["daniel@q.internal"],
+            transport="jmap",
+        )
+
+    with pytest.raises(ValueError, match="Unsupported transport"):
+        render_systemd_unit(
+            inbox="quartz@q.internal",
+            allowed_senders=["daniel@q.internal"],
+            transport="smtp",
+        )
+
+
+def test_systemd_cli_validates_jmap_url_and_renders(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from quartz.channels.cli import _handle_channel_cli
+
+    with pytest.raises(SystemExit):
+        _handle_channel_cli(
+            ["systemd", "--transport", "jmap", "--inbox", "quartz@q.internal", "--allow", "daniel@q.internal"]
+        )
+
+    pw_file = tmp_path / "jmap.password"
+    _handle_channel_cli(
+        [
+            "systemd",
+            "--transport",
+            "jmap",
+            "--inbox",
+            "quartz@q.internal",
+            "--jmap-url",
+            "http://127.0.0.1:8080",
+            "--password-file",
+            str(pw_file),
+            "--allow",
+            "daniel@q.internal",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert "--transport jmap" in out
+    assert "--jmap-url http://127.0.0.1:8080" in out
+    assert f"--password-file {pw_file}" in out
+    assert "--api-key-file" not in out
+
+
+def test_sanitize_url_for_display_strips_userinfo_and_query() -> None:
+    from quartz.channels.cli import _sanitize_url_for_display
+
+    assert _sanitize_url_for_display("https://user:secret@laptop.tail.ts.net:8443/jmap?tok=1#x") == (
+        "https://laptop.tail.ts.net:8443/jmap"
+    )
+    assert _sanitize_url_for_display("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
