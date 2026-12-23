@@ -23,6 +23,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "herdr": ("quartz.herdr", None),
     "emit_session_title": ("quartz.core.session_naming", "emit_session_title"),
     "_handle_auth_cli": ("quartz.cli.subcommands", "_handle_auth_cli"),
+    "_handle_channel_cli": ("quartz.channels.cli", "_handle_channel_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
     "_handle_serve_cli": ("quartz.server.cli", "_handle_serve_cli"),
     "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
@@ -472,6 +473,9 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         _get_attr("_handle_serve_cli")(sys.argv[2:])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "channel":
+        _get_attr("_handle_channel_cli")(sys.argv[2:])
+        return
 
     received_sigterm = False
 
@@ -495,6 +499,12 @@ def main() -> None:
 
     configure_logging()
     rt, resumed = _build_runtime(args)
+    is_locked_fn = getattr(rt.active_session, "is_locked", None)
+    if resumed and callable(is_locked_fn) and is_locked_fn():
+        print(
+            f"Warning: session {rt.active_session.id} is currently active in another process (e.g. quartz channel).",
+            file=sys.stderr,
+        )
     herdr.start(getattr(rt.active_session, "id", None))
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr.idle()

@@ -1,0 +1,184 @@
+"""Unit tests for ChannelStore, InboundGuard, and channel formatting helpers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from quartz.channels.format import (
+    extract_email_address,
+    format_inbound_prompt,
+    is_no_reply,
+    normalize_session_title,
+    render_markdown_html,
+)
+from quartz.channels.guard import ControlIntent, GuardAction, InboundGuard
+from quartz.channels.store import ChannelStore
+from quartz.channels.types import InboundMessage
+
+
+def _msg(
+    *,
+    sender: str = "owner@example.com",
+    subject: str = "Hello",
+    text: str = "Run checks",
+    headers: dict[str, str] | None = None,
+    is_authenticated: bool = True,
+    is_spam: bool = False,
+    message_id: str = "m1",
+    thread_id: str = "t1",
+) -> InboundMessage:
+    return InboundMessage(
+        channel="email",
+        thread_id=thread_id,
+        message_id=message_id,
+        sender=sender,
+        sender_name="Owner",
+        subject=subject,
+        text=text,
+        raw_text=text,
+        timestamp="2026-12-23T00:00:00Z",
+        headers=headers or {},
+        is_authenticated=is_authenticated,
+        is_spam=is_spam,
+    )
+
+
+class TestChannelStore:
+    def test_claim_inbound_idempotency(self, tmp_path: Path) -> None:
+        store = ChannelStore(tmp_path / "state.db")
+        try:
+            assert store.claim_inbound("email", "m1", "t1", "owner@example.com") is True
+            assert store.claim_inbound("email", "m1", "t1", "owner@example.com") is False
+            assert store.claim_inbound("email", "m2", "t1", "owner@example.com") is True
+            store.update_inbound_status("email", "m1", "processed")
+        finally:
+            store.close()
+
+    def test_thread_upsert_lookup_status_and_list(self, tmp_path: Path) -> None:
+        store = ChannelStore(tmp_path / "state.db")
+        try:
+            assert store.get_thread("email", "t1") is None
+            rec = store.upsert_thread("email", "t1", "sess-1", "Deploy", last_message_id="m1", status="idle")
+            assert rec.session_id == "sess-1"
+            assert rec.last_message_id == "m1"
+            store.set_thread_status("email", "t1", "working", last_message_id="m2")
+            loaded = store.get_thread("email", "t1")
+            assert loaded is not None
+            assert loaded.status == "working"
+            assert loaded.last_message_id == "m2"
+            assert len(store.list_threads("email")) == 1
+        finally:
+            store.close()
+
+    def test_outbound_rate_window_counting(self, tmp_path: Path) -> None:
+        store = ChannelStore(tmp_path / "state.db")
+        try:
+            store.record_outbound("email", "t1", "m1", "p1", sent_at=1000.0)
+            store.record_outbound("email", "t1", "m2", "p2", sent_at=4500.0)
+            store.record_outbound("email", "t1", "m3", "p3", sent_at=4600.0)
+            assert store.count_recent_outbound("email", "t1", window_s=3600.0, now=4700.0) == 2
+            assert store.count_recent_outbound("email", "t2", window_s=3600.0, now=4700.0) == 0
+        finally:
+            store.close()
+
+
+class TestInboundGuard:
+    def _guard(self, *, require_auth: bool = True, max_replies_per_hour: int = 3) -> InboundGuard:
+        return InboundGuard(
+            self_address="quartz@agentmail.to",
+            allowlist=["owner@example.com"],
+            require_auth=require_auth,
+            max_replies_per_hour=max_replies_per_hour,
+        )
+
+    def test_allows_authenticated_allowlisted_sender(self) -> None:
+        decision = self._guard().check_inbound(_msg(sender="Daniel <OWNER@example.com>"))
+        assert decision.allowed is True
+        assert decision.action is GuardAction.ALLOW
+
+    def test_ignores_self(self) -> None:
+        decision = self._guard().check_inbound(_msg(sender="Quartz <quartz@agentmail.to>"))
+        assert decision.allowed is False
+        assert decision.action is GuardAction.IGNORE_SELF
+
+    def test_ignores_auto_headers_and_system_senders(self) -> None:
+        guard = self._guard()
+        for msg in (
+            _msg(headers={"Auto-Submitted": "auto-replied"}),
+            _msg(headers={"Precedence": "bulk"}),
+            _msg(sender="mailer-daemon@example.com"),
+            _msg(sender="no-reply@example.com"),
+        ):
+            decision = guard.check_inbound(msg)
+            assert decision.allowed is False
+            assert decision.action is GuardAction.IGNORE_AUTO
+
+        ok = guard.check_inbound(_msg(headers={"Auto-Submitted": "no"}))
+        assert ok.allowed is True
+
+    def test_rejects_spam(self) -> None:
+        decision = self._guard().check_inbound(_msg(is_spam=True))
+        assert decision.allowed is False
+        assert decision.action is GuardAction.REJECT_SPAM
+
+    def test_auth_requirement(self) -> None:
+        strict = self._guard(require_auth=True).check_inbound(_msg(is_authenticated=False))
+        assert strict.allowed is False
+        assert strict.action is GuardAction.REJECT_UNAUTHENTICATED
+
+        relaxed = self._guard(require_auth=False).check_inbound(_msg(is_authenticated=False))
+        assert relaxed.allowed is True
+
+    def test_rejects_untrusted_sender(self) -> None:
+        decision = self._guard().check_inbound(_msg(sender="stranger@example.com"))
+        assert decision.allowed is False
+        assert decision.action is GuardAction.REJECT_UNTRUSTED
+
+    def test_rate_limit(self) -> None:
+        guard = self._guard(max_replies_per_hour=2)
+        assert guard.check_outbound_rate(0).allowed is True
+        assert guard.check_outbound_rate(1).allowed is True
+        limited = guard.check_outbound_rate(2)
+        assert limited.allowed is False
+        assert limited.action is GuardAction.RATE_LIMITED
+
+    def test_classify_mid_turn(self) -> None:
+        guard = self._guard()
+        assert guard.classify_mid_turn("stop") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("Cancel!") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("/stop") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("any update?") is ControlIntent.NORMAL
+
+
+class TestFormatHelpers:
+    def test_is_no_reply(self) -> None:
+        assert is_no_reply(None) is True
+        assert is_no_reply("") is True
+        assert is_no_reply("   \n  ") is True
+        assert is_no_reply("NO_REPLY") is True
+        assert is_no_reply("  `NO_REPLY`  ") is True
+        assert is_no_reply("All done.") is False
+
+    def test_extract_email_address(self) -> None:
+        assert extract_email_address("Daniel Wijaya <Daniel@Example.com>") == "daniel@example.com"
+        assert extract_email_address("  USER@DOMAIN.ORG ") == "user@domain.org"
+
+    def test_normalize_session_title(self) -> None:
+        assert normalize_session_title("Re: Fwd:  fw: Hello   world") == "Hello world"
+        assert normalize_session_title("Re: ") == "Email thread"
+        assert len(normalize_session_title("A" * 100, max_chars=20)) <= 20
+
+    def test_render_markdown_html_safe_and_rich(self) -> None:
+        md = "# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```py\nprint(1)\n```\n\n<script>alert(1)</script>"
+        html = render_markdown_html(md)
+        assert "<table>" in html
+        assert "<pre>" in html
+        assert "<script>" not in html
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+    def test_format_inbound_prompt(self, tmp_path: Path) -> None:
+        msg = _msg(subject="Build report", text="Check logs")
+        prompt = format_inbound_prompt(msg, downloaded_files=[tmp_path / "a.csv"], is_first_turn=True)
+        assert '[channel:email from:owner@example.com subject:"Build report"]' in prompt
+        assert "Check logs" in prompt
+        assert str(tmp_path / "a.csv") in prompt

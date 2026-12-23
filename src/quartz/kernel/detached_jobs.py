@@ -236,17 +236,25 @@ class DetachedJobRegistry:
             await asyncio.sleep(0.05)
         return True
 
-    def running_detached(self) -> list[tuple[Path, dict[str, Any]]]:
+    @staticmethod
+    def _matches_session(meta: dict[str, Any], session_id: str | None) -> bool:
+        if session_id is None:
+            return True
+        return meta.get("session_id") == session_id
+
+    def running_detached(self, session_id: str | None = None) -> list[tuple[Path, dict[str, Any]]]:
         """Detached jobs with no ``result.json`` whose supervisor/child is still alive."""
         return [
             (job_dir, meta)
             for job_dir, meta in self._metas()
-            if self.read_result(job_dir) is None and self._alive(job_dir, meta)
+            if self._matches_session(meta, session_id)
+            and self.read_result(job_dir) is None
+            and self._alive(job_dir, meta)
         ]
 
-    def running_entries(self) -> list[dict[str, Any]]:
+    def running_entries(self, session_id: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for _job_dir, meta in self.running_detached():
+        for _job_dir, meta in self.running_detached(session_id=session_id):
             started = float(meta.get("started_at") or time.time())
             out.append(
                 {
@@ -261,10 +269,12 @@ class DetachedJobRegistry:
             )
         return out
 
-    def finished_entries(self, limit: int = 20) -> list[dict[str, Any]]:
+    def finished_entries(self, limit: int = 20, session_id: str | None = None) -> list[dict[str, Any]]:
         """Recently finished detached jobs (newest-first, up to *limit*)."""
         out: list[dict[str, Any]] = []
         for job_dir, meta in self._metas():
+            if not self._matches_session(meta, session_id):
+                continue
             res = self.read_result(job_dir)
             if res is None:
                 continue
@@ -297,6 +307,7 @@ class DetachedJobRegistry:
         timeout: float | None,
         cwd: Path,
         extra_env: dict[str, str] | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         self._prune_old_finished()
         _, env = self._spawn_spec(command)
@@ -314,6 +325,8 @@ class DetachedJobRegistry:
             "timeout": timeout,
             "detached": True,
         }
+        if session_id:
+            meta["session_id"] = session_id
         meta_path = job_dir / "meta.json"
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         log_path = job_dir / "output.log"

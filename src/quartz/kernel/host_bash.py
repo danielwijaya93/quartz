@@ -26,6 +26,7 @@ __all__ = [
 ]
 
 _MAX_FINISHED_CACHE = 128
+_SESSION_ID_UNSET = object()
 _WORKER_CMD_RE = re.compile(r"(?:^|[;&|\s])(?:quartz|\S*python\S*\s+-m\s+quartz)\s+(?:.*\s)?(?:-p|--prompt)(?:\s|=)")
 
 
@@ -44,13 +45,20 @@ class HostBashManager:
         spawn_spec: Callable[[str], tuple[list[str] | None, dict[str, str]]],
         on_bg_update: Callable[[int, list[Any]], None],
         on_event: Callable[[dict[str, Any]], None],
+        session_id: str | None = None,
+        adopt_detached: bool = True,
     ) -> None:
         self._cwd = cwd
         self._spawn_spec = spawn_spec
         self._detached = DetachedJobRegistry(spawn_spec)
         self._on_bg_update = on_bg_update
         self._on_event = on_event
-        self._detached_watchers = DetachedJobWatchers(self._detached, on_event=self._emit_detached_event)
+        self.session_id = session_id
+        self._detached_watchers = DetachedJobWatchers(
+            self._detached,
+            on_event=self._emit_detached_event,
+            session_id=session_id,
+        )
         self._running: dict[int, BashHandle] = {}
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
@@ -58,19 +66,25 @@ class HostBashManager:
         self.headless = False
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
         # Adopt detached jobs from earlier sessions; errors must never block construction.
-        with contextlib.suppress(Exception):
-            self._detached_watchers.adopt()
+        if adopt_detached:
+            with contextlib.suppress(Exception):
+                self._detached_watchers.adopt()
 
     def configure(
         self,
         *,
         headless: bool | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
+        session_id: str | object | None = _SESSION_ID_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
         if inline_wait_s is not INLINE_WAIT_UNSET:
             self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(cast(float, inline_wait_s)))
+        if session_id is not _SESSION_ID_UNSET:
+            resolved_session_id = cast(str | None, session_id)
+            self.session_id = resolved_session_id
+            self._detached_watchers.set_session_id(resolved_session_id)
         with contextlib.suppress(Exception):
             self._detached_watchers.ensure_adopted()
 
@@ -115,7 +129,7 @@ class HostBashManager:
             for h in self._running.values()
             if h.running
         ]
-        jobs.extend(self._detached.running_entries())
+        jobs.extend(self._detached.running_entries(session_id=self.session_id))
         return jobs
 
     def finished_jobs(self, *, limit: int = 20) -> list[dict[str, Any]]:
@@ -142,7 +156,7 @@ class HostBashManager:
                     "cwd": h.cwd,
                 }
             )
-        for entry in self._detached.finished_entries(limit=limit):
+        for entry in self._detached.finished_entries(limit=limit, session_id=self.session_id):
             pid = int(entry.get("pid", 0) or 0)
             if pid and pid not in seen_pids:
                 seen_pids.add(pid)
@@ -228,6 +242,7 @@ class HostBashManager:
                 timeout=timeout,
                 cwd=run_cwd,
                 extra_env=extra_env,
+                session_id=self.session_id,
             )
             det = self._detached.find(int(info["pid"]))
             if det is not None:

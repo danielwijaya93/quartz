@@ -66,6 +66,7 @@ class RuntimeOptions:
     """Transport and execution-loop behavior flags for an agent runtime."""
 
     headless: bool = False
+    channel: bool = False
     progress_every: int = 0
     notifications: bool = True
     meter: bool = True
@@ -112,6 +113,7 @@ class AgentRuntime:
     keep_recent_tokens: _Delegate[int] = _Delegate("model_config", "keep_recent_tokens")
 
     headless: _Delegate[bool] = _Delegate("options", "headless")
+    channel: _Delegate[bool] = _Delegate("options", "channel")
     progress_every: _Delegate[int] = _Delegate("options", "progress_every")
     notifications: _Delegate[bool] = _Delegate("options", "notifications")
     meter: _Delegate[bool] = _Delegate("options", "meter")
@@ -144,6 +146,7 @@ class AgentRuntime:
         verbose: bool = False,
         plain_output: bool = False,
         headless: bool = False,
+        channel: bool = False,
         progress_every: int = 0,
         notifications: bool = True,
         session_state: SessionState | None = None,
@@ -182,6 +185,7 @@ class AgentRuntime:
             else ViewConfig(verbose=verbose, plain_output=plain_output),
             options=RuntimeOptions(
                 headless=headless,
+                channel=channel,
                 progress_every=progress_every,
                 notifications=notifications,
                 meter=meter,
@@ -252,6 +256,7 @@ class AgentRuntime:
         prompt = build_system_prompt(
             self.cwd,
             headless=self.headless,
+            channel=self.channel,
             meter=self.meter,
             scratch_dir=self.scratch_dir,
         )

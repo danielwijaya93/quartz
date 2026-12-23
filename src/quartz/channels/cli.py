@@ -1,0 +1,328 @@
+"""CLI entrypoint for `quartz channel` (email daemon, status, systemd unit)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import shlex
+import shutil
+import signal
+import sys
+from contextlib import suppress
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from quartz.channels.gateway import ChannelGateway
+
+__all__ = [
+    "_handle_channel_cli",
+    "build_parser",
+    "render_systemd_unit",
+]
+
+DEFAULT_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
+DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
+SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
+
+
+def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
+    parser.add_argument(
+        "--inbox",
+        default=os.getenv("QUARTZ_CHANNEL_INBOX"),
+        help="AgentMail inbox ID/address (or QUARTZ_CHANNEL_INBOX).",
+    )
+    parser.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        help="Allowed sender email address (repeatable; falls back to QUARTZ_CHANNEL_ALLOW comma-separated).",
+    )
+    parser.add_argument(
+        "--api-key-file",
+        type=Path,
+        default=DEFAULT_KEY_FILE,
+        help=f"Path to file containing AgentMail API key (default: {DEFAULT_KEY_FILE}).",
+    )
+    parser.add_argument(
+        "--cwd",
+        type=Path,
+        default=Path.home(),
+        help="Working directory for Quartz sessions (default: home directory).",
+    )
+    parser.add_argument("--provider", default=None, help="LLM provider override.")
+    parser.add_argument("--model", default=None, help="Model override.")
+    parser.add_argument("--effort", default=None, help="Reasoning effort override.")
+    if not for_systemd:
+        parser.add_argument(
+            "--idle-minutes",
+            type=float,
+            default=30.0,
+            help="Idle timeout in minutes before closing an inactive thread session (default: 30).",
+        )
+        parser.add_argument(
+            "--catchup-seconds",
+            type=float,
+            default=300.0,
+            help="Periodic catch-up poll interval in seconds (default: 300).",
+        )
+        parser.add_argument(
+            "--max-replies-per-hour",
+            type=int,
+            default=10,
+            help="Maximum outbound replies allowed per hour per thread (default: 10).",
+        )
+        parser.add_argument(
+            "--state-db",
+            type=Path,
+            default=DEFAULT_STATE_DB,
+            help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
+        )
+        parser.add_argument(
+            "--allow-unauthenticated",
+            action="store_true",
+            default=False,
+            help="Allow messages lacking authentication checks (UNSAFE).",
+        )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quartz channel",
+        description="Manage Quartz external communication channel gateways.",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    email_parser = sub.add_parser(
+        "email",
+        aliases=["run"],
+        help="Run the AgentMail email channel gateway daemon.",
+    )
+    _add_email_options(email_parser)
+
+    status_parser = sub.add_parser(
+        "status",
+        help="Show known channel threads from the state database.",
+    )
+    status_parser.add_argument(
+        "--state-db",
+        type=Path,
+        default=DEFAULT_STATE_DB,
+        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
+    )
+
+    systemd_parser = sub.add_parser(
+        "systemd",
+        help="Render or install a systemd user service for the email gateway.",
+    )
+    _add_email_options(systemd_parser, for_systemd=True)
+    systemd_parser.add_argument(
+        "--install",
+        action="store_true",
+        default=False,
+        help=f"Write ~/.config/systemd/user/{SYSTEMD_UNIT_NAME} and print enable instructions.",
+    )
+    return parser
+
+
+def _resolve_allowlist(explicit: list[str]) -> list[str]:
+    senders = [s.strip().lower() for s in explicit if s.strip()]
+    if not senders:
+        env_raw = os.getenv("QUARTZ_CHANNEL_ALLOW", "")
+        senders = [s.strip().lower() for s in env_raw.split(",") if s.strip()]
+    return senders
+
+
+def _require_inbox_and_allow(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, list[str]]:
+    inbox = (args.inbox or "").strip()
+    if not inbox:
+        parser.error("--inbox is required (or set QUARTZ_CHANNEL_INBOX).")
+    senders = _resolve_allowlist(args.allow)
+    if not senders:
+        parser.error("At least one allowed sender is required via --allow or QUARTZ_CHANNEL_ALLOW.")
+    return inbox, senders
+
+
+def render_systemd_unit(
+    *,
+    inbox: str,
+    allowed_senders: list[str],
+    api_key_file: Path = DEFAULT_KEY_FILE,
+    cwd: Path | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    executable: str = "quartz",
+) -> str:
+    """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
+    work_dir = cwd if cwd is not None else Path.home()
+    cmd: list[str] = [
+        executable,
+        "channel",
+        "email",
+        "--inbox",
+        inbox,
+        "--api-key-file",
+        str(api_key_file),
+        "--cwd",
+        str(work_dir),
+    ]
+    for sender in allowed_senders:
+        cmd.extend(["--allow", sender])
+    if provider:
+        cmd.extend(["--provider", provider])
+    if model:
+        cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--effort", effort])
+
+    exec_start = shlex.join(cmd)
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Quartz Email Channel Gateway",
+            "After=network-online.target",
+            "Wants=network-online.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            f"WorkingDirectory={work_dir}",
+            f"ExecStart={exec_start}",
+            "Restart=always",
+            "RestartSec=5",
+            "",
+            "[Install]",
+            "WantedBy=default.target",
+            "",
+        ]
+    )
+
+
+async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+
+    def _request_stop() -> None:
+        if task is not None and not task.done():
+            task.cancel()
+
+    installed_signals: list[signal.Signals] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with suppress(NotImplementedError, ValueError):
+            loop.add_signal_handler(sig, _request_stop)
+            installed_signals.append(sig)
+
+    try:
+        await gateway.run()
+    except asyncio.CancelledError:
+        pass
+    finally:
+        for sig in installed_signals:
+            with suppress(NotImplementedError, ValueError):
+                loop.remove_signal_handler(sig)
+
+
+def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    from quartz.channels.agentmail import AgentMailAdapter, load_api_key
+    from quartz.channels.gateway import ChannelGateway, GatewayConfig
+    from quartz.channels.guard import InboundGuard
+    from quartz.channels.store import ChannelStore
+    from quartz.logging_config import configure_logging
+    from quartz.mcp.pool import close_shared_host_mcp_pool
+    from quartz.providers.http_pool import close_shared_async_http_clients
+
+    configure_logging()
+    inbox, senders = _require_inbox_and_allow(parser, args)
+    if args.allow_unauthenticated:
+        print(
+            "WARNING: --allow-unauthenticated is enabled. Unauthenticated emails may spoof allowed senders!",
+            file=sys.stderr,
+        )
+
+    api_key = load_api_key(api_key_file=args.api_key_file)
+    store = ChannelStore(args.state_db)
+    guard = InboundGuard(
+        self_address=inbox,
+        allowlist=senders,
+        require_auth=not args.allow_unauthenticated,
+        max_replies_per_hour=args.max_replies_per_hour,
+    )
+    adapter = AgentMailAdapter(inbox_id=inbox, api_key=api_key)
+    config = GatewayConfig(
+        cwd=args.cwd,
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+        idle_timeout_s=args.idle_minutes * 60.0,
+        catchup_interval_s=args.catchup_seconds,
+        max_replies_per_hour=args.max_replies_per_hour,
+    )
+    gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config)
+    try:
+        asyncio.run(_run_gateway_with_signals(gateway))
+    finally:
+        with suppress(Exception):
+            close_shared_host_mcp_pool()
+        with suppress(Exception):
+            asyncio.run(close_shared_async_http_clients())
+
+
+def _run_status_command(args: argparse.Namespace) -> None:
+    from quartz.channels.store import ChannelStore
+
+    store = ChannelStore(args.state_db)
+    try:
+        threads = store.list_threads()
+    finally:
+        store.close()
+
+    if not threads:
+        print("No channel threads recorded.")
+        return
+
+    header = f"{'CHANNEL':<10} {'THREAD_ID':<24} {'SESSION_ID':<20} {'STATUS':<10} {'UPDATED_AT':<25} SUBJECT"
+    print(header)
+    for rec in threads:
+        subject = rec.subject or ""
+        session_id = rec.session_id or "-"
+        print(
+            f"{rec.channel:<10} {rec.thread_id:<24} {session_id:<20} {rec.status:<10} {rec.updated_at:<25} {subject}"
+        )
+
+
+def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    inbox, senders = _require_inbox_and_allow(parser, args)
+    unit = render_systemd_unit(
+        inbox=inbox,
+        allowed_senders=senders,
+        api_key_file=args.api_key_file,
+        cwd=args.cwd,
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+        executable=shutil.which("quartz") or "quartz",
+    )
+    if not args.install:
+        print(unit, end="")
+        return
+
+    unit_path = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
+    unit_path.parent.mkdir(parents=True, exist_ok=True)
+    unit_path.write_text(unit, encoding="utf-8")
+    print(f"Wrote {unit_path}")
+    print("Run the following commands to enable and start it:")
+    print("  systemctl --user daemon-reload")
+    print(f"  systemctl --user enable --now {SYSTEMD_UNIT_NAME}")
+
+
+def _handle_channel_cli(argv: list[str]) -> None:
+    """Dispatch `quartz channel <subcommand>` CLI invocations."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.subcommand in {"email", "run"}:
+        _run_email_command(parser, args)
+    elif args.subcommand == "status":
+        _run_status_command(args)
+    elif args.subcommand == "systemd":
+        _run_systemd_command(parser, args)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -10,7 +11,12 @@ import uuid
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-Unix fallback
+    fcntl = None  # type: ignore[assignment]
 
 from quartz.core.session_codec import (
     _ORIGINS,
@@ -29,6 +35,7 @@ from quartz.core.session_codec import (
 from quartz.core.session_codec import (
     repair_dangling_tool_calls as repair_dangling_tool_calls,
 )
+from quartz.errors import SessionLockedError
 from quartz.kernel.records import decode_line
 
 logger = logging.getLogger(__name__)
@@ -44,6 +51,54 @@ def default_sessions_dir() -> Path:
 def _new_session_id() -> str:
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
+
+
+class SessionLock:
+    """Advisory non-blocking exclusive lock for a Quartz session."""
+
+    def __init__(self, session_id: str, sessions_dir: Path) -> None:
+        self.session_id = session_id
+        self.lock_path = sessions_dir / f"{session_id}.lock"
+        self._fh: IO[str] | None = None
+
+    def acquire(self) -> SessionLock:
+        """Acquire the lock without blocking, or raise ``SessionLockedError``."""
+        if self._fh is not None or fcntl is None:
+            return self
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = self.lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            fh.close()
+            raise SessionLockedError(self.session_id, lock_path=self.lock_path) from exc
+        with contextlib.suppress(OSError):
+            fh.seek(0)
+            fh.truncate()
+            fh.write(f"{os.getpid()}\n")
+            fh.flush()
+        self._fh = fh
+        return self
+
+    def release(self) -> None:
+        """Release the lock and close the underlying file descriptor."""
+        fh = self._fh
+        self._fh = None
+        if fh is None:
+            return
+        try:
+            if fcntl is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            with contextlib.suppress(OSError):
+                fh.close()
+
+    def __enter__(self) -> SessionLock:
+        return self.acquire()
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        self.release()
 
 
 class Session:
@@ -449,3 +504,16 @@ class Session:
             self._ensure_meta_written(sync=False)
             self.last_usage = dict(usage)
             self._append_record({"type": "usage", "usage": self.last_usage}, sync=sync)
+
+    def acquire_lock(self) -> SessionLock:
+        """Acquire an exclusive advisory lock for this session, or raise ``SessionLockedError``."""
+        return SessionLock(self.id, self.sessions_dir).acquire()
+
+    def is_locked(self) -> bool:
+        """Return True if another handle or process currently holds this session's lock."""
+        try:
+            lock = SessionLock(self.id, self.sessions_dir).acquire()
+        except SessionLockedError:
+            return True
+        lock.release()
+        return False
