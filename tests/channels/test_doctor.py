@@ -16,6 +16,7 @@ from quartz.channels.cli import render_systemd_unit
 from quartz.channels.doctor import (
     DoctorOptions,
     DoctorProbes,
+    parse_launchd_plist_args,
     parse_systemd_unit_execstart,
     run_channel_doctor,
 )
@@ -24,6 +25,7 @@ from quartz.channels.jmap import (
     JMAP_MAIL_CAPABILITY,
     JMAP_SUBMISSION_CAPABILITY,
 )
+from quartz.channels.setup import render_launchd_plist
 from quartz.channels.store import ChannelStore
 
 _FIXED_NOW = 1_760_000_000.0
@@ -543,3 +545,67 @@ def test_corrupt_state_db_and_failed_service_reported(tmp_path: Path) -> None:
     assert checks["service"].status == "fail"
     assert "journalctl" in (checks["service"].remediation or "")
     assert checks["state_db"].status == "fail"
+
+
+def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) -> None:
+    pw_file = _write_secret(tmp_path / "jmap.password", _SECRET_PW, mode=0o600)
+    plist_path = tmp_path / "com.quartz.channel.email.plist"
+    plist_path.write_text(
+        render_launchd_plist(
+            inbox="macmini@example.internal",
+            allowed_senders=("user@example.internal",),
+            jmap_url="https://laptop.tail999.ts.net",
+            password_file=pw_file,
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_launchd_plist_args(plist_path)
+    assert parsed["transport"] == "jmap"
+    assert parsed["inbox"] == "macmini@example.internal"
+    assert parsed["jmap_url"] == "https://laptop.tail999.ts.net"
+    assert parsed["allow_senders"] == ("user@example.internal",)
+
+    seen_cmds: list[list[str]] = []
+
+    def run_cmd(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+        seen_cmds.append(cmd)
+        if cmd[:3] == ["tailscale", "status", "--json"]:
+            # This machine is macmini, NOT laptop (remote Stalwart host)
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail999.ts.net."}}), ""
+        if cmd[:2] == ["launchctl", "list"]:
+            return 0, '{\n "Label" = "com.quartz.channel.email";\n};\n', ""
+        raise AssertionError(f"Unexpected command on remote macOS node: {cmd}")
+
+    probes = DoctorProbes(
+        run_command=run_cmd,
+        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "laptop.tail999.ts.net", "days_remaining": 60.0},
+        tcp_connect=lambda _h, _p, _t: True,
+        local_hostnames=lambda: {"localhost", "127.0.0.1", "macmini"},
+        now_fn=lambda: _FIXED_NOW,
+    )
+
+    async def _run() -> Any:
+        async with httpx2.AsyncClient(
+            transport=_make_jmap_transport(api_url="https://laptop.tail999.ts.net/jmap/api")
+        ) as client:
+            return await run_channel_doctor(
+                DoctorOptions(
+                    launchd_plist_path=plist_path,
+                    state_db=tmp_path / "missing.db",
+                ),
+                http_client=client,
+                probes=probes,
+            )
+
+    report = asyncio.run(_run())
+    assert report.ok is True
+    checks = _checks_by_name(report)
+    assert checks["config"].status == "pass"
+    assert checks["tailscale"].status == "pass"
+    assert "remote host" in checks["tailscale"].summary
+    assert checks["local_ports"].status == "skip"
+    assert checks["service"].status == "pass"
+    assert "launchd" in checks["service"].summary
+    # Confirm `tailscale serve status` was never run on the remote node
+    assert all(cmd[:2] != ["tailscale", "serve"] for cmd in seen_cmds)

@@ -7,9 +7,11 @@ import getpass
 import json
 import os
 import platform
+import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -27,17 +29,21 @@ from quartz.channels.stalwart_provision import (
 __all__ = [
     "LAUNCHD_LABEL",
     "LAUNCHD_PLIST_NAME",
+    "AddAccountResult",
     "SetupMode",
     "SetupResult",
     "detect_docker_available",
     "detect_port_443_in_use_by_tailscale_serve",
     "detect_stalwart_installed",
     "detect_tailscale_fqdn",
+    "generate_docker_add_account_script",
     "generate_docker_bootstrap_script",
     "generate_docker_compose",
+    "generate_native_add_account_script",
     "generate_native_apply_script",
     "render_credentials_summary",
     "render_launchd_plist",
+    "run_channel_add_account",
     "run_channel_setup",
 ]
 
@@ -67,6 +73,23 @@ class SetupResult:
     systemd_unit_path: Path | None = None
     launchd_plist_path: Path | None = None
     docker_compose_path: Path | None = None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class AddAccountResult:
+    """Summary of artifacts written by :func:`run_channel_add_account`."""
+
+    mode: Literal["stalwart-native", "stalwart-docker"]
+    address: str
+    hostname: str
+    domain: str
+    user_email: str
+    description: str
+    apply_script: Path
+    spec_path: Path
+    credentials_file: Path
+    remote_setup_command: str
+    next_steps: tuple[str, ...]
 
 
 def detect_tailscale_fqdn() -> str | None:
@@ -175,6 +198,40 @@ def _split_account_name(address_or_name: str, domain: str) -> tuple[str, str]:
     if not local:
         raise ValueError(f"Invalid account address: {address_or_name!r}")
     return local, f"{local}@{acct_domain}"
+
+
+def _sanitize_file_slug(name: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip().lower()).strip(".-")
+    return slug or "account"
+
+
+def _default_remote_inbox_local() -> str:
+    raw = socket.gethostname().split(".", 1)[0].strip().lower()
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", raw).strip("-")
+    if not cleaned or cleaned in {"localhost", "quartz"}:
+        return "remote"
+    return cleaned
+
+
+def _infer_domain_from_addresses(*addresses: str | None) -> str | None:
+    for addr in addresses:
+        if not addr or "@" not in addr:
+            continue
+        _, dom = addr.strip().split("@", 1)
+        dom = dom.strip()
+        if dom:
+            return dom
+    return None
+
+
+def _build_remote_setup_command(*, hostname: str, domain: str, inbox: str, user_email: str) -> str:
+    return (
+        "quartz channel setup --mode remote-node "
+        f"--hostname {shlex.quote(hostname)} "
+        f"--domain {shlex.quote(domain)} "
+        f"--inbox {shlex.quote(inbox)} "
+        f"--user-email {shlex.quote(user_email)}"
+    )
 
 
 def generate_native_apply_script(
@@ -361,6 +418,184 @@ def generate_native_apply_script(
 
     lines.append('echo "Stalwart setup complete."')
     lines.append("")
+    return "\n".join(lines)
+
+
+def generate_native_add_account_script(
+    *,
+    spec_path: Path,
+    quartz_bin: str = "quartz",
+    allow_update: bool = False,
+    config_path: Path = Path("/etc/stalwart/config.json"),
+    service_name: str = "stalwart.service",
+    stalwart_bin: Path = _STALWART_BIN_DEFAULT,
+    stalwart_user: str = "stalwart",
+    recovery_port: int = 18080,
+) -> str:
+    """Generate a surgical root bash script to add/update Stalwart account(s) without touching listeners or certs."""
+    q = shlex.quote
+    update_flag = " --allow-update" if allow_update else ""
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        "",
+        'if [[ "${EUID}" -ne 0 ]]; then',
+        '  echo "ERROR: run this script with sudo: sudo $0" >&2',
+        "  exit 1",
+        "fi",
+        "",
+        f"SPEC_FILE={q(str(spec_path))}",
+        f"QUARTZ_BIN={q(quartz_bin)}",
+        f"CONFIG_PATH={q(str(config_path))}",
+        f"SERVICE_NAME={q(service_name)}",
+        f"STALWART_BIN={q(str(stalwart_bin))}",
+        f"STALWART_USER={q(stalwart_user)}",
+        f"RECOVERY_PORT={q(str(recovery_port))}",
+        f"RECOVERY_URL={q(f'http://127.0.0.1:{recovery_port}')}",
+        'RECOVERY_PID=""',
+        "SERVICE_WAS_STOPPED=0",
+        'RECOVERY_LOG="$(mktemp -t stalwart-add-account.XXXXXX.log)"',
+        "",
+        "stop_recovery() {",
+        '  if [[ -n "${RECOVERY_PID}" ]]; then',
+        '    pkill -TERM -P "${RECOVERY_PID}" 2>/dev/null || true',
+        '    kill -TERM "${RECOVERY_PID}" 2>/dev/null || true',
+        '    wait "${RECOVERY_PID}" 2>/dev/null || true',
+        "    sleep 0.5",
+        '    RECOVERY_PID=""',
+        "  fi",
+        "}",
+        "",
+        "cleanup() {",
+        "  local rc=$?",
+        "  stop_recovery",
+        '  if [[ -f "${SPEC_FILE}" ]]; then',
+        '    shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+        "  fi",
+        '  if [[ "${SERVICE_WAS_STOPPED}" -eq 1 ]]; then',
+        '    systemctl start "${SERVICE_NAME}" >/dev/null 2>&1 || true',
+        "  fi",
+        '  if [[ "${rc}" -eq 0 && -f "${RECOVERY_LOG}" ]]; then',
+        '    rm -f "${RECOVERY_LOG}"',
+        '  elif [[ -f "${RECOVERY_LOG}" ]]; then',
+        '    echo "Recovery log preserved at: ${RECOVERY_LOG}" >&2',
+        "  fi",
+        "}",
+        "trap cleanup EXIT INT TERM",
+        "",
+        'if [[ ! -f "${SPEC_FILE}" ]]; then',
+        '  echo "ERROR: provision spec file not found: ${SPEC_FILE}" >&2',
+        "  exit 1",
+        "fi",
+        'if [[ ! -f "${CONFIG_PATH}" ]]; then',
+        "  echo \"ERROR: Stalwart config not found at ${CONFIG_PATH}. Run 'quartz channel setup' first.\" >&2",
+        "  exit 1",
+        "fi",
+        "",
+        'echo "==> Pausing ${SERVICE_NAME} to add Stalwart account..."',
+        'systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true',
+        "SERVICE_WAS_STOPPED=1",
+        "",
+        "RECOVERY_PW=\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')\"",
+        'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
+        'runuser -u "${STALWART_USER}" -- env \\',
+        "  STALWART_RECOVERY_MODE=true \\",
+        '  STALWART_RECOVERY_ADMIN="${STALWART_RECOVERY_ADMIN}" \\',
+        "  STALWART_RECOVERY_MODE_BIND=127.0.0.1 \\",
+        '  STALWART_RECOVERY_MODE_PORT="${RECOVERY_PORT}" \\',
+        '  "${STALWART_BIN}" --config "${CONFIG_PATH}" >"${RECOVERY_LOG}" 2>&1 &',
+        "RECOVERY_PID=$!",
+        "",
+        f'"${{QUARTZ_BIN}}" channel provision-stalwart --phase add-accounts{update_flag} --spec "${{SPEC_FILE}}" --url "${{RECOVERY_URL}}"',
+        "stop_recovery",
+        "unset STALWART_RECOVERY_ADMIN RECOVERY_PW",
+        'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+        "",
+        'echo "==> Restarting ${SERVICE_NAME}..."',
+        'systemctl start "${SERVICE_NAME}"',
+        "SERVICE_WAS_STOPPED=0",
+        'echo "Stalwart account added."',
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def generate_docker_add_account_script(
+    *,
+    spec_path: Path,
+    quartz_bin: str = "quartz",
+    allow_update: bool = False,
+    recovery_port: int = 18080,
+    image: str = "stalwartlabs/stalwart:latest",
+) -> str:
+    """Generate a bash script to add/update Stalwart account(s) on a Docker Compose Stalwart host."""
+    _reject_newlines("image", image)
+    q = shlex.quote
+    update_flag = " --allow-update" if allow_update else ""
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        "",
+        'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+        f"SPEC_FILE={q(str(spec_path))}",
+        f"QUARTZ_BIN={q(quartz_bin)}",
+        f"IMAGE={q(image)}",
+        f"RECOVERY_PORT={q(str(recovery_port))}",
+        f"RECOVERY_URL={q(f'http://127.0.0.1:{recovery_port}')}",
+        'CONTAINER_NAME="quartz-stalwart-add-account"',
+        "COMPOSE_WAS_STOPPED=0",
+        "",
+        "cleanup() {",
+        '  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+        '  if [[ -f "${SPEC_FILE}" ]]; then',
+        '    shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+        "  fi",
+        '  if [[ "${COMPOSE_WAS_STOPPED}" -eq 1 ]]; then',
+        '    docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up -d >/dev/null 2>&1 || true',
+        "  fi",
+        "}",
+        "trap cleanup EXIT INT TERM",
+        "",
+        'if [[ ! -f "${SPEC_FILE}" ]]; then',
+        '  echo "ERROR: provision spec file not found: ${SPEC_FILE}" >&2',
+        "  exit 1",
+        "fi",
+        'if [[ ! -f "${SCRIPT_DIR}/etc/config.json" ]]; then',
+        "  echo \"ERROR: Docker Stalwart config not found at ${SCRIPT_DIR}/etc/config.json. Run 'quartz channel setup' first.\" >&2",
+        "  exit 1",
+        "fi",
+        "",
+        'echo "==> Pausing Docker Stalwart container to add account..."',
+        'docker compose -f "${SCRIPT_DIR}/docker-compose.yml" stop stalwart >/dev/null 2>&1 || true',
+        "COMPOSE_WAS_STOPPED=1",
+        "",
+        "RECOVERY_PW=\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')\"",
+        'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
+        'docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+        "docker run -d --rm \\",
+        '  --name "${CONTAINER_NAME}" \\',
+        "  -e STALWART_RECOVERY_MODE=true \\",
+        "  -e STALWART_RECOVERY_ADMIN \\",
+        "  -e STALWART_RECOVERY_MODE_BIND=0.0.0.0 \\",
+        '  -e STALWART_RECOVERY_MODE_PORT="${RECOVERY_PORT}" \\',
+        '  -p "127.0.0.1:${RECOVERY_PORT}:${RECOVERY_PORT}" \\',
+        '  -v "${SCRIPT_DIR}/data:/var/lib/stalwart" \\',
+        '  -v "${SCRIPT_DIR}/etc:/etc/stalwart" \\',
+        '  -v "${SCRIPT_DIR}/logs:/var/log/stalwart" \\',
+        '  -v "${SCRIPT_DIR}/certs:/etc/stalwart/certs:ro" \\',
+        '  "${IMAGE}" >/dev/null',
+        "",
+        f'"${{QUARTZ_BIN}}" channel provision-stalwart --phase add-accounts{update_flag} --spec "${{SPEC_FILE}}" --url "${{RECOVERY_URL}}"',
+        'docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+        "unset STALWART_RECOVERY_ADMIN RECOVERY_PW",
+        'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+        "",
+        'echo "==> Restarting Docker Stalwart container..."',
+        'docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up -d',
+        "COMPOSE_WAS_STOPPED=0",
+        'echo "Stalwart account added."',
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -601,10 +836,12 @@ def render_credentials_summary(
     )
     sample_remote = extra_inboxes[0] if extra_inboxes else f"macmini@{domain}"
     lines.append(
-        "quartz channel setup --mode remote-node "
-        f"--hostname {shlex.quote(hostname)} "
-        f"--inbox {shlex.quote(sample_remote)} "
-        f"--user-email {shlex.quote(user_email)}"
+        _build_remote_setup_command(
+            hostname=hostname,
+            domain=domain,
+            inbox=sample_remote,
+            user_email=user_email,
+        )
     )
     if https_port != 443:
         lines.append(
@@ -861,6 +1098,9 @@ def _setup_remote_node(
 
     secret = password or os.getenv("QUARTZ_JMAP_PASSWORD") or ""
     if not secret and not yes:
+        output_fn(
+            f"Need an account/password first? Run 'quartz channel add-account {norm_inbox}' on your Stalwart host."
+        )
         secret = getpass.getpass(f"JMAP password for {norm_inbox}: ").strip()
     if not secret:
         raise ValueError(
@@ -982,11 +1222,198 @@ def _setup_agentmail(
     )
 
 
+def _detect_existing_host_metadata(
+    out_dir: Path,
+    systemd_unit_dir: Path,
+) -> dict[str, str]:
+    """Read non-secret host metadata (hostname, domain, user_email) from existing local setup files."""
+    meta: dict[str, str] = {}
+    creds_path = out_dir / "stalwart-credentials.txt"
+    if creds_path.is_file():
+        try:
+            for raw_line in creds_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if line.startswith("Hostname") and ":" in line:
+                    meta.setdefault("hostname", line.split(":", 1)[1].strip())
+                elif line.startswith("Domain") and ":" in line:
+                    meta.setdefault("domain", line.split(":", 1)[1].strip())
+                elif line.startswith("Email address") and ":" in line:
+                    meta.setdefault("user_email", line.split(":", 1)[1].strip())
+        except OSError:
+            pass
+
+    from quartz.channels.doctor import parse_systemd_unit_execstart
+
+    unit_data = parse_systemd_unit_execstart(systemd_unit_dir / SYSTEMD_UNIT_NAME)
+    if "hostname" not in meta and isinstance(unit_data.get("jmap_url"), str):
+        from urllib.parse import urlsplit
+
+        host = urlsplit(unit_data["jmap_url"]).hostname
+        if host:
+            meta["hostname"] = host
+    if "domain" not in meta and isinstance(unit_data.get("inbox"), str):
+        inferred = _infer_domain_from_addresses(unit_data["inbox"])
+        if inferred:
+            meta["domain"] = inferred
+    if "user_email" not in meta:
+        allows = unit_data.get("allow_senders")
+        if isinstance(allows, tuple) and allows:
+            meta["user_email"] = str(allows[0])
+    return meta
+
+
+def _append_account_credentials(
+    creds_path: Path,
+    *,
+    account: StalwartAccountSpec,
+    domain: str,
+    remote_setup_command: str,
+) -> Path:
+    address = f"{account.name}@{domain}"
+    block = "\n".join(
+        [
+            "----------------------------------------------------------------",
+            f"Added Account: {address} ({account.description or 'Remote Quartz daemon'})",
+            "----------------------------------------------------------------",
+            f"  - {address}  ({account.description or 'Remote Quartz daemon'})",
+            f"    password: {account.password}",
+            "",
+            "Remote Node Setup Command:",
+            remote_setup_command,
+            "",
+        ]
+    )
+    existing = ""
+    if creds_path.is_file():
+        existing = creds_path.read_text(encoding="utf-8")
+        if existing and not existing.endswith("\n"):
+            existing += "\n"
+        if existing:
+            existing += "\n"
+    return _write_private_file(creds_path, existing + block, mode=0o600)
+
+
+def run_channel_add_account(
+    *,
+    account: str,
+    hostname: str | None = None,
+    domain: str | None = None,
+    user_email: str | None = None,
+    description: str = "Remote Quartz daemon",
+    password: str | None = None,
+    reset_password: bool = False,
+    mode: Literal["stalwart-native", "stalwart-docker"] | None = None,
+    output_dir: Path | None = None,
+    systemd_unit_dir: Path | None = None,
+    quartz_bin: str | None = None,
+    output_fn: Callable[[str], None] = print,
+) -> AddAccountResult:
+    """Create a surgical Stalwart add-account script and append credentials to stalwart-credentials.txt."""
+    out_dir = (output_dir or _DEFAULT_OUTPUT_DIR).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    eff_systemd_dir = (systemd_unit_dir or _SYSTEMD_USER_DIR).expanduser()
+    effective_quartz_bin = quartz_bin or shutil.which("quartz") or "quartz"
+
+    detected = _detect_existing_host_metadata(out_dir, eff_systemd_dir)
+    eff_domain = (
+        (domain.strip() if domain else "")
+        or _infer_domain_from_addresses(account)
+        or detected.get("domain")
+        or "example.internal"
+    )
+    local_name, norm_address = _split_account_name(account, eff_domain)
+    _, norm_domain = norm_address.split("@", 1)
+
+    eff_hostname = (hostname.strip() if hostname else "") or detected.get("hostname") or detect_tailscale_fqdn() or ""
+    if not eff_hostname:
+        raise ValueError("Could not detect Stalwart server FQDN. Pass --hostname <host.tailnet.ts.net>.")
+
+    eff_user_email = (user_email.strip() if user_email else "") or detected.get("user_email") or f"user@{norm_domain}"
+    _, norm_user_email = _split_account_name(eff_user_email, norm_domain)
+
+    eff_mode: Literal["stalwart-native", "stalwart-docker"]
+    if mode is not None:
+        eff_mode = mode
+    elif (out_dir / "docker-compose.yml").is_file():
+        eff_mode = "stalwart-docker"
+    else:
+        eff_mode = "stalwart-native"
+
+    acct_password = password if password is not None else secrets.token_urlsafe(18)
+    acct_spec = StalwartAccountSpec(
+        name=local_name,
+        password=acct_password,
+        description=description.strip() or "Remote Quartz daemon",
+    )
+    slug = _sanitize_file_slug(local_name)
+    spec = StalwartProvisionSpec(
+        hostname=eff_hostname,
+        domain=norm_domain,
+        accounts=(acct_spec,),
+    )
+    spec_path = write_provision_spec(spec, out_dir / f"add-account-{slug}-spec.json")
+
+    if eff_mode == "stalwart-native":
+        script_text = generate_native_add_account_script(
+            spec_path=spec_path,
+            quartz_bin=effective_quartz_bin,
+            allow_update=reset_password,
+        )
+        apply_script = _write_private_file(out_dir / f"add-account-{slug}.sh", script_text, mode=0o700)
+        run_step = f"sudo {apply_script}"
+    else:
+        script_text = generate_docker_add_account_script(
+            spec_path=spec_path,
+            quartz_bin=effective_quartz_bin,
+            allow_update=reset_password,
+        )
+        apply_script = _write_private_file(out_dir / f"add-account-{slug}.sh", script_text, mode=0o700)
+        run_step = str(apply_script)
+
+    remote_cmd = _build_remote_setup_command(
+        hostname=eff_hostname,
+        domain=norm_domain,
+        inbox=norm_address,
+        user_email=norm_user_email,
+    )
+    creds_path = _append_account_credentials(
+        out_dir / "stalwart-credentials.txt",
+        account=acct_spec,
+        domain=norm_domain,
+        remote_setup_command=remote_cmd,
+    )
+
+    next_steps = (
+        run_step,
+        f"Copy the password for {norm_address} from {creds_path}",
+        f"On the remote machine, run: {remote_cmd}",
+    )
+    output_fn(f"Prepared Stalwart account {norm_address} (mode={eff_mode})")
+    output_fn(f"Credentials updated (0600): {creds_path}")
+    output_fn("Next steps:")
+    for idx, step in enumerate(next_steps, 1):
+        output_fn(f"  {idx}. {step}")
+
+    return AddAccountResult(
+        mode=eff_mode,
+        address=norm_address,
+        hostname=eff_hostname,
+        domain=norm_domain,
+        user_email=norm_user_email,
+        description=acct_spec.description,
+        apply_script=apply_script,
+        spec_path=spec_path,
+        credentials_file=creds_path,
+        remote_setup_command=remote_cmd,
+        next_steps=next_steps,
+    )
+
+
 def run_channel_setup(
     *,
     mode: SetupMode | None = None,
     hostname: str | None = None,
-    domain: str = "example.internal",
+    domain: str | None = None,
     user_email: str | None = None,
     inbox: str | None = None,
     extra_inboxes: Sequence[str] = (),
@@ -1030,16 +1457,29 @@ def run_channel_setup(
             raise ValueError(f"Unsupported setup mode {raw_mode!r}. Choose from: {', '.join(_VALID_MODES)}")
         chosen_mode = raw_mode  # type: ignore[assignment]
 
-    eff_domain = _prompt_value("Mail domain", domain, yes=yes, input_fn=input_fn)
+    inferred_domain = _infer_domain_from_addresses(inbox, user_email)
+    if domain is not None and domain.strip():
+        eff_domain = domain.strip()
+    elif inferred_domain is not None:
+        eff_domain = inferred_domain
+    else:
+        eff_domain = _prompt_value("Mail domain", "example.internal", yes=yes, input_fn=input_fn)
+
     eff_user = user_email or _prompt_value(
         "Allowed sender email",
         f"user@{eff_domain}",
         yes=yes,
         input_fn=input_fn,
     )
+    if chosen_mode == "remote-node":
+        inbox_prompt = "Inbox for this remote machine"
+        inbox_default = f"{_default_remote_inbox_local()}@{eff_domain}"
+    else:
+        inbox_prompt = "Local Quartz inbox"
+        inbox_default = f"quartz@{eff_domain}"
     eff_inbox = inbox or _prompt_value(
-        "Local Quartz inbox",
-        f"quartz@{eff_domain}",
+        inbox_prompt,
+        inbox_default,
         yes=yes,
         input_fn=input_fn,
     )
@@ -1059,15 +1499,21 @@ def run_channel_setup(
             output_fn=output_fn,
         )
 
-    detected_fqdn = detect_tailscale_fqdn() or "mail.local.ts.net"
-    eff_hostname = hostname or _prompt_value(
-        "Stalwart server FQDN",
-        detected_fqdn,
-        yes=yes,
-        input_fn=input_fn,
-    )
-
     if chosen_mode == "remote-node":
+        eff_hostname = (
+            hostname.strip()
+            if hostname
+            else _prompt_value(
+                "Primary Stalwart server FQDN (e.g. host.tailnet.ts.net)",
+                "",
+                yes=yes,
+                input_fn=input_fn,
+            ).strip()
+        )
+        if not eff_hostname:
+            raise ValueError(
+                "Primary Stalwart server FQDN is required for remote-node setup (pass --hostname <host.tailnet.ts.net>)."
+            )
         return _setup_remote_node(
             out_dir=out_dir,
             hostname=eff_hostname,
@@ -1084,6 +1530,24 @@ def run_channel_setup(
             output_fn=output_fn,
         )
 
+    detected_fqdn = detect_tailscale_fqdn() or "mail.local.ts.net"
+    eff_hostname = hostname or _prompt_value(
+        "Stalwart server FQDN",
+        detected_fqdn,
+        yes=yes,
+        input_fn=input_fn,
+    )
+
+    eff_extras = list(extra_inboxes)
+    if not eff_extras and not yes:
+        raw_extras = _prompt_value(
+            "Extra remote machine inboxes (comma-separated, optional)",
+            "",
+            yes=False,
+            input_fn=input_fn,
+        )
+        eff_extras = [item.strip() for item in raw_extras.split(",") if item.strip()]
+
     if https_port is not None:
         eff_https_port = https_port
     else:
@@ -1097,7 +1561,7 @@ def run_channel_setup(
         domain=eff_domain,
         user_email=eff_user,
         inbox=eff_inbox,
-        extra_inboxes=extra_inboxes,
+        extra_inboxes=eff_extras,
         https_port=eff_https_port,
         reset=reset,
         quartz_bin=effective_quartz_bin,

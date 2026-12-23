@@ -278,7 +278,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Setup mode (default: prompts interactively).",
     )
     setup_parser.add_argument("--hostname", default=None, help="Stalwart server FQDN (e.g. host.tailnet.ts.net).")
-    setup_parser.add_argument("--domain", default="example.internal", help="Private mail domain (default: example.internal).")
+    setup_parser.add_argument(
+        "--domain",
+        default=None,
+        help="Private mail domain (inferred from --inbox/--user-email or defaults to example.internal).",
+    )
     setup_parser.add_argument("--user-email", default=None, help="Your personal allowed sender email.")
     setup_parser.add_argument("--inbox", default=None, help="Local Quartz machine inbox address.")
     setup_parser.add_argument(
@@ -319,15 +323,68 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not write the systemd/launchd service file automatically.",
     )
 
+    add_acct_parser = sub.add_parser(
+        "add-account",
+        help="Create a new Stalwart mailbox (e.g. for a second machine) without touching existing accounts.",
+    )
+    add_acct_parser.add_argument(
+        "account",
+        help="New mailbox address or local name (e.g. macmini@example.internal or macmini).",
+    )
+    add_acct_parser.add_argument(
+        "--hostname",
+        default=None,
+        help="Stalwart server FQDN (auto-detected from local setup or Tailscale).",
+    )
+    add_acct_parser.add_argument(
+        "--domain",
+        default=None,
+        help="Mail domain (auto-detected from account address or existing local setup).",
+    )
+    add_acct_parser.add_argument(
+        "--user-email",
+        default=None,
+        help="Allowed personal sender email for the printed remote-node setup command.",
+    )
+    add_acct_parser.add_argument(
+        "--description",
+        default="Remote Quartz daemon",
+        help="Human-readable account description in Stalwart (default: Remote Quartz daemon).",
+    )
+    add_acct_parser.add_argument(
+        "--mode",
+        choices=("stalwart-native", "stalwart-docker"),
+        default=None,
+        help="Override Stalwart deployment mode (auto-detected from ~/.quartz/channels).",
+    )
+    add_acct_parser.add_argument(
+        "--reset-password",
+        action="store_true",
+        default=False,
+        help="Rotate password if the account already exists instead of failing safely.",
+    )
+    add_acct_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Directory for generated scripts and credentials (default: ~/.quartz/channels).",
+    )
+
     provision_parser = sub.add_parser(
         "provision-stalwart",
         help="Run unattended Stalwart 1.3+ JMAP bootstrap or configuration from a 0600 spec file.",
     )
     provision_parser.add_argument(
         "--phase",
-        choices=("bootstrap", "configure"),
+        choices=("bootstrap", "configure", "add-accounts"),
         required=True,
         help="Provisioning phase to execute against Stalwart recovery mode.",
+    )
+    provision_parser.add_argument(
+        "--allow-update",
+        action="store_true",
+        default=False,
+        help="For --phase add-accounts, allow rotating passwords on existing accounts.",
     )
     provision_parser.add_argument(
         "--spec",
@@ -905,6 +962,27 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             print(f"  {idx}. {step}")
 
 
+def _run_add_account_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    from typing import Literal
+
+    from quartz.channels.setup import run_channel_add_account
+
+    try:
+        run_channel_add_account(
+            account=args.account,
+            hostname=args.hostname,
+            domain=args.domain,
+            user_email=args.user_email,
+            description=args.description,
+            reset_password=bool(args.reset_password),
+            mode=cast(Literal["stalwart-native", "stalwart-docker"] | None, args.mode),
+            output_dir=args.output_dir,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+        return
+
+
 def _parse_recovery_admin_env(parser: argparse.ArgumentParser) -> tuple[str, str]:
     raw = os.getenv("STALWART_RECOVERY_ADMIN", "").strip()
     if ":" not in raw:
@@ -923,8 +1001,10 @@ async def _execute_provision_stalwart(
     admin_user: str,
     admin_pass: str,
     timeout_s: float,
+    allow_update: bool = False,
 ) -> dict[str, object]:
     from quartz.channels.stalwart_provision import (
+        add_stalwart_accounts,
         bootstrap_stalwart,
         configure_stalwart,
         load_provision_spec,
@@ -936,6 +1016,9 @@ async def _execute_provision_stalwart(
     if phase == "bootstrap":
         res = await bootstrap_stalwart(url, admin_user, admin_pass, spec)
         return {"phase": "bootstrap", "username": res.get("username", "")}
+    if phase == "add-accounts":
+        summary = await add_stalwart_accounts(url, admin_user, admin_pass, spec, allow_update=allow_update)
+        return {"phase": "add-accounts", **summary}
     summary = await configure_stalwart(url, admin_user, admin_pass, spec)
     return {"phase": "configure", **summary}
 
@@ -952,6 +1035,7 @@ def _run_provision_stalwart_command(parser: argparse.ArgumentParser, args: argpa
             admin_user=admin_user,
             admin_pass=admin_pass,
             timeout_s=args.timeout,
+            allow_update=bool(getattr(args, "allow_update", False)),
         )
     )
     print(json.dumps(result))
@@ -969,6 +1053,7 @@ def _handle_channel_cli(argv: list[str]) -> None:
         "systemd": lambda: _run_systemd_command(parser, args),
         "doctor": lambda: _run_doctor_command(args),
         "setup": lambda: _run_setup_command(parser, args),
+        "add-account": lambda: _run_add_account_command(parser, args),
         "provision-stalwart": lambda: _run_provision_stalwart_command(parser, args),
     }
     handler = dispatch.get(args.subcommand)

@@ -18,6 +18,7 @@ from quartz.channels.stalwart_provision import (
     StalwartAccountSpec,
     StalwartProvisionError,
     StalwartProvisionSpec,
+    add_stalwart_accounts,
     bootstrap_stalwart,
     configure_stalwart,
     load_provision_spec,
@@ -432,5 +433,79 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
             assert listeners["submissions"]["bind"] == {"[::]:465": True}
             acct_names = {item["name"] for item in by_id["ag"]["list"]}
             assert {"daniel", "quartz"} <= acct_names
+
+        # Phase 3: add a new remote account surgically without touching existing accounts or listeners
+        add_spec = StalwartProvisionSpec(
+            hostname="localhost.localdomain",
+            domain="example.internal",
+            accounts=(StalwartAccountSpec(name="macmini", password="macmini-test-pw", description="Mac Mini"),),
+        )
+        added = await add_stalwart_accounts(url, "admin", recovery_pw, add_spec)
+        assert added["accounts_created"] == ["macmini"]
+        assert added["accounts_updated"] == []
+
+        with pytest.raises(StalwartProvisionError, match="already exist"):
+            await add_stalwart_accounts(url, "admin", recovery_pw, add_spec, allow_update=False)
+
+        rotated = await add_stalwart_accounts(url, "admin", recovery_pw, add_spec, allow_update=True)
+        assert rotated["accounts_created"] == []
+        assert rotated["accounts_updated"] == ["macmini"]
     finally:
         await stop(proc2)
+
+
+@pytest.mark.asyncio
+async def test_add_stalwart_accounts_surgical_mock() -> None:
+    calls: list[list[Any]] = []
+    existing_accounts = [
+        {"id": "a1", "name": "daniel", "domainId": "d1", "description": "Personal"},
+        {"id": "a2", "name": "quartz", "domainId": "d1", "description": "Laptop"},
+    ]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        responses: list[list[Any]] = []
+        for name, args, cid in body["methodCalls"]:
+            calls.append([name, args, cid])
+            if name == "x:Domain/get":
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "example.internal"}]}, cid])
+            elif name == "x:Account/get":
+                responses.append(["x:Account/get", {"list": list(existing_accounts)}, cid])
+            elif name == "x:Account/set":
+                created = {k: {"id": f"new-{k}"} for k in (args.get("create") or {})}
+                updated = {k: None for k in (args.get("update") or {})}
+                responses.append(["x:Account/set", {"created": created, "updated": updated}, cid])
+        return httpx2.Response(200, json={"methodResponses": responses})
+
+    spec = StalwartProvisionSpec(
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        accounts=(StalwartAccountSpec(name="macmini", password="mac-pw", description="Mac Mini"),),
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        res = await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec, client=client)
+
+    assert res == {
+        "domain": "example.internal",
+        "domain_id": "d1",
+        "accounts_created": ["macmini"],
+        "accounts_updated": [],
+    }
+    called_methods = [c[0] for c in calls]
+    assert "x:NetworkListener/set" not in called_methods
+    assert "x:Certificate/set" not in called_methods
+    assert "x:Account/set" in called_methods
+
+    # Duplicate account fails unless allow_update=True
+    dup_spec = StalwartProvisionSpec(
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        accounts=(StalwartAccountSpec(name="quartz", password="new-pw", description="Laptop"),),
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        with pytest.raises(StalwartProvisionError, match=r"quartz@q\.network"):
+            await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", dup_spec, client=client)
+        rotated = await add_stalwart_accounts(
+            "http://127.0.0.1:18080", "admin", "pw", dup_spec, allow_update=True, client=client
+        )
+    assert rotated["accounts_updated"] == ["quartz"]

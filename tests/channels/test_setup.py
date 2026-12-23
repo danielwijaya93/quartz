@@ -15,10 +15,13 @@ from quartz.channels.setup import (
     LAUNCHD_PLIST_NAME,
     detect_port_443_in_use_by_tailscale_serve,
     detect_tailscale_fqdn,
+    generate_docker_add_account_script,
     generate_docker_bootstrap_script,
     generate_docker_compose,
+    generate_native_add_account_script,
     generate_native_apply_script,
     render_launchd_plist,
+    run_channel_add_account,
     run_channel_setup,
 )
 
@@ -281,7 +284,16 @@ def test_agentmail_setup_mode(tmp_path: Path) -> None:
 
 
 def test_interactive_prompts_used_when_not_yes(tmp_path: Path) -> None:
-    answers = iter(["stalwart-native", "corp.internal", "alice@corp.internal", "bot@corp.internal", "mail.tail.ts.net"])
+    answers = iter(
+        [
+            "stalwart-native",
+            "corp.internal",
+            "alice@corp.internal",
+            "bot@corp.internal",
+            "mail.tail.ts.net",
+            "macmini@corp.internal",
+        ]
+    )
     with patch("quartz.channels.setup.detect_port_443_in_use_by_tailscale_serve", return_value=False):
         res = run_channel_setup(
             yes=False,
@@ -297,3 +309,110 @@ def test_interactive_prompts_used_when_not_yes(tmp_path: Path) -> None:
     spec = json.loads((tmp_path / "ch" / "stalwart-provision-spec.json").read_text(encoding="utf-8"))
     assert spec["hostname"] == "mail.tail.ts.net"
     assert spec["https_port"] == 443
+    assert [a["name"] for a in spec["accounts"]] == ["alice", "bot", "macmini"]
+
+
+def test_remote_node_interactive_does_not_default_to_local_fqdn(tmp_path: Path) -> None:
+    seen_prompts: list[str] = []
+    answers = iter(["example.internal", "user@example.internal", "macmini@example.internal", "laptop.tail999.ts.net"])
+
+    def fake_input(prompt: str) -> str:
+        seen_prompts.append(prompt)
+        return next(answers)
+
+    with (
+        patch("quartz.channels.setup.detect_tailscale_fqdn", return_value="macmini.tail999.ts.net"),
+        patch("quartz.channels.setup.getpass.getpass", return_value="remote-pw-123"),
+    ):
+        res = run_channel_setup(
+            mode="remote-node",
+            yes=False,
+            output_dir=tmp_path / "ch",
+            launchd_agents_dir=tmp_path / "LaunchAgents",
+            target_platform="darwin",
+            input_fn=fake_input,
+            output_fn=lambda _msg: None,
+        )
+
+    assert res.inbox == "macmini@example.internal"
+    assert res.jmap_url == "https://laptop.tail999.ts.net"
+    assert any("Inbox for this remote machine" in p for p in seen_prompts)
+    assert not any("macmini.tail999.ts.net" in p for p in seen_prompts)
+
+
+def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
+    out_dir = tmp_path / "channels"
+    systemd_dir = tmp_path / "systemd"
+
+    # First run initial setup so stalwart-credentials.txt exists with host metadata
+    run_channel_setup(
+        mode="stalwart-native",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
+        https_port=8444,
+        yes=True,
+        output_dir=out_dir,
+        systemd_unit_dir=systemd_dir,
+        target_platform="linux",
+        quartz_bin="/usr/local/bin/quartz",
+        output_fn=lambda _s: None,
+    )
+    orig_creds = (out_dir / "stalwart-credentials.txt").read_text(encoding="utf-8")
+
+    # Add macmini without passing hostname/domain/user_email — auto-detected from existing setup!
+    printed: list[str] = []
+    added = run_channel_add_account(
+        account="macmini",
+        output_dir=out_dir,
+        systemd_unit_dir=systemd_dir,
+        quartz_bin="/usr/local/bin/quartz",
+        output_fn=printed.append,
+    )
+    assert added.mode == "stalwart-native"
+    assert added.address == "macmini@example.internal"
+    assert added.hostname == "laptop.tail999.ts.net"
+    assert added.domain == "example.internal"
+    assert added.user_email == "user@example.internal"
+    assert stat.S_IMODE(added.apply_script.stat().st_mode) == 0o700
+    assert stat.S_IMODE(added.spec_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(added.credentials_file.stat().st_mode) == 0o600
+
+    script = added.apply_script.read_text(encoding="utf-8")
+    _assert_bash_syntax_ok(script, tmp_path, "add-account-native.sh")
+    assert "--phase add-accounts" in script
+    assert "trap cleanup EXIT INT TERM" in script
+    assert 'systemctl start "${SERVICE_NAME}"' in script
+
+    spec_data = json.loads(added.spec_path.read_text(encoding="utf-8"))
+    pw = spec_data["accounts"][0]["password"]
+    assert pw not in script
+    assert all(pw not in line for line in printed)
+
+    updated_creds = added.credentials_file.read_text(encoding="utf-8")
+    assert orig_creds in updated_creds
+    assert "macmini@example.internal" in updated_creds
+    assert pw in updated_creds
+    assert "--domain example.internal" in added.remote_setup_command
+
+    # Docker script syntax & auto-detection when docker-compose.yml exists
+    docker_dir = tmp_path / "docker-ch"
+    docker_dir.mkdir()
+    (docker_dir / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    added_docker = run_channel_add_account(
+        account="debian@example.internal",
+        hostname="srv.tail.ts.net",
+        user_email="user@example.internal",
+        reset_password=True,
+        output_dir=docker_dir,
+        systemd_unit_dir=tmp_path / "empty-sys",
+        quartz_bin="/usr/local/bin/quartz",
+        output_fn=lambda _s: None,
+    )
+    assert added_docker.mode == "stalwart-docker"
+    docker_script = added_docker.apply_script.read_text(encoding="utf-8")
+    _assert_bash_syntax_ok(docker_script, tmp_path, "add-account-docker.sh")
+    assert "--phase add-accounts --allow-update" in docker_script
+    assert generate_native_add_account_script(spec_path=tmp_path / "s.json")
+    assert generate_docker_add_account_script(spec_path=tmp_path / "s.json")

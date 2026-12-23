@@ -106,7 +106,16 @@ sudo tailscale serve --bg http://127.0.0.1:8080
 sudo tailscale serve --bg http://localhost:8501
 ```
 
-### C. Rotating Account Passwords
+### C. Adding Remote Machine Accounts & Rotating Passwords
+
+To add a new remote machine mailbox later without touching existing accounts or opening the WebUI, run on the Stalwart host:
+
+```bash
+quartz channel add-account macmini@example.internal
+sudo ~/.quartz/channels/add-account-macmini.sh   # omit sudo for Docker setups
+```
+
+This appends the new credentials and a ready-to-run `quartz channel setup --mode remote-node ...` command to `~/.quartz/channels/stalwart-credentials.txt` (`0600`). Pass `--reset-password` to rotate an existing account's password via the same flow, or use the Admin WebUI:
 
 1. Open Stalwart Admin WebUI → **Accounts** → select the account (`quartz@example.internal`, `macmini@example.internal`, or `user@example.internal`) → update password → **Save**.
 2. Update the local `0600` password file on the matching Quartz machine (use **single quotes** in both bash and fish so `$` / `!` are never expanded):
