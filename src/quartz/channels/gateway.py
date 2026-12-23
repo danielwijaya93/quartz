@@ -9,12 +9,13 @@ import inspect
 import logging
 import mimetypes
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.channels.format import (
+    extract_email_address,
     format_inbound_prompt,
     is_no_reply,
     normalize_session_title,
@@ -45,6 +46,15 @@ __all__ = [
 ]
 
 type RuntimeFactory = Callable[..., AgentRuntime]
+
+
+class _SessionBusyInThreadError(SessionLockedError):
+    """Raised when another active thread actor in this gateway is using the session."""
+
+    def __init__(self, session_id: str, owner_thread_id: str) -> None:
+        super().__init__(f"Session {session_id} is currently busy in email thread {owner_thread_id}")
+        self.session_id = session_id
+        self.owner_thread_id = owner_thread_id
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -246,6 +256,7 @@ class ThreadActor:
         last_sender: str | None = None,
         subject: str = "",
         on_parked: Callable[[str], None] | None = None,
+        release_session_owner: Callable[[str, ThreadActor], Awaitable[None]] | None = None,
     ) -> None:
         self.channel = channel
         self.thread_id = thread_id
@@ -256,9 +267,13 @@ class ThreadActor:
         self._runtime_factory = runtime_factory
         self._loop_fn = loop_fn
         self._on_parked = on_parked
+        self._release_session_owner = release_session_owner
 
         self.runtime: AgentRuntime | None = None
         self._lock_handle: Any = None
+        self._active_session_id: str | None = None
+        self._park_lock = asyncio.Lock()
+        self._handling_message = False
         self._inbox: asyncio.Queue[InboundMessage] = asyncio.Queue()
         self._steering: SteeringQueue | None = None
         self._abort: AbortSignal | None = None
@@ -397,6 +412,15 @@ class ThreadActor:
             )
             return await asyncio.to_thread(self._runtime_factory, resume_id=None), True
 
+    async def _acquire_lock_with_handoff(self, rt: AgentRuntime) -> Any:
+        try:
+            return await asyncio.to_thread(_acquire_session_lock, rt)
+        except SessionLockedError:
+            if self._release_session_owner is None:
+                raise
+            await self._release_session_owner(rt.active_session.id, self)
+            return await asyncio.to_thread(_acquire_session_lock, rt)
+
     async def _ensure_runtime(self, subject: str) -> tuple[AgentRuntime, bool]:
         """Load or resume the thread's runtime. Return ``(runtime, is_first_turn)``."""
         if self.runtime is not None:
@@ -404,6 +428,8 @@ class ThreadActor:
 
         existing = await asyncio.to_thread(self.store.get_thread, self.channel, self.thread_id)
         resume_id = existing.session_id if existing is not None else None
+        if resume_id is not None and self._release_session_owner is not None:
+            await self._release_session_owner(resume_id, self)
         rt, recovered = await self._load_runtime_with_recovery(resume_id)
         is_first_turn = existing is None
         if is_first_turn or recovered:
@@ -423,11 +449,12 @@ class ThreadActor:
                 status="idle",
             )
         try:
-            self._lock_handle = await asyncio.to_thread(_acquire_session_lock, rt)
+            self._lock_handle = await self._acquire_lock_with_handoff(rt)
         except Exception:
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(rt.kernel.close)
             raise
+        self._active_session_id = rt.active_session.id
         self.runtime = rt
         return rt, is_first_turn
 
@@ -441,20 +468,25 @@ class ThreadActor:
                 await result
 
     async def _park_runtime(self) -> None:
-        rt = self.runtime
-        lock_handle = self._lock_handle
-        self.runtime = None
-        self._lock_handle = None
-        if rt is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(rt.persist)
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(rt.kernel.close)
-            await self._close_runtime_client(rt)
-        if lock_handle is not None:
-            await asyncio.to_thread(_release_session_lock, lock_handle)
-        if rt is not None:
-            logger.info("Parked idle thread %s (session %s)", self.thread_id, rt.active_session.id)
+        async with self._park_lock:
+            rt = self.runtime
+            lock_handle = self._lock_handle
+            self.runtime = None
+            self._lock_handle = None
+            try:
+                if rt is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(rt.persist)
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(rt.kernel.close)
+                    await self._close_runtime_client(rt)
+                if lock_handle is not None:
+                    await asyncio.to_thread(_release_session_lock, lock_handle)
+            finally:
+                if self.runtime is None and self._lock_handle is None:
+                    self._active_session_id = None
+            if rt is not None:
+                logger.info("Parked idle thread %s (session %s)", self.thread_id, rt.active_session.id)
 
     async def _download_attachments_raw(self, rt: AgentRuntime, msg: InboundMessage) -> list[Path]:
         if not msg.attachments:
@@ -514,6 +546,7 @@ class ThreadActor:
             await self.adapter.mark_processed(msg)
 
     async def _handle_inbound_message(self, msg: InboundMessage) -> None:
+        self._handling_message = True
         try:
             rt, is_first_turn = await self._ensure_runtime(msg.subject)
             media_atts, extra_files = await self._download_attachments(rt, msg)
@@ -533,6 +566,18 @@ class ThreadActor:
                 await self._mark_inbound_processed(msg)
             else:
                 await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "error")
+        except _SessionBusyInThreadError:
+            logger.warning("Session busy in another email thread for %s while handling %s", self.thread_id, msg.message_id)
+            await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "locked")
+            await self._safe_send_error(
+                in_reply_to=msg.message_id,
+                recipient=msg.sender,
+                subject=msg.subject or self._subject,
+                text=(
+                    "This thread's Quartz session is currently busy handling another email thread. "
+                    "Wait for that reply to finish and reply here to retry (this message has not been applied yet)."
+                ),
+            )
         except SessionLockedError:
             logger.warning("Session locked for thread %s while handling %s", self.thread_id, msg.message_id)
             await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "locked")
@@ -557,11 +602,14 @@ class ThreadActor:
                     "This message was not completed; reply here to retry."
                 ),
             )
+        finally:
+            self._handling_message = False
 
     async def _handle_kernel_events(self) -> None:
         rt = self.runtime
         if rt is None:
             return
+        self._handling_message = True
         try:
             notice = drain_runtime_bash_events(rt)
             if not notice:
@@ -574,6 +622,8 @@ class ThreadActor:
             )
         except Exception:
             logger.exception("Error handling kernel events for thread %s", self.thread_id)
+        finally:
+            self._handling_message = False
 
     async def _finalize_mid_turn_messages(
         self,
@@ -793,6 +843,26 @@ class ChannelGateway:
         self._actors: dict[str, ThreadActor] = {}
         self._stop_event = asyncio.Event()
 
+    def _init_key(self) -> str:
+        addr = extract_email_address(self.adapter.self_address)
+        if addr:
+            return f"{self.adapter.name}:{addr}"
+        return self.adapter.name
+
+    async def _release_session_owner(self, session_id: str, requester: ThreadActor) -> None:
+        """Park another idle thread actor holding *session_id* so *requester* can resume it."""
+        for other in list(self._actors.values()):
+            if other is requester or other._active_session_id != session_id:
+                continue
+            if other._turn_in_progress or other._handling_message:
+                deadline = time.monotonic() + 0.5
+                while (other._turn_in_progress or other._handling_message) and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                if other._turn_in_progress or other._handling_message:
+                    raise _SessionBusyInThreadError(session_id, other.thread_id)
+            if other._active_session_id == session_id:
+                await other._park_runtime()
+
     def _on_actor_parked(self, thread_id: str, actor: ThreadActor) -> None:
         if self._actors.get(thread_id) is actor and actor._inbox.empty():
             self._actors.pop(thread_id, None)
@@ -826,6 +896,7 @@ class ChannelGateway:
                 last_sender=last_sender,
                 subject=subject,
                 on_parked=_on_parked,
+                release_session_owner=self._release_session_owner,
             )
             self._actors[thread_id] = created
             return created
@@ -840,12 +911,13 @@ class ChannelGateway:
                 msg.thread_id,
             )
             return
+        channel = self.adapter.name
         decision = self.guard.check_inbound(msg)
         if not decision.allowed:
             if decision.action.value != "ignore_self":
                 claimed = await asyncio.to_thread(
                     self.store.claim_inbound,
-                    msg.channel,
+                    channel,
                     msg.message_id,
                     msg.thread_id,
                     msg.sender,
@@ -857,7 +929,7 @@ class ChannelGateway:
 
         claimed = await asyncio.to_thread(
             self.store.claim_inbound,
-            msg.channel,
+            channel,
             msg.message_id,
             msg.thread_id,
             msg.sender,
@@ -867,7 +939,7 @@ class ChannelGateway:
             return
         logger.info(
             "Received %s message %s on thread %s from %s",
-            msg.channel,
+            channel,
             msg.message_id,
             msg.thread_id,
             msg.sender,
@@ -880,7 +952,7 @@ class ChannelGateway:
             return
         await asyncio.to_thread(
             self.store.claim_inbound,
-            msg.channel,
+            self.adapter.name,
             msg.message_id,
             msg.thread_id,
             msg.sender,
@@ -940,13 +1012,13 @@ class ChannelGateway:
         return False
 
     async def _initial_sync(self) -> None:
-        channel = self.adapter.name
-        if not await asyncio.to_thread(self.store.is_channel_initialized, channel):
+        init_key = self._init_key()
+        if not await asyncio.to_thread(self.store.is_channel_initialized, init_key):
             if not self.config.process_backlog:
                 if await self._retry_catchup(self._seed_history_message, hydrate=False):
-                    await asyncio.to_thread(self.store.mark_channel_initialized, channel)
+                    await asyncio.to_thread(self.store.mark_channel_initialized, init_key)
             else:
-                await asyncio.to_thread(self.store.mark_channel_initialized, channel)
+                await asyncio.to_thread(self.store.mark_channel_initialized, init_key)
                 await self._retry_catchup(self.handle_message)
             return
         await self._retry_catchup(self.handle_message)
@@ -978,9 +1050,17 @@ class ChannelGateway:
         catchup_task: asyncio.Task[None] | None = None
         stop_task: asyncio.Task[bool] | None = None
         try:
-            start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
-            await asyncio.sleep(0)
-            await self._initial_sync()
+            needs_baseline_seed = (
+                not self.config.process_backlog
+                and not await asyncio.to_thread(self.store.is_channel_initialized, self._init_key())
+            )
+            if needs_baseline_seed:
+                await self._initial_sync()
+                start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
+            else:
+                start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
+                await asyncio.sleep(0)
+                await self._initial_sync()
             catchup_task = asyncio.create_task(self._catchup_loop(), name="channel-catchup-loop")
             stop_task = asyncio.create_task(self._stop_event.wait(), name="channel-stop-wait")
             done, pending = await asyncio.wait(

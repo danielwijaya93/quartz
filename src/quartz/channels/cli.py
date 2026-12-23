@@ -219,8 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_transport(args: argparse.Namespace) -> str:
-    return str(getattr(args, "transport", None) or "agentmail").strip().lower()
+def _resolve_transport(args: argparse.Namespace, parser: argparse.ArgumentParser | None = None) -> str:
+    transport = str(getattr(args, "transport", None) or "agentmail").strip().lower()
+    if parser is not None and transport not in SUPPORTED_TRANSPORTS:
+        parser.error(f"Unsupported transport {transport!r}. Choose one of: {', '.join(SUPPORTED_TRANSPORTS)}.")
+    return transport
 
 
 def _resolve_allowlist(explicit: list[str]) -> list[str]:
@@ -241,12 +244,25 @@ def _require_inbox_and_allow(parser: argparse.ArgumentParser, args: argparse.Nam
     return inbox, senders
 
 
-def _validate_max_attachment_mb(parser: argparse.ArgumentParser, value: float | None) -> int | None:
+def _validate_positive_finite(parser: argparse.ArgumentParser, flag: str, value: float | None) -> float | None:
     if value is None:
         return None
     if not math.isfinite(value) or value <= 0:
-        parser.error("--max-attachment-mb must be greater than 0.")
-    return max(1, int(value * 1024 * 1024))
+        parser.error(f"{flag} must be a finite number greater than 0.")
+    return value
+
+
+def _validate_max_attachment_mb(parser: argparse.ArgumentParser, value: float | None) -> int | None:
+    validated = _validate_positive_finite(parser, "--max-attachment-mb", value)
+    if validated is None:
+        return None
+    return max(1, int(validated * 1024 * 1024))
+
+
+def _reject_unit_newlines(name: str, value: str) -> str:
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{name} must not contain newline characters")
+    return value
 
 
 def _sanitize_url_for_display(url: str) -> str:
@@ -267,7 +283,7 @@ def build_channel_adapter(
     inbox: str,
 ) -> ChannelAdapter:
     """Construct the configured :class:`ChannelAdapter` for `quartz channel` commands."""
-    transport = _resolve_transport(args)
+    transport = _resolve_transport(args, parser)
     if transport == "agentmail":
         from quartz.channels.agentmail import AgentMailAdapter, load_api_key
 
@@ -326,6 +342,30 @@ def render_systemd_unit(
 ) -> str:
     """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
     work_dir = cwd if cwd is not None else Path.home()
+    _reject_unit_newlines("inbox", inbox)
+    for sender in allowed_senders:
+        _reject_unit_newlines("allowed_senders", sender)
+    _reject_unit_newlines("cwd", str(work_dir))
+    _reject_unit_newlines("api_key_file", str(api_key_file))
+    _reject_unit_newlines("password_file", str(password_file))
+    _reject_unit_newlines("executable", executable)
+    if provider is not None:
+        _reject_unit_newlines("provider", provider)
+    if model is not None:
+        _reject_unit_newlines("model", model)
+    if effort is not None:
+        _reject_unit_newlines("effort", effort)
+    if state_db is not None:
+        _reject_unit_newlines("state_db", str(state_db))
+    if jmap_url is not None:
+        _reject_unit_newlines("jmap_url", jmap_url)
+    if jmap_username is not None:
+        _reject_unit_newlines("jmap_username", jmap_username)
+    if idle_minutes is not None and (not math.isfinite(idle_minutes) or idle_minutes <= 0):
+        raise ValueError("idle_minutes must be greater than 0")
+    if catchup_seconds is not None and (not math.isfinite(catchup_seconds) or catchup_seconds <= 0):
+        raise ValueError("catchup_seconds must be greater than 0")
+
     norm_transport = transport.strip().lower()
     if norm_transport == "agentmail":
         cmd: list[str] = [
@@ -343,6 +383,9 @@ def render_systemd_unit(
         url = (jmap_url or "").strip()
         if not url:
             raise ValueError("jmap_url is required when transport='jmap'")
+        parsed_url = urlsplit(url)
+        if parsed_url.username is not None or parsed_url.password is not None:
+            raise ValueError("jmap_url must not contain embedded credentials; use --jmap-username and --password-file")
         if max_attachment_mb is not None and (not math.isfinite(max_attachment_mb) or max_attachment_mb <= 0):
             raise ValueError("max_attachment_mb must be greater than 0")
         cmd = [
@@ -385,9 +428,13 @@ def render_systemd_unit(
     if state_db is not None:
         cmd.extend(["--state-db", str(state_db)])
 
-    wd_str = str(work_dir)
-    wd_line = f'WorkingDirectory="{wd_str}"' if " " in wd_str else f"WorkingDirectory={wd_str}"
-    exec_start = shlex.join(cmd).replace("%", "%%")
+    wd_str = str(work_dir).replace("%", "%%")
+    if " " in wd_str:
+        wd_quoted = wd_str.replace("\\", "\\\\").replace('"', '\\"')
+        wd_line = f'WorkingDirectory="{wd_quoted}"'
+    else:
+        wd_line = f"WorkingDirectory={wd_str}"
+    exec_start = shlex.join(cmd).replace("\\", "\\\\").replace("%", "%%")
     return "\n".join(
         [
             "[Unit]",
@@ -468,13 +515,15 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     configure_logging()
     _attach_channel_stderr_logging()
     inbox, senders = _require_inbox_and_allow(parser, args)
+    _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
+    _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
     if args.allow_unauthenticated:
         print(
             "WARNING: --allow-unauthenticated is enabled. Unauthenticated emails may spoof allowed senders!",
             file=sys.stderr,
         )
 
-    transport = _resolve_transport(args)
+    transport = _resolve_transport(args, parser)
     adapter = build_channel_adapter(parser, args, inbox=inbox)
     store = ChannelStore(args.state_db)
     guard = InboundGuard(
@@ -535,7 +584,9 @@ def _run_status_command(args: argparse.Namespace) -> None:
 
 def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     inbox, senders = _require_inbox_and_allow(parser, args)
-    transport = _resolve_transport(args)
+    transport = _resolve_transport(args, parser)
+    _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
+    _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
     if transport == "jmap":
         if not (args.jmap_url or "").strip():
             parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
@@ -634,9 +685,21 @@ def _run_send_command(parser: argparse.ArgumentParser, args: argparse.Namespace)
     inbox = (args.inbox or "").strip()
     if not inbox:
         parser.error("--inbox is required (or set QUARTZ_CHANNEL_INBOX).")
+    _resolve_transport(args, parser)
     recipient = _resolve_send_recipient(parser, args)
     session_id = _resolve_send_session_id(parser, args)
-    body = sys.stdin.read() if args.body is None or args.body == "-" else args.body
+    if args.body == "-":
+        body = sys.stdin.read()
+    elif args.body is None:
+        if sys.stdin.isatty():
+            if args.attach:
+                body = ""
+            else:
+                parser.error("Provide --body (or pipe via stdin) or at least one --attach file.")
+        else:
+            body = sys.stdin.read()
+    else:
+        body = args.body
     if not body.strip() and not args.attach:
         parser.error("Provide --body (or pipe via stdin) or at least one --attach file.")
     for att_path in args.attach:

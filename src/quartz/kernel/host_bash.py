@@ -255,6 +255,8 @@ class HostBashManager:
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
         argv, env = self._spawn_spec(command)
+        if self.session_id:
+            env = {**env, "QUARTZ_SESSION_ID": self.session_id}
         if env_updates:
             env = {**env, **env_updates}
         handle = BashHandle(

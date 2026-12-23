@@ -100,8 +100,8 @@ class ChannelStore:
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(_SCHEMA_SQL)
             cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(threads)").fetchall()}
             if "last_sender" not in cols:
