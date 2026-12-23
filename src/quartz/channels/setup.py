@@ -1,0 +1,1104 @@
+"""Interactive and non-interactive `quartz channel setup` wizard and script generators."""
+
+from __future__ import annotations
+
+import dataclasses
+import getpass
+import json
+import os
+import platform
+import secrets
+import shlex
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Literal
+from xml.sax.saxutils import escape as xml_escape
+
+from quartz.channels.cli import SYSTEMD_UNIT_NAME, render_systemd_unit
+from quartz.channels.stalwart_provision import (
+    StalwartAccountSpec,
+    StalwartProvisionSpec,
+    write_provision_spec,
+)
+
+__all__ = [
+    "LAUNCHD_LABEL",
+    "LAUNCHD_PLIST_NAME",
+    "SetupMode",
+    "SetupResult",
+    "detect_docker_available",
+    "detect_port_443_in_use_by_tailscale_serve",
+    "detect_stalwart_installed",
+    "detect_tailscale_fqdn",
+    "generate_docker_bootstrap_script",
+    "generate_docker_compose",
+    "generate_native_apply_script",
+    "render_credentials_summary",
+    "render_launchd_plist",
+    "run_channel_setup",
+]
+
+SetupMode = Literal["stalwart-native", "stalwart-docker", "remote-node", "agentmail"]
+_VALID_MODES: tuple[SetupMode, ...] = ("stalwart-native", "stalwart-docker", "remote-node", "agentmail")
+LAUNCHD_LABEL = "com.quartz.channel.email"
+LAUNCHD_PLIST_NAME = f"{LAUNCHD_LABEL}.plist"
+_STALWART_BIN_DEFAULT = Path("/usr/local/bin/stalwart")
+_DEFAULT_OUTPUT_DIR = Path.home() / ".quartz" / "channels"
+_SYSTEMD_USER_DIR = Path.home() / ".config" / "systemd" / "user"
+_LAUNCHD_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SetupResult:
+    """Summary of artifacts written by :func:`run_channel_setup`."""
+
+    mode: SetupMode
+    output_dir: Path
+    jmap_url: str | None
+    inbox: str
+    allowed_senders: tuple[str, ...]
+    files_written: tuple[Path, ...]
+    next_steps: tuple[str, ...]
+    credentials_file: Path | None = None
+    apply_script: Path | None = None
+    systemd_unit_path: Path | None = None
+    launchd_plist_path: Path | None = None
+    docker_compose_path: Path | None = None
+
+
+def detect_tailscale_fqdn() -> str | None:
+    """Return this host's MagicDNS FQDN from ``tailscale status --json``, or ``None``."""
+    if shutil.which("tailscale") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["tailscale", "status", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    self_info = data.get("Self") if isinstance(data, dict) else None
+    dns_name = self_info.get("DNSName") if isinstance(self_info, dict) else None
+    if not isinstance(dns_name, str):
+        return None
+    cleaned = dns_name.strip().rstrip(".")
+    return cleaned or None
+
+
+def detect_port_443_in_use_by_tailscale_serve() -> bool:
+    """Return True if ``tailscale serve status`` indicates HTTPS port 443 is already bound."""
+    if shutil.which("tailscale") is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["tailscale", "serve", "status"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    out = proc.stdout.strip().lower()
+    if not out or "no serve config" in out:
+        return False
+    for line in out.splitlines():
+        stripped = line.strip()
+        if "https://" in stripped and ":443" in stripped:
+            return True
+        if "https://" in stripped and ":844" not in stripped and ":808" not in stripped:
+            # Default HTTPS line without explicit port represents port 443.
+            return True
+    return False
+
+
+def detect_docker_available() -> bool:
+    """Return True when the ``docker`` CLI is found on PATH."""
+    return shutil.which("docker") is not None
+
+
+def detect_stalwart_installed(binary: Path = _STALWART_BIN_DEFAULT) -> bool:
+    """Return True when the Stalwart binary exists at *binary*."""
+    return binary.is_file()
+
+
+def _write_private_file(path: Path, content: str, *, mode: int = 0o600) -> Path:
+    """Atomically write *content* to *path* with permissions *mode* set before writing."""
+    target = path.expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def _reject_newlines(name: str, value: str) -> str:
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{name} must not contain newline characters")
+    return value
+
+
+def _split_account_name(address_or_name: str, domain: str) -> tuple[str, str]:
+    raw = address_or_name.strip()
+    if not raw:
+        raise ValueError("Account name/address must be non-empty")
+    if "@" in raw:
+        local, acct_domain = raw.split("@", 1)
+        local = local.strip()
+        acct_domain = acct_domain.strip() or domain
+    else:
+        local = raw
+        acct_domain = domain
+    if not local:
+        raise ValueError(f"Invalid account address: {address_or_name!r}")
+    return local, f"{local}@{acct_domain}"
+
+
+def generate_native_apply_script(
+    *,
+    hostname: str,
+    spec_path: Path,
+    quartz_bin: str = "quartz",
+    https_port: int = 8444,
+    reset: bool = False,
+    config_path: Path = Path("/etc/stalwart/config.json"),
+    data_dir: Path = Path("/var/lib/stalwart"),
+    log_dir: Path = Path("/var/log/stalwart"),
+    cert_dir: Path = Path("/etc/stalwart/certs"),
+    service_name: str = "stalwart.service",
+    stalwart_bin: Path = _STALWART_BIN_DEFAULT,
+    stalwart_user: str = "stalwart",
+    recovery_port: int = 18080,
+    install_cert_renewal_cron: bool = True,
+    configure_tailscale_serve: bool | None = None,
+) -> str:
+    """Generate an idempotent root bash script to install, TLS-enable, and provision native Stalwart."""
+    _reject_newlines("hostname", hostname)
+    use_ts_serve = (https_port != 443) if configure_tailscale_serve is None else configure_tailscale_serve
+    cert_file = cert_dir / f"{hostname}.crt"
+    key_file = cert_dir / f"{hostname}.key"
+    config_dir = config_path.parent
+    cron_path = Path("/etc/cron.monthly/quartz-stalwart-cert-renew")
+
+    q = shlex.quote
+    lines: list[str] = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        "",
+        'if [[ "${EUID}" -ne 0 ]]; then',
+        '  echo "ERROR: run this script with sudo: sudo $0" >&2',
+        "  exit 1",
+        "fi",
+        "",
+        f"HOSTNAME={q(hostname)}",
+        f"SPEC_FILE={q(str(spec_path))}",
+        f"QUARTZ_BIN={q(quartz_bin)}",
+        f"CONFIG_PATH={q(str(config_path))}",
+        f"CONFIG_DIR={q(str(config_dir))}",
+        f"DATA_DIR={q(str(data_dir))}",
+        f"LOG_DIR={q(str(log_dir))}",
+        f"CERT_DIR={q(str(cert_dir))}",
+        f"CERT_FILE={q(str(cert_file))}",
+        f"KEY_FILE={q(str(key_file))}",
+        f"SERVICE_NAME={q(service_name)}",
+        f"STALWART_BIN={q(str(stalwart_bin))}",
+        f"STALWART_USER={q(stalwart_user)}",
+        f"RECOVERY_PORT={q(str(recovery_port))}",
+        f"HTTPS_PORT={q(str(https_port))}",
+        f"RECOVERY_URL={q(f'http://127.0.0.1:{recovery_port}')}",
+        'RECOVERY_PID=""',
+        'RECOVERY_LOG="$(mktemp -t stalwart-recovery.XXXXXX.log)"',
+        "",
+        "stop_recovery() {",
+        '  if [[ -n "${RECOVERY_PID}" ]]; then',
+        '    kill "${RECOVERY_PID}" 2>/dev/null || true',
+        '    wait "${RECOVERY_PID}" 2>/dev/null || true',
+        '    RECOVERY_PID=""',
+        "  fi",
+        "}",
+        "",
+        "cleanup() {",
+        "  local rc=$?",
+        "  stop_recovery",
+        '  if [[ -f "${SPEC_FILE}" ]]; then',
+        '    shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+        "  fi",
+        '  if [[ "${rc}" -eq 0 && -f "${RECOVERY_LOG}" ]]; then',
+        '    rm -f "${RECOVERY_LOG}"',
+        '  elif [[ -f "${RECOVERY_LOG}" ]]; then',
+        '    echo "Recovery log preserved at: ${RECOVERY_LOG}" >&2',
+        "  fi",
+        "}",
+        "trap cleanup EXIT INT TERM",
+        "",
+        'if [[ ! -f "${SPEC_FILE}" ]]; then',
+        '  echo "ERROR: provision spec file not found: ${SPEC_FILE}" >&2',
+        "  exit 1",
+        "fi",
+        "",
+        'if [[ ! -x "${STALWART_BIN}" ]]; then',
+        '  echo "==> Installing Stalwart..."',
+        '  INSTALLER="$(mktemp)"',
+        "  curl --proto '=https' --tlsv1.2 -sSf https://get.stalw.art/install.sh -o \"${INSTALLER}\"",
+        '  sh "${INSTALLER}"',
+        '  rm -f "${INSTALLER}"',
+        "fi",
+        "",
+        'echo "==> Stopping ${SERVICE_NAME} before provisioning..."',
+        'systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true',
+        "",
+    ]
+
+    if reset:
+        lines.extend(
+            [
+                'BACKUP_DIR="/var/backups/stalwart-$(date -u +%Y%m%dT%H%M%SZ)"',
+                'echo "==> Reset requested: backing up existing state to ${BACKUP_DIR}..."',
+                'mkdir -p "${BACKUP_DIR}"',
+                'if [[ -d "${CONFIG_DIR}" ]]; then cp -a "${CONFIG_DIR}" "${BACKUP_DIR}/etc"; fi',
+                'if [[ -d "${DATA_DIR}" ]]; then cp -a "${DATA_DIR}" "${BACKUP_DIR}/data"; fi',
+                'rm -f "${CONFIG_PATH}"',
+                'if [[ -d "${DATA_DIR}" ]]; then find "${DATA_DIR}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; fi',
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            'echo "==> Preparing directories and issuing Tailscale TLS certificate..."',
+            'mkdir -p "${CONFIG_DIR}" "${DATA_DIR}" "${LOG_DIR}" "${CERT_DIR}"',
+            'tailscale cert --cert-file "${CERT_FILE}" --key-file "${KEY_FILE}" "${HOSTNAME}"',
+            'chown -R "${STALWART_USER}:${STALWART_USER}" "${CONFIG_DIR}" "${DATA_DIR}" "${LOG_DIR}" "${CERT_DIR}"',
+            'chmod 600 "${KEY_FILE}"',
+            "",
+            'RECOVERY_PW="$(python3 -c \'import secrets; print(secrets.token_urlsafe(24))\')"',
+            'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
+            "",
+            "start_recovery() {",
+            "  runuser -u \"${STALWART_USER}\" -- env \\",
+            "    STALWART_RECOVERY_MODE=true \\",
+            '    STALWART_RECOVERY_ADMIN="${STALWART_RECOVERY_ADMIN}" \\',
+            "    STALWART_RECOVERY_MODE_BIND=127.0.0.1 \\",
+            '    STALWART_RECOVERY_MODE_PORT="${RECOVERY_PORT}" \\',
+            '    "${STALWART_BIN}" --config "${CONFIG_PATH}" >"${RECOVERY_LOG}" 2>&1 &',
+            "  RECOVERY_PID=$!",
+            "}",
+            "",
+            'if [[ ! -f "${CONFIG_PATH}" ]]; then',
+            '  echo "==> Phase 1: Bootstrapping Stalwart config.json..."',
+            "  start_recovery",
+            '  "${QUARTZ_BIN}" channel provision-stalwart --phase bootstrap --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
+            "  stop_recovery",
+            "fi",
+            "",
+            'echo "==> Phase 2: Applying TLS cert, private listeners, and accounts..."',
+            "start_recovery",
+            '"${QUARTZ_BIN}" channel provision-stalwart --phase configure --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
+            "stop_recovery",
+            'unset STALWART_RECOVERY_ADMIN RECOVERY_PW',
+            'chown -R "${STALWART_USER}:${STALWART_USER}" "${CONFIG_DIR}" "${DATA_DIR}" "${LOG_DIR}"',
+            'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+            "",
+            'echo "==> Starting ${SERVICE_NAME}..."',
+            "systemctl daemon-reload >/dev/null 2>&1 || true",
+            'systemctl enable --now "${SERVICE_NAME}"',
+            "",
+        ]
+    )
+
+    if use_ts_serve:
+        lines.extend(
+            [
+                'echo "==> Configuring tailscale serve /jmap proxy (keeping port 443 shared)..."',
+                'tailscale serve --https="${HTTPS_PORT}" off >/dev/null 2>&1 || true',
+                "tailscale serve --bg --set-path /jmap http://127.0.0.1:8080/jmap",
+                "tailscale serve --bg --set-path /.well-known/jmap http://127.0.0.1:8080/.well-known/jmap",
+                "",
+            ]
+        )
+
+    if install_cert_renewal_cron:
+        lines.extend(
+            [
+                f'echo "==> Installing monthly certificate renewal hook at {cron_path}..."',
+                f"cat > {q(str(cron_path))} <<'EOF'",
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                f"tailscale cert --cert-file {q(str(cert_file))} --key-file {q(str(key_file))} {q(hostname)}",
+                f"chown {q(f'{stalwart_user}:{stalwart_user}')} {q(str(cert_file))} {q(str(key_file))}",
+                f"chmod 600 {q(str(key_file))}",
+                f"systemctl restart {q(service_name)}",
+                "EOF",
+                f"chmod 0755 {q(str(cron_path))}",
+                "",
+            ]
+        )
+
+    lines.append('echo "Stalwart setup complete."')
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate_docker_compose(
+    *,
+    hostname: str,
+    https_port: int = 8444,
+    image: str = "stalwartlabs/stalwart:latest",
+) -> str:
+    """Generate a private-only Docker Compose file for Stalwart (no port 25 exposed)."""
+    _reject_newlines("hostname", hostname)
+    _reject_newlines("image", image)
+    return "\n".join(
+        [
+            f"# Private Stalwart Mail Server for {hostname} (port 25 intentionally NOT exposed)",
+            "services:",
+            "  stalwart:",
+            f"    image: {image}",
+            "    container_name: quartz-stalwart",
+            "    restart: unless-stopped",
+            "    ports:",
+            '      - "127.0.0.1:8080:8080"',
+            '      - "993:993"',
+            '      - "465:465"',
+            f'      - "${{HTTPS_PORT:-{https_port}}}:8444"',
+            "    volumes:",
+            "      - ./data:/var/lib/stalwart",
+            "      - ./etc:/etc/stalwart",
+            "      - ./logs:/var/log/stalwart",
+            "      - ./certs:/etc/stalwart/certs:ro",
+            "",
+        ]
+    )
+
+
+def generate_docker_bootstrap_script(
+    *,
+    hostname: str,
+    spec_path: Path,
+    quartz_bin: str = "quartz",
+    https_port: int = 8444,
+    recovery_port: int = 18080,
+    image: str = "stalwartlabs/stalwart:latest",
+) -> str:
+    """Generate a bash script to bootstrap and configure a Dockerized Stalwart server."""
+    _reject_newlines("hostname", hostname)
+    _reject_newlines("image", image)
+    q = shlex.quote
+    return "\n".join(
+        [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            "",
+            'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+            f"SPEC_FILE={q(str(spec_path))}",
+            f"QUARTZ_BIN={q(quartz_bin)}",
+            f"IMAGE={q(image)}",
+            f"HTTPS_PORT={q(str(https_port))}",
+            f"RECOVERY_PORT={q(str(recovery_port))}",
+            f"RECOVERY_URL={q(f'http://127.0.0.1:{recovery_port}')}",
+            'CONTAINER_NAME="quartz-stalwart-bootstrap"',
+            "",
+            "cleanup() {",
+            '  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+            '  if [[ -f "${SPEC_FILE}" ]]; then',
+            '    shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+            "  fi",
+            "}",
+            "trap cleanup EXIT INT TERM",
+            "",
+            'mkdir -p "${SCRIPT_DIR}/data" "${SCRIPT_DIR}/etc" "${SCRIPT_DIR}/logs" "${SCRIPT_DIR}/certs"',
+            'RECOVERY_PW="$(python3 -c \'import secrets; print(secrets.token_urlsafe(24))\')"',
+            'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
+            "",
+            "run_recovery_container() {",
+            '  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+            "  docker run -d --rm \\",
+            '    --name "${CONTAINER_NAME}" \\',
+            "    -e STALWART_RECOVERY_MODE=true \\",
+            "    -e STALWART_RECOVERY_ADMIN \\",
+            "    -e STALWART_RECOVERY_MODE_BIND=0.0.0.0 \\",
+            '    -e STALWART_RECOVERY_MODE_PORT="${RECOVERY_PORT}" \\',
+            '    -p "127.0.0.1:${RECOVERY_PORT}:${RECOVERY_PORT}" \\',
+            '    -v "${SCRIPT_DIR}/data:/var/lib/stalwart" \\',
+            '    -v "${SCRIPT_DIR}/etc:/etc/stalwart" \\',
+            '    -v "${SCRIPT_DIR}/logs:/var/log/stalwart" \\',
+            '    -v "${SCRIPT_DIR}/certs:/etc/stalwart/certs:ro" \\',
+            '    "${IMAGE}" >/dev/null',
+            "}",
+            "",
+            'if [[ ! -f "${SCRIPT_DIR}/etc/config.json" ]]; then',
+            '  echo "==> Phase 1: Bootstrapping Docker Stalwart config.json..."',
+            "  run_recovery_container",
+            '  "${QUARTZ_BIN}" channel provision-stalwart --phase bootstrap --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
+            '  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+            "fi",
+            "",
+            'echo "==> Phase 2: Configuring Docker Stalwart listeners and accounts..."',
+            "run_recovery_container",
+            '"${QUARTZ_BIN}" channel provision-stalwart --phase configure --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
+            'docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true',
+            "unset STALWART_RECOVERY_ADMIN RECOVERY_PW",
+            'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
+            "",
+            'echo "==> Starting docker compose stack..."',
+            'HTTPS_PORT="${HTTPS_PORT}" docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up -d',
+            'echo "Docker Stalwart setup complete."',
+            "",
+        ]
+    )
+
+
+def render_launchd_plist(
+    *,
+    inbox: str,
+    allowed_senders: Sequence[str],
+    jmap_url: str,
+    password_file: Path,
+    cwd: Path | None = None,
+    executable: str = "quartz",
+    label: str = LAUNCHD_LABEL,
+    stdout_path: Path | None = None,
+    stderr_path: Path | None = None,
+) -> str:
+    """Render a macOS ``launchd`` plist for `quartz channel email` without embedding passwords."""
+    home = Path.home()
+    work_dir = cwd if cwd is not None else home
+    out_log = stdout_path if stdout_path is not None else home / ".quartz" / "channels" / "email.out.log"
+    err_log = stderr_path if stderr_path is not None else home / ".quartz" / "channels" / "email.err.log"
+
+    _reject_newlines("inbox", inbox)
+    _reject_newlines("jmap_url", jmap_url)
+    _reject_newlines("executable", executable)
+    _reject_newlines("label", label)
+    for sender in allowed_senders:
+        _reject_newlines("allowed_senders", sender)
+
+    args = [
+        executable,
+        "channel",
+        "email",
+        "--transport",
+        "jmap",
+        "--inbox",
+        inbox,
+        "--jmap-url",
+        jmap_url,
+        "--password-file",
+        str(password_file),
+        "--cwd",
+        str(work_dir),
+    ]
+    for sender in allowed_senders:
+        args.extend(["--allow", sender])
+
+    arg_lines = "\n".join(f"    <string>{xml_escape(a)}</string>" for a in args)
+    return "\n".join(
+        [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"',
+            '  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+            '<plist version="1.0">',
+            "<dict>",
+            "  <key>Label</key>",
+            f"  <string>{xml_escape(label)}</string>",
+            "  <key>ProgramArguments</key>",
+            "  <array>",
+            arg_lines,
+            "  </array>",
+            "  <key>WorkingDirectory</key>",
+            f"  <string>{xml_escape(str(work_dir))}</string>",
+            "  <key>RunAtLoad</key>",
+            "  <true/>",
+            "  <key>KeepAlive</key>",
+            "  <true/>",
+            "  <key>StandardOutPath</key>",
+            f"  <string>{xml_escape(str(out_log))}</string>",
+            "  <key>StandardErrorPath</key>",
+            f"  <string>{xml_escape(str(err_log))}</string>",
+            "</dict>",
+            "</plist>",
+            "",
+        ]
+    )
+
+
+def render_credentials_summary(
+    *,
+    hostname: str,
+    domain: str,
+    user_email: str,
+    https_port: int,
+    accounts: Sequence[StalwartAccountSpec],
+    extra_inboxes: Sequence[str] = (),
+) -> str:
+    """Render the ``0600`` credentials summary with Thunderbird Android and remote-node cards."""
+    remote_jmap_url = f"https://{hostname}"
+    lines = [
+        "================================================================",
+        "Quartz Private Stalwart Credentials (KEEP FILE MODE 0600)",
+        "================================================================",
+        f"Hostname : {hostname}",
+        f"Domain   : {domain}",
+        f"JMAP URL : {remote_jmap_url} (local daemon uses http://127.0.0.1:8080)",
+        "",
+        "Accounts:",
+    ]
+    for acct in accounts:
+        lines.append(f"  - {acct.name}@{domain}  ({acct.description or 'account'})")
+        lines.append(f"    password: {acct.password}")
+
+    lines.extend(
+        [
+            "",
+            "----------------------------------------------------------------",
+            "Thunderbird Android Manual Setup Card",
+            "----------------------------------------------------------------",
+            f"Email address : {user_email}",
+            "Incoming IMAP :",
+            f"  Server      : {hostname}",
+            "  Port        : 993",
+            "  Security    : SSL/TLS",
+            "  Auth        : Normal password",
+            f"  Username    : {user_email}",
+            "Outgoing SMTP :",
+            f"  Server      : {hostname}",
+            "  Port        : 465",
+            "  Security    : SSL/TLS",
+            "  Auth        : Normal password",
+            f"  Username    : {user_email}",
+            "Tip: Enable Push (IMAP IDLE) and set Thunderbird + Tailscale",
+            "     Android battery usage to Unrestricted.",
+            "",
+            "----------------------------------------------------------------",
+            "Remote Node Setup Command (e.g. Mac Mini)",
+            "----------------------------------------------------------------",
+        ]
+    )
+    sample_remote = extra_inboxes[0] if extra_inboxes else f"macmini@{domain}"
+    lines.append(
+        "quartz channel setup --mode remote-node "
+        f"--hostname {shlex.quote(hostname)} "
+        f"--inbox {shlex.quote(sample_remote)} "
+        f"--user-email {shlex.quote(user_email)}"
+    )
+    if https_port != 443:
+        lines.append(
+            f"# Note: port 443 is shared via tailscale serve (/jmap); Stalwart native HTTPS listens on :{https_port}."
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _prompt_value(
+    prompt: str,
+    default: str,
+    *,
+    yes: bool,
+    input_fn: Callable[[str], str],
+) -> str:
+    if yes:
+        return default
+    suffix = f" [{default}]" if default else ""
+    reply = input_fn(f"{prompt}{suffix}: ").strip()
+    return reply or default
+
+
+def _build_stalwart_accounts(
+    *,
+    domain: str,
+    user_email: str,
+    inbox: str,
+    extra_inboxes: Sequence[str],
+) -> tuple[str, str, list[StalwartAccountSpec], list[str]]:
+    user_local, norm_user_email = _split_account_name(user_email, domain)
+    inbox_local, norm_inbox = _split_account_name(inbox, domain)
+
+    seen: set[str] = set()
+    accounts: list[StalwartAccountSpec] = []
+    norm_extras: list[str] = []
+
+    def add_account(local: str, description: str) -> None:
+        key = local.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        accounts.append(
+            StalwartAccountSpec(
+                name=local,
+                password=secrets.token_urlsafe(18),
+                description=description,
+            )
+        )
+
+    add_account(user_local, "Personal inbox")
+    add_account(inbox_local, "Local Quartz daemon")
+    for raw_extra in extra_inboxes:
+        if not raw_extra.strip():
+            continue
+        extra_local, extra_addr = _split_account_name(raw_extra, domain)
+        add_account(extra_local, "Remote Quartz daemon")
+        norm_extras.append(extra_addr)
+
+    return norm_user_email, norm_inbox, accounts, norm_extras
+
+
+def _install_service_files(
+    *,
+    is_macos: bool,
+    install_service: bool,
+    inbox: str,
+    allowed_senders: list[str],
+    jmap_url: str | None,
+    password_file: Path,
+    api_key_file: Path,
+    transport: str,
+    quartz_bin: str,
+    systemd_unit_dir: Path,
+    launchd_agents_dir: Path,
+) -> tuple[Path | None, Path | None]:
+    if is_macos and transport == "jmap" and jmap_url:
+        plist = render_launchd_plist(
+            inbox=inbox,
+            allowed_senders=allowed_senders,
+            jmap_url=jmap_url,
+            password_file=password_file,
+            executable=quartz_bin,
+        )
+        target = launchd_agents_dir / LAUNCHD_PLIST_NAME
+        if install_service:
+            _write_private_file(target, plist, mode=0o644)
+        return None, target
+
+    unit = render_systemd_unit(
+        inbox=inbox,
+        allowed_senders=allowed_senders,
+        api_key_file=api_key_file,
+        executable=quartz_bin,
+        transport=transport,
+        jmap_url=jmap_url,
+        password_file=password_file,
+    )
+    target = systemd_unit_dir / SYSTEMD_UNIT_NAME
+    if install_service:
+        _write_private_file(target, unit, mode=0o644)
+    return target, None
+
+
+def _setup_stalwart_server(
+    *,
+    mode: Literal["stalwart-native", "stalwart-docker"],
+    out_dir: Path,
+    hostname: str,
+    domain: str,
+    user_email: str,
+    inbox: str,
+    extra_inboxes: Sequence[str],
+    https_port: int,
+    reset: bool,
+    quartz_bin: str,
+    install_service: bool,
+    is_macos: bool,
+    systemd_unit_dir: Path,
+    launchd_agents_dir: Path,
+    configure_tailscale_serve: bool | None,
+    output_fn: Callable[[str], None],
+) -> SetupResult:
+    norm_user_email, norm_inbox, accounts, norm_extras = _build_stalwart_accounts(
+        domain=domain,
+        user_email=user_email,
+        inbox=inbox,
+        extra_inboxes=extra_inboxes,
+    )
+    inbox_local, _ = _split_account_name(norm_inbox, domain)
+    local_password = next(a.password for a in accounts if a.name.lower() == inbox_local.lower())
+
+    files: list[Path] = []
+    pw_file = _write_private_file(out_dir / "jmap.password", f"{local_password}\n", mode=0o600)
+    files.append(pw_file)
+
+    cert_path = f"/etc/stalwart/certs/{hostname}.crt"
+    key_path = f"/etc/stalwart/certs/{hostname}.key"
+    spec = StalwartProvisionSpec(
+        hostname=hostname,
+        domain=domain,
+        cert_path=cert_path,
+        key_path=key_path,
+        https_port=https_port,
+        accounts=tuple(accounts),
+    )
+    spec_path = write_provision_spec(spec, out_dir / "stalwart-provision-spec.json")
+    files.append(spec_path)
+
+    creds_text = render_credentials_summary(
+        hostname=hostname,
+        domain=domain,
+        user_email=norm_user_email,
+        https_port=https_port,
+        accounts=accounts,
+        extra_inboxes=norm_extras,
+    )
+    creds_path = _write_private_file(out_dir / "stalwart-credentials.txt", creds_text, mode=0o600)
+    files.append(creds_path)
+
+    apply_script: Path | None = None
+    docker_compose_path: Path | None = None
+    if mode == "stalwart-native":
+        script_text = generate_native_apply_script(
+            hostname=hostname,
+            spec_path=spec_path,
+            quartz_bin=quartz_bin,
+            https_port=https_port,
+            reset=reset,
+            configure_tailscale_serve=configure_tailscale_serve,
+        )
+        apply_script = _write_private_file(out_dir / "apply-stalwart.sh", script_text, mode=0o700)
+        files.append(apply_script)
+        first_step = f"sudo {apply_script}"
+    else:
+        compose_text = generate_docker_compose(hostname=hostname, https_port=https_port)
+        docker_compose_path = _write_private_file(out_dir / "docker-compose.yml", compose_text, mode=0o644)
+        files.append(docker_compose_path)
+        bootstrap_text = generate_docker_bootstrap_script(
+            hostname=hostname,
+            spec_path=spec_path,
+            quartz_bin=quartz_bin,
+            https_port=https_port,
+        )
+        apply_script = _write_private_file(out_dir / "bootstrap.sh", bootstrap_text, mode=0o700)
+        files.append(apply_script)
+        first_step = str(apply_script)
+
+    jmap_url = "http://127.0.0.1:8080"
+    unit_path, plist_path = _install_service_files(
+        is_macos=is_macos,
+        install_service=install_service,
+        inbox=norm_inbox,
+        allowed_senders=[norm_user_email.lower()],
+        jmap_url=jmap_url,
+        password_file=pw_file,
+        api_key_file=out_dir / "agentmail.key",
+        transport="jmap",
+        quartz_bin=quartz_bin,
+        systemd_unit_dir=systemd_unit_dir,
+        launchd_agents_dir=launchd_agents_dir,
+    )
+    if unit_path is not None and install_service:
+        files.append(unit_path)
+    if plist_path is not None and install_service:
+        files.append(plist_path)
+
+    next_steps = (
+        first_step,
+        f"systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT_NAME}",
+        "quartz channel doctor --send-test",
+    )
+    output_fn(f"Wrote setup files to {out_dir}")
+    output_fn(f"Credentials (0600): {creds_path}")
+    output_fn("Next steps:")
+    for idx, step in enumerate(next_steps, 1):
+        output_fn(f"  {idx}. {step}")
+
+    return SetupResult(
+        mode=mode,
+        output_dir=out_dir,
+        jmap_url=jmap_url,
+        inbox=norm_inbox,
+        allowed_senders=(norm_user_email.lower(),),
+        files_written=tuple(files),
+        next_steps=next_steps,
+        credentials_file=creds_path,
+        apply_script=apply_script,
+        systemd_unit_path=unit_path if install_service else None,
+        launchd_plist_path=plist_path if install_service else None,
+        docker_compose_path=docker_compose_path,
+    )
+
+
+def _setup_remote_node(
+    *,
+    out_dir: Path,
+    hostname: str,
+    domain: str,
+    user_email: str,
+    inbox: str,
+    password: str | None,
+    yes: bool,
+    quartz_bin: str,
+    install_service: bool,
+    is_macos: bool,
+    systemd_unit_dir: Path,
+    launchd_agents_dir: Path,
+    output_fn: Callable[[str], None],
+) -> SetupResult:
+    _, norm_inbox = _split_account_name(inbox, domain)
+    _, norm_user = _split_account_name(user_email, domain)
+    jmap_url = hostname if hostname.startswith(("http://", "https://")) else f"https://{hostname}"
+
+    secret = password or os.getenv("QUARTZ_JMAP_PASSWORD") or ""
+    if not secret and not yes:
+        secret = getpass.getpass(f"JMAP password for {norm_inbox}: ").strip()
+    if not secret:
+        raise ValueError("Remote-node setup requires a JMAP password (via password param, QUARTZ_JMAP_PASSWORD, or prompt).")
+
+    files: list[Path] = []
+    pw_file = _write_private_file(out_dir / "jmap.password", f"{secret}\n", mode=0o600)
+    files.append(pw_file)
+
+    unit_path, plist_path = _install_service_files(
+        is_macos=is_macos,
+        install_service=install_service,
+        inbox=norm_inbox,
+        allowed_senders=[norm_user.lower()],
+        jmap_url=jmap_url,
+        password_file=pw_file,
+        api_key_file=out_dir / "agentmail.key",
+        transport="jmap",
+        quartz_bin=quartz_bin,
+        systemd_unit_dir=systemd_unit_dir,
+        launchd_agents_dir=launchd_agents_dir,
+    )
+    if is_macos:
+        if plist_path is not None and install_service:
+            files.append(plist_path)
+        next_steps = (
+            f"launchctl load -w {plist_path or (launchd_agents_dir / LAUNCHD_PLIST_NAME)}",
+            f"tail -n 20 {out_dir / 'email.err.log'}",
+            "quartz channel doctor --send-test",
+        )
+    else:
+        if unit_path is not None and install_service:
+            files.append(unit_path)
+        next_steps = (
+            f"systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT_NAME}",
+            f"journalctl --user -u {SYSTEMD_UNIT_NAME} -n 20 --no-pager",
+            "quartz channel doctor --send-test",
+        )
+
+    output_fn(f"Configured remote-node JMAP client in {out_dir}")
+    for idx, step in enumerate(next_steps, 1):
+        output_fn(f"  {idx}. {step}")
+
+    return SetupResult(
+        mode="remote-node",
+        output_dir=out_dir,
+        jmap_url=jmap_url,
+        inbox=norm_inbox,
+        allowed_senders=(norm_user.lower(),),
+        files_written=tuple(files),
+        next_steps=next_steps,
+        systemd_unit_path=unit_path if install_service else None,
+        launchd_plist_path=plist_path if install_service else None,
+    )
+
+
+def _setup_agentmail(
+    *,
+    out_dir: Path,
+    user_email: str,
+    inbox: str,
+    api_key: str | None,
+    yes: bool,
+    quartz_bin: str,
+    install_service: bool,
+    is_macos: bool,
+    systemd_unit_dir: Path,
+    launchd_agents_dir: Path,
+    output_fn: Callable[[str], None],
+) -> SetupResult:
+    key_file = out_dir / "agentmail.key"
+    files: list[Path] = []
+    secret = api_key or os.getenv("AGENTMAIL_API_KEY") or ""
+    if not secret and not yes and not key_file.is_file():
+        secret = getpass.getpass("AgentMail API key: ").strip()
+    if secret:
+        _write_private_file(key_file, f"{secret}\n", mode=0o600)
+        files.append(key_file)
+    elif not key_file.is_file():
+        raise ValueError("AgentMail setup requires an API key (via api_key param, AGENTMAIL_API_KEY, or existing agentmail.key).")
+
+    unit_path, _ = _install_service_files(
+        is_macos=is_macos,
+        install_service=install_service,
+        inbox=inbox,
+        allowed_senders=[user_email.lower()],
+        jmap_url=None,
+        password_file=out_dir / "jmap.password",
+        api_key_file=key_file,
+        transport="agentmail",
+        quartz_bin=quartz_bin,
+        systemd_unit_dir=systemd_unit_dir,
+        launchd_agents_dir=launchd_agents_dir,
+    )
+    if unit_path is not None and install_service:
+        files.append(unit_path)
+
+    next_steps = (
+        f"systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT_NAME}",
+        f"journalctl --user -u {SYSTEMD_UNIT_NAME} -n 20 --no-pager",
+        "quartz channel doctor --send-test",
+    )
+    output_fn(f"Configured AgentMail channel in {out_dir}")
+    for idx, step in enumerate(next_steps, 1):
+        output_fn(f"  {idx}. {step}")
+
+    return SetupResult(
+        mode="agentmail",
+        output_dir=out_dir,
+        jmap_url=None,
+        inbox=inbox,
+        allowed_senders=(user_email.lower(),),
+        files_written=tuple(files),
+        next_steps=next_steps,
+        systemd_unit_path=unit_path if install_service else None,
+    )
+
+
+def run_channel_setup(
+    *,
+    mode: SetupMode | None = None,
+    hostname: str | None = None,
+    domain: str = "q.internal",
+    user_email: str | None = None,
+    inbox: str | None = None,
+    extra_inboxes: Sequence[str] = (),
+    https_port: int | None = None,
+    reset: bool = False,
+    yes: bool = False,
+    output_dir: Path | None = None,
+    password: str | None = None,
+    api_key: str | None = None,
+    quartz_bin: str | None = None,
+    install_service: bool = True,
+    systemd_unit_dir: Path | None = None,
+    launchd_agents_dir: Path | None = None,
+    target_platform: str | None = None,
+    configure_tailscale_serve: bool | None = None,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+) -> SetupResult:
+    """Run interactive or non-interactive channel setup and write private config artifacts."""
+    out_dir = (output_dir or _DEFAULT_OUTPUT_DIR).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    effective_quartz_bin = quartz_bin or shutil.which("quartz") or "quartz"
+    eff_systemd_dir = (systemd_unit_dir or _SYSTEMD_USER_DIR).expanduser()
+    eff_launchd_dir = (launchd_agents_dir or _LAUNCHD_AGENTS_DIR).expanduser()
+    is_macos = (target_platform or platform.system()).lower() == "darwin"
+
+    chosen_mode: SetupMode
+    if mode is not None:
+        if mode not in _VALID_MODES:
+            raise ValueError(f"Unsupported setup mode {mode!r}. Choose from: {', '.join(_VALID_MODES)}")
+        chosen_mode = mode
+    else:
+        default_mode: SetupMode = "stalwart-native" if detect_stalwart_installed() else "stalwart-docker"
+        raw_mode = _prompt_value(
+            f"Setup mode ({'/'.join(_VALID_MODES)})",
+            default_mode,
+            yes=yes,
+            input_fn=input_fn,
+        ).lower()
+        if raw_mode not in _VALID_MODES:
+            raise ValueError(f"Unsupported setup mode {raw_mode!r}. Choose from: {', '.join(_VALID_MODES)}")
+        chosen_mode = raw_mode  # type: ignore[assignment]
+
+    eff_domain = _prompt_value("Mail domain", domain, yes=yes, input_fn=input_fn)
+    eff_user = user_email or _prompt_value(
+        "Allowed sender email",
+        f"daniel@{eff_domain}",
+        yes=yes,
+        input_fn=input_fn,
+    )
+    eff_inbox = inbox or _prompt_value(
+        "Local Quartz inbox",
+        f"quartz@{eff_domain}",
+        yes=yes,
+        input_fn=input_fn,
+    )
+
+    if chosen_mode == "agentmail":
+        return _setup_agentmail(
+            out_dir=out_dir,
+            user_email=eff_user,
+            inbox=eff_inbox,
+            api_key=api_key,
+            yes=yes,
+            quartz_bin=effective_quartz_bin,
+            install_service=install_service,
+            is_macos=is_macos,
+            systemd_unit_dir=eff_systemd_dir,
+            launchd_agents_dir=eff_launchd_dir,
+            output_fn=output_fn,
+        )
+
+    detected_fqdn = detect_tailscale_fqdn() or "mail.local.ts.net"
+    eff_hostname = hostname or _prompt_value(
+        "Stalwart server FQDN",
+        detected_fqdn,
+        yes=yes,
+        input_fn=input_fn,
+    )
+
+    if chosen_mode == "remote-node":
+        return _setup_remote_node(
+            out_dir=out_dir,
+            hostname=eff_hostname,
+            domain=eff_domain,
+            user_email=eff_user,
+            inbox=eff_inbox,
+            password=password,
+            yes=yes,
+            quartz_bin=effective_quartz_bin,
+            install_service=install_service,
+            is_macos=is_macos,
+            systemd_unit_dir=eff_systemd_dir,
+            launchd_agents_dir=eff_launchd_dir,
+            output_fn=output_fn,
+        )
+
+    if https_port is not None:
+        eff_https_port = https_port
+    else:
+        port_443_busy = detect_port_443_in_use_by_tailscale_serve()
+        eff_https_port = 8444 if port_443_busy else 443
+
+    return _setup_stalwart_server(
+        mode=chosen_mode,
+        out_dir=out_dir,
+        hostname=eff_hostname,
+        domain=eff_domain,
+        user_email=eff_user,
+        inbox=eff_inbox,
+        extra_inboxes=extra_inboxes,
+        https_port=eff_https_port,
+        reset=reset,
+        quartz_bin=effective_quartz_bin,
+        install_service=install_service,
+        is_macos=is_macos,
+        systemd_unit_dir=eff_systemd_dir,
+        launchd_agents_dir=eff_launchd_dir,
+        configure_tailscale_serve=configure_tailscale_serve,
+        output_fn=output_fn,
+    )
