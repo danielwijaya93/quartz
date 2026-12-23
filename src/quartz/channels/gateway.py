@@ -713,6 +713,7 @@ class ThreadActor:
             in_reply_to=in_reply_to,
             recipient=recipient,
             subject=subject,
+            abort_reason=abort.reason,
         )
         return outcome.status
 
@@ -725,6 +726,7 @@ class ThreadActor:
         in_reply_to: str | None,
         recipient: str | None,
         subject: str,
+        abort_reason: str | None = None,
     ) -> None:
         try:
             if status is TurnStatus.OK:
@@ -744,11 +746,17 @@ class ThreadActor:
                 return
 
             if status is TurnStatus.ABORTED:
+                if abort_reason == "gateway shutting down":
+                    abort_text = (
+                        "Quartz channel gateway restarted or shut down while handling this turn. Reply here to retry."
+                    )
+                else:
+                    abort_text = "Stopped the current turn as requested."
                 await self._send_rate_limited(
                     in_reply_to=in_reply_to,
                     recipient=recipient,
                     subject=subject,
-                    text="Stopped the current turn as requested.",
+                    text=abort_text,
                 )
                 return
 
