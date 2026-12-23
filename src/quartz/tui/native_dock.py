@@ -289,16 +289,14 @@ class NativeDock(DockInputFlowMixin):
         self._refresh_completions()
         self._schedule_paint()
 
-    async def _handle_clipboard_image_paste(self) -> None:
-        from quartz.core.providers_service import check_media_support
-        from quartz.tui.clipboard import read_clipboard_image
-
-        att = await asyncio.to_thread(read_clipboard_image)
+    def _apply_clipboard_image(self, att: Any) -> None:
         if att is None:
             return
         pending = getattr(self.rt, "pending_images", None)
         if pending is None:
             return
+        from quartz.core.providers_service import check_media_support
+
         pending.append(att)
         provider_name = getattr(self.rt, "provider_name", "")
         model_name = getattr(self.rt, "model", "")
@@ -309,13 +307,24 @@ class NativeDock(DockInputFlowMixin):
         self.set_command_output([Text(msg, style="yellow" if warn else "green")])
         self._schedule_paint()
 
+    async def _handle_clipboard_image_paste(self) -> None:
+        from quartz.tui.clipboard import read_clipboard_image
+
+        att = await asyncio.to_thread(read_clipboard_image)
+        self._apply_clipboard_image(att)
+
     def _handle_composer_key(self, event: KeyEvent) -> None:
         key = event.key
         if key == "ctrl+shift+p":
             self._launch_immediate(self._open_command_palette)
             return
         if key in ("ctrl+v", "alt+v"):
-            self._launch_immediate(self._handle_clipboard_image_paste)
+            if self._loop is not None:
+                self._launch_immediate(self._handle_clipboard_image_paste)
+            else:
+                from quartz.tui.clipboard import read_clipboard_image
+
+                self._apply_clipboard_image(read_clipboard_image())
             return
         if key in ("ctrl+j", "shift+enter", "alt+enter"):
             self._editor.insert("\n")
