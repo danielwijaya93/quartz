@@ -662,3 +662,132 @@ def test_cli_send_errors_when_bind_current_session_missing_env(
                 str(tmp_path / "state.db"),
             ]
         )
+
+
+async def test_kernel_and_bash_export_quartz_session_id_for_bind_current_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quartz.kernel.client import KernelClient
+
+    monkeypatch.delenv("QUARTZ_SESSION_ID", raising=False)
+    kc = KernelClient(cwd=tmp_path, prewarm=False, adopt_detached=False)
+    kc.start()
+    try:
+        kc.configure(env_session_id="sess_env_export_42")
+        # Worker env and bash env both contain QUARTZ_SESSION_ID.
+        worker_env = kc._build_env(for_worker=True)
+        bash_env = kc._build_env(for_worker=False)
+        assert worker_env["QUARTZ_SESSION_ID"] == "sess_env_export_42"
+        assert bash_env["QUARTZ_SESSION_ID"] == "sess_env_export_42"
+        # Non-channel mode keeps HostBashManager.session_id unscoped for detached job visibility.
+        assert kc._bash_manager.session_id is None
+
+        # Verify actual Python cell subprocess sees QUARTZ_SESSION_ID.
+        cell = await kc.exec_cell("import os; print(os.environ.get('QUARTZ_SESSION_ID', ''))")
+        assert cell.ok is True
+        assert cell.stdout.strip() == "sess_env_export_42"
+
+        # Verify HostBashManager subprocess also receives QUARTZ_SESSION_ID directly.
+        started = kc._bash_manager.start_bash('printf "%s" "$QUARTZ_SESSION_ID"')
+        res = await kc._bash_manager.wait_job(int(started["pid"]))
+        assert res["exit_code"] == 0
+        assert res["output"].strip() == "sess_env_export_42"
+
+        # Channel mode updates both QUARTZ_SESSION_ID and HostBashManager.session_id.
+        kc.configure(session_id="sess_channel_99")
+        assert kc._bash_manager.session_id == "sess_channel_99"
+        assert kc._build_env(for_worker=True)["QUARTZ_SESSION_ID"] == "sess_channel_99"
+        started2 = kc._bash_manager.start_bash('printf "%s" "$QUARTZ_SESSION_ID"')
+        res2 = await kc._bash_manager.wait_job(int(started2["pid"]))
+        assert res2["exit_code"] == 0
+        assert res2["output"].strip() == "sess_channel_99"
+    finally:
+        kc.close()
+
+
+def test_cli_send_with_attach_and_no_body_does_not_block_on_tty_stdin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    att = tmp_path / "report.csv"
+    att.write_text("a,b\n1,2\n", encoding="utf-8")
+    db_path = tmp_path / "state.db"
+
+    class _ExplodingTtyStdin:
+        def isatty(self) -> bool:
+            return True
+
+        def read(self) -> str:
+            raise AssertionError("stdin.read() must not be called on a TTY when --attach is supplied")
+
+    monkeypatch.setattr("sys.stdin", _ExplodingTtyStdin())
+    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@q.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_TO", "daniel@q.internal")
+
+    fake = FakeAdapter("quartz@q.internal")
+    with patch("quartz.channels.cli.build_channel_adapter", return_value=fake):
+        _handle_channel_cli(
+            [
+                "send",
+                "--subject",
+                "Attachment only",
+                "--attach",
+                str(att),
+                "--state-db",
+                str(db_path),
+            ]
+        )
+    out = capsys.readouterr().out
+    assert "Sent thread=out-thread-1" in out
+    assert fake.sent_threads[0].text == ""
+    assert len(fake.sent_threads[0].attachments) == 1
+
+    # Neither --body nor --attach on a TTY fails immediately without calling stdin.read().
+    with pytest.raises(SystemExit):
+        _handle_channel_cli(
+            [
+                "send",
+                "--subject",
+                "Empty TTY",
+                "--state-db",
+                str(db_path),
+            ]
+        )
+
+
+def test_concurrent_channel_send_process_writes_to_wal_state_db_while_gateway_active(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    db_path = tmp_path / "state.db"
+    gw_store = ChannelStore(db_path)
+    try:
+        journal_mode = gw_store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        assert str(journal_mode).lower() == "wal"
+        gw_store.upsert_thread("email", "t-existing", "sess-existing", "Existing", status="idle")
+
+        # Hold a brief write transaction from the gateway connection while a child process opens & writes.
+        gw_store._conn.execute("BEGIN IMMEDIATE")
+        script = (
+            "from pathlib import Path; "
+            "from quartz.channels.store import ChannelStore; "
+            f"s = ChannelStore(Path({str(db_path)!r})); "
+            "s.bind_outbound_thread('email', 't-sub', 'sess-sub', 'Sub', recipient='owner@example.com', message_id='m-sub'); "
+            "s.close()"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # Release the gateway write lock shortly so busy_timeout lets the child succeed cleanly.
+        import time as _t
+
+        _t.sleep(0.15)
+        gw_store._conn.commit()
+        stdout, stderr = proc.communicate(timeout=10)
+        assert proc.returncode == 0, f"Child failed: stdout={stdout!r} stderr={stderr!r}"
+
+        rec = gw_store.get_thread("email", "t-sub")
+        assert rec is not None and rec.session_id == "sess-sub"
+        assert gw_store.count_recent_outbound("email", "t-sub") == 1
+    finally:
+        gw_store.close()

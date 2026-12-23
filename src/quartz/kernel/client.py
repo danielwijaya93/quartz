@@ -74,6 +74,7 @@ class KernelClient(BaseKernel):
             is_closed=lambda: self._closed,
         )
         self._host_mcp_override = host_mcp
+        self._session_id: str | None = session_id
         self._bash_manager = HostBashManager(
             cwd=self.cwd,
             spawn_spec=self._build_bash_spawn_spec,
@@ -101,6 +102,9 @@ class KernelClient(BaseKernel):
         env = os.environ.copy()
         if self._scratch_dir is not None:
             env["QUARTZ_SCRATCH_DIR"] = str(self._scratch_dir)
+        env_session_id = self._session_id or self._bash_manager.session_id
+        if env_session_id:
+            env["QUARTZ_SESSION_ID"] = env_session_id
         if for_worker:
             pkg_root = str(Path(__file__).resolve().parent.parent.parent)
             existing_pp = env.get("PYTHONPATH", "")
@@ -389,9 +393,13 @@ class KernelClient(BaseKernel):
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
         scratch_dir: Path | None = None,
         session_id: str | None = None,
+        env_session_id: str | None = None,
     ) -> None:
         self._apply_config_values(headless=headless, scratch_dir=scratch_dir)
+        if env_session_id is not None:
+            self._session_id = env_session_id.strip() or None
         if session_id is not None:
+            self._session_id = session_id.strip() or None
             self._bash_manager.configure(
                 headless=headless,
                 inline_wait_s=inline_wait_s,

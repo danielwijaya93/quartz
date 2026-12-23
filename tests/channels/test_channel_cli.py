@@ -385,3 +385,97 @@ def test_sanitize_url_for_display_strips_userinfo_and_query() -> None:
         "https://laptop.tail.ts.net:8443/jmap"
     )
     assert _sanitize_url_for_display("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+
+
+def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_strips_url_creds(
+    tmp_path: Path,
+) -> None:
+    work_dir = tmp_path / "ws%100"
+    unit = render_systemd_unit(
+        inbox="quartz@q.internal",
+        allowed_senders=["daniel@q.internal"],
+        cwd=work_dir,
+        transport="jmap",
+        jmap_url="https://mail.example.com/jmap",
+        password_file=tmp_path / "jmap.password",
+        executable=r"C:\bin\quartz",
+    )
+    assert "WorkingDirectory=" in unit
+    assert "ws%%100" in unit
+    assert r"C:\\bin\\quartz" in unit
+
+    # Reject newlines in interpolated values (prevents systemd directive injection).
+    for field_kwargs in (
+        {"inbox": "bot@q.internal\nExecStart=/bin/sh"},
+        {"allowed_senders": ["daniel@q.internal\nUser=root"]},
+        {"cwd": tmp_path / "bad\ndir"},
+        {"jmap_url": "https://mail.example.com\nEnvironment=FOO=1"},
+        {"jmap_username": "user\rname"},
+        {"password_file": tmp_path / "pw\nfile"},
+        {"api_key_file": tmp_path / "key\rfile"},
+        {"provider": "openai\nRestart=no"},
+        {"model": "gpt-5\rbad"},
+        {"effort": "high\nbad"},
+        {"state_db": tmp_path / "state\n.db"},
+        {"executable": "quartz\nExecStart=/bin/true"},
+    ):
+        kwargs: dict[str, object] = {
+            "inbox": "quartz@q.internal",
+            "allowed_senders": ["daniel@q.internal"],
+            "cwd": tmp_path,
+            "transport": "jmap",
+            "jmap_url": "https://mail.example.com",
+            "password_file": tmp_path / "jmap.password",
+        }
+        kwargs.update(field_kwargs)
+        with pytest.raises(ValueError, match="newline"):
+            render_systemd_unit(**kwargs)  # type: ignore[arg-type]
+
+    # Reject embedded userinfo credentials in jmap_url.
+    for bad_url in (
+        "https://user:secret@mail.example.com/jmap",
+        "https://user@mail.example.com/jmap",
+        "https://:secret@mail.example.com/jmap",
+    ):
+        with pytest.raises(ValueError, match="embedded credentials"):
+            render_systemd_unit(
+                inbox="quartz@q.internal",
+                allowed_senders=["daniel@q.internal"],
+                cwd=tmp_path,
+                transport="jmap",
+                jmap_url=bad_url,
+                password_file=tmp_path / "jmap.password",
+            )
+
+
+def test_cli_rejects_non_positive_catchup_seconds_idle_minutes_and_invalid_env_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from quartz.channels.cli import _handle_channel_cli
+
+    base_email = ["email", "--inbox", "bot@example.com", "--allow", "alice@example.com"]
+    for bad_args in (
+        [*base_email, "--catchup-seconds", "0"],
+        [*base_email, "--catchup-seconds", "-5"],
+        [*base_email, "--catchup-seconds", "nan"],
+        [*base_email, "--catchup-seconds", "inf"],
+        [*base_email, "--idle-minutes", "0"],
+        [*base_email, "--idle-minutes", "-1"],
+        [*base_email, "--idle-minutes", "nan"],
+        [*base_email, "--idle-minutes", "inf"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            _handle_channel_cli(bad_args)
+        assert exc.value.code == 2
+
+    monkeypatch.setenv("QUARTZ_CHANNEL_TRANSPORT", "smtp")
+    for sub_args in (
+        ["email", "--inbox", "bot@example.com", "--allow", "alice@example.com"],
+        ["systemd", "--inbox", "bot@example.com", "--allow", "alice@example.com"],
+        ["send", "--inbox", "bot@example.com", "--to", "alice@example.com", "--subject", "Hi", "--body", "Yo"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            _handle_channel_cli(sub_args)
+        assert exc.value.code == 2
+        assert "Unsupported transport" in capsys.readouterr().err

@@ -252,6 +252,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 headless=options.headless,
                 inline_wait_s=settings.headless_inline_wait_s,
                 scratch_dir=scratch_dir,
+                env_session_id=active_session.id,
             )
 
         compact_reserve_tokens = (

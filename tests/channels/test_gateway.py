@@ -560,7 +560,7 @@ async def test_cold_start_skips_backlog_and_processes_live(tmp_path: Path) -> No
     run_task = asyncio.create_task(gw.run())
     try:
         await adapter.ws_ready.wait()
-        await _wait_until(lambda: store.is_channel_initialized("email"))
+        await _wait_until(lambda: store.is_channel_initialized("email:quartz@agentmail.to"))
         assert _inbound_status(store, "m-old") == "skipped_history"
         assert calls == 0
         assert adapter.sent == []
@@ -602,7 +602,7 @@ async def test_startup_order_ws_message_during_catchup_processed_once(tmp_path: 
 
     adapter = OrderAdapter()
     store = ChannelStore(tmp_path / "state.db")
-    store.mark_channel_initialized("email")
+    store.mark_channel_initialized("email:quartz@agentmail.to")
     guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
     calls = 0
 
@@ -771,7 +771,7 @@ async def test_restart_recovers_stuck_queued_and_working(tmp_path: Path) -> None
 
     adapter = ReplayAdapter()
     store = ChannelStore(tmp_path / "state.db")
-    store.mark_channel_initialized("email")
+    store.mark_channel_initialized("email:quartz@agentmail.to")
     store.upsert_thread("email", "t1", "sess-stuck", "Stuck", status="working")
     store.claim_inbound("email", "m-stuck", "t1", "owner@example.com", status="queued")
     guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
@@ -916,7 +916,7 @@ async def test_detached_job_rehydration_after_restart(tmp_path: Path, monkeypatc
 
     adapter = FakeAdapter()
     store = ChannelStore(tmp_path / "state.db")
-    store.mark_channel_initialized("email")
+    store.mark_channel_initialized("email:quartz@agentmail.to")
     store.upsert_thread(
         "email",
         "t-det",
@@ -1427,5 +1427,230 @@ async def test_gateway_default_config_reloads_config_json_between_threads(
         assert seen_configs[-1] == ("https://openai.example.com/v1", "gpt-4.1", "high")
         rt2 = gw._actors["t2"].runtime
         assert rt2 is not None and (rt2.provider_name, rt2.model, rt2.effort) == ("openai", "gpt-4.1", "high")
+    finally:
+        await gw.shutdown()
+
+
+async def test_initial_sync_does_not_execute_backlog_when_sse_event_arrives_during_seeding(tmp_path: Path) -> None:
+    historical = _msg("m-backlog-1", "Old unread backlog message")
+    events: list[str] = []
+
+    class RacingSeedAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__(self_address="quartz@q.internal")
+            self.start_called = asyncio.Event()
+            self.on_msg: MessageHandler | None = None
+
+        async def start(self, on_message: MessageHandler) -> None:
+            events.append("start")
+            self.on_msg = on_message
+            self.start_called.set()
+            # Simulate an SSE event re-emitting the historical message as soon as start() connects.
+            await on_message(historical)
+            await asyncio.Event().wait()
+
+        async def catch_up(self, on_message: MessageHandler) -> int:
+            events.append("catch_up_start")
+            await asyncio.sleep(0.05)
+            await on_message(historical)
+            events.append("catch_up_end")
+            return 1
+
+    adapter = RacingSeedAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    calls = 0
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal calls
+        del client, model, sys_prompt, kernel, kw
+        calls += 1
+        return "SHOULD NOT RUN", messages, 1
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, process_backlog=False),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-race")[0],
+        loop_fn=loop_fn,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await adapter.start_called.wait()
+        await asyncio.sleep(0.05)
+        assert events == ["catch_up_start", "catch_up_end", "start"]
+        assert store.is_channel_initialized("email:quartz@q.internal") is True
+        assert _inbound_status(store, "m-backlog-1") == "skipped_history"
+        assert calls == 0
+        assert adapter.sent == []
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_transport_migration_agentmail_to_jmap_still_seeds_new_inbox_backlog(tmp_path: Path) -> None:
+    db_path = tmp_path / "state.db"
+    store = ChannelStore(db_path)
+    # Simulate prior AgentMail initialization (both legacy plain key and scoped key).
+    store.mark_channel_initialized("email")
+    store.mark_channel_initialized("email:bot@agentmail.to")
+
+    preexisting_jmap = _msg("jmap-old-1", "Pre-existing Stalwart email")
+    live_jmap = _msg("jmap-live-1", "New email after migration")
+
+    class JmapFakeAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__(self_address="quartz@q.internal")
+            self.on_msg: MessageHandler | None = None
+            self.ready = asyncio.Event()
+
+        async def start(self, on_message: MessageHandler) -> None:
+            self.on_msg = on_message
+            self.ready.set()
+            await asyncio.Event().wait()
+
+        async def catch_up(self, on_message: MessageHandler) -> int:
+            await on_message(preexisting_jmap)
+            return 1
+
+    adapter = JmapFakeAdapter()
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    calls = 0
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal calls
+        del client, model, sys_prompt, kernel, kw
+        calls += 1
+        return "Live JMAP reply", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, process_backlog=False),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-jmap")[0],
+        loop_fn=loop_fn,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await adapter.ready.wait()
+        assert store.is_channel_initialized("email:quartz@q.internal") is True
+        assert _inbound_status(store, "jmap-old-1") == "skipped_history"
+        assert calls == 0
+        assert adapter.sent == []
+
+        assert adapter.on_msg is not None
+        await adapter.on_msg(live_jmap)
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert calls == 1
+        assert adapter.sent[0].text == "Live JMAP reply"
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_proactive_outbound_binding_to_active_thread_session_does_not_self_lock(tmp_path: Path) -> None:
+    adapter = FakeAdapter(self_address="quartz@q.internal")
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+
+    active_locks: set[str] = set()
+    sessions: dict[str, FakeSession] = {}
+
+    class ExclusiveSession(FakeSession):
+        def acquire_lock(self) -> Any:
+            if self.id in active_locks:
+                raise SessionLockedError(f"Session {self.id} already locked")
+            active_locks.add(self.id)
+            self.lock_acquired += 1
+            session = self
+
+            class _LockHandle:
+                def release(self) -> None:
+                    active_locks.discard(session.id)
+                    session.lock_released += 1
+
+            return _LockHandle()
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        sid = resume_id or "sess-shared-1"
+        session = ExclusiveSession(sid)
+        sessions[sid] = session
+        kernel = TrackingKernel(cwd=tmp_path)
+        rt = AgentRuntime(
+            cwd=tmp_path,
+            kernel=kernel,
+            client=None,  # type: ignore[arg-type]
+            provider_name="fake",
+            model="fake-model",
+            effort="low",
+            system_prompt="sys",
+            active_session=session,  # type: ignore[arg-type]
+            messages=[],
+            usage_stats=TurnUsage(),
+            max_context_tokens=8000,
+            compact_reserve_tokens=1000,
+            keep_recent_tokens=2000,
+        )
+        return rt
+
+    turn_started = asyncio.Event()
+    release_turn = asyncio.Event()
+    turn_idx = 0
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal turn_idx
+        del client, model, sys_prompt, kernel, kw
+        turn_idx += 1
+        if turn_idx == 2:
+            turn_started.set()
+            await release_turn.wait()
+        return f"Reply #{turn_idx}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=60.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        # Step 1: t_old creates sess-shared-1 and stays warm/idle holding its lock.
+        await gw.handle_message(_msg("m1", "Start thread old", thread_id="t_old"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert "sess-shared-1" in active_locks
+
+        # Step 2: Proactive outbound binds t_new -> sess-shared-1.
+        store.bind_outbound_thread(
+            "email",
+            "t_new",
+            "sess-shared-1",
+            "Proactive follow-up",
+            recipient="owner@example.com",
+            message_id="out-1",
+        )
+
+        # Step 3: User replies on t_new -> gateway parks idle t_old and resumes sess-shared-1 without self-lock!
+        await gw.handle_message(_msg("m2", "Reply on new thread", thread_id="t_new"))
+        await _wait_until(turn_started.is_set)
+        assert gw._actors["t_old"].runtime is None
+        assert _inbound_status(store, "m2") != "locked"
+
+        # Step 4: While t_new is actively mid-turn, a reply on t_old reports busy in another email thread (NOT terminal).
+        await gw.handle_message(_msg("m3", "Concurrent ping on old", thread_id="t_old"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert "busy handling another email thread" in adapter.sent[1].text
+        assert "terminal" not in adapter.sent[1].text
+        assert _inbound_status(store, "m3") == "locked"
+
+        release_turn.set()
+        await _wait_until(lambda: len(adapter.sent) == 3)
+        assert adapter.sent[2].thread_id == "t_new"
+        assert adapter.sent[2].text == "Reply #2"
+        assert _inbound_status(store, "m2") == "processed"
     finally:
         await gw.shutdown()
