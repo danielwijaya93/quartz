@@ -191,7 +191,8 @@ class CronSchedule:
 
     def next_after(self, after: datetime.datetime) -> datetime.datetime:
         """Return the earliest matching datetime strictly after *after* (at 1-minute resolution)."""
-        cur = after.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+        aware = after.tzinfo is not None
+        cur = after.replace(tzinfo=None, second=0, microsecond=0) + datetime.timedelta(minutes=1)
         max_year = cur.year + 4
         sorted_months = sorted(self.months)
         sorted_hours = sorted(self.hours)
@@ -232,7 +233,7 @@ class CronSchedule:
                     cur = (cur + datetime.timedelta(hours=1)).replace(minute=0)
                 continue
 
-            return cur
+            return cur.astimezone() if aware else cur
 
         raise ValueError(f"Cron expression {self.raw!r} does not match any date within 4 years")
 
@@ -390,6 +391,7 @@ class _CronJob:
     runs: int = 0
     last_run_at: float | None = None
     next_run_at: float | None = None
+    next_run_dt: datetime.datetime | None = None
     status: str = "running"  # "running" | "done" | "cancelled"
     timer: threading.Timer | None = None
 
@@ -424,7 +426,7 @@ class HostCronManager:
     def __init__(
         self,
         *,
-        on_bg_update: Callable[[], None],
+        on_bg_update: Callable[[], None] | None = None,
         on_event: Callable[[dict[str, Any]], None],
     ) -> None:
         self._on_bg_update = on_bg_update
@@ -435,9 +437,20 @@ class HostCronManager:
         self._counter = 0
         self._closed = False
 
-    def _arm_timer_locked(self, job: _CronJob, now_dt: datetime.datetime) -> None:
-        next_dt = job.parsed.next_after(now_dt)
-        delay = max(0.01, (next_dt - now_dt).total_seconds())
+    def _notify_bg_update(self) -> None:
+        if self._on_bg_update is not None:
+            self._on_bg_update()
+
+    def _arm_timer_locked(
+        self,
+        job: _CronJob,
+        base_dt: datetime.datetime,
+        now_dt: datetime.datetime | None = None,
+    ) -> None:
+        ref_now = now_dt if now_dt is not None else base_dt
+        next_dt = job.parsed.next_after(base_dt)
+        delay = max(0.01, (next_dt - ref_now).total_seconds())
+        job.next_run_dt = next_dt
         job.next_run_at = next_dt.timestamp()
         timer = threading.Timer(delay, self._fire, args=(job.id,))
         timer.daemon = True
@@ -487,7 +500,7 @@ class HostCronManager:
             self._arm_timer_locked(job, now_dt)
             info = job.to_job_info(now_dt.timestamp())
 
-        self._on_bg_update()
+        self._notify_bg_update()
         return info
 
     def _fire(self, job_id: str) -> None:
@@ -509,9 +522,11 @@ class HostCronManager:
                 self._jobs.pop(job_id, None)
                 job.status = "done"
                 job.next_run_at = None
+                job.next_run_dt = None
                 self._archive_locked(job)
             else:
-                self._arm_timer_locked(job, now_dt)
+                base_dt = max(now_dt, job.next_run_dt) if job.next_run_dt is not None else now_dt
+                self._arm_timer_locked(job, base_dt, now_dt=now_dt)
 
             event_payload = {
                 "type": "event",
@@ -527,7 +542,7 @@ class HostCronManager:
 
         if event_payload is not None:
             self._on_event(event_payload)
-            self._on_bg_update()
+            self._notify_bg_update()
 
     def cancel(self, job_id: str) -> bool:
         """Cancel an active cron job by ID. Return True if it was running."""
@@ -541,8 +556,9 @@ class HostCronManager:
                 job.timer = None
             job.status = "cancelled"
             job.next_run_at = None
+            job.next_run_dt = None
             self._archive_locked(job)
-        self._on_bg_update()
+        self._notify_bg_update()
         return True
 
     def cancel_all(self) -> int:
@@ -556,9 +572,10 @@ class HostCronManager:
                     job.timer = None
                 job.status = "cancelled"
                 job.next_run_at = None
+                job.next_run_dt = None
                 self._archive_locked(job)
         if jobs:
-            self._on_bg_update()
+            self._notify_bg_update()
         return len(jobs)
 
     def running_count(self) -> int:
@@ -611,7 +628,7 @@ class HostCronManager:
                     job.timer = None
             self._jobs.clear()
             self._finished.clear()
-        self._on_bg_update()
+        self._notify_bg_update()
 
     def reopen(self) -> None:
         """Allow scheduling again after a close/restart cycle."""

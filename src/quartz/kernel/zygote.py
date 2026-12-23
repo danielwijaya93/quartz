@@ -14,6 +14,7 @@ import asyncio
 import atexit
 import contextlib
 import errno
+import importlib
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ import struct
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +73,8 @@ class ZygoteProcess:
         stderr: asyncio.StreamReader,
         status_fd: int,
         loop: asyncio.AbstractEventLoop,
+        transports: tuple[asyncio.BaseTransport, ...] = (),
+        on_exit: Callable[[], None] | None = None,
     ) -> None:
         self.pid = pid
         self.stdin: asyncio.StreamWriter | None = stdin
@@ -80,12 +84,16 @@ class ZygoteProcess:
         self._loop = loop
         self._status_fd = status_fd
         self._status_buf = bytearray()
+        self._transports = list(transports)
+        self._on_exit = on_exit
         self._exit_fut: asyncio.Future[int] = loop.create_future()
         loop.add_reader(status_fd, self._on_status_readable)
 
     def _on_status_readable(self) -> None:
         try:
             chunk = os.read(self._status_fd, 4 - len(self._status_buf))
+        except BlockingIOError:
+            return
         except OSError:
             chunk = b""
         if chunk:
@@ -105,6 +113,10 @@ class ZygoteProcess:
             self._status_fd = -1
         if self.returncode is None:
             self.returncode = returncode
+        on_exit, self._on_exit = self._on_exit, None
+        if on_exit is not None:
+            with contextlib.suppress(Exception):
+                on_exit()
         if not self._exit_fut.done():
             self._exit_fut.set_result(self.returncode)
 
@@ -136,6 +148,11 @@ class ZygoteClient:
         self._sock: socket.socket | None = None
         self._closed = False
         self._unavailable = False
+        self._active_children = 0
+
+    def _on_child_exit(self) -> None:
+        with self._lock:
+            self._active_children = max(0, self._active_children - 1)
 
     @property
     def unavailable(self) -> bool:
@@ -213,13 +230,20 @@ class ZygoteClient:
                         raise RuntimeError(f"Zygote fork error: {resp}")
                     return int(resp["pid"])
                 except OSError as exc:
-                    self._shutdown_locked()
                     if exc.errno in _SANDBOX_BLOCKED_ERRNOS:
+                        self._shutdown_locked()
                         self._unavailable = True
                         raise
+                    is_conn_lost = isinstance(exc, (BrokenPipeError, ConnectionResetError))
+                    if not is_conn_lost and self._active_children > 0 and self._proc is not None and self._proc.poll() is None:
+                        raise
+                    self._shutdown_locked()
                     if attempt == 1:
                         raise
-                except Exception:
+                except Exception as exc:
+                    is_corrupt = isinstance(exc, (EOFError, json.JSONDecodeError, ValueError))
+                    if not is_corrupt and self._active_children > 0 and self._proc is not None and self._proc.poll() is None:
+                        raise
                     self._shutdown_locked()
                     if attempt == 1:
                         raise
@@ -249,26 +273,32 @@ class ZygoteClient:
             _close_fds(stdin_r, stdin_w, stdout_r, stdout_w, stderr_r, stderr_w, status_r, status_w)
             raise
         _close_fds(stdin_r, stdout_w, stderr_w, status_w)
+        created_transports: list[asyncio.BaseTransport] = []
+        with self._lock:
+            self._active_children += 1
         try:
             os.set_blocking(status_r, False)
             stdout_reader = asyncio.StreamReader(limit=limit, loop=loop)
             stderr_reader = asyncio.StreamReader(limit=limit, loop=loop)
-            await loop.connect_read_pipe(
+            out_tr, _ = await loop.connect_read_pipe(
                 lambda: asyncio.StreamReaderProtocol(stdout_reader, loop=loop),
                 os.fdopen(stdout_r, "rb", 0),
             )
             stdout_r = -1
-            await loop.connect_read_pipe(
+            created_transports.append(out_tr)
+            err_tr, _ = await loop.connect_read_pipe(
                 lambda: asyncio.StreamReaderProtocol(stderr_reader, loop=loop),
                 os.fdopen(stderr_r, "rb", 0),
             )
             stderr_r = -1
+            created_transports.append(err_tr)
             write_proto = _WriteProtocol(loop)
             write_transport, _ = await loop.connect_write_pipe(
                 lambda: write_proto,
                 os.fdopen(stdin_w, "wb", 0),
             )
             stdin_w = -1
+            created_transports.append(write_transport)
             stdin_writer = asyncio.StreamWriter(write_transport, write_proto, None, loop)
             proc = ZygoteProcess(
                 pid=pid,
@@ -277,10 +307,16 @@ class ZygoteClient:
                 stderr=stderr_reader,
                 status_fd=status_r,
                 loop=loop,
+                transports=tuple(created_transports),
+                on_exit=self._on_child_exit,
             )
             status_r = -1
             return proc
         except Exception:
+            self._on_child_exit()
+            for tr in created_transports:
+                with contextlib.suppress(Exception):
+                    tr.close()
             _close_fds(stdin_w, stdout_r, stderr_r, status_r)
             try:
                 os.killpg(pid, signal.SIGKILL)
@@ -421,10 +457,21 @@ def _run_forked_child(
         cwd = req.get("cwd")
         if isinstance(cwd, str) and cwd:
             os.chdir(cwd)
+            if sys.path:
+                sys.path[0] = cwd
+            else:
+                sys.path.insert(0, cwd)
         env = req.get("env")
         if isinstance(env, dict):
             os.environ.clear()
             os.environ.update({str(k): str(v) for k, v in env.items()})
+            py_path = env.get("PYTHONPATH")
+            if isinstance(py_path, str) and py_path:
+                insert_at = 1 if (isinstance(cwd, str) and cwd and sys.path and sys.path[0] == cwd) else 0
+                for entry in reversed(py_path.split(os.pathsep)):
+                    if entry and entry not in sys.path:
+                        sys.path.insert(insert_at, entry)
+        importlib.invalidate_caches()
         asyncio.run(worker_main())
         with contextlib.suppress(Exception):
             sys.stdout.flush()

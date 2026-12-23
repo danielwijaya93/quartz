@@ -150,11 +150,12 @@ def test_helper_file_with_dataclass_loads(tmp_path: Path) -> None:
     )
 
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=helper_file)
-    mod_name = "_quartz_helpers_global_dc_helpers"
+    assert loaded.warnings == []
+    assert "effective_limit" in loaded.functions
+    mod_name = loaded.functions["effective_limit"].__module__
     try:
-        assert loaded.warnings == []
-        assert "effective_limit" in loaded.functions
-        # The module is registered while executing, like a real import.
+        # The module is registered while executing, like a real import, with a path hash suffix.
+        assert mod_name.startswith("_quartz_helpers_global_dc_helpers_")
         assert mod_name in sys.modules
 
         limits_cls = sys.modules[mod_name].Limits
@@ -194,9 +195,9 @@ def test_reloading_same_helper_file_replaces_module_entry(tmp_path: Path) -> Non
         'def version():\n    """Return 1."""\n    return 1\n',
         encoding="utf-8",
     )
-    mod_name = "_quartz_helpers_global_reload_helpers"
+    first = load_helpers(global_helpers_path=helper_file)
+    mod_name = first.functions["version"].__module__
     try:
-        first = load_helpers(global_helpers_path=helper_file)
         assert first.functions["version"]() == 1
         first_mod = sys.modules[mod_name]
 
@@ -667,14 +668,29 @@ def test_ls_find_rg_error_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     # external rg timeout
     monkeypatch.setattr(helpers.shutil, "which", lambda _n: "/usr/bin/rg")
 
-    def slow(*_a: object, **_k: object) -> None:
-        raise subprocess.TimeoutExpired("rg", 15)
+    class _SlowProc:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            import io
 
-    monkeypatch.setattr(helpers.subprocess, "run", slow)
+            self.stdout = io.StringIO("")
+            self.stderr = io.StringIO("")
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise subprocess.TimeoutExpired("rg", timeout or 15)
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(helpers.subprocess, "Popen", _SlowProc)
     assert "timed out" in helpers.rg("hello", str(tmp_path))
 
 
 def test_rg_expands_tilde_for_external_rg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
     from quartz.kernel import helpers
 
     sub = tmp_path / "sub"
@@ -685,11 +701,23 @@ def test_rg_expands_tilde_for_external_rg(tmp_path: Path, monkeypatch: pytest.Mo
 
     seen_cmds: list[list[str]] = []
 
-    def fake_run(cmd: list[str], **_k: object) -> Any:
-        seen_cmds.append(cmd)
-        return type("Proc", (), {"returncode": 0, "stdout": f"{sub / 'note.txt'}:1:needle\n", "stderr": ""})()
+    class _FakeProc:
+        def __init__(self, cmd: list[str], **_k: object) -> None:
+            seen_cmds.append(cmd)
+            self.stdout = io.StringIO(f"{sub / 'note.txt'}:1:needle\n")
+            self.stderr = io.StringIO("")
 
-    monkeypatch.setattr(helpers.subprocess, "run", fake_run)
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(helpers.subprocess, "Popen", _FakeProc)
     out = helpers.rg("needle", "~/sub")
     assert "needle" in out
     assert seen_cmds and seen_cmds[0][-1] == str(sub)
@@ -937,9 +965,9 @@ def test_unified_read_multiple_paths_and_errors(tmp_path: Path) -> None:
         read(missing)
 
     multi = read(a, missing, b, start=1, end=2)
-    assert f"=== {a} (1-2 of 3 lines) ===" in multi
+    assert f"=== {a} (1-2; more lines follow) ===" in multi
     assert "1: alpha\n2: beta" in multi
-    assert "1 more lines" in multi
+    assert "more lines; continue with read(" in multi
     assert f"=== {missing} ===" in multi
     assert "[missing: no such file" in multi
     assert f"=== {b} (1-2 of 2 lines) ===" in multi

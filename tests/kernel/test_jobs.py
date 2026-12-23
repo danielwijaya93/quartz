@@ -251,29 +251,19 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
         kernel.close()
 
 
-def test_running_bash_jobs_fallback_without_started_at(tmp_path: Path) -> None:
+def test_running_bash_jobs_live_query_has_no_push_cache(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        # Simulate a legacy worker push: no started_at, only frozen elapsed_s.
-        kernel._running_bash_jobs = [{"pid": 12345, "command": "sleep 9", "elapsed_s": 1.5}]
-        jobs = kernel.running_bash_jobs()
-        assert len(jobs) == 1
-        assert jobs[0]["pid"] == 12345
-        assert float(jobs[0]["elapsed_s"]) == 1.5  # fallback: stored value untouched
-        # And a job WITH started_at is recomputed (future started_at -> floored at 0).
-        import time
-
-        kernel._running_bash_jobs = [
-            {"pid": 12346, "command": "sleep 9", "elapsed_s": 99.0, "started_at": time.time() + 1000.0}
-        ]
-        jobs = kernel.running_bash_jobs()
-        assert float(jobs[0]["elapsed_s"]) == 0.0  # wall-clock jump guard
-        kernel._running_bash_jobs = [
-            {"pid": 12347, "command": "sleep 9", "elapsed_s": 0.0, "started_at": time.time() - 5.0}
-        ]
-        jobs = kernel.running_bash_jobs()
-        assert 4.5 <= float(jobs[0]["elapsed_s"]) <= 6.0
+        assert not hasattr(kernel, "_running_bash_jobs")
+        assert not hasattr(kernel, "_running_bash_count")
+        assert kernel.running_bash_jobs() == []
+        assert kernel.running_bash_count() == 0
+        # Legacy bg_count/bg_jobs frames are ignored; event frames are still consumed.
+        assert kernel._handle_common_proto_message({"type": "bg_count", "count": 5}) is False
+        assert kernel._handle_common_proto_message({"type": "bg_jobs", "jobs": [{"pid": 123}]}) is False
+        assert kernel._handle_common_proto_message({"type": "event", "event": "bash_done"}) is True
+        assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
 

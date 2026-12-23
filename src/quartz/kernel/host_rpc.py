@@ -8,7 +8,7 @@ import contextvars
 import inspect
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,9 @@ class HostRpcHandler:
         self.cron_manager: Any | None = cron_manager
         self.allowed_mcps: set[str] | None = set(allowed_mcps) if allowed_mcps is not None else None
         self._todo_handler: Callable[[Any], Any] | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._owner_loop: asyncio.AbstractEventLoop | None = None
+        self._server_cache: tuple[int, tuple[int | None, int | None], frozenset[str] | None, list[str]] | None = None
 
     def set_todo_handler(self, handler: Callable[[Any], Any] | None) -> None:
         self._todo_handler = handler
@@ -85,8 +88,32 @@ class HostRpcHandler:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
 
+    def _mcp_config_mtimes(self) -> tuple[int | None, int | None]:
+        def _mtime(p: Path) -> int | None:
+            try:
+                return p.stat().st_mtime_ns
+            except OSError:
+                return None
+
+        return (
+            _mtime(Path.home() / ".quartz" / "mcp.json"),
+            _mtime(self.cwd / ".quartz" / "mcp.json"),
+        )
+
+    def _invalidate_server_cache(self) -> None:
+        self._server_cache = None
+
     def list_allowed_mcp_servers(self) -> list[str]:
-        return list(self._filter_mcp_servers(self.get_host_mcp().list_servers()))
+        mgr = self.get_host_mcp()
+        mtimes = self._mcp_config_mtimes()
+        allowed_key = frozenset(self.allowed_mcps) if self.allowed_mcps is not None else None
+        mgr_id = id(mgr)
+        cached = self._server_cache
+        if cached is not None and cached[0] == mgr_id and cached[1] == mtimes and cached[2] == allowed_key:
+            return list(cached[3])
+        servers = list(self._filter_mcp_servers(mgr.list_servers()))
+        self._server_cache = (mgr_id, mtimes, allowed_key, servers)
+        return list(servers)
 
     async def _handle_history_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         from quartz.kernel.history import list_sessions, read_session, search_history
@@ -181,8 +208,9 @@ class HostRpcHandler:
     ) -> None:
         req_id = str(msg.get("id") or "")
         task = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+        self._owner_loop = loop
         if req_id and task is not None:
-            loop = asyncio.get_running_loop()
             with self._cancel_lock:
                 self._inflight[req_id] = (loop, task)
         try:
@@ -250,10 +278,13 @@ class HostRpcHandler:
                 server_name = str(params.get("server", ""))
                 if self.allowed_mcps is not None and server_name not in self.allowed_mcps:
                     raise PermissionError(f"MCP server {server_name!r} is not allowed for this session")
+                call_kwargs: dict[str, Any] = {"arguments": params.get("arguments")}
+                if params.get("timeout") is not None:
+                    call_kwargs["timeout"] = float(params["timeout"])
                 result = await mgr.call_tool(
                     server_name,
                     str(params.get("tool", "")),
-                    arguments=params.get("arguments"),
+                    **call_kwargs,
                 )
             else:
                 raise ValueError(f"Unknown host RPC method: {method!r}")
@@ -294,8 +325,42 @@ class HostRpcHandler:
             item for item in result if isinstance(item, Mapping) and str(item.get("server", "")) in self.allowed_mcps
         ]
 
+    def _schedule_close(
+        self,
+        coro_factory: Callable[[], Coroutine[Any, Any, Any]],
+        *,
+        target_loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
+        try:
+            current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+
+        loop: asyncio.AbstractEventLoop | None = None
+        for candidate in (target_loop, self._owner_loop, current_loop):
+            if candidate is not None and candidate.is_running() and not candidate.is_closed():
+                loop = candidate
+                break
+
+        if loop is None:
+            with contextlib.suppress(Exception):
+                asyncio.run(coro_factory())
+            return
+
+        def _spawn() -> None:
+            task = loop.create_task(coro_factory())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+        if loop is current_loop:
+            _spawn()
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_spawn)
+
     async def aclose(self) -> None:
         self.cancel_all()
+        self._invalidate_server_cache()
         mgr, self._host_mcp = self._host_mcp, None
         if mgr is not None and not self.shared_host_mcp:
             with contextlib.suppress(Exception):
@@ -308,11 +373,13 @@ class HostRpcHandler:
         running when the config changes, closing the previous manager waits
         until they finish so an active turn's MCP call is never torn down.
         """
+        self._invalidate_server_cache()
         mgr, self._host_mcp = self._host_mcp, None
         if mgr is None or self.shared_host_mcp:
             return
         with self._cancel_lock:
             inflight_tasks = [(loop, task) for loop, task in self._inflight.values() if not task.done()]
+        preferred_loop = inflight_tasks[0][0] if inflight_tasks else self._owner_loop
 
         async def _close_after_inflight() -> None:
             current_loop = asyncio.get_running_loop()
@@ -324,26 +391,18 @@ class HostRpcHandler:
                 if asyncio.iscoroutine(close_coro):
                     await close_coro
 
-        try:
-            loop = asyncio.get_running_loop()
-            task = loop.create_task(_close_after_inflight())
-            task.add_done_callback(lambda _t: None)
-        except RuntimeError:
-            with contextlib.suppress(Exception):
-                close_coro = mgr.close()
-                if asyncio.iscoroutine(close_coro):
-                    asyncio.run(close_coro)
+        self._schedule_close(_close_after_inflight, target_loop=preferred_loop)
 
     def close_mcp(self) -> None:
         self.cancel_all()
+        self._invalidate_server_cache()
         mgr, self._host_mcp = self._host_mcp, None
         if mgr is not None and not self.shared_host_mcp:
-            with contextlib.suppress(Exception):
-                close_coro = mgr.close()
-                if asyncio.iscoroutine(close_coro):
-                    try:
-                        loop = asyncio.get_running_loop()
-                        task = loop.create_task(close_coro)
-                        task.add_done_callback(lambda _t: None)
-                    except RuntimeError:
-                        asyncio.run(close_coro)
+
+            async def _close_mgr() -> None:
+                with contextlib.suppress(Exception):
+                    close_coro = mgr.close()
+                    if asyncio.iscoroutine(close_coro):
+                        await close_coro
+
+            self._schedule_close(_close_mgr, target_loop=self._owner_loop)

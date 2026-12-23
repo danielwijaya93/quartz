@@ -44,8 +44,9 @@ _CONDA_ENV_ROOTS: tuple[Path, ...] = (
 
 
 def _same_python_env(candidate: Path) -> bool:
-    exe = Path(sys.executable)
-    return str(candidate) == sys.executable or candidate.parent == exe.parent
+    exe = Path(sys.executable).resolve()
+    cand = candidate.resolve()
+    return cand == exe or cand.parent == exe.parent
 
 
 def _discover_conda_envs(roots: tuple[Path, ...] | None = None) -> list[tuple[str, Path]]:
@@ -63,8 +64,9 @@ def _discover_conda_envs(roots: tuple[Path, ...] | None = None) -> list[tuple[st
             if not env_dir.is_dir():
                 continue
             py = env_dir / "bin" / "python"
-            if py.exists() and not _same_python_env(py) and py.parent not in seen_dirs:
-                seen_dirs.add(py.parent)
+            py_dir = py.parent.resolve()
+            if py.exists() and not _same_python_env(py) and py_dir not in seen_dirs:
+                seen_dirs.add(py_dir)
                 found.append((env_dir.name, py))
     found.sort(key=lambda item: item[0] != "testbed")
     return found
@@ -73,27 +75,30 @@ def _discover_conda_envs(roots: tuple[Path, ...] | None = None) -> list[tuple[st
 def detect_external_python_envs(base_cwd: Path, *, skip_dirs: set[Path] | None = None) -> list[tuple[str, Path]]:
     """Detect ``VIRTUAL_ENV``, ``CONDA_PREFIX``, and container Conda Python envs != ``sys.executable``."""
     envs: list[tuple[str, Path]] = []
-    seen_dirs: set[Path] = set(skip_dirs or ())
+    seen_dirs: set[Path] = {d.resolve() for d in (skip_dirs or ())}
 
     virtual_env = os.environ.get("VIRTUAL_ENV", "").strip()
     if virtual_env:
         py = Path(virtual_env) / "bin" / "python"
-        if py.exists() and not _same_python_env(py) and py.parent not in seen_dirs:
-            seen_dirs.add(py.parent)
+        py_dir = py.parent.resolve()
+        if py.exists() and not _same_python_env(py) and py_dir not in seen_dirs:
+            seen_dirs.add(py_dir)
             envs.append(("VIRTUAL_ENV", py))
 
     conda_prefix = os.environ.get("CONDA_PREFIX", "").strip()
     if conda_prefix:
         py = Path(conda_prefix) / "bin" / "python"
-        if py.exists() and not _same_python_env(py) and py.parent not in seen_dirs:
-            seen_dirs.add(py.parent)
+        py_dir = py.parent.resolve()
+        if py.exists() and not _same_python_env(py) and py_dir not in seen_dirs:
+            seen_dirs.add(py_dir)
             envs.append(("CONDA_PREFIX", py))
 
     has_local_venv = (base_cwd / ".venv").is_dir() or (base_cwd / "venv").is_dir()
     if not has_local_venv and not conda_prefix:
         for name, py in _discover_conda_envs():
-            if py.parent not in seen_dirs:
-                seen_dirs.add(py.parent)
+            py_dir = py.parent.resolve()
+            if py_dir not in seen_dirs:
+                seen_dirs.add(py_dir)
                 envs.append((f"conda:{name}", py))
 
     return envs
@@ -140,7 +145,7 @@ def env_info(*tools: str, cwd: str | Path = ".") -> str:
     for rel in (".venv/bin", "venv/bin", "node_modules/.bin"):
         vdir = base / rel
         if vdir.is_dir():
-            local_bin_dirs.add(vdir)
+            local_bin_dirs.add(vdir.resolve())
             bins = sorted(p.name for p in vdir.iterdir() if p.is_file() or p.is_symlink())[:20]
             venv_parts.append(f"{rel} [{', '.join(bins)}]")
     for label, py in detect_external_python_envs(base, skip_dirs=local_bin_dirs):

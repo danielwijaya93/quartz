@@ -807,8 +807,8 @@ async def test_detached_bash_appears_in_jobs_same_session(tmp_path: Path, monkey
         r = await client.exec_cell("h = bash('sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
-        # The cache is pushed synchronously on start, before any /jobs query.
-        assert any(job.get("pid") == pid for job in client._live_bash_jobs())
+        # Live query surfaces the detached job immediately, before any /jobs call.
+        assert any(job.get("pid") == pid for job in client.running_bash_jobs())
         result = cmd_jobs(SimpleNamespace(kernel=client), "")
         assert result is not None and result.kind == "list"
         assert any(item.get("pid") == pid for item in result.items)

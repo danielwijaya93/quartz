@@ -47,11 +47,28 @@ def _walk_tables(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
 def unresolved_global_names(table: symtable.SymbolTable, allowed: frozenset[str]) -> set[str]:
     """Names that are read somewhere but never bound at module scope nor in `allowed`."""
     bound = module_bound_names(table) | allowed
-    missing: set[str] = set()
+    # Treat `global X; X = ...` inside functions as module-bound.
     for scope in _walk_tables(table):
         for sym in scope.get_symbols():
-            if sym.is_referenced() and sym.is_global() and sym.get_name() not in bound:
-                missing.add(sym.get_name())
+            if sym.is_declared_global() and sym.is_assigned():
+                bound.add(sym.get_name())
+    missing: set[str] = set()
+
+    def _collect(scope: symtable.SymbolTable, class_bound: frozenset[str]) -> None:
+        is_annotation = scope.get_type() == "annotation" or scope.get_name() == "__annotate__"
+        for sym in scope.get_symbols():
+            if sym.is_referenced() and sym.is_global():
+                name = sym.get_name()
+                if name not in bound and not (is_annotation and name in class_bound):
+                    missing.add(name)
+        if scope.get_type() == "class":
+            class_bound = class_bound | {
+                s.get_name() for s in scope.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()
+            }
+        for child in scope.get_children():
+            _collect(child, class_bound)
+
+    _collect(table, frozenset())
     return missing
 
 

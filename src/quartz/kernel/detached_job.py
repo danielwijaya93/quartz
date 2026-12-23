@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import signal
 import time
 from pathlib import Path
@@ -23,9 +24,15 @@ __all__ = ["main"]
 
 
 def _write_atomic(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
-    tmp.replace(path)
+    os.replace(tmp, path)
+
+
+def _write_atomic_text(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 async def _amain(job_dir: Path) -> int:
@@ -52,6 +59,20 @@ async def _amain(job_dir: Path) -> int:
             },
         )
 
+    loop = asyncio.get_running_loop()
+    handle_ref: list[BashHandle] = []
+    terminated = False
+
+    def _terminate() -> None:
+        nonlocal terminated
+        terminated = True
+        if handle_ref:
+            handle_ref[0].kill(signal.SIGTERM, grace=3.0)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, _terminate)
+
     handle = BashHandle(
         command,
         timeout=meta.get("timeout"),
@@ -60,16 +81,10 @@ async def _amain(job_dir: Path) -> int:
         cwd=meta.get("cwd"),
         output_path=job_dir / "output.log",
     )
-    (job_dir / "child.pid").write_text(str(handle.pid), encoding="utf-8")
-
-    loop = asyncio.get_running_loop()
-
-    def _terminate() -> None:
+    handle_ref.append(handle)
+    _write_atomic_text(job_dir / "child.pid", str(handle.pid))
+    if terminated:
         handle.kill(signal.SIGTERM, grace=3.0)
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(sig, _terminate)
     await handle
     return 0
 

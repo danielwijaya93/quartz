@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import signal
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -59,6 +61,7 @@ class WarmWorkerPool:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
+                self._reap_sync(proc)
                 return
             if not loop.is_closed():
 
@@ -69,6 +72,27 @@ class WarmWorkerPool:
                 task = loop.create_task(_reap())
                 self._reap_tasks.add(task)
                 task.add_done_callback(self._reap_tasks.discard)
+
+    @staticmethod
+    def _reap_sync(proc: asyncio.subprocess.Process) -> None:
+        transport = getattr(proc, "_transport", None)
+        get_extra = getattr(transport, "get_extra_info", None)
+        subproc = get_extra("subprocess") if callable(get_extra) else None
+        if subproc is not None and hasattr(subproc, "wait"):
+            with contextlib.suppress(Exception):
+                subproc.wait(timeout=0.5)
+            return
+        pid = getattr(proc, "pid", None)
+        if isinstance(pid, int) and pid > 0:
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                try:
+                    wpid, _ = os.waitpid(pid, os.WNOHANG)
+                    if wpid != 0:
+                        break
+                except ChildProcessError, OSError:
+                    break
+                time.sleep(0.01)
 
     def discard(self) -> None:
         if self._warm_reaper is not None:
@@ -133,7 +157,7 @@ class WarmWorkerPool:
         if self.enabled:
             if self._warm_proc is None and self._warm_task is not None and not self._warm_task.done():
                 with contextlib.suppress(Exception):
-                    await self._warm_task
+                    await asyncio.shield(self._warm_task)
             warm = self._warm_proc
             if warm is not None:
                 self._warm_proc = None

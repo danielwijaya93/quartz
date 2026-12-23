@@ -7,7 +7,6 @@ import atexit
 import contextlib
 import dataclasses
 import threading
-import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -83,8 +82,6 @@ class BaseKernel:
         self._events: list[dict[str, Any]] = []
         self._event_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[bool]]] = []
         self._events_cond = threading.Condition()
-        self._running_bash_count = 0
-        self._running_bash_jobs: list[dict[str, Any]] = []
         self._headless = False
         self._scratch_dir: Path | None = None
         self._configured = False
@@ -134,12 +131,6 @@ class BaseKernel:
             self._scratch_dir = Path(scratch_dir).expanduser().resolve()
         self._configured = True
 
-    def _update_bg_count(self, count: int) -> None:
-        self._running_bash_count = count
-
-    def _update_bg_jobs(self, jobs: Any) -> None:
-        self._running_bash_jobs = [dict(j) for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
-
     def _push_event(self, msg: dict[str, Any]) -> None:
         with self._events_cond:
             self._events.append(msg)
@@ -150,30 +141,11 @@ class BaseKernel:
             self._resolve_async_future(loop, fut, True)
 
     def _handle_common_proto_message(self, msg: dict[str, Any]) -> bool:
-        """Handle bg_count / bg_jobs / event frames; return True if consumed."""
-        msg_type = msg.get("type")
-        if msg_type == "bg_count":
-            self._update_bg_count(int(msg.get("count", 0)))
-            return True
-        if msg_type == "bg_jobs":
-            self._update_bg_jobs(msg.get("jobs"))
-            return True
-        if msg_type == "event":
+        """Handle event frames; return True if consumed."""
+        if msg.get("type") == "event":
             self._push_event(msg)
             return True
         return False
-
-    def _live_bash_jobs(self) -> list[dict[str, Any]]:
-        """Return running bash job snapshots with elapsed_s recomputed from started_at."""
-        now = time.time()
-        out: list[dict[str, Any]] = []
-        for job in self._running_bash_jobs:
-            fresh = dict(job)
-            started_at = job.get("started_at")
-            if isinstance(started_at, (int, float)) and not isinstance(started_at, bool):
-                fresh["elapsed_s"] = max(0.0, now - float(started_at))
-            out.append(fresh)
-        return out
 
     def has_pending_events(self) -> bool:
         with self._events_cond:
