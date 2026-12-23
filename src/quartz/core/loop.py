@@ -687,7 +687,7 @@ def _parse_tool_calls(
 
 
 async def _await_cells_or_abort(
-    cell_tasks: list[asyncio.Task[CellResult]],
+    cell_tasks: list[asyncio.Task[CellResult | KeyboardInterrupt]],
     abort_event: asyncio.Event | None,
 ) -> list[CellResult]:
     abort_task: asyncio.Task[bool] | None = (
@@ -707,11 +707,20 @@ async def _await_cells_or_abort(
                 exc = task.exception()
                 if exc is not None:
                     raise exc
+                val = task.result()
+                if isinstance(val, KeyboardInterrupt):
+                    raise val
             if all(t.done() for t in cell_tasks):
                 break
-        return [t.result() for t in cell_tasks]
+        out: list[CellResult] = []
+        for task in cell_tasks:
+            val = task.result()
+            if isinstance(val, KeyboardInterrupt):
+                raise val
+            out.append(val)
+        return out
     finally:
-        to_cancel = [t for t in (*cell_tasks, *( (abort_task,) if abort_task is not None else () )) if not t.done()]
+        to_cancel = [t for t in (*cell_tasks, *((abort_task,) if abort_task is not None else ())) if not t.done()]
         for task in to_cancel:
             task.cancel()
         for task in to_cancel:
@@ -741,11 +750,14 @@ async def _execute_ipython_calls(
         observer.on_tool_call(tc_id, code or "")
     observer.on_status("Running ipython...")
 
-    async def _run_one_cell(idx: int) -> CellResult:
+    async def _run_one_cell(idx: int) -> CellResult | KeyboardInterrupt:
         tc_id, _, raw_code, cell_timeout = parsed_calls[idx]
         code_str = raw_code or ""
         t0 = time.monotonic()
-        cell_res = await kernel.exec_cell(code_str, timeout=cell_timeout)
+        try:
+            cell_res = await kernel.exec_cell(code_str, timeout=cell_timeout)
+        except KeyboardInterrupt as ki:
+            return ki
         duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
         record_cell_trace(
             CellTraceEntry(
