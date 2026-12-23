@@ -449,6 +449,8 @@ class ThreadActor:
             await self._close_runtime_client(rt)
         if lock_handle is not None:
             await asyncio.to_thread(_release_session_lock, lock_handle)
+        if rt is not None:
+            logger.info("Parked idle thread %s (session %s)", self.thread_id, rt.active_session.id)
 
     async def _download_attachments_raw(self, rt: AgentRuntime, msg: InboundMessage) -> list[Path]:
         if not msg.attachments:
@@ -731,6 +733,12 @@ class ThreadActor:
             recipient=recipient,
         )
         provider_id = await self.adapter.send_reply(reply)
+        logger.info(
+            "Sent reply on thread %s (attachments=%d, provider_id=%s)",
+            self.thread_id,
+            len(attachments),
+            provider_id or "-",
+        )
         await asyncio.to_thread(
             self.store.record_outbound,
             self.channel,
@@ -848,6 +856,13 @@ class ChannelGateway:
         )
         if not claimed:
             return
+        logger.info(
+            "Received %s message %s on thread %s from %s",
+            msg.channel,
+            msg.message_id,
+            msg.thread_id,
+            msg.sender,
+        )
         actor = self._get_or_create_actor(msg.thread_id)
         await actor.enqueue(msg)
 

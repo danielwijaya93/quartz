@@ -435,7 +435,10 @@ class AgentMailAdapter:
             if event_type == "error":
                 logger.warning("AgentMail WebSocket server error event: %s", event)
                 continue
-            if event_type in {"subscribed", "pong"}:
+            if event_type == "subscribed":
+                logger.info("AgentMail WebSocket subscribed to %s", self.inbox_id)
+                continue
+            if event_type == "pong":
                 continue
             if not _is_message_received_event(event):
                 continue
