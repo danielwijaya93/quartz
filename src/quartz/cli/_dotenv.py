@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+
+_DOTENV_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+_DOTENV_ESCAPE_RE = re.compile(r'\\([nrt"\\])')
 
 
 def parse_and_load_dotenv(path: Path) -> None:
@@ -29,7 +33,7 @@ def parse_and_load_dotenv(path: Path) -> None:
             quote = val[0]
             val = val[1:-1]
             if quote == '"':
-                val = val.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace('\\"', '"')
+                val = _DOTENV_ESCAPE_RE.sub(lambda m: _DOTENV_ESCAPES[m.group(1)], val)
         else:
             hash_idx = val.find(" #")
             if hash_idx != -1:

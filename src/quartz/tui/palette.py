@@ -8,6 +8,7 @@ accents while still letting the terminal own the background canvas.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import os
 
 from rich.style import Style
@@ -287,12 +288,16 @@ def set_active_palette(palette: Palette) -> None:
     _active = palette
 
 
-def rich_theme(palette: Palette | None = None) -> RichTheme:
-    """A Rich theme that maps the markup colour names onto ``palette`` roles."""
-    source = palette or active_palette()
+@functools.lru_cache(maxsize=32)
+def _rich_theme_cached(source: Palette) -> RichTheme:
     styles: dict[str, str] = {}
     for name, role in _TRANSCRIPT_ROLES.items():
         color = getattr(source, role).color
         styles[name] = color.name if color is not None else name
     styles["markdown.code"] = f"bold {styles['cyan']}"
     return RichTheme(styles)
+
+
+def rich_theme(palette: Palette | None = None) -> RichTheme:
+    """A Rich theme that maps the markup colour names onto ``palette`` roles."""
+    return _rich_theme_cached(palette or active_palette())

@@ -53,7 +53,7 @@ def kitty_sequence(data_b64: str, cols: int) -> str:
     out: list[str] = []
     for idx, chunk in enumerate(chunks):
         more = 1 if idx < len(chunks) - 1 else 0
-        control = f"a=T,f=100,c={cols},m={more}" if idx == 0 else f"m={more}"
+        control = f"a=T,f=100,c={cols},q=2,m={more}" if idx == 0 else f"m={more}"
         out.append(f"\x1b_G{control};{chunk}\x1b\\")
     return "".join(out)
 

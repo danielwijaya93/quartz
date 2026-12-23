@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from rich.cells import cell_len
@@ -9,25 +10,76 @@ from rich.text import Text
 
 from quartz.tui.native_keys import InputEvent, PasteEvent
 
+_TAB_WIDTH = 4
+
+
+def _is_cluster_extender(ch: str) -> bool:
+    cp = ord(ch)
+    if 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF or 0x1F3FB <= cp <= 0x1F3FF:
+        return True
+    return unicodedata.category(ch) in ("Mn", "Mc", "Me")
+
+
+def _grapheme_spans(line: str) -> list[tuple[int, int]]:
+    """Split *line* into approximate grapheme-cluster index ranges ``(start, end)``."""
+    if not line:
+        return []
+    spans: list[tuple[int, int]] = []
+    n = len(line)
+    start = 0
+    i = 1
+    while i < n:
+        ch = line[i]
+        prev = line[i - 1]
+        if prev == "\u200d" or ch == "\u200d" or _is_cluster_extender(ch):
+            i += 1
+            continue
+        spans.append((start, i))
+        start = i
+        i += 1
+    spans.append((start, n))
+    return spans
+
+
+def _expand_display_cluster(cluster: str, col_offset: int) -> str:
+    if cluster == "\t":
+        return " " * (_TAB_WIDTH - (col_offset % _TAB_WIDTH))
+    return cluster
+
 
 def _wrap_line(line: str, width: int) -> list[tuple[int, int, str]]:
-    """Wrap one logical line into visual segments ``(start_col, end_col, text)``."""
+    """Wrap one logical line into visual segments ``(start_col, end_col, display_text)``."""
     width = max(1, width)
     if not line:
         return [(0, 0, "")]
     segments: list[tuple[int, int, str]] = []
-    start = 0
+    seg_start = 0
+    seg_parts: list[str] = []
     col_w = 0
-    for idx, ch in enumerate(line):
-        w = max(0, cell_len(ch))
+    for s_idx, e_idx in _grapheme_spans(line):
+        disp = _expand_display_cluster(line[s_idx:e_idx], col_w)
+        w = max(0, cell_len(disp))
         if col_w > 0 and col_w + w > width:
-            segments.append((start, idx, line[start:idx]))
-            start = idx
+            segments.append((seg_start, s_idx, "".join(seg_parts)))
+            seg_start = s_idx
+            disp = _expand_display_cluster(line[s_idx:e_idx], 0)
+            w = max(0, cell_len(disp))
+            seg_parts = [disp]
             col_w = w
         else:
+            seg_parts.append(disp)
             col_w += w
-    segments.append((start, len(line), line[start:]))
+    segments.append((seg_start, len(line), "".join(seg_parts)))
     return segments
+
+
+def _display_width_slice(line: str, start: int, end: int, initial_col: int = 0) -> int:
+    """Display cell width of ``line[start:end]`` with tabs expanded and ZWJ clusters intact."""
+    col = initial_col
+    for s_idx, e_idx in _grapheme_spans(line[start:end]):
+        disp = _expand_display_cluster(line[start + s_idx : start + e_idx], col)
+        col += max(0, cell_len(disp))
+    return col - initial_col
 
 
 class _DocumentAdapter:
@@ -309,6 +361,8 @@ class TextBuffer:
         width = max(1, width)
         if not self._multiline:
             return self._render_single_line(width)
+        if len(self._lines) == 1 and not self._lines[0] and self._placeholder:
+            return RenderedEditor([Text(self._placeholder[:width], style="dim")], (0, 0))
         visual_rows: list[str] = []
         cursor_vrow = 0
         cursor_vcol = 0
@@ -322,7 +376,7 @@ class TextBuffer:
                     is_last_seg = seg_idx == len(segs) - 1
                     if s_col <= self._col < e_col or (is_last_seg and self._col == e_col):
                         cursor_vrow = vrow
-                        cursor_vcol = cell_len(display_line[s_col : self._col])
+                        cursor_vcol = _display_width_slice(display_line, s_col, self._col)
                         if cursor_vcol >= width:
                             cursor_vcol = max(0, width - 1)
         if not visual_rows:
@@ -340,8 +394,6 @@ class TextBuffer:
             self._scroll_top = 0
             visible = visual_rows
 
-        if not self.text and self._placeholder:
-            return RenderedEditor([Text(self._placeholder[:width], style="dim")], (0, 0))
         return RenderedEditor([Text(row) for row in visible], (cursor_vrow, cursor_vcol))
 
     def _render_single_line(self, width: int) -> RenderedEditor:
@@ -349,22 +401,30 @@ class TextBuffer:
         if not raw and self._placeholder:
             return RenderedEditor([Text(self._placeholder[:width], style="dim")], (0, 0))
         display = "•" * len(raw) if self._password else raw
-        cursor_x = cell_len(display[: self._col])
-        if cell_len(display) < width:
-            return RenderedEditor([Text(display)], (0, cursor_x))
-        # Horizontal window keeping cursor visible (O(N) incremental width)
-        start = 0
+        spans = _grapheme_spans(display)
+        clusters: list[tuple[int, int, str, int]] = []
+        total_w = 0
+        cursor_x = 0
+        for s_idx, e_idx in spans:
+            disp = _expand_display_cluster(display[s_idx:e_idx], total_w)
+            w = max(0, cell_len(disp))
+            if s_idx < self._col:
+                cursor_x += w
+            clusters.append((s_idx, e_idx, disp, w))
+            total_w += w
+        if total_w < width:
+            return RenderedEditor([Text("".join(c[2] for c in clusters))], (0, cursor_x))
+        # Horizontal window keeping cursor visible on cluster boundaries.
+        start_c = 0
         vis_cursor_x = cursor_x
-        while start < self._col and vis_cursor_x >= width:
-            vis_cursor_x -= max(0, cell_len(display[start]))
-            start += 1
-        end = start
+        while start_c < len(clusters) and clusters[start_c][0] < self._col and vis_cursor_x >= width:
+            vis_cursor_x -= clusters[start_c][3]
+            start_c += 1
+        out: list[str] = []
         used = 0
-        while end < len(display):
-            w = max(0, cell_len(display[end]))
+        for _, _, disp, w in clusters[start_c:]:
             if used + w > width:
                 break
+            out.append(disp)
             used += w
-            end += 1
-        vis = display[start:end]
-        return RenderedEditor([Text(vis)], (0, min(width - 1, vis_cursor_x)))
+        return RenderedEditor([Text("".join(out))], (0, min(width - 1, vis_cursor_x)))

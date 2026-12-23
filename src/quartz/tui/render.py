@@ -147,35 +147,55 @@ class MarkdownBlockStreamer:
 
     def __init__(self, emit: Callable[[str], None]) -> None:
         self._emit = emit
-        self._tail = ""
+        self._tail_chunks: list[str] = []
         self._block_lines: list[str] = []
-        self._in_fence = False
+        self._fence: tuple[str, int] | None = None
+
+    @staticmethod
+    def _fence_marker(stripped: str) -> tuple[str, int, str] | None:
+        if not stripped or stripped[0] not in ("`", "~"):
+            return None
+        ch = stripped[0]
+        count = len(stripped) - len(stripped.lstrip(ch))
+        if count < 3:
+            return None
+        return ch, count, stripped[count:]
 
     def feed(self, chunk: str) -> None:
-        self._tail += chunk.replace("\r\n", "\n")
-        if "\n" not in self._tail:
+        normalized = chunk.replace("\r\n", "\n")
+        self._tail_chunks.append(normalized)
+        if "\n" not in normalized:
             return
 
-        last_nl = self._tail.rfind("\n")
-        complete = self._tail[: last_nl + 1]
-        self._tail = self._tail[last_nl + 1 :]
+        tail = "".join(self._tail_chunks)
+        last_nl = tail.rfind("\n")
+        complete = tail[: last_nl + 1]
+        remainder = tail[last_nl + 1 :]
+        self._tail_chunks = [remainder] if remainder else []
 
         for line in complete.splitlines(keepends=True):
             stripped = line.strip()
-            if stripped.startswith(("```", "~~~")):
-                self._in_fence = not self._in_fence
+            marker = self._fence_marker(stripped)
+            if marker is not None:
+                ch, count, rest = marker
+                if self._fence is None:
+                    # CommonMark: backtick fence info strings cannot contain backticks.
+                    if ch != "`" or "`" not in rest:
+                        self._fence = (ch, count)
+                elif ch == self._fence[0] and count >= self._fence[1] and rest == "":
+                    self._fence = None
             self._block_lines.append(line)
-            if not self._in_fence and stripped == "":
+            if self._fence is None and stripped == "":
                 block = "".join(self._block_lines).strip()
                 self._block_lines.clear()
                 if block:
                     self._emit(block)
 
     def flush(self) -> None:
-        block = ("".join(self._block_lines) + self._tail).strip()
+        block = ("".join(self._block_lines) + "".join(self._tail_chunks)).strip()
         self._block_lines.clear()
-        self._tail = ""
-        self._in_fence = False
+        self._tail_chunks.clear()
+        self._fence = None
         if block:
             self._emit(block)
 
@@ -284,6 +304,18 @@ def _active_printer() -> BlockPrinter:
     return printer
 
 
+_WRAP_CONSOLE_LOCK = threading.Lock()
+_WRAP_CONSOLE_CACHE: tuple[int, Console] | None = None
+
+
+def _get_wrap_console(inner_width: int) -> Console:
+    global _WRAP_CONSOLE_CACHE
+    with _WRAP_CONSOLE_LOCK:
+        if _WRAP_CONSOLE_CACHE is None or _WRAP_CONSOLE_CACHE[0] != inner_width:
+            _WRAP_CONSOLE_CACHE = (inner_width, Console(width=inner_width, color_system=None))
+        return _WRAP_CONSOLE_CACHE[1]
+
+
 def _render_prefixed_lines(
     text_or_str: str | Text,
     *,
@@ -300,7 +332,7 @@ def _render_prefixed_lines(
 
     raw_lines = source.split("\n", allow_blank=True) or [Text("", style=text_style)]
     wrapped_lines: list[Text] = []
-    wrap_console = Console(width=inner_width, color_system=None)
+    wrap_console = _get_wrap_console(inner_width)
     for raw_line in raw_lines:
         parts = raw_line.wrap(wrap_console, inner_width) if raw_line.plain else []
         if not parts:

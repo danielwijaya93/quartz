@@ -32,19 +32,27 @@ __all__ = [
 ]
 
 
+def _current_at_token(text_before_cursor: str) -> str | None:
+    """Return the ``@path`` token immediately left of the cursor, or None."""
+    if not text_before_cursor or text_before_cursor[-1].isspace():
+        return None
+    idx = len(text_before_cursor) - 1
+    while idx >= 0 and not text_before_cursor[idx].isspace():
+        idx -= 1
+    word = text_before_cursor[idx + 1 :]
+    return word if word.startswith("@") else None
+
+
 def is_completion_trigger(text_before_cursor: str) -> bool:
     """Fast check for whether *text_before_cursor* can trigger `/cmd`, `/cmd arg`, or `@file` completions."""
     if text_before_cursor.startswith("/"):
-        if " " not in text_before_cursor:
+        if not any(ch.isspace() for ch in text_before_cursor):
             return True
-        _cmd, rest = text_before_cursor.split(" ", 1)
-        if " " not in rest and not rest.startswith("@"):
-            return True
-    stripped = text_before_cursor.rstrip()
-    if not stripped:
-        return False
-    word_start = text_before_cursor.rfind(" ", 0, len(stripped))
-    return text_before_cursor[word_start + 1 :].startswith("@")
+        if " " in text_before_cursor:
+            _cmd, rest = text_before_cursor.split(" ", 1)
+            if not any(ch.isspace() for ch in rest) and not rest.startswith("@"):
+                return True
+    return _current_at_token(text_before_cursor) is not None
 
 
 class CompletionDebouncer:

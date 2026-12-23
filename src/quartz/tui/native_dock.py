@@ -95,6 +95,7 @@ class NativeDock(DockInputFlowMixin):
         self._replay_buffer: list[str] = []
         self._bg_count = 0
         self._bg_jobs: list[dict[str, Any]] = []
+        self._bg_jobs_sig: tuple[tuple[Any, ...], ...] = ()
         self._live_renderable: Any | None = None
         self._transient_status: Any | None = None
         self._command_output: list[Any] | None = None
@@ -288,11 +289,11 @@ class NativeDock(DockInputFlowMixin):
         self._refresh_completions()
         self._schedule_paint()
 
-    def _handle_clipboard_image_paste(self) -> None:
+    async def _handle_clipboard_image_paste(self) -> None:
         from quartz.core.providers_service import check_media_support
         from quartz.tui.clipboard import read_clipboard_image
 
-        att = read_clipboard_image()
+        att = await asyncio.to_thread(read_clipboard_image)
         if att is None:
             return
         pending = getattr(self.rt, "pending_images", None)
@@ -314,7 +315,7 @@ class NativeDock(DockInputFlowMixin):
             self._launch_immediate(self._open_command_palette)
             return
         if key in ("ctrl+v", "alt+v"):
-            self._handle_clipboard_image_paste()
+            self._launch_immediate(self._handle_clipboard_image_paste)
             return
         if key in ("ctrl+j", "shift+enter", "alt+enter"):
             self._editor.insert("\n")
@@ -511,10 +512,22 @@ class NativeDock(DockInputFlowMixin):
 
     def _refresh_bg_count(self) -> None:
         count, jobs = query_running_bash(self.rt)
+        sig = tuple(
+            (
+                j.get("pid"),
+                j.get("kind"),
+                j.get("command"),
+                j.get("description"),
+                j.get("schedule"),
+                j.get("started_at"),
+            )
+            for j in jobs
+        )
         with self._lock:
-            changed = count != self._bg_count or jobs != self._bg_jobs
+            changed = count != self._bg_count or sig != getattr(self, "_bg_jobs_sig", ())
             self._bg_count = count
             self._bg_jobs = jobs
+            self._bg_jobs_sig = sig
         if changed:
             self._invalidate()
 
@@ -599,7 +612,7 @@ class NativeDock(DockInputFlowMixin):
             if self._modal_stack:
                 if self._modal_stack[-1].on_tick():
                     self._schedule_paint()
-            elif self._turn_running or self._aborting or self._bg_count > 0:
+            elif self._turn_running or self._aborting or self._transient_status is not None:
                 refresh_tick(cast("DockHost", self))
 
     async def _bg_watcher_loop(self) -> None:

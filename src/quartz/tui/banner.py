@@ -9,11 +9,15 @@ import dataclasses
 import os
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from rich.cells import cell_len
 from rich.text import Text
 
-from quartz.core.loop import TurnUsage
 from quartz.tui.palette import ANSI_PALETTE, Palette
+
+if TYPE_CHECKING:
+    from quartz.core.loop import TurnUsage
 
 _SEP = " · "
 _BRANCH_CACHE: dict[str, tuple[float, str]] = {}
@@ -66,14 +70,23 @@ def _short_path(path: str | Path) -> str:
 
 
 def _truncate_cwd(cwd: str, max_len: int) -> str:
-    """Truncate a collapsed path to fit within ``max_len``, preserving the tail."""
-    if len(cwd) <= max_len:
+    """Truncate a collapsed path to fit within ``max_len`` terminal cells, preserving the tail."""
+    if cell_len(cwd) <= max_len:
         return cwd
     if max_len <= 0:
         return ""
     if max_len == 1:
         return "…"
-    return "…" + cwd[-(max_len - 1) :]
+    budget = max_len - 1
+    used = 0
+    kept: list[str] = []
+    for ch in reversed(cwd):
+        w = max(0, cell_len(ch))
+        if used + w > budget:
+            break
+        kept.append(ch)
+        used += w
+    return "…" + "".join(reversed(kept))
 
 
 def _sanitize_branch(branch: str | None) -> str | None:
@@ -221,12 +234,12 @@ def _banner_lines(state: BannerState, width: int, palette: Palette = ANSI_PALETT
     # cwd gives up its head, before anything else is cut.
     avail = clamped_width - right.cell_len - 1
     if avail >= 1:
-        room_for_cwd = avail - (len(_SEP) + len(branch) if branch else 0)
+        room_for_cwd = avail - (cell_len(_SEP) + cell_len(branch) if branch else 0)
         if branch and room_for_cwd < 4:
             branch = None
             left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
             room_for_cwd = avail
-        if room_for_cwd >= 1 and len(cwd_text) > room_for_cwd:
+        if room_for_cwd >= 1 and cell_len(cwd_text) > room_for_cwd:
             cwd_text = _truncate_cwd(cwd_text, room_for_cwd)
             left = _join_groups(_build_left_groups(cwd_text, branch, palette), palette)
         if left.cell_len + right.cell_len + 1 <= clamped_width:

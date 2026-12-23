@@ -332,12 +332,12 @@ def _bootstrap_options(args: argparse.Namespace) -> BootstrapOptions:
         provider=args.provider,
         model=args.model,
         effort=args.effort,
-        headless=bool(args.prompt),
+        headless=args.prompt is not None,
         resume_id=args.resume,
         fork=args.fork,
         cont=args.cont,
         verbose=args.verbose,
-        plain_output=bool(args.prompt) or not sys.stdout.isatty(),
+        plain_output=(args.prompt is not None) or not sys.stdout.isatty(),
         progress_every=args.progress_every,
         meter=getattr(args, "meter", True),
     )
@@ -433,26 +433,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 def _close_runtime_resources(rt: AgentRuntime) -> None:
     import asyncio
+    import logging
 
+    log = logging.getLogger(__name__)
     rt.kernel.close()
-    aclose_client = getattr(rt.client, "aclose", None)
-    if callable(aclose_client):
+
+    async def _aclose_all() -> None:
+        aclose_client = getattr(rt.client, "aclose", None)
+        if callable(aclose_client):
+            try:
+                res = aclose_client()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                log.debug("Client close on exit failed", exc_info=True)
         try:
-            res = aclose_client()
-            if asyncio.iscoroutine(res):
-                asyncio.run(res)
+            from quartz.providers.http_pool import close_shared_async_http_clients
+
+            await close_shared_async_http_clients()
         except Exception:
-            import logging
+            log.debug("HTTP pool close on exit failed", exc_info=True)
 
-            logging.getLogger(__name__).debug("Client close on exit failed", exc_info=True)
-    try:
-        from quartz.providers.http_pool import close_shared_async_http_clients
-
-        asyncio.run(close_shared_async_http_clients())
-    except Exception:
-        import logging
-
-        logging.getLogger(__name__).debug("HTTP pool close on exit failed", exc_info=True)
+    asyncio.run(_aclose_all())
 
 
 def main() -> None:
@@ -489,6 +491,8 @@ def main() -> None:
 
     parser = _build_arg_parser()
     args = parser.parse_args()
+    if args.prompt is not None and not args.prompt.strip():
+        parser.error("-p/--prompt cannot be empty")
     if args.fork and not args.resume and not args.cont:
         parser.error("--fork requires -r <session-id> (or -c)")
 
@@ -516,11 +520,25 @@ def main() -> None:
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr.idle()
     try:
-        if args.prompt:
+        if args.prompt is not None:
             exit_code = _run_headless(rt, args.prompt, args.image)
             if exit_code:
                 sys.exit(exit_code)
         else:
+            if args.image:
+                from pathlib import Path
+
+                from quartz.core.images import load_media_file
+
+                for raw_media in args.image:
+                    media_path = Path(raw_media).expanduser()
+                    if not media_path.is_absolute():
+                        media_path = rt.cwd / media_path
+                    try:
+                        rt.pending_images.append(load_media_file(media_path))
+                    except (FileNotFoundError, ValueError) as exc:
+                        _print_error(str(exc))
+                        sys.exit(1)
             _run_interactive(rt, resumed)
     finally:
         herdr.stop(clear_resume=not received_sigterm)

@@ -8,24 +8,24 @@ parses its flags here; the flows it runs are interactive and live in
 from __future__ import annotations
 
 import argparse
-import asyncio
 import sys
 from typing import Any
 
-from rich.markup import escape
-
-from quartz.mcp.config import (
-    add_mcp_server,
-    default_mcp_config_path,
-    load_raw_mcp_config,
-    remove_mcp_server,
-    set_mcp_server_enabled,
-)
-from quartz.mcp.oauth import delete_mcp_auth, has_mcp_tokens, login_mcp_server
-from quartz.providers.registry import PROVIDERS
-from quartz.tui.render import console
+from quartz.providers.catalog import PROVIDERS
 
 __all__ = ["_handle_auth_cli", "_handle_mcp_cli"]
+
+
+def _console() -> Any:
+    from quartz.tui.render import console
+
+    return console
+
+
+def _escape(text: str) -> str:
+    from rich.markup import escape
+
+    return escape(text)
 
 
 def _handle_auth_cli(argv: list[str]) -> None:
@@ -46,6 +46,8 @@ def _handle_auth_cli(argv: list[str]) -> None:
 
     args = parser.parse_args(argv)
 
+    import asyncio
+
     from quartz.tui.provider_setup import _login_provider, _logout_provider, show_auth_status
 
     if args.action == "login":
@@ -65,7 +67,7 @@ def _parse_kv_pairs(items: list[str], flag_name: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in items:
         if "=" not in item:
-            console.print(f"[red]Error: {flag_name} expects KEY=VALUE, got {item!r}[/red]")
+            _console().print(f"[red]Error: {flag_name} expects KEY=VALUE, got {item!r}[/red]")
             sys.exit(2)
         k, v = item.split("=", 1)
         out[k.strip()] = v
@@ -107,6 +109,11 @@ def _build_mcp_parser() -> argparse.ArgumentParser:
 
 
 def _mcp_list(cfg_path: Any) -> None:
+    from quartz.mcp.config import load_raw_mcp_config
+    from quartz.mcp.oauth import has_mcp_tokens
+
+    console = _console()
+    escape = _escape
     servers = load_raw_mcp_config(cfg_path)
     if not servers:
         console.print(f"[dim]No MCP servers configured in {cfg_path}[/dim]")
@@ -132,6 +139,10 @@ def _mcp_list(cfg_path: Any) -> None:
 
 
 def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
+    from quartz.mcp.config import load_raw_mcp_config, set_mcp_server_enabled
+
+    console = _console()
+    escape = _escape
     target_enabled = args.action == "enable"
     targets = sorted(load_raw_mcp_config(cfg_path).keys()) if args.all else list(args.names)
     if not targets:
@@ -148,6 +159,10 @@ def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
 
 
 def _mcp_add(args: argparse.Namespace, cfg_path: Any) -> None:
+    from quartz.mcp.config import add_mcp_server
+
+    console = _console()
+    escape = _escape
     spec: dict[str, Any] = {}
     if args.url:
         spec["url"] = args.url
@@ -172,6 +187,13 @@ def _mcp_add(args: argparse.Namespace, cfg_path: Any) -> None:
 
 
 def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
+    import asyncio
+
+    from quartz.mcp.config import load_raw_mcp_config
+    from quartz.mcp.oauth import login_mcp_server
+
+    console = _console()
+    escape = _escape
     servers = load_raw_mcp_config(cfg_path)
     target_spec = servers.get(args.name)
     if target_spec is None:
@@ -197,12 +219,16 @@ def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
 
 def _handle_mcp_cli(argv: list[str]) -> None:
     args = _build_mcp_parser().parse_args(argv)
+    from quartz.mcp.config import default_mcp_config_path, remove_mcp_server
+
     cfg_path = default_mcp_config_path()
 
     match args.action:
         case "list":
             _mcp_list(cfg_path)
         case "remove":
+            console = _console()
+            escape = _escape
             if remove_mcp_server(args.name, cfg_path):
                 console.print(f"[green]Removed MCP server '{escape(args.name)}' from {escape(str(cfg_path))}[/green]")
             else:
@@ -215,6 +241,10 @@ def _handle_mcp_cli(argv: list[str]) -> None:
         case "login":
             _mcp_login(args, cfg_path)
         case "logout":
+            from quartz.mcp.oauth import delete_mcp_auth
+
+            console = _console()
+            escape = _escape
             if delete_mcp_auth(args.name):
                 console.print(f"[green]Logged out of MCP server '{escape(args.name)}'[/green]")
             else:

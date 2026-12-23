@@ -122,6 +122,22 @@ class NativeSettingsScreen(NativeModal):
         self._cursor = 0
         self._status = ""
         self._status_error = False
+        self._settings_cache: Any = None
+        self._model_cfg_cache: dict[str, Any] | None = None
+
+    def _get_settings(self) -> Any:
+        if self._settings_cache is None:
+            self._settings_cache = load_settings()
+        return self._settings_cache
+
+    def _get_model_config(self) -> dict[str, Any]:
+        if self._model_cfg_cache is None:
+            self._model_cfg_cache = load_model_config()
+        return self._model_cfg_cache
+
+    def _invalidate_caches(self) -> None:
+        self._settings_cache = None
+        self._model_cfg_cache = None
 
     def _refilter(self) -> None:
         q = self._search.text.strip().lower()
@@ -139,7 +155,7 @@ class NativeSettingsScreen(NativeModal):
 
     def _current_value(self, item: _SettingItem, settings: Any = None) -> str:
         if settings is None:
-            settings = load_settings()
+            settings = self._get_settings()
         if item.key == "theme":
             name = getattr(self._host, "_theme_name", None) or settings.theme or DEFAULT_THEME
             return f"{name} (terminal)" if uses_terminal_palette(name) else name
@@ -150,7 +166,7 @@ class NativeSettingsScreen(NativeModal):
         if item.kind == "int":
             return str(self._int_value(item.key))
         if item.kind == "picker":
-            cfg = load_model_config()
+            cfg = self._get_model_config()
             if cfg.get("provider") and cfg.get("model"):
                 effort = cfg.get("effort")
                 return f"{cfg['provider']} / {cfg['model']}" + (f" \u00b7 {effort}" if effort else "")
@@ -159,12 +175,13 @@ class NativeSettingsScreen(NativeModal):
 
     def _apply_cmd(self, arg: str) -> None:
         res = cmd_settings(self._rt, arg)
+        self._invalidate_caches()
         if isinstance(res, CommandResult):
             self._status = res.message
             self._status_error = res.kind == "error"
 
     def _step_item(self, item: _SettingItem, delta: int) -> None:
-        settings = load_settings()
+        settings = self._get_settings()
         if item.kind == "theme":
             names = native_theme_names()
             cur = getattr(self._host, "_theme_name", None) or settings.theme or DEFAULT_THEME
@@ -249,7 +266,7 @@ class NativeSettingsScreen(NativeModal):
         search_line.append(prefix, style="dim")
         search_line.append_text(s_ed.lines[0])
         body: list[Text] = [search_line, Text("")]
-        settings = load_settings()
+        settings = self._get_settings()
         rows = [(item.label, self._current_value(item, settings=settings)) for item in self._visible]
         body.extend(_chevron_rows(rows, self._cursor, empty_text="No matching settings."))
         cursor_pos = (0, len(prefix) + s_ed.cursor[1])
@@ -601,7 +618,24 @@ class NativeActivityScreen(NativeModal):
     def _render_detail(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
         job = self._detail_job or {"pid": self._detail_pid, "command": ""}
         content_width = max(20, width - 4)
-        all_lines = self._build_detail_lines(job, content_width)
+        job_sig = (
+            job.get("pid"),
+            job.get("kind"),
+            job.get("command"),
+            job.get("status"),
+            job.get("exit_code"),
+            job.get("timed_out"),
+            job.get("started_at"),
+            int(float(job.get("elapsed_s", job.get("duration", 0.0)) or 0.0)),
+            job.get("cwd"),
+        )
+        cache_key = (self._detail_pid, job_sig, self._detail_output, content_width)
+        cached = getattr(self, "_detail_lines_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            all_lines = cached[1]
+        else:
+            all_lines = self._build_detail_lines(job, content_width)
+            self._detail_lines_cache = (cache_key, all_lines)
         total = len(all_lines)
         self._last_total_lines = total
         vh = self._viewport_height()
@@ -816,7 +850,14 @@ class NativeMcpScreen(NativeModal):
             return
         spec: dict[str, Any] = {"transport": transport}
         if transport == "stdio":
-            parts = shlex.split(target)
+            try:
+                parts = shlex.split(target)
+            except ValueError as exc:
+                self._status = f"Invalid command: {exc}"
+                return
+            if not parts:
+                self._status = "Command cannot be empty."
+                return
             spec["command"] = parts[0]
             spec["args"] = parts[1:]
         else:

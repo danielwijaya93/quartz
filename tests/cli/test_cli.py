@@ -76,3 +76,22 @@ print(loaded)
         check=True,
     )
     assert res.stdout.strip() == "[]"
+
+
+def test_dotenv_double_quoted_backslash_escapes(tmp_path: Path, monkeypatch: Any) -> None:
+    import os
+
+    from quartz.cli._dotenv import parse_and_load_dotenv
+
+    env_file = tmp_path / ".env"
+    env_file.write_text('QUARTZ_ESC_TEST="a\\\\nb\\nc"\n', encoding="utf-8")
+    monkeypatch.delenv("QUARTZ_ESC_TEST", raising=False)
+    parse_and_load_dotenv(env_file)
+    assert os.environ["QUARTZ_ESC_TEST"] == "a\\nb\nc"
+
+
+def test_empty_prompt_flag_rejected(monkeypatch: Any) -> None:
+    monkeypatch.setattr(cli.sys, "argv", ["quartz", "-p", ""])
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+    assert exc_info.value.code == 2

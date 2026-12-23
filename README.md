@@ -152,7 +152,7 @@ docker run --rm -it \
 | `/jobs` | Live background-job dashboard: bash jobs and subagent workers |
 | `/new` / `/resume` | Start a new session or resume an existing one |
 
-The interactive dock is an inline Textual app that preserves your terminal's native scrollback. Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking for clicking completions and modals.
+The interactive dock is a native ANSI inline dock that preserves your terminal's native scrollback. Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking for clicking completions and modals.
 
 ## Remote & Mobile Access (`quartz serve` + Android APK)
 
