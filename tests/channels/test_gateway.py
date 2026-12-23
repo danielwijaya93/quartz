@@ -1696,3 +1696,99 @@ async def test_shutdown_abort_reports_restart_instead_of_user_requested(tmp_path
     assert "restarted or shut down" in adapter.sent[0].text
     assert "as requested" not in adapter.sent[0].text
     await gw.shutdown()
+
+
+async def test_gateway_shutdown_during_active_turn_does_not_deadlock(tmp_path: Path) -> None:
+    """gw.shutdown() during an active turn must exit promptly (not hang for idle_timeout_s) and not start queued mail."""
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    started = asyncio.Event()
+    turn_calls = 0
+
+    async def blocking_loop(
+        client: Any,
+        model: str,
+        sys_prompt: str,
+        messages: list[dict[str, Any]],
+        kernel: Any,
+        **kw: Any,
+    ):
+        nonlocal turn_calls
+        del client, model, sys_prompt, messages, kernel
+        turn_calls += 1
+        abort_event = kw["abort_event"]
+        started.set()
+        await abort_event.wait()
+        from quartz.core.loop import TurnAborted
+
+        raise TurnAborted("aborted")
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=1800.0),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-live-sd")[0],
+        loop_fn=blocking_loop,
+    )
+    await gw.handle_message(_msg("m-live-1", "Long running task", thread_id="t-live-sd"))
+    await _wait_until(started.is_set)
+
+    # Queue a second message directly on the actor inbox before calling gw.shutdown()
+    actor = gw._actors["t-live-sd"]
+    actor._inbox.put_nowait(_msg("m-live-2", "Queued follow-up", thread_id="t-live-sd"))
+
+    # Call gw.shutdown() directly while turn #1 is blocked — must complete well under 3s (not 1800s!)
+    await asyncio.wait_for(gw.shutdown(), timeout=3.0)
+    assert turn_calls == 1
+    assert len(adapter.sent) == 1
+    assert "restarted or shut down" in adapter.sent[0].text
+    assert "as requested" not in adapter.sent[0].text
+
+
+async def test_user_stop_racing_with_gateway_shutdown_preserves_user_reason(tmp_path: Path) -> None:
+    """If /stop arrives right before gw.shutdown(), preserve 'user cancelled via channel' reply and exit promptly."""
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    started = asyncio.Event()
+    release_abort = asyncio.Event()
+
+    async def blocking_loop(
+        client: Any,
+        model: str,
+        sys_prompt: str,
+        messages: list[dict[str, Any]],
+        kernel: Any,
+        **kw: Any,
+    ):
+        del client, model, sys_prompt, messages, kernel
+        abort_event = kw["abort_event"]
+        started.set()
+        await abort_event.wait()
+        await release_abort.wait()
+        from quartz.core.loop import TurnAborted
+
+        raise TurnAborted("aborted")
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=1800.0),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-race")[0],
+        loop_fn=blocking_loop,
+    )
+    await gw.handle_message(_msg("m-race-1", "Long work", thread_id="t-race"))
+    await _wait_until(started.is_set)
+
+    # User sends /stop mid-turn, then shutdown begins before the turn unwinds
+    await gw.handle_message(_msg("m-race-stop", "/stop", thread_id="t-race"))
+    shutdown_task = asyncio.create_task(gw.shutdown())
+    await asyncio.sleep(0.05)
+    release_abort.set()
+    await asyncio.wait_for(shutdown_task, timeout=3.0)
+
+    assert len(adapter.sent) == 1
+    assert "Stopped the current turn as requested." in adapter.sent[0].text

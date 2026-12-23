@@ -21,10 +21,19 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from quartz.channels._common import (
+    DEFAULT_LAUNCHD_PLIST_PATH,
+    DEFAULT_SYSTEMD_UNIT_PATH,
+    LAUNCHD_LABEL,
+    SYSTEMD_UNIT_NAME,
+    find_tailscale_bin,
+    parse_tailscale_serve_port_443,
+    sanitize_url,
+)
 from quartz.channels.agentmail import DEFAULT_API_BASE, DEFAULT_API_KEY_FILE, AgentMailAdapter
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE, JmapAdapter, JmapConfig, JmapSession
 from quartz.channels.outbound import send_proactive_email
@@ -48,10 +57,6 @@ __all__ = [
 
 CheckStatus = Literal["pass", "warn", "fail", "skip"]
 
-SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
-DEFAULT_SYSTEMD_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
-LAUNCHD_LABEL = "com.quartz.channel.email"
-DEFAULT_LAUNCHD_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 _SUPPORTED_TRANSPORTS = frozenset({"jmap", "agentmail"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _TLS_WARN_DAYS = 21.0
@@ -59,6 +64,8 @@ _PROBE_TIMEOUT_S = 5.0
 _CONNECT_TIMEOUT_S = 3.0
 _MAIL_PORTS = ((993, "IMAPS"), (465, "SMTPS"))
 _SYSTEMD_ESCAPE_RE = re.compile(r"%%|\\\\")
+_LAUNCHD_PID_RE = re.compile(r'"PID"\s*=\s*(\d+)\s*;')
+_LAUNCHD_EXIT_RE = re.compile(r'"LastExitStatus"\s*=\s*(-?\d+)\s*;')
 
 _STATUS_BADGE: dict[CheckStatus, str] = {
     "pass": "[PASS]",
@@ -342,25 +349,28 @@ def parse_launchd_plist_args(source: str | bytes | Path) -> dict[str, Any]:
 
 
 def _sanitize_url(url: str | None) -> str | None:
-    if not url:
-        return None
-    cleaned = url.strip()
-    if not cleaned:
-        return None
-    parsed = urlsplit(cleaned)
-    if not parsed.scheme or not parsed.netloc:
-        return cleaned
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    return sanitize_url(url)
 
 
-def _redact_secret(text: str, secret: str | None) -> str:
-    if not secret:
-        return text
-    return text.replace(secret, "[REDACTED]")
+def _redact_secret(text: str, secret: str | None, *, jmap_url: str | None = None) -> str:
+    redacted = text
+    candidates: list[str] = []
+    if secret:
+        candidates.append(secret)
+        encoded = quote(secret, safe="")
+        if encoded != secret:
+            candidates.append(encoded)
+    if jmap_url:
+        parsed = urlsplit(jmap_url.strip())
+        if parsed.password:
+            candidates.append(parsed.password)
+            enc_pw = quote(parsed.password, safe="")
+            if enc_pw != parsed.password:
+                candidates.append(enc_pw)
+    for token in candidates:
+        if token:
+            redacted = redacted.replace(token, "[REDACTED]")
+    return redacted
 
 
 def _url_has_userinfo(url: str | None) -> bool:
@@ -800,19 +810,20 @@ def _check_tailscale_serve_routes(
     run_cmd: Callable[[list[str], float], tuple[int, str, str]],
     host: str,
     port: int | None,
+    *,
+    ts_bin: str = "tailscale",
 ) -> tuple[CheckStatus, str | None, str | None, dict[str, Any]]:
     is_ts_443 = host.endswith(".ts.net") and port in (None, 443)
     if not is_ts_443:
         return "pass", None, None, {}
     try:
-        rc, stdout, stderr = run_cmd(["tailscale", "serve", "status"], _PROBE_TIMEOUT_S)
+        rc, stdout, stderr = run_cmd([ts_bin, "serve", "status"], _PROBE_TIMEOUT_S)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
         return "warn", f"Could not inspect `tailscale serve status`: {exc}", None, {}
     if rc != 0:
         detail = (stderr or stdout).strip()
         return "warn", f"`tailscale serve status` returned exit {rc}: {detail}", None, {}
-    has_jmap = "/jmap" in stdout
-    has_well_known = "/.well-known/jmap" in stdout
+    _port_443_busy, has_jmap, has_well_known = parse_tailscale_serve_port_443(stdout)
     details = {"serve_has_jmap": has_jmap, "serve_has_well_known": has_well_known}
     if has_jmap and has_well_known:
         return "pass", "port 443 routes /jmap and /.well-known/jmap", None, details
@@ -828,13 +839,16 @@ def _check_tailscale_serve_routes(
 def _check_tailscale(
     cfg: _ResolvedConfig,
     run_cmd: Callable[[list[str], float], tuple[int, str, str]],
+    *,
+    is_default_runner: bool = False,
 ) -> tuple[DoctorCheck, set[str]]:
     host, port, _scheme = _url_host_and_port(cfg.jmap_url)
     host_str = host or ""
     is_ts_host = host_str.endswith(".ts.net")
+    ts_bin = (find_tailscale_bin() or "tailscale") if is_default_runner else "tailscale"
 
     try:
-        rc, stdout, stderr = run_cmd(["tailscale", "status", "--json"], _PROBE_TIMEOUT_S)
+        rc, stdout, stderr = run_cmd([ts_bin, "status", "--json"], _PROBE_TIMEOUT_S)
     except FileNotFoundError:
         if is_ts_host:
             return (
@@ -915,7 +929,9 @@ def _check_tailscale(
 
     is_local_ts_host = bool(host_str) and host_str.rstrip(".") in self_names
     if is_local_ts_host:
-        route_status, route_note, route_fix, route_details = _check_tailscale_serve_routes(run_cmd, host_str, port)
+        route_status, route_note, route_fix, route_details = _check_tailscale_serve_routes(
+            run_cmd, host_str, port, ts_bin=ts_bin
+        )
         details.update(route_details)
     else:
         route_status, route_note, route_fix = (
@@ -968,7 +984,7 @@ def _probe_port_25(
     return [], "tcp"
 
 
-def _check_local_ports(
+async def _check_local_ports_async(
     cfg: _ResolvedConfig,
     options: DoctorOptions,
     local_names: set[str],
@@ -995,11 +1011,15 @@ def _check_local_ports(
             summary=f"Remote host {host}; skipping local socket inspection",
         )
 
-    port25_addrs, method = _probe_port_25(run_cmd, tcp_connect)
+    (port25_addrs, method), mail_results = await asyncio.gather(
+        asyncio.to_thread(_probe_port_25, run_cmd, tcp_connect),
+        asyncio.gather(
+            *(asyncio.to_thread(tcp_connect, host, port, _CONNECT_TIMEOUT_S) for port, _label in _MAIL_PORTS)
+        ),
+    )
     mail_reach: dict[str, bool] = {}
     unreachable: list[str] = []
-    for port, label in _MAIL_PORTS:
-        ok = tcp_connect(host, port, _CONNECT_TIMEOUT_S)
+    for (port, label), ok in zip(_MAIL_PORTS, mail_results, strict=True):
         mail_reach[str(port)] = ok
         if not ok:
             unreachable.append(f"{port}/{label}")
@@ -1092,7 +1112,7 @@ def _evaluate_tls_port(
     return "pass", f"{port}/{label} valid (CN={cn}, {days:.0f}d left)", None, details
 
 
-def _check_tls_mail_ports(
+async def _check_tls_mail_ports_async(
     cfg: _ResolvedConfig,
     options: DoctorOptions,
     inspect_tls: Callable[[str, int, float], dict[str, Any]],
@@ -1118,12 +1138,14 @@ def _check_tls_mail_ports(
             summary="Local plain-HTTP dev server; skipping mail TLS checks",
         )
 
+    results = await asyncio.gather(
+        *(asyncio.to_thread(_evaluate_tls_port, host, port, label, inspect_tls, now_ts) for port, label in _MAIL_PORTS)
+    )
     statuses: list[CheckStatus] = []
     summaries: list[str] = []
     remediations: list[str] = []
     port_details: dict[str, Any] = {}
-    for port, label in _MAIL_PORTS:
-        st, summary, fix, detail = _evaluate_tls_port(host, port, label, inspect_tls, now_ts)
+    for (port, _label), (st, summary, fix, detail) in zip(_MAIL_PORTS, results, strict=True):
         statuses.append(st)
         summaries.append(summary)
         if fix and fix not in remediations:
@@ -1247,6 +1269,7 @@ async def _check_jmap_discovery(
         session = await adapter.discover_session()
     except httpx2.HTTPStatusError as exc:
         summary, fix = _format_jmap_http_error(exc, secret)
+        summary = _redact_secret(summary, secret, jmap_url=cfg.jmap_url)
         await adapter.close()
         return DoctorCheck(name="jmap_discovery", status="fail", summary=summary, remediation=fix), None
     except json.JSONDecodeError as exc:
@@ -1266,7 +1289,7 @@ async def _check_jmap_discovery(
             DoctorCheck(
                 name="jmap_discovery",
                 status="fail",
-                summary=_redact_secret(f"JMAP discovery failed: {exc}", secret),
+                summary=_redact_secret(f"JMAP discovery failed: {exc}", secret, jmap_url=cfg.jmap_url),
                 remediation="Verify --jmap-url, TLS certificates, network reachability, and credentials.",
             ),
             None,
@@ -1354,17 +1377,44 @@ def _check_launchd_service(
             summary=f"Could not query launchd agent: {exc}",
         )
 
-    details = {
+    details: dict[str, Any] = {
         "plist_path": str(cfg.launchd_plist_path),
         "plist_installed": plist_exists,
         "label": LAUNCHD_LABEL,
         "rc": rc,
     }
     if rc == 0:
+        pid_match = _LAUNCHD_PID_RE.search(stdout)
+        exit_match = _LAUNCHD_EXIT_RE.search(stdout)
+        pid = int(pid_match.group(1)) if pid_match else None
+        last_exit = int(exit_match.group(1)) if exit_match else None
+        if pid is not None:
+            details["pid"] = pid
+        if last_exit is not None:
+            details["last_exit_status"] = last_exit
+        if pid is not None and pid > 0:
+            return DoctorCheck(
+                name="service",
+                status="pass",
+                summary=f"{LAUNCHD_LABEL} is running (launchd, pid={pid})",
+                details=details,
+            )
+        if last_exit is not None and last_exit != 0:
+            return DoctorCheck(
+                name="service",
+                status="fail",
+                summary=f"{LAUNCHD_LABEL} is loaded but not running (LastExitStatus={last_exit})",
+                remediation=(
+                    "Check ~/.quartz/channels/email.err.log and restart with: "
+                    f"launchctl kickstart -k gui/$(id -u)/{LAUNCHD_LABEL}"
+                ),
+                details=details,
+            )
         return DoctorCheck(
             name="service",
-            status="pass",
-            summary=f"{LAUNCHD_LABEL} is loaded (launchd)",
+            status="warn",
+            summary=f"{LAUNCHD_LABEL} is loaded in launchd but has no active PID",
+            remediation=f"Start it with: launchctl kickstart -k gui/$(id -u)/{LAUNCHD_LABEL}",
             details=details,
         )
     if not plist_exists:
@@ -1515,7 +1565,7 @@ async def _check_send_test(
             name="send_test",
             status="fail",
             summary="No recipient configured for --send-test",
-            remediation="Pass --send-test-to <email> or configure --allow / QUARTZ_CHANNEL_ALLOW.",
+            remediation="Pass --to <email> or configure --allow / QUARTZ_CHANNEL_ALLOW.",
         )
     if adapter is None:
         return DoctorCheck(
@@ -1537,7 +1587,7 @@ async def _check_send_test(
         return DoctorCheck(
             name="send_test",
             status="fail",
-            summary=_redact_secret(f"Failed to send test email to {recipient}: {exc}", secret),
+            summary=_redact_secret(f"Failed to send test email to {recipient}: {exc}", secret, jmap_url=cfg.jmap_url),
             remediation="Verify outbound identity, SMTPS/API permissions, and recipient address.",
         )
     return DoctorCheck(
@@ -1586,43 +1636,76 @@ async def run_channel_doctor(
     cred_check, secret = _check_credentials(cfg)
     checks.append(cred_check)
 
-    ts_check, ts_self_names = await asyncio.to_thread(_check_tailscale, cfg, run_cmd)
-    checks.append(ts_check)
+    async def _run_tailscale_and_ports() -> tuple[DoctorCheck, DoctorCheck | None]:
+        ts_chk, ts_self_names = await asyncio.to_thread(
+            _check_tailscale, cfg, run_cmd, is_default_runner=is_default_runner
+        )
+        if cfg.transport != "jmap":
+            return ts_chk, None
+        local_names = get_local_names() | ts_self_names
+        lp_chk = await _check_local_ports_async(cfg, options, local_names, run_cmd, tcp_connect)
+        return ts_chk, lp_chk
 
-    adapter: ChannelAdapter | None = None
-    owns_agentmail_client = False
-    try:
+    async def _run_api_check() -> tuple[DoctorCheck | None, ChannelAdapter | None, bool]:
         if cfg.transport == "jmap":
-            local_names = get_local_names() | ts_self_names
-            checks.append(await asyncio.to_thread(_check_local_ports, cfg, options, local_names, run_cmd, tcp_connect))
-            checks.append(await asyncio.to_thread(_check_tls_mail_ports, cfg, options, inspect_tls, now_ts))
             if config_check.status == "fail":
-                checks.append(
+                return (
                     DoctorCheck(
                         name="jmap_discovery",
                         status="skip",
                         summary="Skipped because config check failed",
-                    )
+                    ),
+                    None,
+                    False,
                 )
-            else:
-                jmap_check, adapter = await _check_jmap_discovery(cfg, options, secret, http_client)
-                checks.append(jmap_check)
-        elif cfg.transport == "agentmail":
+            chk, adp = await _check_jmap_discovery(cfg, options, secret, http_client)
+            return chk, adp, False
+        if cfg.transport == "agentmail":
             if config_check.status == "fail":
-                checks.append(
+                return (
                     DoctorCheck(
                         name="agentmail_api",
                         status="skip",
                         summary="Skipped because config check failed",
-                    )
+                    ),
+                    None,
+                    False,
                 )
-            else:
-                owns_agentmail_client = http_client is None
-                am_check, adapter = await _check_agentmail_api(cfg, secret, http_client)
-                checks.append(am_check)
+            chk, adp = await _check_agentmail_api(cfg, secret, http_client)
+            return chk, adp, http_client is None
+        return None, None, False
 
-        checks.append(await asyncio.to_thread(_check_service, cfg, run_cmd, is_default_runner=is_default_runner))
-        checks.append(await asyncio.to_thread(_check_state_db, cfg))
+    async def _run_tls_check() -> DoctorCheck | None:
+        if cfg.transport != "jmap":
+            return None
+        return await _check_tls_mail_ports_async(cfg, options, inspect_tls, now_ts)
+
+    adapter: ChannelAdapter | None = None
+    owns_agentmail_client = False
+    try:
+        (
+            (ts_check, local_ports_check),
+            tls_check,
+            (api_check, adapter, owns_agentmail_client),
+            svc_check,
+            db_check,
+        ) = await asyncio.gather(
+            _run_tailscale_and_ports(),
+            _run_tls_check(),
+            _run_api_check(),
+            asyncio.to_thread(_check_service, cfg, run_cmd, is_default_runner=is_default_runner),
+            asyncio.to_thread(_check_state_db, cfg),
+        )
+
+        checks.append(ts_check)
+        if local_ports_check is not None:
+            checks.append(local_ports_check)
+        if tls_check is not None:
+            checks.append(tls_check)
+        if api_check is not None:
+            checks.append(api_check)
+        checks.append(svc_check)
+        checks.append(db_check)
 
         if options.send_test:
             checks.append(await _check_send_test(cfg, options, adapter, secret))

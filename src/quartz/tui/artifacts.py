@@ -52,7 +52,7 @@ def format_osc7501_artifact(
     mime_type: str | None = None,
     size: int = 0,
 ) -> str:
-    """Build an OSC 7501 artifact metadata sequence for `quartz serve`."""
+    """Build an OSC 7501 artifact metadata sequence for OSC 7501-aware terminal hosts (e.g. `herdr-core`)."""
     path_b64 = base64.b64encode(rel_path.encode("utf-8")).decode("ascii")
     parts = ["state=artifact", "app=quartz", f"path_b64={path_b64}"]
     cleaned_name = " ".join((name or "").split())
@@ -75,10 +75,9 @@ def build_artifact_link(
 ) -> tuple[str, str, str | None]:
     """Return ``(label, uri, rel_path)`` for a cell file attachment.
 
-    Under `quartz serve`, workspace-relative files use virtual ``quartz-preview:``
-    / ``quartz-download:`` URIs that the web/Android client resolves against its
-    own origin (localhost, Tailscale IP, MagicDNS, or reverse proxy). In local
-    terminals, links use ``file://`` URIs.
+    Under an OSC 7501 host (``QUARTZ_OSC7501=1``), workspace-relative files use
+    virtual ``quartz-preview:`` / ``quartz-download:`` URIs that the host terminal
+    resolves. In standard local terminals, links use ``file://`` URIs.
     """
     is_served = (os.environ.get("QUARTZ_OSC7501") == "1") if served is None else served
     raw_path = str(file_meta.get("path") or "").strip()

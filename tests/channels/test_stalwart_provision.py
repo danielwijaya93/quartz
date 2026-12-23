@@ -509,3 +509,89 @@ async def test_add_stalwart_accounts_surgical_mock() -> None:
             "http://127.0.0.1:18080", "admin", "pw", dup_spec, allow_update=True, client=client
         )
     assert rotated["accounts_updated"] == ["quartz"]
+
+
+@pytest.mark.asyncio
+async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_extra_creds() -> None:
+    captured_set_args: list[dict[str, Any]] = []
+    existing_accounts = [
+        {"id": "g1", "@type": "Group", "name": "macmini", "domainId": None, "description": "Group"},
+        {"id": "a0", "@type": "User", "name": "admin", "domainId": None, "description": "Built-in admin"},
+        {
+            "id": "u1",
+            "@type": "User",
+            "name": "quartz",
+            "domainId": "d1",
+            "description": "Laptop",
+            "credentials": {
+                "0": {"@type": "Password", "secret": "old-0"},
+                "1": {"@type": "Password", "secret": "old-1"},
+            },
+        },
+    ]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        responses: list[list[Any]] = []
+        for name, args, cid in body["methodCalls"]:
+            if name == "x:Domain/get":
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "q.network"}]}, cid])
+            elif name == "x:Account/get":
+                responses.append(["x:Account/get", {"list": list(existing_accounts)}, cid])
+            elif name == "x:Account/set":
+                captured_set_args.append(args)
+                created = {k: {"id": f"new-{k}"} for k in (args.get("create") or {})}
+                updated = {k: None for k in (args.get("update") or {})}
+                responses.append(["x:Account/set", {"created": created, "updated": updated}, cid])
+        return httpx2.Response(200, json={"methodResponses": responses})
+
+    # Non-User Group named "macmini" with domainId=None must be ignored so User "macmini" is created
+    spec_new = StalwartProvisionSpec(
+        hostname="dw-yoga.tail67cef1.ts.net",
+        domain="q.network",
+        accounts=(StalwartAccountSpec(name="macmini", password="pw-1", description="Mac Mini"),),
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        res = await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec_new, client=client)
+    assert res["accounts_created"] == ["macmini"]
+    assert res["accounts_updated"] == []
+
+    # Case-insensitive duplicate accounts in the same spec must raise StalwartProvisionError
+    spec_dup = StalwartProvisionSpec(
+        hostname="dw-yoga.tail67cef1.ts.net",
+        domain="q.network",
+        accounts=(
+            StalwartAccountSpec(name="MacMini", password="pw-1"),
+            StalwartAccountSpec(name="macmini", password="pw-2"),
+        ),
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        with pytest.raises(StalwartProvisionError, match="Duplicate account name"):
+            await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec_dup, client=client)
+
+    # Password rotation clears secondary credential slot "1"
+    spec_rot = StalwartProvisionSpec(
+        hostname="dw-yoga.tail67cef1.ts.net",
+        domain="q.network",
+        accounts=(StalwartAccountSpec(name="quartz", password="rotated-pw"),),
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec_rot, allow_update=True, client=client)
+    assert captured_set_args[-1]["update"]["u1"]["credentials"]["1"] is None
+    assert captured_set_args[-1]["update"]["u1"]["credentials"]["0"]["secret"] == "rotated-pw"
+
+    # Missing x:Account/set call_id in methodResponses must raise (never silently succeed)
+    def missing_resp_handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        responses: list[list[Any]] = []
+        for name, _args, cid in body["methodCalls"]:
+            if name == "x:Domain/get":
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "q.network"}]}, cid])
+            elif name == "x:Account/get":
+                responses.append(["x:Account/get", {"list": []}, cid])
+            # Intentionally omit x:Account/set response
+        return httpx2.Response(200, json={"methodResponses": responses})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(missing_resp_handler)) as client:
+        with pytest.raises(StalwartProvisionError, match="did not return a response"):
+            await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec_new, client=client)

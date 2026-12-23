@@ -180,7 +180,7 @@ def detect(env: Mapping[str, str] | None = None) -> tuple[str, str] | None:
 
 
 def detect_osc(env: Mapping[str, str] | None = None) -> bool:
-    """Return ``True`` when running inside ``quartz serve``, ``herdr-core`` (``hc``), or an OSC 7501 terminal."""
+    """Return ``True`` when running inside ``herdr-core`` (``hc``), Ghostty, or an OSC 7501 terminal."""
     active = os.environ if env is None else env
     if active.get("QUARTZ_OSC7501") == "1":
         return True
