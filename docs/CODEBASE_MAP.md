@@ -40,7 +40,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 
 - **Import DAG**: Subpackage dependencies form a strict acyclic DAG (`core/` must not import `tui/`, `cli/`, or `rich`; `tui/` must not import `cli/`, `kernel/`, etc.). Enforced by `tests/core/test_architecture.py`.
 - **Complexity & modularity**: Control-flow nesting depth is capped at 6 levels per function (enforced by `tests/core/test_architecture.py`). Line-count caps are retired; split modules and functions when coupling or clarity demands it rather than targeting strict line counts.
-- **Architectural Decisions**: See [`docs/adr/`](adr/README.md) for concise records of key design choices, [`docs/quartz-architecture.html`](quartz-architecture.html) for the interactive end-to-end architecture diagram, and [`docs/STALWART_SETUP.md`](STALWART_SETUP.md) for private Stalwart mail setup.
+- **Architectural Decisions**: See [`docs/adr/`](adr/README.md) for concise records of key design choices, [`docs/quartz-architecture.html`](quartz-architecture.html) for the interactive end-to-end architecture diagram, [`docs/STALWART_SETUP.md`](STALWART_SETUP.md) for private Stalwart mail setup, and [`docs/CHANNEL_MAINTENANCE.md`](CHANNEL_MAINTENANCE.md) for day-2 operations and troubleshooting.
 
 ## Fast Verification Commands
 
