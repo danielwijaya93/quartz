@@ -106,3 +106,28 @@ def test_render_systemd_unit_escapes_percent_quotes_spaces_and_optional_flags(tm
     assert "--catchup-seconds 120.0" in unit
     assert "--max-replies-per-hour 20" in unit
     assert "--state-db " in unit
+
+
+def test_status_formats_uuid_threads_and_stderr_logging_is_idempotent(tmp_path: Path, capsys: object) -> None:
+    import logging
+
+    from quartz.channels.cli import _attach_channel_stderr_logging, _handle_channel_cli
+    from quartz.channels.store import ChannelStore
+
+    db_path = tmp_path / "state.db"
+    store = ChannelStore(db_path)
+    store.upsert_thread("email", "c98d71f5-9ece-44b0-b207-c15f5fb131de", "20261223-040028-9f57b1", "Smoke test")
+    store.close()
+
+    _handle_channel_cli(["status", "--state-db", str(db_path)])
+    out = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "c98d71f5-9ece-44b0-b207-c15f5fb131de" in out
+    assert "20261223-040028-9f57b1" in out
+
+    ch_logger = logging.getLogger("quartz.channels")
+    _attach_channel_stderr_logging()
+    count_after_first = sum(1 for h in ch_logger.handlers if getattr(h, "_quartz_channel_stderr_handler", False))
+    _attach_channel_stderr_logging()
+    count_after_second = sum(1 for h in ch_logger.handlers if getattr(h, "_quartz_channel_stderr_handler", False))
+    assert count_after_first == 1
+    assert count_after_second == 1

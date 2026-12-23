@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import shlex
 import shutil
@@ -247,6 +248,24 @@ async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
             await close_shared_async_http_clients()
 
 
+_STDERR_HANDLER_ATTR = "_quartz_channel_stderr_handler"
+
+
+def _attach_channel_stderr_logging() -> None:
+    """Mirror `quartz.channels` INFO logs to stderr (idempotent) for terminal & systemd journal."""
+    ch_logger = logging.getLogger("quartz.channels")
+    for existing in ch_logger.handlers:
+        if getattr(existing, _STDERR_HANDLER_ATTR, False):
+            return
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s", "%H:%M:%S"))
+    setattr(handler, _STDERR_HANDLER_ATTR, True)
+    if ch_logger.level == logging.NOTSET or ch_logger.level > logging.INFO:
+        ch_logger.setLevel(logging.INFO)
+    ch_logger.addHandler(handler)
+
+
 def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     from quartz.channels.agentmail import AgentMailAdapter, load_api_key
     from quartz.channels.gateway import ChannelGateway, GatewayConfig
@@ -256,6 +275,7 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     from quartz.mcp.pool import close_shared_host_mcp_pool
 
     configure_logging()
+    _attach_channel_stderr_logging()
     inbox, senders = _require_inbox_and_allow(parser, args)
     if args.allow_unauthenticated:
         print(
@@ -282,6 +302,11 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         max_replies_per_hour=args.max_replies_per_hour,
         process_backlog=args.process_backlog,
     )
+    print(
+        f"quartz channel email listening on {inbox} (allow={', '.join(senders)}, state={args.state_db}) — Ctrl-C to stop",
+        file=sys.stderr,
+        flush=True,
+    )
     gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config)
     try:
         asyncio.run(_run_gateway_with_signals(gateway))
@@ -303,13 +328,13 @@ def _run_status_command(args: argparse.Namespace) -> None:
         print("No channel threads recorded.")
         return
 
-    header = f"{'CHANNEL':<10} {'THREAD_ID':<24} {'SESSION_ID':<20} {'STATUS':<10} {'UPDATED_AT':<25} SUBJECT"
+    header = f"{'CHANNEL':<10} {'THREAD_ID':<36} {'SESSION_ID':<24} {'STATUS':<10} {'UPDATED_AT':<25} SUBJECT"
     print(header)
     for rec in threads:
         subject = rec.subject or ""
         session_id = rec.session_id or "-"
         print(
-            f"{rec.channel:<10} {rec.thread_id:<24} {session_id:<20} {rec.status:<10} {rec.updated_at:<25} {subject}"
+            f"{rec.channel:<10} {rec.thread_id:<36} {session_id:<24} {rec.status:<10} {rec.updated_at:<25} {subject}"
         )
 
 
