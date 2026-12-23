@@ -10,9 +10,19 @@ from quartz.channels.format import (
     is_no_reply,
     normalize_session_title,
     render_markdown_html,
+    sanitize_filename,
+    strip_html,
+    strip_quoted_reply,
 )
 from quartz.channels.gateway import ChannelGateway, ChannelTurnView, GatewayConfig, ThreadActor
 from quartz.channels.guard import ControlIntent, GuardAction, GuardDecision, InboundGuard
+from quartz.channels.jmap import (
+    JmapAdapter,
+    JmapConfig,
+    JmapSession,
+    load_password,
+    parse_jmap_email,
+)
 from quartz.channels.store import ChannelStore, ThreadRecord
 from quartz.channels.types import (
     ChannelAdapter,
@@ -37,6 +47,9 @@ __all__ = [
     "InboundAttachment",
     "InboundGuard",
     "InboundMessage",
+    "JmapAdapter",
+    "JmapConfig",
+    "JmapSession",
     "MessageHandler",
     "OutboundAttachment",
     "OutboundReply",
@@ -46,7 +59,12 @@ __all__ = [
     "format_inbound_prompt",
     "is_no_reply",
     "load_api_key",
+    "load_password",
     "normalize_session_title",
     "parse_agentmail_message",
+    "parse_jmap_email",
     "render_markdown_html",
+    "sanitize_filename",
+    "strip_html",
+    "strip_quoted_reply",
 ]

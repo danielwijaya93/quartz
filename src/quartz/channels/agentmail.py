@@ -12,13 +12,14 @@ import stat
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from email.utils import parseaddr
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from quartz.channels.format import sanitize_filename as _sanitize_filename
+from quartz.channels.format import strip_html as _strip_html
 from quartz.channels.types import (
     InboundAttachment,
     InboundMessage,
@@ -48,50 +49,6 @@ MAX_INBOUND_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_CATCHUP_PAGES = 10
 DEFAULT_API_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-_HTML_SKIP_TAGS = frozenset({"script", "style"})
-_HTML_BLOCK_TAGS = frozenset({"br", "p", "div", "li"})
-
-
-class _HTMLTextExtractor(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._parts: list[str] = []
-        self._skip_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        lower = tag.lower()
-        if lower in _HTML_SKIP_TAGS:
-            self._skip_depth += 1
-        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
-            self._parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        lower = tag.lower()
-        if lower in _HTML_SKIP_TAGS and self._skip_depth > 0:
-            self._skip_depth -= 1
-        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
-            self._parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if self._skip_depth == 0:
-            self._parts.append(data)
-
-    def get_text(self) -> str:
-        raw = "".join(self._parts)
-        lines = [line.strip() for line in raw.splitlines()]
-        collapsed: list[str] = []
-        for line in lines:
-            if not line and (not collapsed or not collapsed[-1]):
-                continue
-            collapsed.append(line)
-        return "\n".join(collapsed).strip()
-
-
-def _strip_html(raw_html: str) -> str:
-    parser = _HTMLTextExtractor()
-    parser.feed(raw_html)
-    parser.close()
-    return parser.get_text()
 
 
 def _get_first(data: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
@@ -144,13 +101,6 @@ def _extract_headers(raw: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(raw_headers, Mapping):
         return {}
     return {str(k).lower(): str(v) for k, v in raw_headers.items()}
-
-
-def _sanitize_filename(filename: str) -> str:
-    candidate = filename.replace("\\", "/").split("/")[-1].strip()
-    if not candidate or candidate in {".", ".."}:
-        return "attachment"
-    return candidate
 
 
 def _read_key_file(path: Path) -> str:

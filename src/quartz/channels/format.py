@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import email.utils
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -17,12 +18,120 @@ __all__ = [
     "is_no_reply",
     "normalize_session_title",
     "render_markdown_html",
+    "sanitize_filename",
+    "strip_html",
+    "strip_quoted_reply",
 ]
 
 NO_REPLY_SENTINEL = "NO_REPLY"
 
 _REPLY_PREFIX_RE = re.compile(r"^(?:(?:re|fwd|fw)\s*:\s*)+", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
+_HTML_SKIP_TAGS = frozenset({"script", "style"})
+_HTML_BLOCK_TAGS = frozenset({"br", "p", "div", "li"})
+_ORIG_MSG_RE = re.compile(
+    r"^\s*(?:--+ ?Original Message ?--+|_{10,}|--+ ?Forwarded message ?--+)\s*$",
+    re.IGNORECASE,
+)
+_ATTRIBUTION_RE = re.compile(r"^\s*On\b.+\bwrote:\s*$", re.IGNORECASE)
+_ATTRIBUTION_START_RE = re.compile(r"^\s*On\b", re.IGNORECASE)
+_WROTE_END_RE = re.compile(r"\bwrote:\s*$", re.IGNORECASE)
+
+
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower in _HTML_SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._parts.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._parts)
+        lines = [line.strip() for line in raw.splitlines()]
+        collapsed: list[str] = []
+        for line in lines:
+            if not line and (not collapsed or not collapsed[-1]):
+                continue
+            collapsed.append(line)
+        return "\n".join(collapsed).strip()
+
+
+def strip_html(raw_html: str) -> str:
+    """Extract readable plain text from HTML, dropping script/style blocks."""
+    parser = _HTMLTextExtractor()
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_text()
+
+
+def _trim_attribution_tail(lines: list[str]) -> list[str]:
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return lines
+    if _ATTRIBUTION_RE.match(lines[-1]):
+        lines.pop()
+    elif len(lines) >= 2 and _WROTE_END_RE.search(lines[-1]) and _ATTRIBUTION_START_RE.match(lines[-2]):
+        lines.pop()
+        lines.pop()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+def strip_quoted_reply(text: str) -> str:
+    """Strip common trailing email quote blocks and reply separators."""
+    if not text or not text.strip():
+        return ""
+    raw_lines = text.splitlines()
+    cut_index = len(raw_lines)
+    for idx, line in enumerate(raw_lines):
+        if _ORIG_MSG_RE.match(line):
+            cut_index = idx
+            break
+    lines = raw_lines[:cut_index]
+
+    saw_trailing_quote = False
+    while lines:
+        stripped = lines[-1].strip()
+        if not stripped:
+            lines.pop()
+            continue
+        if stripped.startswith(">"):
+            saw_trailing_quote = True
+            lines.pop()
+            continue
+        break
+    if saw_trailing_quote:
+        lines = _trim_attribution_tail(lines)
+
+    cleaned = "\n".join(lines).strip()
+    return cleaned if cleaned else text.strip()
+
+
+def sanitize_filename(filename: str) -> str:
+    """Strip directory components and reject dot-segments for safe local writes."""
+    candidate = filename.replace("\\", "/").split("/")[-1].strip()
+    if not candidate or candidate in {".", ".."}:
+        return "attachment"
+    return candidate
 
 _MD = (
     MarkdownIt("commonmark", {"breaks": True, "linkify": False, "html": False})
