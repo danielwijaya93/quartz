@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import math
 import os
@@ -13,7 +14,7 @@ import signal
 import sys
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
@@ -215,6 +216,135 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help=f"Write ~/.config/systemd/user/{SYSTEMD_UNIT_NAME} and print enable instructions.",
+    )
+
+    doctor_parser = sub.add_parser(
+        "doctor",
+        help="Run end-to-end health checks on your email channel setup (auto-detects systemd config).",
+    )
+    doctor_parser.add_argument(
+        "--transport",
+        choices=SUPPORTED_TRANSPORTS,
+        default=None,
+        help="Override detected transport backend (jmap or agentmail).",
+    )
+    doctor_parser.add_argument("--inbox", default=None, help="Override detected inbox address.")
+    doctor_parser.add_argument("--jmap-url", default=None, help="Override detected JMAP server URL.")
+    doctor_parser.add_argument("--jmap-username", default=None, help="Override detected JMAP login username.")
+    doctor_parser.add_argument("--password-file", type=Path, default=None, help="Override JMAP password file.")
+    doctor_parser.add_argument("--api-key-file", type=Path, default=None, help="Override AgentMail API key file.")
+    doctor_parser.add_argument("--state-db", type=Path, default=None, help="Override channel state.db path.")
+    doctor_parser.add_argument("--allow", action="append", default=[], help="Allowed sender (repeatable).")
+    doctor_parser.add_argument(
+        "--insecure-tls",
+        action="store_true",
+        default=False,
+        help="Disable TLS verification during checks (UNSAFE; local dev only).",
+    )
+    doctor_parser.add_argument(
+        "--send-test",
+        action="store_true",
+        default=False,
+        help="Send a live Stage 3 smoke-test email to verify end-to-end delivery.",
+    )
+    doctor_parser.add_argument("--to", default=None, help="Recipient for --send-test.")
+    doctor_parser.add_argument(
+        "--unit-path",
+        type=Path,
+        default=None,
+        help="Path to quartz-channel-email.service for auto-discovery.",
+    )
+    doctor_parser.add_argument(
+        "--no-local-ports",
+        action="store_true",
+        default=False,
+        help="Skip local listening port checks (useful for remote-only hosts).",
+    )
+    doctor_parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Emit machine-readable JSON output.",
+    )
+
+    setup_parser = sub.add_parser(
+        "setup",
+        help="Interactive or scripted wizard to set up private Stalwart (native/Docker), remote node, or AgentMail.",
+    )
+    setup_parser.add_argument(
+        "--mode",
+        choices=("stalwart-native", "stalwart-docker", "remote-node", "agentmail"),
+        default=None,
+        help="Setup mode (default: prompts interactively).",
+    )
+    setup_parser.add_argument("--hostname", default=None, help="Stalwart server FQDN (e.g. host.tailnet.ts.net).")
+    setup_parser.add_argument("--domain", default="q.internal", help="Private mail domain (default: q.internal).")
+    setup_parser.add_argument("--user-email", default=None, help="Your personal allowed sender email.")
+    setup_parser.add_argument("--inbox", default=None, help="Local Quartz machine inbox address.")
+    setup_parser.add_argument(
+        "--extra-inbox",
+        action="append",
+        default=[],
+        help="Additional machine inbox to provision on Stalwart (repeatable, e.g. macmini@q.internal).",
+    )
+    setup_parser.add_argument(
+        "--https-port",
+        type=int,
+        default=None,
+        help="Override Stalwart HTTPS listener port (auto-detects 8444 vs 443).",
+    )
+    setup_parser.add_argument(
+        "--reset",
+        action="store_true",
+        default=False,
+        help="Back up and wipe existing Stalwart data/config before provisioning from scratch.",
+    )
+    setup_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        default=False,
+        help="Accept defaults without interactive prompts.",
+    )
+    setup_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Directory for generated scripts and credential files (default: ~/.quartz/channels).",
+    )
+    setup_parser.add_argument(
+        "--no-install-service",
+        action="store_true",
+        default=False,
+        help="Do not write the systemd/launchd service file automatically.",
+    )
+
+    provision_parser = sub.add_parser(
+        "provision-stalwart",
+        help="Run unattended Stalwart 1.3+ JMAP bootstrap or configuration from a 0600 spec file.",
+    )
+    provision_parser.add_argument(
+        "--phase",
+        choices=("bootstrap", "configure"),
+        required=True,
+        help="Provisioning phase to execute against Stalwart recovery mode.",
+    )
+    provision_parser.add_argument(
+        "--spec",
+        type=Path,
+        required=True,
+        help="Path to the 0600 JSON provision spec file.",
+    )
+    provision_parser.add_argument(
+        "--url",
+        default="http://127.0.0.1:18080",
+        help="Stalwart recovery mode base URL (default: http://127.0.0.1:18080).",
+    )
+    provision_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=20.0,
+        help="Seconds to wait for Stalwart recovery JMAP endpoint (default: 20).",
     )
     return parser
 
@@ -720,15 +850,129 @@ def _run_send_command(parser: argparse.ArgumentParser, args: argparse.Namespace)
     )
 
 
+def _run_doctor_command(args: argparse.Namespace) -> None:
+    from quartz.channels.doctor import DoctorOptions, run_channel_doctor
+
+    options = DoctorOptions(
+        transport=args.transport,
+        inbox=args.inbox,
+        jmap_url=args.jmap_url,
+        jmap_username=args.jmap_username,
+        password_file=args.password_file,
+        api_key_file=args.api_key_file,
+        state_db=args.state_db,
+        allow_senders=tuple(s.strip().lower() for s in args.allow if s.strip()),
+        verify_tls=not args.insecure_tls,
+        send_test=bool(args.send_test),
+        send_test_to=args.to,
+        systemd_unit_path=args.unit_path,
+        check_local_ports=not args.no_local_ports,
+    )
+    report = asyncio.run(run_channel_doctor(options))
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.format_text())
+    if not report.ok:
+        sys.exit(1)
+
+
+def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    from quartz.channels.setup import SetupMode, run_channel_setup
+
+    try:
+        result = run_channel_setup(
+            mode=cast(SetupMode | None, args.mode),
+            hostname=args.hostname,
+            domain=args.domain,
+            user_email=args.user_email,
+            inbox=args.inbox,
+            extra_inboxes=tuple(args.extra_inbox),
+            https_port=args.https_port,
+            reset=bool(args.reset),
+            yes=bool(args.yes),
+            output_dir=args.output_dir,
+            install_service=not args.no_install_service,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+        return
+
+    print(f"\nQuartz channel setup complete (mode={result.mode}, inbox={result.inbox}).")
+    if result.credentials_file is not None:
+        print(f"Credentials card (0600): {result.credentials_file}")
+    if result.next_steps:
+        print("\nNext steps:")
+        for idx, step in enumerate(result.next_steps, 1):
+            print(f"  {idx}. {step}")
+
+
+def _parse_recovery_admin_env(parser: argparse.ArgumentParser) -> tuple[str, str]:
+    raw = os.getenv("STALWART_RECOVERY_ADMIN", "").strip()
+    if ":" not in raw:
+        parser.error("STALWART_RECOVERY_ADMIN environment variable must be set as 'username:password'.")
+    user, password = raw.split(":", 1)
+    if not user.strip() or not password:
+        parser.error("STALWART_RECOVERY_ADMIN must have non-empty username and password.")
+    return user.strip(), password
+
+
+async def _execute_provision_stalwart(
+    *,
+    phase: str,
+    spec_path: Path,
+    url: str,
+    admin_user: str,
+    admin_pass: str,
+    timeout_s: float,
+) -> dict[str, object]:
+    from quartz.channels.stalwart_provision import (
+        bootstrap_stalwart,
+        configure_stalwart,
+        load_provision_spec,
+        wait_for_stalwart_jmap,
+    )
+
+    spec = load_provision_spec(spec_path)
+    await wait_for_stalwart_jmap(url, admin_user, admin_pass, timeout_s=timeout_s)
+    if phase == "bootstrap":
+        res = await bootstrap_stalwart(url, admin_user, admin_pass, spec)
+        return {"phase": "bootstrap", "username": res.get("username", "")}
+    summary = await configure_stalwart(url, admin_user, admin_pass, spec)
+    return {"phase": "configure", **summary}
+
+
+def _run_provision_stalwart_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be greater than 0.")
+    admin_user, admin_pass = _parse_recovery_admin_env(parser)
+    result = asyncio.run(
+        _execute_provision_stalwart(
+            phase=args.phase,
+            spec_path=args.spec,
+            url=args.url,
+            admin_user=admin_user,
+            admin_pass=admin_pass,
+            timeout_s=args.timeout,
+        )
+    )
+    print(json.dumps(result))
+
+
 def _handle_channel_cli(argv: list[str]) -> None:
     """Dispatch `quartz channel <subcommand>` CLI invocations."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.subcommand in {"email", "run"}:
-        _run_email_command(parser, args)
-    elif args.subcommand == "send":
-        _run_send_command(parser, args)
-    elif args.subcommand == "status":
-        _run_status_command(args)
-    elif args.subcommand == "systemd":
-        _run_systemd_command(parser, args)
+    dispatch = {
+        "email": lambda: _run_email_command(parser, args),
+        "run": lambda: _run_email_command(parser, args),
+        "send": lambda: _run_send_command(parser, args),
+        "status": lambda: _run_status_command(args),
+        "systemd": lambda: _run_systemd_command(parser, args),
+        "doctor": lambda: _run_doctor_command(args),
+        "setup": lambda: _run_setup_command(parser, args),
+        "provision-stalwart": lambda: _run_provision_stalwart_command(parser, args),
+    }
+    handler = dispatch.get(args.subcommand)
+    if handler is not None:
+        handler()
