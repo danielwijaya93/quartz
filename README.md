@@ -5,7 +5,7 @@
 [![CI](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml/badge.svg)](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A lightweight, token-efficient coding agent built around stateless Python cells — with an inline terminal UI and an optional mobile/web companion server.
+A lightweight, token-efficient coding agent built around stateless Python cells — with an inline terminal UI, an async multi-machine email channel, and an optional mobile/web companion server.
 
 ## Why Quartz
 
@@ -13,8 +13,9 @@ A lightweight, token-efficient coding agent built around stateless Python cells 
 - **Fast and light on resources:** ~162 ms CLI startup and ~43 MB per headless run, defying Python's heavy-runtime reputation.
 - **Built-in non-blocking subagents:** Delegate parallel tasks to background `quartz -p` workers without blocking the main session.
 - **Long-running sessions:** Background job tracking and enforced progress check-ins keep you informed while a long task runs.
-- **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
-- **Modern agent standard:** Progressive `SKILL.md` and MCP loading, global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
+- **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 (`bm25()`) exposed directly to the agent (`search_history`, `read_session`) and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
+- **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
+- **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), and kick off proactive cron-to-email threads that resume on reply.
 - **Mobile & web terminal (`quartz serve`):** Run real Quartz sessions on your machine and control them from any browser or the native Android APK with a floating terminal helper keyboard bar.
 
 ## Installation
@@ -153,6 +154,82 @@ docker run --rm -it \
 | `/new` / `/resume` | Start a new session or resume an existing one |
 
 The interactive dock is a native ANSI inline dock that preserves your terminal's native scrollback. Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking for clicking completions and modals.
+
+## Email Channel (`quartz channel` — Async Multi-Machine UX)
+
+Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) as an async inbox for Quartz:
+- **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz --resume <session-id>`).
+- **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
+- **Rich deliverables:** Markdown-rendered HTML replies + file attachments (50 MB+ on self-hosted JMAP).
+- **Live control:** Reply `/stop` to abort a running turn; email in plain English to update default model/effort (`~/.quartz/config.json`) or non-OAuth MCP servers (`~/.quartz/mcp.json`, hot-reloaded automatically). Keep raw API keys and interactive OAuth in local terminal or SSH.
+
+### Option 1: Private Self-Hosted Stalwart over Tailscale *(Recommended — Unlimited)*
+
+Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled, Let's Encrypt TLS via `tailscale cert`, JMAP for Quartz, IMAPS `993` + SMTPS `465` for Thunderbird) with **zero WebUI clicking**:
+
+```bash
+# 1. Guided setup wizard (supports Docker Compose or Linux native systemd)
+quartz channel setup
+
+#    Or non-interactive (example: Linux native with extra Mac Mini mailbox):
+quartz channel setup \
+  --mode stalwart-native \
+  --domain example.internal \
+  --user-email you@example.internal \
+  --inbox quartz@example.internal \
+  --extra-inbox macmini@example.internal \
+  --yes
+
+# 2. Apply the generated Stalwart bootstrap script (native: apply-stalwart.sh, Docker: bootstrap.sh)
+sudo ~/.quartz/channels/apply-stalwart.sh
+
+# 3. Start the user email daemon and verify every layer end-to-end
+systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
+quartz channel doctor --send-test
+```
+
+Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card and secondary-machine command.
+
+**Adding a second machine (e.g. Mac Mini):**
+```bash
+quartz channel setup --mode remote-node
+quartz channel doctor --send-test
+```
+
+**Proactive outbound threads (cron / background jobs emailing you first):**
+```bash
+quartz channel send \
+  --transport jmap \
+  --jmap-url https://<host>.<tailnet>.ts.net \
+  --inbox quartz@example.internal \
+  --to you@example.internal \
+  --subject "Morning briefing" \
+  --body "Summary attached." \
+  --attach report.pdf \
+  --bind-current-session
+```
+Replying to that email in Thunderbird automatically resumes the exact bound Quartz session.
+
+### Option 2: 2-Minute Cloud Quickstart (AgentMail or Existing JMAP)
+
+- **AgentMail (free tier, zero server):**
+  ```bash
+  quartz channel setup --mode agentmail
+  quartz channel doctor
+  ```
+- **Bring-your-own JMAP provider (e.g. Fastmail):**
+  ```bash
+  quartz channel email \
+    --transport jmap \
+    --jmap-url https://api.fastmail.com \
+    --inbox you@fastmail.com \
+    --allow you@fastmail.com
+  ```
+
+### Channel Documentation
+- [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference
+- [Maintenance & Troubleshooting](docs/CHANNEL_MAINTENANCE.md) — health checks, 90-day cert renewal, backups, and troubleshooting playbook
+- [Interactive Architecture Diagram](docs/quartz-architecture.html) — end-to-end topology & data flows
 
 ## Remote & Mobile Access (`quartz serve` + Android APK)
 
