@@ -564,7 +564,7 @@ def render_credentials_summary(
         "================================================================",
         f"Hostname : {hostname}",
         f"Domain   : {domain}",
-        f"JMAP URL : {remote_jmap_url} (local daemon uses http://127.0.0.1:8080)",
+        f"JMAP URL : {remote_jmap_url}",
         "",
         "Accounts:",
     ]
@@ -793,7 +793,7 @@ def _setup_stalwart_server(
         files.append(apply_script)
         first_step = str(apply_script)
 
-    jmap_url = "http://127.0.0.1:8080"
+    jmap_url = f"https://{hostname}"
     unit_path, plist_path = _install_service_files(
         is_macos=is_macos,
         install_service=install_service,
