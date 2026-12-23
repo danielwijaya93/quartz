@@ -1,13 +1,14 @@
-# Voice Input Design (Desktop TUI, Web & Android)
+# Voice Input Design (Desktop TUI)
 
 > **Status:** Future work / design notes (not yet scheduled for implementation).
 > **Prerequisite landed:** Full multimodal input (`audio`, `video`, `file`) and `discovered_input_modalities()` in commit `05155051` (`v0.86.0`).
+> **Note:** `quartz serve` (Web PWA) and the native Android companion APK were retired in `v0.92.0`; this design now targets the local/SSH Desktop TUI (`quartz.tui`) and shared `quartz.voice` engine.
 
 ## Core Principle
 
 **Capture at the edge, transcribe in the core.**
 
-Every client (Desktop TUI, Web UI, Android) captures audio natively on its device and delegates transcription to a single shared Voice Engine (`quartz.voice`) running on the Quartz host. Configuring voice once on the host automatically enables consistent, codebase-aware dictation across Desktop, Web, and Android—without duplicating API keys or breaking when the active chat model changes.
+The Desktop TUI captures audio natively on the host and delegates transcription to a single shared Voice Engine (`quartz.voice`). Configuring voice once on the host enables consistent, codebase-aware dictation without duplicating API keys or breaking when the active chat model changes.
 
 ---
 
@@ -69,37 +70,11 @@ Standard VT100/ANSI terminals do not emit key-release events—only press and OS
 
 ---
 
-## 3. Server API & Web UI (`src/quartz/server/`)
+## 3. Phased Rollout Plan
 
-- Add `POST /api/voice/transcribe` to `src/quartz/server/app.py`, reusing the existing auth & Tailscale transport.
-- Accepts multipart audio (`opus`/`webm`/`m4a`/`wav`) + optional `session_id` / `cwd` (for codebase vocabulary hints), invokes `quartz.voice`, and returns `{ "text": "..." }`.
-- Web UI (`src/quartz/server/static/terminal.js`) adds a Mic button using browser `MediaRecorder` (`audio/webm;codecs=opus`) → `POST /api/voice/transcribe` → injects transcript into the active PTY via bracketed paste (`\x1b[200~...\x1b[201~`).
-
----
-
-## 4. Quartz Android UX (`android/app/src/main/java/dev/quartz/mobile/`)
-
-- **Dedicated Mic button on `TerminalAccessoryBar.kt`** (always one thumb away, no keyboard switching):
-  - **Hold to talk** → haptic tick + live waveform/timer pill → release to transcribe & paste into the composer.
-  - **Slide up to lock** for longer hands-free prompts (walking, Bluetooth earbuds) → tap Stop when done.
-  - **Slide left to cancel** → discards cleanly with haptic feedback.
-  - **Tap again to append** → pause, scroll terminal output to inspect a line number or stack trace, then keep dictating.
-- **Transport & resilience:**
-  - Records native 16kHz Opus/M4A (~4–8 KB/s; ~150–250 KB for a 30s prompt).
-  - Uploads to `POST /api/voice/transcribe` (reusing the auth/Tailscale client in `QuartzApiClient.kt` / `ShareUploadHelper.kt`) and pastes into the terminal via bracketed paste.
-  - Local retry cache if Tailscale/network drops mid-upload.
-- **Optional Android fallback setting:** Switch between **Quartz Server STT** (default: codebase-aware, synced config) and **Android on-device `SpeechRecognizer`** (instant, zero bandwidth).
-
----
-
-## 5. Phased Rollout Plan
-
-1. **Phase 1 — Core Engine + Desktop TUI**
-   - `src/quartz/voice/` (OpenAI-compatible `/audio/transcriptions`, audio-LLM fallback, auto-resolution cascade, codebase hints, retry cache).
-   - Zero-dep CLI audio capture (`pw-record` / `arecord` / `rec` / `ffmpeg`).
-   - `/voice` config command & `NativeDock` hotkey + status indicator.
-2. **Phase 2 — Server Endpoint + Web UI**
-   - `POST /api/voice/transcribe` in `src/quartz/server/app.py`.
-   - Mic button + `MediaRecorder` in `src/quartz/server/static/terminal.js`.
-3. **Phase 3 — Android Native Voice UX**
-   - Hold-to-talk / slide-to-lock / slide-to-cancel mic button in `TerminalAccessoryBar.kt`, Opus recording, haptics, retry cache, and optional on-device `SpeechRecognizer` toggle.
+1. **Phase 1 — Core Engine (`src/quartz/voice/`)**
+   - OpenAI-compatible `/v1/audio/transcriptions`, audio-LLM fallback, auto-resolution cascade, codebase vocabulary hints, and retry cache.
+2. **Phase 2 — Desktop Terminal UX (`src/quartz/tui/`)**
+   - Zero-dep CLI audio capture (`pw-record` / `arecord` / `rec` / `ffmpeg`), `/voice` config command, and `NativeDock` hotkey + status indicator.
+3. **Phase 3 — Optional Local Offline ASR**
+   - `whisper.cpp` / `mlx-whisper` / `faster-whisper` backends and optional `sounddevice` VAD/level meter.

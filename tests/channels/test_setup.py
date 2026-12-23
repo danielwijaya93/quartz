@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import plistlib
 import stat
 import subprocess
 from pathlib import Path
@@ -105,7 +106,8 @@ def test_native_setup_port_443_shared_no_reset(tmp_path: Path) -> None:
 
     script = res.apply_script.read_text(encoding="utf-8")
     _assert_bash_syntax_ok(script, tmp_path, "apply-native.sh")
-    assert "trap cleanup EXIT INT TERM" in script
+    assert "trap cleanup EXIT" in script
+    assert "trap cleanup EXIT INT TERM" not in script
     assert 'shred -u "${SPEC_FILE}"' in script
     assert "tailscale serve --bg --set-path /jmap http://127.0.0.1:8080/jmap" in script
     assert "/etc/cron.monthly/quartz-stalwart-cert-renew" in script
@@ -172,7 +174,7 @@ def test_docker_setup_generates_compose_without_port_25(tmp_path: Path) -> None:
     assert '"127.0.0.1:8080:8080"' in compose
     assert '"993:993"' in compose
     assert '"465:465"' in compose
-    assert "${HTTPS_PORT:-8444}:8444" in compose
+    assert "${HTTPS_PORT:-8444}:${HTTPS_PORT:-8444}" in compose
     assert "./data:/var/lib/stalwart" in compose
     assert "./certs:/etc/stalwart/certs:ro" in compose
     assert "25:25" not in compose
@@ -180,8 +182,11 @@ def test_docker_setup_generates_compose_without_port_25(tmp_path: Path) -> None:
     bootstrap = res.apply_script.read_text(encoding="utf-8")
     _assert_bash_syntax_ok(bootstrap, tmp_path, "bootstrap.sh")
     assert stat.S_IMODE(res.apply_script.stat().st_mode) == 0o700
-    assert "trap cleanup EXIT INT TERM" in bootstrap
+    assert "trap cleanup EXIT" in bootstrap
+    assert "trap cleanup EXIT INT TERM" not in bootstrap
     assert 'shred -u "${SPEC_FILE}"' in bootstrap
+    assert 'tailscale cert --cert-file "${CERT_FILE}" --key-file "${KEY_FILE}" "${HOSTNAME}"' in bootstrap
+    assert "tailscale serve --bg --set-path /jmap http://127.0.0.1:8080/jmap" in bootstrap
     for pw in _collect_passwords(out_dir / "stalwart-provision-spec.json"):
         assert pw not in bootstrap
         assert pw not in compose
@@ -382,7 +387,8 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
     script = added.apply_script.read_text(encoding="utf-8")
     _assert_bash_syntax_ok(script, tmp_path, "add-account-native.sh")
     assert "--phase add-accounts" in script
-    assert "trap cleanup EXIT INT TERM" in script
+    assert "trap cleanup EXIT" in script
+    assert "trap cleanup EXIT INT TERM" not in script
     assert 'systemctl start "${SERVICE_NAME}"' in script
 
     spec_data = json.loads(added.spec_path.read_text(encoding="utf-8"))
@@ -416,3 +422,120 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
     assert "--phase add-accounts --allow-update" in docker_script
     assert generate_native_add_account_script(spec_path=tmp_path / "s.json")
     assert generate_docker_add_account_script(spec_path=tmp_path / "s.json")
+
+
+def test_launchd_plist_includes_path_and_custom_logs_and_agentmail(tmp_path: Path) -> None:
+    out_dir = tmp_path / "custom-ch"
+    launchd_dir = tmp_path / "LaunchAgents"
+
+    res = run_channel_setup(
+        mode="remote-node",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="macmini@example.internal",
+        password="mac-secret-value",
+        yes=True,
+        output_dir=out_dir,
+        launchd_agents_dir=launchd_dir,
+        target_platform="darwin",
+        quartz_bin="/Users/me/.local/bin/quartz",
+        output_fn=lambda _s: None,
+    )
+    assert res.launchd_plist_path is not None
+    plist_data = plistlib.loads(res.launchd_plist_path.read_bytes())
+    env_path = plist_data["EnvironmentVariables"]["PATH"]
+    assert "/opt/homebrew/bin" in env_path
+    assert "/Users/me/.local/bin" in env_path
+    assert plist_data["StandardOutPath"] == str(out_dir / "email.out.log")
+    assert plist_data["StandardErrorPath"] == str(out_dir / "email.err.log")
+
+    # AgentMail on macOS writes a launchd plist (not a Linux systemd unit)
+    am_out = tmp_path / "am-mac"
+    am_res = run_channel_setup(
+        mode="agentmail",
+        user_email="user@example.com",
+        inbox="bot@agentmail.to",
+        api_key="am_mac_key",
+        yes=True,
+        output_dir=am_out,
+        launchd_agents_dir=launchd_dir,
+        target_platform="darwin",
+        output_fn=lambda _s: None,
+    )
+    assert am_res.launchd_plist_path is not None
+    assert am_res.systemd_unit_path is None
+    assert "launchctl load -w" in am_res.next_steps[0]
+    am_plist = plistlib.loads(am_res.launchd_plist_path.read_bytes())
+    assert "--api-key-file" in am_plist["ProgramArguments"]
+    assert "am_mac_key" not in res.launchd_plist_path.read_text(encoding="utf-8")
+
+
+def test_docker_compose_port_443_and_bootstrap_reset(tmp_path: Path) -> None:
+    compose_443 = generate_docker_compose(hostname="https://srv.tail.ts.net", https_port=443)
+    assert "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}" in compose_443
+    assert ":8444" not in compose_443
+    assert "https://" not in compose_443
+
+    boot_443 = generate_docker_bootstrap_script(
+        hostname="https://srv.tail.ts.net",
+        spec_path=tmp_path / "spec.json",
+        https_port=443,
+        reset=True,
+    )
+    _assert_bash_syntax_ok(boot_443, tmp_path, "boot-443.sh")
+    assert 'chmod 700 "${BACKUP_DIR}"' in boot_443
+    assert 'tailscale cert --cert-file "${CERT_FILE}" --key-file "${KEY_FILE}" "${HOSTNAME}"' in boot_443
+    assert 'docker compose -f "${SCRIPT_DIR}/docker-compose.yml" stop stalwart' in boot_443
+    assert "tailscale serve --bg --set-path /jmap" not in boot_443
+
+
+def test_native_scripts_secret_hygiene_traps_cron_and_validation(tmp_path: Path) -> None:
+    apply_script = generate_native_apply_script(
+        hostname="https://laptop.tail999.ts.net/",
+        spec_path=tmp_path / "spec.json",
+        quartz_bin="/home/me/.local/bin/quartz",
+        reset=True,
+    )
+    _assert_bash_syntax_ok(apply_script, tmp_path, "hygiene-apply.sh")
+    # Never leak STALWART_RECOVERY_ADMIN in argv to `env`
+    assert "-- env" not in apply_script
+    assert "--whitelist-environment=" in apply_script
+    # Drop privileges when running user-controlled QUARTZ_BIN
+    assert "run_quartz_provision()" in apply_script
+    assert 'runuser -u "${SUDO_USER}"' in apply_script
+    # Guard symlink on SPEC_FILE & single EXIT trap & chmod 700 backup dir & optional /etc/cron.monthly
+    assert '! -L "${SPEC_FILE}"' in apply_script
+    assert "trap cleanup EXIT" in apply_script
+    assert "trap 'exit 130' INT" in apply_script
+    assert "trap cleanup EXIT INT TERM" not in apply_script
+    assert 'chmod 700 "${BACKUP_DIR}"' in apply_script
+    assert "if [[ -d /etc/cron.monthly ]]; then" in apply_script
+    assert "HOSTNAME=laptop.tail999.ts.net" in apply_script
+
+    # Domain mismatch must fail clearly instead of silently splitting domains
+    with pytest.raises(ValueError, match="does not match configured mail domain"):
+        run_channel_setup(
+            mode="stalwart-native",
+            hostname="laptop.tail999.ts.net",
+            domain="example.internal",
+            user_email="user@example.internal",
+            inbox="quartz@other.internal",
+            yes=True,
+            output_dir=tmp_path / "bad-dom",
+            systemd_unit_dir=tmp_path / "sys",
+            output_fn=lambda _s: None,
+        )
+
+    # Non-443 tailscale serve ports (e.g. :9000) must NOT falsely flag port 443 busy
+    other_port_serve = subprocess.CompletedProcess(
+        args=["tailscale", "serve", "status"],
+        returncode=0,
+        stdout="https://laptop.tail999.ts.net:9000 (tailnet only)\n|-- / proxy http://127.0.0.1:9000\n",
+        stderr="",
+    )
+    with (
+        patch("quartz.channels.setup.find_tailscale_bin", return_value="/usr/bin/tailscale"),
+        patch("subprocess.run", return_value=other_port_serve),
+    ):
+        assert detect_port_443_in_use_by_tailscale_serve() is False

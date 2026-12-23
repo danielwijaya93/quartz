@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import os
-import tempfile
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -15,6 +13,8 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
+
+from quartz.channels._common import write_private_file
 
 __all__ = [
     "JMAP_CORE_CAPABILITY",
@@ -106,23 +106,8 @@ def _spec_to_dict(spec: StalwartProvisionSpec) -> dict[str, Any]:
 
 def write_provision_spec(spec: StalwartProvisionSpec, path: Path) -> Path:
     """Atomically write *spec* as JSON with ``0o600`` permissions."""
-    target = path.expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(_spec_to_dict(spec), indent=2) + "\n"
-
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, target)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return target
+    return write_private_file(path, payload, mode=0o600)
 
 
 def load_provision_spec(path: Path) -> StalwartProvisionSpec:
@@ -260,8 +245,15 @@ async def wait_for_stalwart_jmap(
 
     async with _client_scope(client) as http:
         while True:
+            remaining = deadline - time.monotonic()
+            req_timeout = min(_DEFAULT_REQUEST_TIMEOUT_S, max(0.1, remaining))
             try:
-                resp = await http.post(endpoint, json={"using": _USING, "methodCalls": []}, auth=auth)
+                resp = await http.post(
+                    endpoint,
+                    json={"using": _USING, "methodCalls": []},
+                    auth=auth,
+                    timeout=req_timeout,
+                )
                 if resp.status_code == 200:
                     data = resp.json()
                     if isinstance(data, Mapping) and "methodResponses" in data:
@@ -282,7 +274,7 @@ async def wait_for_stalwart_jmap(
                 raise StalwartProvisionError(
                     f"Timed out after {timeout_s:.1f}s waiting for Stalwart JMAP at {endpoint} ({last_error})"
                 )
-            await asyncio.sleep(_DEFAULT_POLL_INTERVAL_S)
+            await asyncio.sleep(min(_DEFAULT_POLL_INTERVAL_S, max(0.05, deadline - time.monotonic())))
 
 
 def _build_bootstrap_payload(spec: StalwartProvisionSpec) -> dict[str, Any]:
@@ -474,21 +466,30 @@ def _plan_account_changes(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[str], list[str]]:
     by_name: dict[str, Mapping[str, Any]] = {}
     for acct in existing_accounts:
+        acct_type = acct.get("@type")
+        if acct_type is not None and str(acct_type) != "User":
+            continue
         acct_domain = acct.get("domainId")
-        if acct_domain is not None and str(acct_domain) != domain_id:
+        if acct_domain is None or str(acct_domain) != domain_id:
             continue
         name = str(acct.get("name") or "").lower()
         if name:
             by_name[name] = acct
 
+    seen_spec_names: set[str] = set()
     create: dict[str, dict[str, Any]] = {}
     update: dict[str, dict[str, Any]] = {}
     created_names: list[str] = []
     updated_names: list[str] = []
 
     for spec_acct in accounts:
-        existing = by_name.get(spec_acct.name.lower())
-        cred = {"0": {"@type": "Password", "secret": spec_acct.password}}
+        norm_key = spec_acct.name.lower()
+        if norm_key in seen_spec_names:
+            raise StalwartProvisionError(f"Duplicate account name in provision spec: {spec_acct.name!r}")
+        seen_spec_names.add(norm_key)
+
+        existing = by_name.get(norm_key)
+        cred: dict[str, Any] = {"0": {"@type": "Password", "secret": spec_acct.password}}
         if existing is None:
             create[spec_acct.name] = {
                 "@type": "User",
@@ -502,6 +503,12 @@ def _plan_account_changes(
         acct_id = str(existing.get("id") or "")
         if not acct_id:
             raise StalwartProvisionError(f"Existing account {spec_acct.name!r} is missing an id")
+        # Clear any secondary credential slots when rotating/updating password.
+        existing_creds = existing.get("credentials")
+        if isinstance(existing_creds, Mapping):
+            for key in existing_creds:
+                if str(key) != "0":
+                    cred[str(key)] = None
         patch: dict[str, Any] = {"credentials": cred}
         if spec_acct.description and existing.get("description") != spec_acct.description:
             patch["description"] = spec_acct.description
@@ -510,7 +517,7 @@ def _plan_account_changes(
     return create, update, created_names, updated_names
 
 
-async def _ensure_certificate(
+async def _ensure_certificate_id(
     http: httpx2.AsyncClient,
     endpoint: str,
     auth: httpx2.BasicAuth,
@@ -519,52 +526,38 @@ async def _ensure_certificate(
     key_path: str,
 ) -> tuple[str, bool]:
     existing_id = _find_matching_certificate_id(existing_certs, cert_path, key_path)
-    created = False
     if existing_id is not None:
-        cert_id = existing_id
-    else:
-        cert_res = await _jmap_call(
-            http,
-            endpoint,
-            auth,
-            [
-                [
-                    "x:Certificate/set",
-                    {
-                        "create": {
-                            "cert1": {
-                                "certificate": {"@type": "File", "filePath": cert_path},
-                                "privateKey": {"@type": "File", "filePath": key_path},
-                            }
-                        }
-                    },
-                    "c1",
-                ]
-            ],
-        )
-        c1 = cert_res.get("c1", {})
-        _check_set_errors("x:Certificate/set", c1)
-        created_map = c1.get("created")
-        cert_entry = created_map.get("cert1") if isinstance(created_map, Mapping) else None
-        cert_id = str(cert_entry.get("id") or "") if isinstance(cert_entry, Mapping) else ""
-        if not cert_id:
-            raise StalwartProvisionError("x:Certificate/set did not return created['cert1']['id']")
-        created = True
+        return existing_id, False
 
-    ss_res = await _jmap_call(
+    cert_res = await _jmap_call(
         http,
         endpoint,
         auth,
         [
             [
-                "x:SystemSettings/set",
-                {"update": {"singleton": {"defaultCertificateId": cert_id}}},
-                "ss",
+                "x:Certificate/set",
+                {
+                    "create": {
+                        "cert1": {
+                            "certificate": {"@type": "File", "filePath": cert_path},
+                            "privateKey": {"@type": "File", "filePath": key_path},
+                        }
+                    }
+                },
+                "c1",
             ]
         ],
     )
-    _check_set_errors("x:SystemSettings/set", ss_res.get("ss", {}))
-    return cert_id, created
+    if "c1" not in cert_res:
+        raise StalwartProvisionError("x:Certificate/set did not return a response for call 'c1'")
+    c1 = cert_res["c1"]
+    _check_set_errors("x:Certificate/set", c1)
+    created_map = c1.get("created")
+    cert_entry = created_map.get("cert1") if isinstance(created_map, Mapping) else None
+    cert_id = str(cert_entry.get("id") or "") if isinstance(cert_entry, Mapping) else ""
+    if not cert_id:
+        raise StalwartProvisionError("x:Certificate/set did not return created['cert1']['id']")
+    return cert_id, True
 
 
 async def configure_stalwart(
@@ -583,6 +576,11 @@ async def configure_stalwart(
         query_calls: list[list[Any]] = [
             ["x:Domain/get", {}, "domains"],
             ["x:NetworkListener/query", {}, "lq"],
+            [
+                "x:NetworkListener/get",
+                {"#ids": {"resultOf": "lq", "name": "x:NetworkListener/query", "path": "/ids"}},
+                "listeners",
+            ],
             ["x:Account/get", {}, "accounts"],
         ]
         if spec.cert_path and spec.key_path:
@@ -591,23 +589,13 @@ async def configure_stalwart(
         initial = await _jmap_call(http, endpoint, auth, query_calls)
         domains = list(initial.get("domains", {}).get("list") or [])
         accounts = list(initial.get("accounts", {}).get("list") or [])
-        listener_ids = list(initial.get("lq", {}).get("ids") or [])
+        existing_listeners = list(initial.get("listeners", {}).get("list") or [])
         certs = list(initial.get("certs", {}).get("list") or [])
-
-        existing_listeners: list[Mapping[str, Any]] = []
-        if listener_ids:
-            lg_res = await _jmap_call(
-                http,
-                endpoint,
-                auth,
-                [["x:NetworkListener/get", {"ids": listener_ids}, "listeners"]],
-            )
-            existing_listeners = list(lg_res.get("listeners", {}).get("list") or [])
 
         cert_id: str | None = None
         cert_created = False
         if spec.cert_path and spec.key_path:
-            cert_id, cert_created = await _ensure_certificate(
+            cert_id, cert_created = await _ensure_certificate_id(
                 http, endpoint, auth, certs, spec.cert_path, spec.key_path
             )
 
@@ -616,6 +604,17 @@ async def configure_stalwart(
         a_create, a_update, a_created_names, a_updated_names = _plan_account_changes(accounts, domain_id, spec.accounts)
 
         mutate_calls: list[list[Any]] = []
+        expected_ids: list[tuple[str, str]] = []
+        if cert_id is not None:
+            mutate_calls.append(
+                [
+                    "x:SystemSettings/set",
+                    {"update": {"singleton": {"defaultCertificateId": cert_id}}},
+                    "ss",
+                ]
+            )
+            expected_ids.append(("ss", "x:SystemSettings/set"))
+
         if l_create or l_update or l_destroy:
             l_args: dict[str, Any] = {}
             if l_create:
@@ -625,6 +624,7 @@ async def configure_stalwart(
             if l_destroy:
                 l_args["destroy"] = l_destroy
             mutate_calls.append(["x:NetworkListener/set", l_args, "ls"])
+            expected_ids.append(("ls", "x:NetworkListener/set"))
 
         if a_create or a_update:
             a_args: dict[str, Any] = {}
@@ -633,13 +633,14 @@ async def configure_stalwart(
             if a_update:
                 a_args["update"] = a_update
             mutate_calls.append(["x:Account/set", a_args, "as"])
+            expected_ids.append(("as", "x:Account/set"))
 
         if mutate_calls:
             mutated = await _jmap_call(http, endpoint, auth, mutate_calls)
-            if "ls" in mutated:
-                _check_set_errors("x:NetworkListener/set", mutated["ls"])
-            if "as" in mutated:
-                _check_set_errors("x:Account/set", mutated["as"])
+            for call_id, method_name in expected_ids:
+                if call_id not in mutated:
+                    raise StalwartProvisionError(f"{method_name} did not return a response for call {call_id!r}")
+                _check_set_errors(method_name, mutated[call_id])
 
     return {
         "domain": spec.domain,
@@ -698,7 +699,9 @@ async def add_stalwart_accounts(
             a_args["update"] = a_update
         if a_args:
             mutated = await _jmap_call(http, endpoint, auth, [["x:Account/set", a_args, "as"]])
-            _check_set_errors("x:Account/set", mutated.get("as", {}))
+            if "as" not in mutated:
+                raise StalwartProvisionError("x:Account/set did not return a response for call 'as'")
+            _check_set_errors("x:Account/set", mutated["as"])
 
     return {
         "domain": spec.domain,

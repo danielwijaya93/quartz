@@ -278,6 +278,7 @@ class ThreadActor:
         self._steering: SteeringQueue | None = None
         self._abort: AbortSignal | None = None
         self._turn_in_progress = False
+        self._shutting_down = False
         self._task: asyncio.Task[None] | None = None
         self._last_reply_to: str | None = last_reply_to
         self._last_sender: str | None = last_sender
@@ -375,23 +376,33 @@ class ThreadActor:
         return (not (idle_elapsed and self._can_evict())), None
 
     async def _run_loop(self) -> None:
-        while True:
+        while not self._shutting_down:
             if not self._inbox.empty():
                 msg = self._inbox.get_nowait()
                 await self._handle_inbound_message(msg)
                 self._last_activity = time.monotonic()
+                if self._shutting_down:
+                    return
                 continue
             if self.runtime is not None and self.runtime.kernel.has_pending_events():
                 await self._handle_kernel_events()
                 self._last_activity = time.monotonic()
+                if self._shutting_down:
+                    return
                 continue
             should_continue, next_msg = await self._wait_for_work()
+            if self._shutting_down:
+                return
             if next_msg is not None:
                 await self._handle_inbound_message(next_msg)
                 self._last_activity = time.monotonic()
+                if self._shutting_down:
+                    return
                 continue
             if not should_continue:
                 await self._park_runtime()
+                if self._shutting_down:
+                    return
                 if not self._inbox.empty():
                     continue
                 if self._on_parked is not None:
@@ -816,16 +827,28 @@ class ThreadActor:
             provider_id,
         )
 
-    async def shutdown(self) -> None:
-        """Cancel the worker loop and persist/close any active runtime cleanly."""
-        if self._abort is not None:
+    async def shutdown(self, *, grace_timeout_s: float = 5.0) -> None:
+        """Stop the worker loop and persist/close any active runtime cleanly."""
+        self._shutting_down = True
+        if self._abort is not None and not self._abort.is_set():
             self._abort.trigger("gateway shutting down")
         task = self._task
         self._task = None
         if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            if self._turn_in_progress:
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=grace_timeout_s)
+                except TimeoutError:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+                except asyncio.CancelledError:
+                    task.cancel()
+                    raise
+            else:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await self._park_runtime()
 
 

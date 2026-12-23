@@ -574,7 +574,7 @@ def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) 
             # This machine is macmini, NOT laptop (remote Stalwart host)
             return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail999.ts.net."}}), ""
         if cmd[:2] == ["launchctl", "list"]:
-            return 0, '{\n "Label" = "com.quartz.channel.email";\n};\n', ""
+            return 0, '{\n "Label" = "com.quartz.channel.email";\n "PID" = 4242;\n};\n', ""
         raise AssertionError(f"Unexpected command on remote macOS node: {cmd}")
 
     probes = DoctorProbes(
@@ -607,5 +607,85 @@ def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) 
     assert checks["local_ports"].status == "skip"
     assert checks["service"].status == "pass"
     assert "launchd" in checks["service"].summary
+    assert "4242" in checks["service"].summary
     # Confirm `tailscale serve status` was never run on the remote node
     assert all(cmd[:2] != ["tailscale", "serve"] for cmd in seen_cmds)
+
+
+def test_doctor_macos_crashed_launchd_job_reports_fail(tmp_path: Path) -> None:
+    pw_file = _write_secret(tmp_path / "jmap.password", _SECRET_PW, mode=0o600)
+    plist_path = tmp_path / "com.quartz.channel.email.plist"
+    plist_path.write_text(
+        render_launchd_plist(
+            inbox="macmini@example.internal",
+            allowed_senders=("user@example.internal",),
+            jmap_url="https://laptop.tail999.ts.net",
+            password_file=pw_file,
+        ),
+        encoding="utf-8",
+    )
+
+    def run_cmd(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+        if cmd[:3] == ["tailscale", "status", "--json"]:
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail999.ts.net."}}), ""
+        if cmd[:2] == ["launchctl", "list"]:
+            return 0, '{\n "Label" = "com.quartz.channel.email";\n "LastExitStatus" = 256;\n};\n', ""
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    probes = DoctorProbes(
+        run_command=run_cmd,
+        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "laptop.tail999.ts.net", "days_remaining": 60.0},
+        tcp_connect=lambda _h, _p, _t: True,
+        local_hostnames=lambda: {"localhost", "127.0.0.1", "macmini"},
+        now_fn=lambda: _FIXED_NOW,
+    )
+
+    async def _run() -> Any:
+        async with httpx2.AsyncClient(
+            transport=_make_jmap_transport(api_url="https://laptop.tail999.ts.net/jmap/api")
+        ) as client:
+            return await run_channel_doctor(
+                DoctorOptions(launchd_plist_path=plist_path, state_db=tmp_path / "missing.db"),
+                http_client=client,
+                probes=probes,
+            )
+
+    report = asyncio.run(_run())
+    assert report.ok is False
+    checks = _checks_by_name(report)
+    assert checks["service"].status == "fail"
+    assert "LastExitStatus=256" in checks["service"].summary
+
+
+def test_doctor_tailscale_serve_substring_bug_and_send_test_remediation(tmp_path: Path) -> None:
+    pw_file = _write_secret(tmp_path / "jmap.pw", _SECRET_PW, mode=0o600)
+
+    # /.well-known/jmap present WITHOUT /jmap must warn about missing /jmap (no substring false pass)
+    only_well_known = (
+        "https://mail.ts.net (tailnet only)\n|-- /.well-known/jmap proxy http://127.0.0.1:8080/.well-known/jmap\n"
+    )
+
+    async def _run() -> Any:
+        async with httpx2.AsyncClient(transport=_make_jmap_transport(api_url="https://mail.ts.net/jmap/api")) as client:
+            return await run_channel_doctor(
+                DoctorOptions(
+                    transport="jmap",
+                    inbox="bot@mail.ts.net",
+                    jmap_url="https://mail.ts.net",
+                    password_file=pw_file,
+                    send_test=True,
+                    state_db=tmp_path / "missing.db",
+                    systemd_unit_path=tmp_path / "no-unit.service",
+                ),
+                http_client=client,
+                probes=_make_probes(serve_output=only_well_known),
+            )
+
+    report = asyncio.run(_run())
+    checks = _checks_by_name(report)
+    assert checks["tailscale"].status == "warn"
+    assert "/jmap" in checks["tailscale"].summary
+    # --send-test missing recipient remediation must reference actual CLI flag --to (not --send-test-to)
+    assert checks["send_test"].status == "fail"
+    assert "--to <email>" in (checks["send_test"].remediation or "")
+    assert "--send-test-to" not in (checks["send_test"].remediation or "")

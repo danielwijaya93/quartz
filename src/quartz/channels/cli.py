@@ -15,8 +15,9 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
+from quartz.channels._common import SYSTEMD_UNIT_NAME, reject_newlines, sanitize_url
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
 
 if TYPE_CHECKING:
@@ -32,7 +33,6 @@ __all__ = [
 
 DEFAULT_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
 DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
-SYSTEMD_UNIT_NAME = "quartz-channel-email.service"
 SUPPORTED_TRANSPORTS = ("agentmail", "jmap")
 
 
@@ -255,6 +255,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to quartz-channel-email.service for auto-discovery.",
     )
     doctor_parser.add_argument(
+        "--plist-path",
+        type=Path,
+        default=None,
+        help="Path to com.quartz.channel.email.plist for macOS launchd auto-discovery.",
+    )
+    doctor_parser.add_argument(
         "--no-local-ports",
         action="store_true",
         default=False,
@@ -447,20 +453,11 @@ def _validate_max_attachment_mb(parser: argparse.ArgumentParser, value: float | 
 
 
 def _reject_unit_newlines(name: str, value: str) -> str:
-    if "\n" in value or "\r" in value:
-        raise ValueError(f"{name} must not contain newline characters")
-    return value
+    return reject_newlines(name, value)
 
 
 def _sanitize_url_for_display(url: str) -> str:
-    parsed = urlsplit(url.strip())
-    if not parsed.scheme or not parsed.netloc:
-        return url.strip()
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    return sanitize_url(url) or url.strip()
 
 
 def build_channel_adapter(
@@ -921,6 +918,7 @@ def _run_doctor_command(args: argparse.Namespace) -> None:
         send_test=bool(args.send_test),
         send_test_to=args.to,
         systemd_unit_path=args.unit_path,
+        launchd_plist_path=args.plist_path,
         check_local_ports=not args.no_local_ports,
     )
     report = asyncio.run(run_channel_doctor(options))
@@ -954,12 +952,6 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         return
 
     print(f"\nQuartz channel setup complete (mode={result.mode}, inbox={result.inbox}).")
-    if result.credentials_file is not None:
-        print(f"Credentials card (0600): {result.credentials_file}")
-    if result.next_steps:
-        print("\nNext steps:")
-        for idx, step in enumerate(result.next_steps, 1):
-            print(f"  {idx}. {step}")
 
 
 def _run_add_account_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

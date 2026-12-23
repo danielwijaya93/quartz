@@ -809,7 +809,7 @@
                   <text class="edge-label" x="233" y="155">IMAP IDLE + SMTP (TLS)</text>
                 </g>
 
-                <!-- Web/Android <-> quartz serve -->
+                <!-- Termux SSH / herdr <-> Channel Setup & Node -->
                 <path class="edge" data-flows="interactive cron" data-kind="default"
                   d="M 620 124 L 620 150 L 965 150 L 965 198" marker-start="url(#arrow-default)" marker-end="url(#arrow-default)" />
                 <g class="edge-tag" data-flows="interactive cron">
@@ -853,7 +853,7 @@
                 <path class="edge dashed" data-flows="" data-kind="default"
                   d="M 650 290 L 650 304 L 220 304 L 220 368" marker-end="url(#arrow-default)" />
 
-                <!-- quartz serve -> Node -->
+                <!-- Setup/Doctor CLI -> Node -->
                 <path class="edge" data-flows="interactive" data-kind="default"
                   d="M 965 290 L 965 322 L 965 368" marker-end="url(#arrow-default)" />
 
@@ -1490,13 +1490,13 @@
         },
         cron: {
           title: 'Flow: Stage 3 — Proactive Cron / Job → Conversational Reply',
-          desc: 'A scheduled cron or detached job on macmini or debian initiates a brand-new thread to user@example.internal (with charts/attachments and an optional quartz serve preview link) and binds thread_id ↔ session_id so hitting Reply resumes the exact job session.',
+          desc: 'A scheduled cron or detached job on macmini or debian initiates a brand-new thread to user@example.internal (with charts/attachments) and binds thread_id ↔ session_id so hitting Reply resumes the exact job session.',
           steps: ['Kernel Cron / Detached Job', 'Outbound Mail (Stage 3)', 'Stalwart → user@example.internal', 'Thunderbird Push Notification', 'User hits Reply', 'Resumes exact Cron Session']
         },
         interactive: {
-          title: 'Flow: Interactive Web PTY & Local TUI',
-          desc: 'Whenever a task needs deep interactive debugging, you can use local TUI or remote quartz serve (Web PWA / Android APK) — and even resume an email-originated session via its session_id.',
-          steps: ['Web PWA / Android / Local TUI', 'quartz serve PTY (or Direct CLI)', 'bootstrap.py → AgentRuntime', 'Kernel + Providers + MCP', 'Same JSONL Session Store']
+          title: 'Flow: Interactive Local TUI & Tailscale SSH / herdr',
+          desc: 'Whenever a task needs deep interactive debugging or OAuth/secret setup, use the local inline TUI directly or SSH in from Termux / herdr-core over Tailscale — and even resume an email-originated session via its session_id.',
+          steps: ['Local TUI / Termux SSH / herdr', 'Direct CLI (quartz --resume)', 'bootstrap.py → AgentRuntime', 'Kernel + Providers + MCP', 'Same JSONL Session Store']
         },
         search: {
           title: 'Flow: On-Demand SQLite FTS5 / BM25 Retrieval (No Static Memory)',

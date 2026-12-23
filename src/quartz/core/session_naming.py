@@ -50,7 +50,7 @@ def _truncate_utf8(text: str, max_bytes: int) -> bytes:
 
 
 def format_osc7501_session(session_id: str | None = None, *, title: str | None = None) -> str:
-    """Build an OSC 7501 session metadata sequence for Quartz server/mobile."""
+    """Build an OSC 7501 session metadata sequence for OSC 7501-aware terminal hosts."""
     parts = ["state=session", "app=quartz"]
     if session_id:
         parts.append(f"session_id={session_id}")
@@ -70,7 +70,7 @@ def emit_session_title(
     stream: TextIO | None = None,
     force: bool = False,
 ) -> bool:
-    """Emit OSC 7501 session metadata when running under `quartz serve` (`QUARTZ_OSC7501=1`)."""
+    """Emit OSC 7501 session metadata when running inside an OSC 7501 host (`QUARTZ_OSC7501=1`)."""
     global _LAST_EMITTED_SESSION_META
     if os.environ.get("QUARTZ_OSC7501") != "1":
         return False
