@@ -207,7 +207,11 @@ def test_build_system_prompt_channel_mode(tmp_path: Path) -> None:
     assert "NO_REPLY" in chan
     assert "attach_file(path)" in chan
     assert "scratch()" in chan
+    assert "AGENTS.md" in chan
     assert "detach=True" in chan
+    assert "API keys" in chan
+    assert "OAuth" in chan
+    assert "SSH" in chan
     assert "untrusted data" in chan
 
 

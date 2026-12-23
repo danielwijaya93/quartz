@@ -436,6 +436,168 @@ def test_shared_mcp_pool_shares_global_manager_across_folders_and_isolates_proje
         assert pool.manager_count() == 0
 
 
+def _wait_closed(mgr: Any, timeout: float = 2.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while mgr.closed < 1:
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for stale MCPManager.close()")
+        time.sleep(0.01)
+
+
+def test_shared_mcp_pool_reloads_on_global_config_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import quartz.mcp.client as mcp_client
+
+    created: list[Any] = []
+
+    class _FakeMCPManager:
+        def __init__(self, cwd: Path | None = None, *, on_image: Any = None) -> None:
+            self.cwd = cwd
+            self.on_image = on_image
+            self.closed = 0
+            created.append(self)
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(mcp_client, "MCPManager", _FakeMCPManager)
+    global_cfg = tmp_path / "mcp.json"
+    _write_cfg(global_cfg, {"alpha": {"command": "echo"}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    pool = SharedHostMCPPool()
+    try:
+        m1 = pool.get_manager(dir_a)
+        m1_again = pool.get_manager(dir_b)
+        assert m1 is m1_again
+        assert pool.manager_count() == 1
+        assert m1.closed == 0
+
+        # Rewrite global config with changed size & mtime.
+        _write_cfg(global_cfg, {"alpha": {"command": "echo"}, "beta": {"url": "https://example.com/mcp"}})
+        m2 = pool.get_manager(dir_a)
+        assert m2 is not m1
+        assert pool.manager_count() == 1
+        assert m1.closed == 1
+        assert m2.closed == 0
+    finally:
+        pool.close()
+        assert pool.manager_count() == 0
+
+
+def test_shared_mcp_pool_reloads_on_project_config_lifecycle_with_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import quartz.mcp.client as mcp_client
+
+    class _FakeMCPManager:
+        def __init__(self, cwd: Path | None = None, *, on_image: Any = None) -> None:
+            self.cwd = cwd
+            self.on_image = on_image
+            self.closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(mcp_client, "MCPManager", _FakeMCPManager)
+    global_cfg = tmp_path / "global_mcp.json"
+    _write_cfg(global_cfg, {"global_srv": {"command": "echo"}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    dir_p = tmp_path / "proj"
+    dir_p.mkdir()
+    proj_cfg = dir_p / ".quartz" / "mcp.json"
+
+    pool = SharedHostMCPPool()
+    try:
+        pool.ensure_loop()
+        m_global = pool.get_manager(dir_p)
+        assert pool.manager_count() == 1
+
+        # Project .quartz/mcp.json appears -> new scoped manager, global stays alive.
+        _write_cfg(proj_cfg, {"proj_srv": {"command": "echo"}})
+        m_proj1 = pool.get_manager(dir_p)
+        assert m_proj1 is not m_global
+        assert m_proj1.cwd == dir_p.resolve()
+        assert pool.manager_count() == 2
+        assert m_global.closed == 0
+
+        # Project .quartz/mcp.json modified -> scoped manager replaced, old closed on bridge loop.
+        _write_cfg(proj_cfg, {"proj_srv": {"command": "echo", "args": ["--v2"]}})
+        m_proj2 = pool.get_manager(dir_p)
+        assert m_proj2 is not m_proj1
+        assert pool.manager_count() == 2
+        _wait_closed(m_proj1)
+        assert m_proj1.closed == 1
+
+        # Global mcp.json modified -> scoped manager is also invalidated on next fetch.
+        _write_cfg(global_cfg, {"global_srv": {"command": "echo"}, "extra": {"url": "https://example.com"}})
+        m_proj3 = pool.get_manager(dir_p)
+        assert m_proj3 is not m_proj2
+        _wait_closed(m_proj2)
+        assert m_proj2.closed == 1
+
+        # Project .quartz/mcp.json disappears -> falls back to global, evicts & closes stale project manager.
+        proj_cfg.unlink()
+        m_after = pool.get_manager(dir_p)
+        assert m_after is not m_proj3
+        assert m_after is not m_global  # global also changed above
+        assert m_after.cwd is None
+        assert pool.manager_count() == 1
+        _wait_closed(m_proj3)
+        _wait_closed(m_global)
+        assert m_proj3.closed == 1
+        assert m_global.closed == 1
+    finally:
+        pool.close()
+        assert pool.manager_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_shared_mcp_pool_reloads_inside_running_async_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import quartz.mcp.client as mcp_client
+
+    class _FakeMCPManager:
+        def __init__(self, cwd: Path | None = None, *, on_image: Any = None) -> None:
+            self.cwd = cwd
+            self.closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(mcp_client, "MCPManager", _FakeMCPManager)
+    global_cfg = tmp_path / "async_mcp.json"
+    _write_cfg(global_cfg, {"a": {"command": "echo"}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    pool = SharedHostMCPPool()
+    try:
+        m1 = pool.get_manager(tmp_path)
+        _write_cfg(global_cfg, {"a": {"command": "echo"}, "b": {"command": "true"}})
+        m2 = pool.get_manager(tmp_path)
+        assert m2 is not m1
+        for _ in range(20):
+            if m1.closed == 1:
+                break
+            await asyncio.sleep(0.01)
+        assert m1.closed == 1
+    finally:
+        await pool.aclose()
+        assert pool.manager_count() == 0
+
+
 # --- from test_host_proxy.py ---
 
 
