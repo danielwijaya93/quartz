@@ -1654,3 +1654,45 @@ async def test_proactive_outbound_binding_to_active_thread_session_does_not_self
         assert _inbound_status(store, "m2") == "processed"
     finally:
         await gw.shutdown()
+
+
+async def test_shutdown_abort_reports_restart_instead_of_user_requested(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    started = asyncio.Event()
+
+    async def blocking_loop(
+        client: Any,
+        model: str,
+        sys_prompt: str,
+        messages: list[dict[str, Any]],
+        kernel: Any,
+        **kw: Any,
+    ):
+        del client, model, sys_prompt, messages, kernel
+        abort_event = kw["abort_event"]
+        started.set()
+        await abort_event.wait()
+        from quartz.core.loop import TurnAborted
+
+        raise TurnAborted("aborted")
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-sd")[0],
+        loop_fn=blocking_loop,
+    )
+    await gw.handle_message(_msg("m-sd", "Long running work", thread_id="t-sd"))
+    await _wait_until(started.is_set)
+    # Trigger gateway shutdown abort (not user /stop)
+    actor = gw._actors["t-sd"]
+    assert actor._abort is not None
+    actor._abort.trigger("gateway shutting down")
+    await _wait_until(lambda: len(adapter.sent) == 1)
+    assert "restarted or shut down" in adapter.sent[0].text
+    assert "as requested" not in adapter.sent[0].text
+    await gw.shutdown()
