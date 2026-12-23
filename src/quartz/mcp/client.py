@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import operator
+import threading
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -41,6 +43,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CALL_TIMEOUT = 60.0
 DEFAULT_CONNECT_TIMEOUT = 30.0
+
+_IMAGE_CALLBACK: contextvars.ContextVar[Callable[[dict[str, str]], None] | None] = contextvars.ContextVar(
+    "quartz_mcp_image_callback", default=None
+)
+_DRAIN_TASKS: set[asyncio.Task[None]] = set()
 
 
 class _MCPToolProxy:
@@ -98,7 +105,73 @@ class MCPManager:
         self._timeouts: dict[str, float] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._on_image = on_image
+        self._state_lock = threading.Lock()
+        self._owner_loop: asyncio.AbstractEventLoop | None = None
+        self._active_calls = 0
+        self._retiring = False
+        self._close_scheduled = False
         self._closed = False
+
+    @property
+    def owner_loop(self) -> asyncio.AbstractEventLoop | None:
+        """Event loop that owns this manager's active server handles."""
+        with self._state_lock:
+            return self._owner_loop
+
+    @property
+    def active_calls(self) -> int:
+        """Number of currently executing MCP operations on this manager."""
+        with self._state_lock:
+            return self._active_calls
+
+    @property
+    def is_closed(self) -> bool:
+        """Whether ``close()`` has started or completed."""
+        with self._state_lock:
+            return self._closed
+
+    def set_on_image(self, on_image: Callable[[dict[str, str]], None] | None) -> None:
+        """Update the default image callback when a non-None callback is supplied."""
+        if on_image is not None:
+            self._on_image = on_image
+
+    def request_retire(self) -> bool:
+        """Mark manager retiring for graceful reload drain.
+
+        Returns ``True`` if idle (caller should schedule ``close()`` now), or
+        ``False`` if in-flight calls remain (``close()`` will run automatically
+        when the last in-flight call finishes).
+        """
+        with self._state_lock:
+            self._retiring = True
+            if self._active_calls == 0:
+                self._close_scheduled = True
+                self._closed = True
+                return True
+            return False
+
+    @contextlib.asynccontextmanager
+    async def _track_inflight(self) -> AsyncGenerator[None]:
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            if self._owner_loop is None or self._owner_loop.is_closed():
+                self._owner_loop = loop
+            self._active_calls += 1
+        try:
+            yield
+        finally:
+            should_close = False
+            with self._state_lock:
+                self._active_calls -= 1
+                if self._retiring and self._active_calls == 0 and not self._close_scheduled:
+                    self._close_scheduled = True
+                    should_close = True
+            if should_close:
+                task = asyncio.create_task(self.close())
+                _DRAIN_TASKS.add(task)
+                task.add_done_callback(_DRAIN_TASKS.discard)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(task)
 
     def __getattr__(self, server: str) -> _MCPServerProxy:
         if server.startswith("__") and server.endswith("__"):
@@ -135,8 +208,12 @@ class MCPManager:
         return value if value > 0 else DEFAULT_CONNECT_TIMEOUT
 
     async def _connect_session(self, server: str) -> Any:
-        if self._closed:
-            raise RuntimeError(f"MCPManager is closed; cannot connect to {server!r}")
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError(f"MCPManager is closed; cannot connect to {server!r}")
+            if self._owner_loop is None or self._owner_loop.is_closed():
+                self._owner_loop = loop
         servers = self._servers()
         if server not in servers:
             available = ", ".join(sorted(servers)) or "(none)"
@@ -170,6 +247,11 @@ class MCPManager:
         """Fetch tools for `target_servers` and persist them to the local cache."""
         if not target_servers:
             return []
+
+        async with self._track_inflight():
+            return await self._list_tools_for_tracked(target_servers)
+
+    async def _list_tools_for_tracked(self, target_servers: list[str]) -> list[dict[str, Any]]:
 
         async def _fetch_one(srv: str) -> list[dict[str, Any]]:
             session = await self._get_session(srv)
@@ -324,34 +406,40 @@ class MCPManager:
         arguments: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        on_image: Callable[[dict[str, str]], None] | None = None,
     ) -> Any:
         """Call a tool on an MCP server and return the unwrapped Python result."""
-        session = await self._get_session(server)
-        eff_timeout = timeout if (timeout is not None and timeout > 0) else self._call_timeout(server)
-        try:
-            result = await asyncio.wait_for(session.call_tool(tool, arguments or {}), timeout=eff_timeout)
-        except TimeoutError:
-            tail = self._server_stderr_tail(server)
-            await self._drop_session(server, session)
-            detail = f" (stderr: {tail})" if tail else ""
-            raise TimeoutError(f"MCP tool {server}.{tool} timed out after {eff_timeout:g}s{detail}") from None
-        except Exception as exc:
-            if not _is_application_error(exc):
+        async with self._track_inflight():
+            session = await self._get_session(server)
+            eff_timeout = timeout if (timeout is not None and timeout > 0) else self._call_timeout(server)
+            try:
+                result = await asyncio.wait_for(session.call_tool(tool, arguments or {}), timeout=eff_timeout)
+            except TimeoutError:
                 tail = self._server_stderr_tail(server)
-                if tail:
-                    logger.warning("MCP tool %s.%s transport error (stderr: %s)", server, tool, tail)
                 await self._drop_session(server, session)
-            raise
-        images: list[dict[str, str]] = []
-        unwrapped = _unwrap_tool_result(result, image_sink=images)
-        if self._on_image is not None:
-            for img in images:
-                self._on_image(img)
-        return unwrapped
+                detail = f" (stderr: {tail})" if tail else ""
+                raise TimeoutError(f"MCP tool {server}.{tool} timed out after {eff_timeout:g}s{detail}") from None
+            except Exception as exc:
+                if not _is_application_error(exc):
+                    tail = self._server_stderr_tail(server)
+                    if tail:
+                        logger.warning("MCP tool %s.%s transport error (stderr: %s)", server, tool, tail)
+                    await self._drop_session(server, session)
+                raise
+            images: list[dict[str, str]] = []
+            unwrapped = _unwrap_tool_result(result, image_sink=images)
+            cb = on_image if on_image is not None else (_IMAGE_CALLBACK.get() or self._on_image)
+            if cb is not None:
+                for img in images:
+                    cb(img)
+            return unwrapped
 
     async def close(self, timeout: float = 3.0) -> None:
         """Close all active MCP client sessions concurrently with a bounded timeout."""
-        self._closed = True
+        with self._state_lock:
+            self._closed = True
+            self._retiring = True
+            self._close_scheduled = True
         stacks = list(self._stacks.values())
         self._stacks.clear()
         self._sessions.clear()

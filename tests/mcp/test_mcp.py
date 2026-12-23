@@ -702,3 +702,377 @@ async def test_kernel_client_host_mcp_roundtrip(tmp_path: Path, monkeypatch: pyt
         assert res.images[0]["data"] == "iVBORw0KGgo="
     finally:
         kc.close()
+
+
+# --- SharedHostMCPPool & HostRpcHandler hardening tests (C3, M1) ---
+
+
+@pytest.mark.asyncio
+async def test_shared_mcp_pool_reload_does_not_abort_inflight_tool_call_or_brick_existing_handler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from quartz.kernel.host_rpc import HostRpcHandler
+    from quartz.mcp.pool import aclose_shared_host_mcp_pool
+
+    global_cfg = tmp_path / "global_mcp.json"
+    _write_cfg(global_cfg, {"srv": {"command": "echo", "args": ["v1"]}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    await aclose_shared_host_mcp_pool()
+    try:
+        handler = HostRpcHandler(cwd=tmp_path, shared_host_mcp=True)
+        assert handler.list_allowed_mcp_servers() == ["srv"]
+        m1 = handler.get_host_mcp()
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        m1_close_calls = 0
+        orig_close = m1.close
+
+        async def _counting_close(timeout: float = 3.0) -> None:
+            nonlocal m1_close_calls
+            m1_close_calls += 1
+            await orig_close(timeout=timeout)
+
+        class _BlockingSession:
+            async def call_tool(self, tool: str, args: dict[str, Any]) -> Any:
+                started.set()
+                await release.wait()
+                return SimpleNamespace(isError=False, structuredContent={"from": "v1", "tool": tool}, content=[])
+
+        m1._sessions["srv"] = _BlockingSession()
+        m1.close = _counting_close  # type: ignore[method-assign]
+
+        frames_v1: list[dict[str, Any]] = []
+        inflight_task = asyncio.create_task(
+            handler.handle_request(
+                {"id": "req-1", "method": "mcp.call_tool", "params": {"server": "srv", "tool": "slow"}},
+                frames_v1.append,
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        assert m1.active_calls == 1
+
+        # Rewrite global config -> handler must pick up a new manager while m1 drains cleanly.
+        _write_cfg(global_cfg, {"srv": {"command": "echo", "args": ["v2"]}, "srv2": {"command": "true"}})
+        m2 = handler.get_host_mcp()
+        assert m2 is not m1
+        assert handler.list_allowed_mcp_servers() == ["srv", "srv2"]
+        assert m1_close_calls == 0
+        assert not m1.is_closed
+
+        # New calls on the SAME existing handler go to m2 and succeed immediately.
+        m2._sessions["srv"] = _FakeSession()
+        frames_v2: list[dict[str, Any]] = []
+        await handler.handle_request(
+            {"id": "req-2", "method": "mcp.call_tool", "params": {"server": "srv", "tool": "fast"}},
+            frames_v2.append,
+        )
+        assert frames_v2 == [
+            {
+                "type": "host_response",
+                "id": "req-2",
+                "ok": True,
+                "result": {"ok": "fast"},
+                "servers": ["srv", "srv2"],
+                "images": [],
+            }
+        ]
+        assert m1_close_calls == 0
+
+        # Let the in-flight call complete -> succeeds and triggers m1.close().
+        release.set()
+        await asyncio.wait_for(inflight_task, timeout=2.0)
+        assert len(frames_v1) == 1
+        assert frames_v1[0]["ok"] is True
+        assert frames_v1[0]["result"] == {"from": "v1", "tool": "slow"}
+        assert m1_close_calls == 1
+        assert m1.is_closed
+    finally:
+        await aclose_shared_host_mcp_pool()
+
+
+def _pid_is_alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            fields = stat_path.read_text(encoding="utf-8").split()
+            if len(fields) >= 3 and fields[2] == "Z":
+                return False
+        except OSError:
+            pass
+    return True
+
+
+@pytest.mark.asyncio
+async def test_shared_mcp_pool_aclose_from_main_loop_closes_handles_owned_by_kernel_bridge_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from quartz.asyncbridge import get_kernel_bridge
+    from quartz.kernel.host_rpc import HostRpcHandler
+    from quartz.mcp.pool import aclose_shared_host_mcp_pool, get_shared_host_mcp_pool
+
+    pid_server_script = tmp_path / "pid_mcp_server.py"
+    pid_server_script.write_text(
+        "import os\n"
+        "from mcp.server.mcpserver import MCPServer\n"
+        "mcp = MCPServer('pidtest')\n"
+        "@mcp.tool()\n"
+        "def get_pid() -> int:\n"
+        "    return os.getpid()\n"
+        "if __name__ == '__main__':\n"
+        "    mcp.run(transport='stdio')\n",
+        encoding="utf-8",
+    )
+    cfg_path = tmp_path / "mcp.json"
+    _write_cfg(cfg_path, {"pidtest": {"command": sys.executable, "args": [str(pid_server_script)]}})
+    monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
+
+    await aclose_shared_host_mcp_pool()
+    bridge = get_kernel_bridge()
+    assert bridge.loop is not asyncio.get_running_loop()
+
+    try:
+        handler = HostRpcHandler(cwd=tmp_path, shared_host_mcp=True)
+        frames: list[dict[str, Any]] = []
+        fut = asyncio.run_coroutine_threadsafe(
+            handler.handle_request(
+                {"id": "pid-1", "method": "mcp.call_tool", "params": {"server": "pidtest", "tool": "get_pid"}},
+                frames.append,
+            ),
+            bridge.loop,
+        )
+        await asyncio.wait_for(asyncio.wrap_future(fut), timeout=15.0)
+        assert len(frames) == 1 and frames[0]["ok"] is True
+        child_pid = int(frames[0]["result"])
+        assert _pid_is_alive(child_pid)
+
+        pool = get_shared_host_mcp_pool()
+        assert pool._bridge is None
+        mgr = handler.get_host_mcp()
+        assert mgr.owner_loop is bridge.loop
+
+        # Closing from the main asyncio loop must dispatch onto bridge.loop and kill the child PID.
+        await aclose_shared_host_mcp_pool()
+        assert mgr.is_closed
+        for _ in range(50):
+            if not _pid_is_alive(child_pid):
+                break
+            await asyncio.sleep(0.05)
+        assert not _pid_is_alive(child_pid), f"MCP subprocess PID {child_pid} leaked after aclose"
+    finally:
+        await aclose_shared_host_mcp_pool()
+
+
+def test_shared_mcp_pool_concurrent_reload_does_not_evict_newer_manager_with_stale_sig(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import quartz.mcp.client as mcp_client
+    import quartz.mcp.pool as mcp_pool
+
+    created: list[Any] = []
+
+    class _FakeMCPManager:
+        def __init__(self, cwd: Path | None = None, *, on_image: Any = None) -> None:
+            self.cwd = cwd
+            self.on_image = on_image
+            self.closed = 0
+            created.append(self)
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr(mcp_client, "MCPManager", _FakeMCPManager)
+    global_cfg = tmp_path / "mcp.json"
+    _write_cfg(global_cfg, {"v": {"command": "echo", "args": ["0"]}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    pool = SharedHostMCPPool()
+    lock_held_checks: list[bool] = []
+    orig_config_sig = mcp_pool._config_signature
+    orig_scope_key = mcp_pool._scope_key
+
+    def _checked_config_sig(effective_cwd: Path | None):
+        lock_held_checks.append(pool._lock.locked())
+        return orig_config_sig(effective_cwd)
+
+    def _checked_scope_key(cwd: Path | None):
+        lock_held_checks.append(pool._lock.locked())
+        return orig_scope_key(cwd)
+
+    monkeypatch.setattr(mcp_pool, "_config_signature", _checked_config_sig)
+    monkeypatch.setattr(mcp_pool, "_scope_key", _checked_scope_key)
+
+    try:
+        barrier = threading.Barrier(6)
+        errors: list[BaseException] = []
+
+        def _worker(idx: int) -> None:
+            try:
+                barrier.wait()
+                for step in range(15):
+                    if idx == 0:
+                        _write_cfg(global_cfg, {"v": {"command": "echo", "args": [f"{step:03d}"]}})
+                    pool.get_manager(tmp_path)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert not errors
+        assert lock_held_checks and all(lock_held_checks)
+        assert pool.manager_count() == 1
+        final_sig = orig_config_sig(None)
+        assert pool._signatures["__global__"] == final_sig
+        assert pool._managers["__global__"].closed == 0
+    finally:
+        pool.close()
+
+
+def test_shared_mcp_pool_ignores_malformed_json_during_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    global_cfg = tmp_path / "mcp.json"
+    _write_cfg(global_cfg, {"alpha": {"command": "echo"}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    pool = SharedHostMCPPool()
+    try:
+        m1 = pool.get_manager(tmp_path)
+
+        # Truncated JSON mid-edit -> keep healthy cached manager.
+        global_cfg.write_text('{"mcpServers": {"alpha": ', encoding="utf-8")
+        assert pool.get_manager(tmp_path) is m1
+        assert not m1.is_closed
+
+        # Non-object JSON -> keep healthy cached manager.
+        global_cfg.write_text('["not-a-dict"]', encoding="utf-8")
+        assert pool.get_manager(tmp_path) is m1
+        assert not m1.is_closed
+
+        # Invalid mcpServers field type -> keep healthy cached manager.
+        global_cfg.write_text('{"mcpServers": "oops"}', encoding="utf-8")
+        assert pool.get_manager(tmp_path) is m1
+        assert not m1.is_closed
+
+        # Once valid JSON is saved, reload replaces m1.
+        _write_cfg(global_cfg, {"alpha": {"command": "echo"}, "beta": {"command": "true"}})
+        m2 = pool.get_manager(tmp_path)
+        assert m2 is not m1
+        assert m1.is_closed
+    finally:
+        pool.close()
+
+
+def test_shared_mcp_pool_detects_same_mtime_same_size_atomic_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    global_cfg = tmp_path / "mcp.json"
+    content_v1 = json.dumps({"mcpServers": {"aaa": {"command": "echo"}}})
+    content_v2 = json.dumps({"mcpServers": {"bbb": {"command": "echo"}}})
+    assert len(content_v1.encode("utf-8")) == len(content_v2.encode("utf-8"))
+
+    global_cfg.write_text(content_v1, encoding="utf-8")
+    orig_st = global_cfg.stat()
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    pool = SharedHostMCPPool()
+    try:
+        m1 = pool.get_manager(tmp_path)
+
+        replacement = tmp_path / "mcp.json.tmp"
+        replacement.write_text(content_v2, encoding="utf-8")
+        os.utime(replacement, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+        os.replace(replacement, global_cfg)
+
+        new_st = global_cfg.stat()
+        assert new_st.st_mtime_ns == orig_st.st_mtime_ns
+        assert new_st.st_size == orig_st.st_size
+        assert new_st.st_ino != orig_st.st_ino
+
+        m2 = pool.get_manager(tmp_path)
+        assert m2 is not m1
+    finally:
+        pool.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_mcp_pool_preserves_on_image_callback_when_first_caller_passes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from quartz.mcp.client import _IMAGE_CALLBACK
+
+    global_cfg = tmp_path / "mcp.json"
+    _write_cfg(global_cfg, {"img": {"command": "echo"}})
+    monkeypatch.setenv("MCP_CONFIG", str(global_cfg))
+
+    class _ImageSession:
+        def __init__(self, payload: str) -> None:
+            self._payload = payload
+
+        async def call_tool(self, tool: str, args: dict[str, Any]) -> Any:
+            await asyncio.sleep(0.01)
+            return SimpleNamespace(
+                isError=False,
+                structuredContent=None,
+                content=[SimpleNamespace(type="image", data=self._payload, mimeType="image/png")],
+            )
+
+    pool = SharedHostMCPPool()
+    try:
+        m1 = pool.get_manager(tmp_path, on_image=None)
+        received: list[dict[str, str]] = []
+        m2 = pool.get_manager(tmp_path, on_image=received.append)
+        assert m2 is m1
+
+        m1._sessions["img"] = _ImageSession("IMG1")
+        await m2.call_tool("img", "shot")
+        assert received == [{"mime_type": "image/png", "data": "IMG1"}]
+
+        # A subsequent caller passing on_image=None must not clear the active callback.
+        m3 = pool.get_manager(tmp_path, on_image=None)
+        assert m3 is m1
+        await m3.call_tool("img", "shot")
+        assert len(received) == 2
+
+        # Concurrent callers with isolated ContextVar / per-call callbacks must not cross-talk.
+        sink_a: list[dict[str, str]] = []
+        sink_b: list[dict[str, str]] = []
+
+        async def _call_with_ctx(sink: list[dict[str, str]]) -> None:
+            tok = _IMAGE_CALLBACK.set(sink.append)
+            try:
+                await m1.call_tool("img", "shot")
+            finally:
+                _IMAGE_CALLBACK.reset(tok)
+
+        await asyncio.gather(_call_with_ctx(sink_a), _call_with_ctx(sink_b))
+        assert len(sink_a) == 1 and sink_a[0]["data"] == "IMG1"
+        assert len(sink_b) == 1 and sink_b[0]["data"] == "IMG1"
+        assert len(received) == 2
+    finally:
+        await pool.aclose()
