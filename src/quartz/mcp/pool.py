@@ -26,6 +26,7 @@ from quartz.asyncbridge import AsyncBridge
 
 __all__ = [
     "SharedHostMCPPool",
+    "aclose_shared_host_mcp_pool",
     "close_shared_host_mcp_pool",
     "get_shared_host_mcp_pool",
 ]
@@ -85,9 +86,30 @@ class SharedHostMCPPool:
             managers = list(self._managers.values())
             self._managers.clear()
             bridge, self._bridge = self._bridge, None
-        if bridge is not None and bridge.running and not bridge.is_loop_thread():
-            with contextlib.suppress(Exception):
-                bridge.call(lambda: _close_all(managers), timeout=5.0)
+        if managers:
+            if bridge is not None and bridge.running and not bridge.is_loop_thread():
+                with contextlib.suppress(Exception):
+                    bridge.call(lambda: _close_all(managers), timeout=5.0)
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    with contextlib.suppress(Exception):
+                        asyncio.run(_close_all(managers))
+                else:
+                    task = loop.create_task(_close_all(managers))
+                    _CLOSING_TASKS.add(task)
+                    task.add_done_callback(_CLOSING_TASKS.discard)
+        if bridge is not None:
+            bridge.close()
+
+    async def aclose(self) -> None:
+        with self._lock:
+            managers = list(self._managers.values())
+            self._managers.clear()
+            bridge, self._bridge = self._bridge, None
+        if managers:
+            await _close_all(managers)
         if bridge is not None:
             bridge.close()
 
@@ -100,6 +122,7 @@ async def _close_all(managers: list[Any]) -> None:
 
 _GLOBAL_POOL_LOCK = threading.Lock()
 _GLOBAL_POOL: SharedHostMCPPool | None = None
+_CLOSING_TASKS: set[asyncio.Task[None]] = set()
 
 
 def get_shared_host_mcp_pool() -> SharedHostMCPPool:
@@ -116,3 +139,11 @@ def close_shared_host_mcp_pool() -> None:
         pool, _GLOBAL_POOL = _GLOBAL_POOL, None
     if pool is not None:
         pool.close()
+
+
+async def aclose_shared_host_mcp_pool() -> None:
+    global _GLOBAL_POOL
+    with _GLOBAL_POOL_LOCK:
+        pool, _GLOBAL_POOL = _GLOBAL_POOL, None
+    if pool is not None:
+        await pool.aclose()

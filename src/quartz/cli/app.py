@@ -499,12 +499,19 @@ def main() -> None:
 
     configure_logging()
     rt, resumed = _build_runtime(args)
-    is_locked_fn = getattr(rt.active_session, "is_locked", None)
-    if resumed and callable(is_locked_fn) and is_locked_fn():
-        print(
-            f"Warning: session {rt.active_session.id} is currently active in another process (e.g. quartz channel).",
-            file=sys.stderr,
-        )
+    session_lock = None
+    acquire_fn = getattr(rt.active_session, "acquire_lock", None)
+    if callable(acquire_fn):
+        from quartz.errors import SessionLockedError
+
+        try:
+            session_lock = acquire_fn()
+        except SessionLockedError:
+            _print_error(
+                f"session {rt.active_session.id} is currently active in another process (e.g. quartz channel)."
+            )
+            _close_runtime_resources(rt)
+            sys.exit(1)
     herdr.start(getattr(rt.active_session, "id", None))
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr.idle()
@@ -517,4 +524,7 @@ def main() -> None:
             _run_interactive(rt, resumed)
     finally:
         herdr.stop(clear_resume=not received_sigterm)
+        if session_lock is not None:
+            with contextlib.suppress(Exception):
+                session_lock.release()
         _close_runtime_resources(rt)

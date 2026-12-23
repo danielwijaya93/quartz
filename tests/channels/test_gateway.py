@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-from quartz.channels.gateway import ChannelGateway, GatewayConfig
+from quartz.channels.gateway import ChannelGateway, ChannelTurnView, GatewayConfig
 from quartz.channels.guard import InboundGuard
 from quartz.channels.store import ChannelStore
 from quartz.channels.types import InboundAttachment, InboundMessage, MessageHandler, OutboundReply
 from quartz.core.loop import TurnUsage
 from quartz.core.runtime import AgentRuntime
+from quartz.errors import SessionLockedError, SessionNotFoundError
 from quartz.kernel.base import CellResult
+from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.fake import FakeKernel
 
 
@@ -482,5 +486,846 @@ async def test_unauthenticated_message_never_creates_session(tmp_path: Path) -> 
         assert loop_called is False
         assert adapter.sent == []
         assert store.get_thread("email", "t1") is None
+    finally:
+        await gw.shutdown()
+
+
+def _inbound_status(store: ChannelStore, message_id: str) -> str | None:
+    row = store._conn.execute(
+        "SELECT status FROM inbound_messages WHERE channel = 'email' AND message_id = ?",
+        (message_id,),
+    ).fetchone()
+    return str(row["status"]) if row is not None else None
+
+
+async def test_cold_start_skips_backlog_and_processes_live(tmp_path: Path) -> None:
+    historical = _msg("m-old", "Old email from yesterday")
+    live = _msg("m-live", "Run now")
+
+    class SeedAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.on_msg: MessageHandler | None = None
+            self.ws_ready = asyncio.Event()
+            self.known_check: Any = None
+
+        def set_known_check(self, fn: Any) -> None:
+            self.known_check = fn
+
+        async def start(self, on_message: MessageHandler) -> None:
+            self.on_msg = on_message
+            self.ws_ready.set()
+            await asyncio.Event().wait()
+
+        async def catch_up(self, on_message: MessageHandler) -> int:
+            await on_message(historical)
+            return 1
+
+    adapter = SeedAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    calls = 0
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-cold")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal calls
+        del client, model, sys_prompt, kernel, kw
+        calls += 1
+        return "Live reply", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await adapter.ws_ready.wait()
+        await _wait_until(lambda: store.is_channel_initialized("email"))
+        assert _inbound_status(store, "m-old") == "skipped_history"
+        assert calls == 0
+        assert adapter.sent == []
+        assert adapter.known_check is not None
+        assert adapter.known_check("m-old") is True
+
+        assert adapter.on_msg is not None
+        await adapter.on_msg(live)
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert calls == 1
+        assert adapter.sent[0].text == "Live reply"
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_startup_order_ws_message_during_catchup_processed_once(tmp_path: Path) -> None:
+    order: list[str] = []
+    race_msg = _msg("m-race", "Arrived during catch_up")
+
+    class OrderAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.on_msg: MessageHandler | None = None
+            self.catchup_started = asyncio.Event()
+
+        async def start(self, on_message: MessageHandler) -> None:
+            order.append("start")
+            self.on_msg = on_message
+            await asyncio.Event().wait()
+
+        async def catch_up(self, on_message: MessageHandler) -> int:
+            order.append("catch_up")
+            self.catchup_started.set()
+            await asyncio.sleep(0.05)
+            await on_message(race_msg)
+            return 1
+
+    adapter = OrderAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    store.mark_channel_initialized("email")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    calls = 0
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-order")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal calls
+        del client, model, sys_prompt, kernel, kw
+        calls += 1
+        return "Once only", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await adapter.catchup_started.wait()
+        assert order == ["start", "catch_up"]
+        assert adapter.on_msg is not None
+        await adapter.on_msg(race_msg)
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        await asyncio.sleep(0.08)
+        assert calls == 1
+        assert len(adapter.sent) == 1
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_park_calls_client_aclose_and_preserves_state(tmp_path: Path) -> None:
+    class ClosableClient:
+        def __init__(self) -> None:
+            self.aclosed = 0
+
+        async def aclose(self) -> None:
+            self.aclosed += 1
+
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    clients: list[ClosableClient] = []
+    sessions: list[FakeSession] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, session, _ = _make_runtime(tmp_path, resume_id or "sess-park")
+        client = ClosableClient()
+        rt.client = client  # type: ignore[assignment]
+        clients.append(client)
+        sessions.append(session)
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "parked ok", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=0.05),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Hello", subject="Re: My Title"))
+        await _wait_until(lambda: clients and clients[0].aclosed == 1)
+        assert sessions[0].name == "My Title"
+        assert sessions[0].lock_released == 1
+        assert "t1" not in gw._actors
+    finally:
+        await gw.shutdown()
+
+
+async def test_missing_session_jsonl_recovers_cleanly(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    store.upsert_thread("email", "t1", "missing-sess", "Old Thread", status="idle")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    attempts: list[str | None] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        attempts.append(resume_id)
+        if resume_id == "missing-sess":
+            raise SessionNotFoundError("gone")
+        rt, _, _ = _make_runtime(tmp_path, "fresh-sess")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "recovered", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Retry"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert attempts == ["missing-sess", None]
+        assert adapter.sent[0].text == "recovered"
+        rec = store.get_thread("email", "t1")
+        assert rec is not None and rec.session_id == "fresh-sess"
+    finally:
+        await gw.shutdown()
+
+
+async def test_turn_error_not_marked_processed_and_retry_succeeds(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    attempt = 0
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-err-retry")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal attempt
+        del client, model, sys_prompt, kernel, kw
+        attempt += 1
+        if attempt == 1:
+            raise RuntimeError("transient boom")
+        return "Retry succeeded", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "First try"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert _inbound_status(store, "m1") == "error"
+        assert "m1" not in adapter.processed
+        assert "not completed" in adapter.sent[0].text
+
+        await gw.handle_message(_msg("m2", "Second try"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert _inbound_status(store, "m2") == "processed"
+        assert "m2" in adapter.processed
+        assert adapter.sent[1].text == "Retry succeeded"
+    finally:
+        await gw.shutdown()
+
+
+async def test_restart_recovers_stuck_queued_and_working(tmp_path: Path) -> None:
+    class ReplayAdapter(FakeAdapter):
+        async def catch_up(self, on_message: MessageHandler) -> int:
+            await on_message(_msg("m-stuck", "Replay me"))
+            return 1
+
+    adapter = ReplayAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    store.mark_channel_initialized("email")
+    store.upsert_thread("email", "t1", "sess-stuck", "Stuck", status="working")
+    store.claim_inbound("email", "m-stuck", "t1", "owner@example.com", status="queued")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-stuck")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "Replayed ok", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert adapter.sent[0].text == "Replayed ok"
+        assert _inbound_status(store, "m-stuck") == "processed"
+        rec = store.get_thread("email", "t1")
+        assert rec is not None and rec.status == "idle"
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_message_arriving_mid_park_not_orphaned(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    parking_entered = asyncio.Event()
+    allow_park_finish = asyncio.Event()
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-park-race")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "ok", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=0.05),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "First"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        actor = gw._actors["t1"]
+        orig_park = actor._park_runtime
+
+        async def slow_park() -> None:
+            parking_entered.set()
+            await allow_park_finish.wait()
+            await orig_park()
+
+        actor._park_runtime = slow_park  # type: ignore[method-assign]
+        await parking_entered.wait()
+        await gw.handle_message(_msg("m2", "During park"))
+        allow_park_finish.set()
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert _inbound_status(store, "m2") == "processed"
+    finally:
+        await gw.shutdown()
+
+
+async def test_long_running_job_does_not_busy_spin(tmp_path: Path) -> None:
+    class CountingKernel(TrackingKernel):
+        def __init__(self, cwd: Path | None = None) -> None:
+            super().__init__(cwd=cwd)
+            self.bash_checks = 0
+
+        def running_bash_count(self, timeout: float = 5.0) -> int:
+            del timeout
+            self.bash_checks += 1
+            return 1
+
+        async def wait_event(self, timeout: float | None = None) -> bool:
+            if self.events:
+                return True
+            if timeout is not None and timeout > 0:
+                await asyncio.sleep(timeout)
+            return bool(self.events)
+
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    kernels: list[CountingKernel] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-spin")
+        ck = CountingKernel(cwd=tmp_path)
+        rt.kernel = ck
+        kernels.append(ck)
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "running", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=0.05),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Start long job"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        await asyncio.sleep(0.3)
+        assert kernels[0].bash_checks < 10
+    finally:
+        await gw.shutdown()
+
+
+async def test_detached_job_rehydration_after_restart(tmp_path: Path, monkeypatch: Any) -> None:
+    import json
+    import os
+
+    jobs_root = tmp_path / "jobs"
+    job_dir = jobs_root / "job-1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "meta.json").write_text(
+        json.dumps({"pid": os.getpid(), "session_id": "sess-det", "command": "echo hi"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(jobs_root))
+    registry = DetachedJobRegistry(lambda _: (None, {}))
+
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    store.mark_channel_initialized("email")
+    store.upsert_thread(
+        "email",
+        "t-det",
+        "sess-det",
+        "Detached Job",
+        last_message_id="m-orig",
+        last_sender="owner@example.com",
+    )
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    kernels: list[TrackingKernel] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, kernel = _make_runtime(tmp_path, resume_id or "sess-det")
+        kernels.append(kernel)
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "Detached done!", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+        detached_jobs_fn=registry.running_detached,
+    )
+    run_task = asyncio.create_task(gw.run())
+    try:
+        await _wait_until(lambda: len(kernels) == 1)
+        kernels[0].events.append(
+            {"event": "bash_done", "pid": 1234, "exit_code": 0, "duration": 1.2, "command": "echo hi", "tail": "hi"}
+        )
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert adapter.sent[0].thread_id == "t-det"
+        assert adapter.sent[0].recipient == "owner@example.com"
+        assert adapter.sent[0].text == "Detached done!"
+    finally:
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_two_concurrent_threads_isolated_detached_jobs(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    kernels: dict[str, TrackingKernel] = {}
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        sid = resume_id or f"sess-{len(kernels) + 1}"
+        rt, _, kernel = _make_runtime(tmp_path, sid)
+        kernels[sid] = kernel
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        last_text = str(messages[-1]["content"])
+        return f"ECHO:{last_text}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m-a1", "Alpha", thread_id="t-a"))
+        await gw.handle_message(_msg("m-b1", "Beta", thread_id="t-b"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        by_thread = {r.thread_id: r.text for r in adapter.sent}
+        assert "Alpha" in by_thread["t-a"] and "Beta" not in by_thread["t-a"]
+        assert "Beta" in by_thread["t-b"] and "Alpha" not in by_thread["t-b"]
+    finally:
+        await gw.shutdown()
+
+
+async def test_steering_during_persist_requeued_for_turn_2(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    turn_num = 0
+    in_persist = asyncio.Event()
+    release_persist = asyncio.Event()
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-persist-steer")
+        orig_persist = rt.persist
+
+        def slow_persist() -> None:
+            orig_persist()
+            if turn_num == 1:
+                in_persist.set()
+                import time as _t
+
+                deadline = _t.monotonic() + 2.0
+                while not release_persist.is_set() and _t.monotonic() < deadline:
+                    _t.sleep(0.01)
+
+        rt.persist = slow_persist  # type: ignore[method-assign]
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal turn_num
+        del client, model, sys_prompt, kernel, kw
+        turn_num += 1
+        return f"Turn {turn_num}: {messages[-1]['content']}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "First"))
+        await _wait_until(in_persist.is_set)
+        await gw.handle_message(_msg("m2", "Steered during persist"))
+        release_persist.set()
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert "Steered during persist" in adapter.sent[1].text
+        assert _inbound_status(store, "m2") == "processed"
+    finally:
+        await gw.shutdown()
+
+
+async def test_steering_preserves_attachments_and_clears_partial_text(tmp_path: Path) -> None:
+    view = ChannelTurnView()
+    view.on_text_delta("partial before steering")
+    assert view.streamed_any[0] is True
+    view.on_steering("new info")
+    assert view.final_text == ""
+    assert view.streamed_any[0] is False
+
+    class DownloadAdapter(FakeAdapter):
+        async def download_attachment(
+            self,
+            message: InboundMessage,
+            attachment: InboundAttachment,
+            dest_dir: Path,
+        ) -> Path | None:
+            del message
+            out = dest_dir / attachment.filename
+            out.write_text("col\nval\n", encoding="utf-8")
+            return out
+
+    adapter = DownloadAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    started = asyncio.Event()
+    steered: list[str] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-steer-att")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel
+        started.set()
+        sq = kw["steering_queue"]
+        while not steered:
+            while not sq.empty():
+                steered.append(sq.get_nowait())
+            await asyncio.sleep(0.01)
+        return "Handled steered attachment", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Start"))
+        await started.wait()
+        m2 = InboundMessage(
+            channel="email",
+            thread_id="t1",
+            message_id="m2",
+            sender="owner@example.com",
+            sender_name="Owner",
+            subject="Re: Start",
+            text="Check this csv",
+            raw_text="Check this csv",
+            timestamp="2026-12-23T00:00:01Z",
+            attachments=(InboundAttachment(attachment_id="a1", filename="error.csv", content_type="text/csv"),),
+            is_authenticated=True,
+        )
+        await gw.handle_message(m2)
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert steered and "error.csv" in steered[0]
+        assert _inbound_status(store, "m2") == "processed"
+        assert "m2" in adapter.processed
+    finally:
+        await gw.shutdown()
+
+
+async def test_mobile_sig_abort_mid_turn_and_idle_stop_routes_normally(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    started = asyncio.Event()
+    turn_num = 0
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-abort-sig")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal turn_num
+        del client, model, sys_prompt, kernel
+        turn_num += 1
+        if turn_num == 1:
+            started.set()
+            abort_event = kw["abort_event"]
+            while not abort_event.is_set():
+                await asyncio.sleep(0.01)
+            raise asyncio.CancelledError
+        return f"Idle stop handled: {messages[-1]['content']}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Long task"))
+        await started.wait()
+        await gw.handle_message(_msg("m2", "stop\n\n--\nSent from my iPhone"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert "Stopped" in adapter.sent[0].text
+        assert _inbound_status(store, "m2") == "processed"
+
+        await gw.handle_message(_msg("m3", "stop"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert "Idle stop handled" in adapter.sent[1].text
+    finally:
+        await gw.shutdown()
+
+
+async def test_send_reply_failure_does_not_crash_actor_loop(tmp_path: Path) -> None:
+    class FlakySendAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_send = True
+
+        async def send_reply(self, reply: OutboundReply) -> str | None:
+            if self.fail_send:
+                raise RuntimeError("SMTP down")
+            return await super().send_reply(reply)
+
+    adapter = FlakySendAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    kernels: list[TrackingKernel] = []
+    calls = 0
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, kernel = _make_runtime(tmp_path, resume_id or "sess-flaky")
+        kernels.append(kernel)
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal calls
+        del client, model, sys_prompt, kernel, kw
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("turn failed")
+        return f"OK #{calls}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        # Turn 1 errors AND send_reply fails -> actor must stay alive.
+        await gw.handle_message(_msg("m1", "First"))
+        await _wait_until(lambda: calls == 1 and _inbound_status(store, "m1") == "error")
+        # Cron wake while send_reply still fails -> actor must stay alive.
+        kernels[0].events.append({"event": "cron_fire", "id": "c1", "schedule": "* * * * *", "prompt": "hi"})
+        await _wait_until(lambda: calls == 2 and not kernels[0].events)
+        # Once send_reply recovers, follow-up works.
+        adapter.fail_send = False
+        await gw.handle_message(_msg("m2", "Recover"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert adapter.sent[0].text == "OK #3"
+    finally:
+        await gw.shutdown()
+
+
+async def test_session_locked_error_does_not_mark_processed_and_recovers(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    locked = True
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, session, _ = _make_runtime(tmp_path, resume_id or "sess-locked")
+        if locked:
+            def raise_locked() -> Any:
+                raise SessionLockedError("active in terminal")
+            session.acquire_lock = raise_locked  # type: ignore[method-assign]
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        return "Unlocked ok", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Hello"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert _inbound_status(store, "m1") == "locked"
+        assert "m1" not in adapter.processed
+        assert "active in a terminal" in adapter.sent[0].text
+        assert "not been applied" in adapter.sent[0].text
+
+        locked = False
+        await gw.handle_message(_msg("m2", "Retry after close"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert _inbound_status(store, "m2") == "processed"
+        assert adapter.sent[1].text == "Unlocked ok"
+    finally:
+        await gw.shutdown()
+
+
+async def test_unsupported_media_modality_falls_back_to_extra_files(tmp_path: Path) -> None:
+    class PdfAdapter(FakeAdapter):
+        async def download_attachment(
+            self,
+            message: InboundMessage,
+            attachment: InboundAttachment,
+            dest_dir: Path,
+        ) -> Path | None:
+            del message
+            out = dest_dir / attachment.filename
+            out.write_bytes(b"%PDF-1.4 dummy")
+            return out
+
+    adapter = PdfAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    captured_content: list[Any] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        rt, _, _ = _make_runtime(tmp_path, resume_id or "sess-pdf")
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        captured_content.append(messages[-1]["content"])
+        return "Got pdf path", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        m1 = InboundMessage(
+            channel="email",
+            thread_id="t1",
+            message_id="m1",
+            sender="owner@example.com",
+            sender_name="Owner",
+            subject="PDF",
+            text="Read this",
+            raw_text="Read this",
+            timestamp="2026-12-23T00:00:00Z",
+            attachments=(InboundAttachment(attachment_id="a1", filename="doc.pdf", content_type="application/pdf"),),
+            is_authenticated=True,
+        )
+        with patch("quartz.channels.gateway.discovered_input_modalities", return_value=frozenset({"text", "image"})):
+            await gw.handle_message(m1)
+            await _wait_until(lambda: len(adapter.sent) == 1)
+        assert isinstance(captured_content[0], str)
+        assert "doc.pdf" in captured_content[0]
+        assert "[attachments saved]" in captured_content[0]
+    finally:
+        await gw.shutdown()
+
+
+async def test_empty_message_or_thread_id_dropped(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "s")[0],
+    )
+    try:
+        await gw.handle_message(_msg("   ", "hello", thread_id="t1"))
+        await gw.handle_message(_msg("m1", "hello", thread_id=""))
+        assert gw._actors == {}
+        assert store.list_threads() == []
     finally:
         await gw.shutdown()

@@ -20,10 +20,16 @@ CREATE TABLE IF NOT EXISTS threads (
     session_id TEXT NOT NULL,
     subject TEXT NOT NULL,
     last_message_id TEXT,
+    last_sender TEXT,
     status TEXT NOT NULL DEFAULT 'idle',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (channel, thread_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_meta (
+    channel TEXT PRIMARY KEY,
+    initialized_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS inbound_messages (
@@ -67,6 +73,7 @@ class ThreadRecord:
     status: str
     created_at: str
     updated_at: str
+    last_sender: str | None = None
 
 
 def _row_to_thread(row: sqlite3.Row) -> ThreadRecord:
@@ -79,6 +86,7 @@ def _row_to_thread(row: sqlite3.Row) -> ThreadRecord:
         status=str(row["status"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        last_sender=row["last_sender"],
     )
 
 
@@ -95,6 +103,31 @@ class ChannelStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(_SCHEMA_SQL)
+            cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(threads)").fetchall()}
+            if "last_sender" not in cols:
+                self._conn.execute("ALTER TABLE threads ADD COLUMN last_sender TEXT")
+            self._conn.commit()
+
+    def is_channel_initialized(self, channel: str) -> bool:
+        """Return True if *channel* has completed its initial baseline sync."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM channel_meta WHERE channel = ?",
+                (channel,),
+            ).fetchone()
+        return row is not None
+
+    def mark_channel_initialized(self, channel: str) -> None:
+        """Record that *channel* has completed its initial baseline sync."""
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO channel_meta (channel, initialized_at)
+                VALUES (?, ?)
+                """,
+                (channel, now),
+            )
             self._conn.commit()
 
     def get_thread(self, channel: str, thread_id: str) -> ThreadRecord | None:
@@ -103,11 +136,27 @@ class ChannelStore:
             row = self._conn.execute(
                 """
                 SELECT channel, thread_id, session_id, subject, last_message_id,
-                       status, created_at, updated_at
+                       last_sender, status, created_at, updated_at
                 FROM threads
                 WHERE channel = ? AND thread_id = ?
                 """,
                 (channel, thread_id),
+            ).fetchone()
+        return _row_to_thread(row) if row is not None else None
+
+    def get_thread_by_session_id(self, session_id: str) -> ThreadRecord | None:
+        """Fetch a thread record by its linked Quartz *session_id*, or ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT channel, thread_id, session_id, subject, last_message_id,
+                       last_sender, status, created_at, updated_at
+                FROM threads
+                WHERE session_id = ?
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (session_id,),
             ).fetchone()
         return _row_to_thread(row) if row is not None else None
 
@@ -119,6 +168,7 @@ class ChannelStore:
         subject: str,
         *,
         last_message_id: str | None = None,
+        last_sender: str | None = None,
         status: str = "idle",
     ) -> ThreadRecord:
         """Insert or update a channel thread mapping and return the stored record."""
@@ -128,23 +178,24 @@ class ChannelStore:
                 """
                 INSERT INTO threads (
                     channel, thread_id, session_id, subject, last_message_id,
-                    status, created_at, updated_at
+                    last_sender, status, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel, thread_id) DO UPDATE SET
                     session_id = excluded.session_id,
                     subject = excluded.subject,
                     last_message_id = COALESCE(excluded.last_message_id, threads.last_message_id),
+                    last_sender = COALESCE(excluded.last_sender, threads.last_sender),
                     status = excluded.status,
                     updated_at = excluded.updated_at
                 """,
-                (channel, thread_id, session_id, subject, last_message_id, status, now, now),
+                (channel, thread_id, session_id, subject, last_message_id, last_sender, status, now, now),
             )
             self._conn.commit()
             row = self._conn.execute(
                 """
                 SELECT channel, thread_id, session_id, subject, last_message_id,
-                       status, created_at, updated_at
+                       last_sender, status, created_at, updated_at
                 FROM threads
                 WHERE channel = ? AND thread_id = ?
                 """,
@@ -160,8 +211,9 @@ class ChannelStore:
         status: str,
         *,
         last_message_id: str | None = None,
+        last_sender: str | None = None,
     ) -> None:
-        """Update a thread's status and optionally its latest message ID."""
+        """Update a thread's status and optionally its latest message ID and sender."""
         now = _utc_now_iso()
         with self._lock:
             self._conn.execute(
@@ -169,12 +221,28 @@ class ChannelStore:
                 UPDATE threads
                 SET status = ?,
                     last_message_id = COALESCE(?, last_message_id),
+                    last_sender = COALESCE(?, last_sender),
                     updated_at = ?
                 WHERE channel = ? AND thread_id = ?
                 """,
-                (status, last_message_id, now, channel, thread_id),
+                (status, last_message_id, last_sender, now, channel, thread_id),
             )
             self._conn.commit()
+
+    def reset_stale_working_threads(self, channel: str) -> int:
+        """Reset threads left in ``'working'`` status back to ``'idle'`` on startup."""
+        now = _utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE threads
+                SET status = 'idle', updated_at = ?
+                WHERE channel = ? AND status = 'working'
+                """,
+                (now, channel),
+            )
+            self._conn.commit()
+            return cur.rowcount
 
     def list_threads(self, channel: str | None = None, limit: int = 50) -> list[ThreadRecord]:
         """Return recently updated threads, optionally filtered by *channel*."""
@@ -183,7 +251,7 @@ class ChannelStore:
                 rows = self._conn.execute(
                     """
                     SELECT channel, thread_id, session_id, subject, last_message_id,
-                           status, created_at, updated_at
+                           last_sender, status, created_at, updated_at
                     FROM threads
                     ORDER BY updated_at DESC
                     LIMIT ?
@@ -194,7 +262,7 @@ class ChannelStore:
                 rows = self._conn.execute(
                     """
                     SELECT channel, thread_id, session_id, subject, last_message_id,
-                           status, created_at, updated_at
+                           last_sender, status, created_at, updated_at
                     FROM threads
                     WHERE channel = ?
                     ORDER BY updated_at DESC
@@ -227,6 +295,25 @@ class ChannelStore:
             )
             self._conn.commit()
             return cur.rowcount == 1
+
+    def reset_queued_inbound(self, channel: str) -> int:
+        """Delete ``'queued'`` inbound rows for *channel* so crash-interrupted messages replay."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM inbound_messages WHERE channel = ? AND status = 'queued'",
+                (channel,),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def is_inbound_known(self, channel: str, message_id: str) -> bool:
+        """Return True if *(channel, message_id)* already exists in ``inbound_messages``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM inbound_messages WHERE channel = ? AND message_id = ?",
+                (channel, message_id),
+            ).fetchone()
+        return row is not None
 
     def update_inbound_status(self, channel: str, message_id: str, status: str) -> None:
         """Update the processing status of a claimed inbound message."""

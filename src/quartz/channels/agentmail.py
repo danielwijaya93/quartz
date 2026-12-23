@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import logging
 import os
+import re
 import stat
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from email.utils import parseaddr
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -28,6 +31,8 @@ from quartz.channels.ws_client import AsyncWebSocketClient, WebSocketError
 __all__ = [
     "DEFAULT_API_BASE",
     "DEFAULT_WS_URL",
+    "MAX_CATCHUP_PAGES",
+    "MAX_INBOUND_ATTACHMENT_BYTES",
     "MAX_INLINE_ATTACHMENT_BYTES",
     "AgentMailAdapter",
     "load_api_key",
@@ -39,7 +44,54 @@ logger = logging.getLogger(__name__)
 DEFAULT_API_BASE = "https://api.agentmail.to/v0"
 DEFAULT_WS_URL = "wss://ws.agentmail.to/v0"
 MAX_INLINE_ATTACHMENT_BYTES = 5 * 1024 * 1024
+MAX_INBOUND_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_CATCHUP_PAGES = 10
 DEFAULT_API_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_HTML_SKIP_TAGS = frozenset({"script", "style"})
+_HTML_BLOCK_TAGS = frozenset({"br", "p", "div", "li"})
+
+
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower in _HTML_SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._parts.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._parts)
+        lines = [line.strip() for line in raw.splitlines()]
+        collapsed: list[str] = []
+        for line in lines:
+            if not line and (not collapsed or not collapsed[-1]):
+                continue
+            collapsed.append(line)
+        return "\n".join(collapsed).strip()
+
+
+def _strip_html(raw_html: str) -> str:
+    parser = _HTMLTextExtractor()
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_text()
 
 
 def _get_first(data: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
@@ -144,7 +196,11 @@ def parse_agentmail_message(raw: Mapping[str, Any], *, channel: str = "email") -
     raw_text = str(raw.get("text") or "")
     extracted = str(_get_first(raw, "extracted_text", "extractedText", default=""))
     text = extracted if extracted.strip() else raw_text
-    timestamp = str(_get_first(raw, "timestamp", "created_at", "createdAt", default=""))
+    if not text.strip():
+        raw_html = str(_get_first(raw, "extracted_html", "extractedHtml", "html", default=""))
+        if raw_html.strip():
+            text = _strip_html(raw_html)
+    timestamp = str(_get_first(raw, "timestamp", "created_at", "createdAt", "date", default=""))
 
     raw_labels = raw.get("labels")
     labels = tuple(str(label) for label in raw_labels) if isinstance(raw_labels, list) else ()
@@ -176,10 +232,11 @@ def _is_pure_sent(raw: Mapping[str, Any]) -> bool:
     return "sent" in lower and "received" not in lower
 
 
-def _read_attachment_bytes(att: OutboundAttachment) -> bytes | None:
+def _read_attachment_with_note(att: OutboundAttachment) -> tuple[bytes | None, str | None]:
+    safe_name = _sanitize_filename(att.filename)
     if not att.path.is_file():
         logger.warning("Skipping missing outbound attachment: %s", att.path)
-        return None
+        return None, f"[Note: Skipped missing attachment '{safe_name}'.]"
     size = att.path.stat().st_size
     if size > MAX_INLINE_ATTACHMENT_BYTES:
         logger.warning(
@@ -188,14 +245,42 @@ def _read_attachment_bytes(att: OutboundAttachment) -> bytes | None:
             size,
             MAX_INLINE_ATTACHMENT_BYTES,
         )
-        return None
-    return att.path.read_bytes()
+        return None, f"[Note: Skipped attachment '{safe_name}' (exceeds 5 MB inline limit).]"
+    return att.path.read_bytes(), None
 
 
-def _write_bytes_to_file(dest: Path, data: bytes) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
+def _unique_dest_path(dest_dir: Path, safe_name: str, attachment_id: str) -> Path:
+    candidate = dest_dir / safe_name
+    if not candidate.exists():
+        return candidate
+    p = Path(safe_name)
+    stem, suffix = p.stem, p.suffix
+    short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
+    if short_id:
+        alt = dest_dir / f"{stem}_{short_id}{suffix}"
+        if not alt.exists():
+            return alt
+    n = 1
+    while True:
+        alt = dest_dir / f"{stem}_{n}{suffix}"
+        if not alt.exists():
+            return alt
+        n += 1
+
+
+def _write_unique_bytes(dest_dir: Path, safe_name: str, attachment_id: str, data: bytes) -> Path:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = _unique_dest_path(dest_dir, safe_name, attachment_id)
     dest.write_bytes(data)
     return dest
+
+
+def _has_inline_body(item: Mapping[str, Any]) -> bool:
+    for key in ("text", "extracted_text", "extractedText", "html", "extracted_html", "extractedHtml"):
+        val = item.get(key)
+        if val is not None and str(val).strip():
+            return True
+    return False
 
 
 def _extract_message_list(data: Any) -> list[dict[str, Any]]:
@@ -229,6 +314,10 @@ class AgentMailAdapter:
         ws_connect: Callable[..., Awaitable[Any]] | None = None,
         reconnect_base_s: float = 1.0,
         reconnect_max_s: float = 60.0,
+        is_known: Callable[[str], bool] | None = None,
+        send_retry_attempts: int = 3,
+        send_retry_base_s: float = 0.5,
+        max_inbound_attachment_bytes: int = MAX_INBOUND_ATTACHMENT_BYTES,
     ) -> None:
         self.inbox_id = inbox_id.strip()
         self._api_key = api_key
@@ -239,8 +328,16 @@ class AgentMailAdapter:
         self._ws_connect = ws_connect or AsyncWebSocketClient.connect
         self._reconnect_base_s = reconnect_base_s
         self._reconnect_max_s = reconnect_max_s
+        self._is_known = is_known
+        self._send_retry_attempts = max(1, send_retry_attempts)
+        self._send_retry_base_s = send_retry_base_s
+        self._max_inbound_attachment_bytes = max_inbound_attachment_bytes
         self._closed = False
         self._active_ws: Any = None
+
+    def set_known_check(self, fn: Callable[[str], bool] | None) -> None:
+        """Register a fast predicate returning True for already-processed message IDs."""
+        self._is_known = fn
 
     @property
     def name(self) -> str:
@@ -264,10 +361,7 @@ class AgentMailAdapter:
         return data if isinstance(data, dict) else None
 
     async def _hydrate_message(self, item: dict[str, Any]) -> dict[str, Any]:
-        has_body = bool(str(item.get("text") or "").strip()) or bool(
-            str(_get_first(item, "extracted_text", "extractedText", default="")).strip()
-        )
-        if has_body:
+        if _has_inline_body(item):
             return item
         msg_id = str(_get_first(item, "message_id", "messageId", "id", default=""))
         if not msg_id:
@@ -279,15 +373,50 @@ class AgentMailAdapter:
             return item
         return full if full is not None else item
 
-    async def catch_up(self, on_message: MessageHandler) -> int:
+    async def _fetch_catchup_page(self, page_token: str | None) -> tuple[list[dict[str, Any]], str | None]:
         url = f"{self._api_base}/inboxes/{self._quoted_inbox()}/messages"
-        resp = await self._client.get(url, params={"limit": 50}, headers=self._auth_headers())
+        params: dict[str, Any] = {"limit": 50}
+        if page_token:
+            params["page_token"] = page_token
+        resp = await self._client.get(url, params=params, headers=self._auth_headers())
         resp.raise_for_status()
-        items = [item for item in _extract_message_list(resp.json()) if not _is_pure_sent(item)]
-        items.sort(key=lambda m: str(_get_first(m, "timestamp", "created_at", "createdAt", default="")))
+        data = resp.json()
+        next_token = _get_first(data, "next_page_token", "nextPageToken") if isinstance(data, Mapping) else None
+        return _extract_message_list(data), str(next_token) if next_token else None
+
+    def _should_skip_catchup_item(self, item: Mapping[str, Any], seen_ids: set[str]) -> bool:
+        if _is_pure_sent(item):
+            return True
+        msg_id = str(_get_first(item, "message_id", "messageId", "id", default=""))
+        if not msg_id:
+            return False
+        if msg_id in seen_ids:
+            return True
+        if self._is_known is not None and self._is_known(msg_id):
+            return True
+        seen_ids.add(msg_id)
+        return False
+
+    async def catch_up(self, on_message: MessageHandler) -> int:
+        candidates: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        page_token: str | None = None
+
+        for _ in range(MAX_CATCHUP_PAGES):
+            page_items, next_token = await self._fetch_catchup_page(page_token)
+            for item in page_items:
+                if not self._should_skip_catchup_item(item, seen_ids):
+                    candidates.append(item)
+            if not next_token:
+                break
+            page_token = next_token
+
+        candidates.sort(
+            key=lambda m: str(_get_first(m, "timestamp", "created_at", "createdAt", "date", default=""))
+        )
 
         count = 0
-        for item in items:
+        for item in candidates:
             hydrated = await self._hydrate_message(item)
             msg = parse_agentmail_message(hydrated, channel=self.name)
             await on_message(msg)
@@ -300,12 +429,20 @@ class AgentMailAdapter:
             if not isinstance(event, Mapping):
                 continue
             event_type = str(event.get("type") or "")
-            if event_type in {"subscribed", "ping", "pong"}:
+            if event_type == "ping":
+                await ws.send_json({"type": "pong"})
+                continue
+            if event_type == "error":
+                logger.warning("AgentMail WebSocket server error event: %s", event)
+                continue
+            if event_type in {"subscribed", "pong"}:
                 continue
             if not _is_message_received_event(event):
                 continue
             payload = event.get("message")
-            raw_msg = payload if isinstance(payload, Mapping) else event
+            raw_msg = dict(payload) if isinstance(payload, Mapping) else dict(event)
+            if not _has_inline_body(raw_msg):
+                raw_msg = await self._hydrate_message(raw_msg)
             await on_message(parse_agentmail_message(raw_msg, channel=self.name))
 
     async def _close_active_ws(self) -> None:
@@ -344,10 +481,16 @@ class AgentMailAdapter:
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self._reconnect_max_s)
 
-    async def _encode_attachments(self, attachments: tuple[OutboundAttachment, ...]) -> list[dict[str, str]]:
+    async def _encode_attachments(
+        self,
+        attachments: tuple[OutboundAttachment, ...],
+    ) -> tuple[list[dict[str, str]], list[str]]:
         encoded: list[dict[str, str]] = []
+        skipped_notes: list[str] = []
         for att in attachments:
-            data = await asyncio.to_thread(_read_attachment_bytes, att)
+            data, note = await asyncio.to_thread(_read_attachment_with_note, att)
+            if note is not None:
+                skipped_notes.append(note)
             if data is None:
                 continue
             encoded.append(
@@ -357,31 +500,61 @@ class AgentMailAdapter:
                     "content_type": att.content_type,
                 }
             )
-        return encoded
+        return encoded, skipped_notes
+
+    async def _post_with_retry(self, url: str, json_body: dict[str, Any]) -> httpx2.Response:
+        last_attempt = self._send_retry_attempts - 1
+        for attempt in range(self._send_retry_attempts):
+            try:
+                resp = await self._client.post(url, json=json_body, headers=self._auth_headers())
+            except httpx2.TransportError as exc:
+                if attempt >= last_attempt:
+                    raise
+                delay = self._send_retry_base_s * (2**attempt)
+                logger.warning("AgentMail send transport error (%s); retrying in %.2fs", exc, delay)
+                await asyncio.sleep(delay)
+                continue
+            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < last_attempt:
+                delay = self._send_retry_base_s * (2**attempt)
+                logger.warning("AgentMail send returned HTTP %d; retrying in %.2fs", resp.status_code, delay)
+                await asyncio.sleep(delay)
+                continue
+            resp.raise_for_status()
+            return resp
+        raise RuntimeError("unreachable retry loop termination")
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
-        encoded_atts = await self._encode_attachments(reply.attachments)
+        encoded_atts, skipped_notes = await self._encode_attachments(reply.attachments)
+        text = reply.text
+        html_body = reply.html
+        if skipped_notes:
+            note_block = "\n".join(skipped_notes)
+            text = f"{text}\n\n{note_block}" if text else note_block
+            if html_body is not None:
+                escaped = "<br>".join(html.escape(note) for note in skipped_notes)
+                html_body = f"{html_body}<p>{escaped}</p>"
+        if not text and encoded_atts:
+            text = "(See attached file(s).)"
+
         body: dict[str, Any]
         if reply.in_reply_to:
             url = f"{self._api_base}/inboxes/{self._quoted_inbox()}/messages/{quote(reply.in_reply_to, safe='')}/reply"
-            body = {
-                "text": reply.text,
-                "html": reply.html,
-                "reply_all": False,
-            }
+            body = {"text": text}
+            if reply.recipient:
+                body["to"] = [reply.recipient]
         else:
             url = f"{self._api_base}/inboxes/{self._quoted_inbox()}/messages/send"
             body = {
                 "to": reply.recipient,
                 "subject": reply.subject or "Quartz update",
-                "text": reply.text,
-                "html": reply.html,
+                "text": text,
             }
+        if html_body is not None:
+            body["html"] = html_body
         if encoded_atts:
             body["attachments"] = encoded_atts
 
-        resp = await self._client.post(url, json=body, headers=self._auth_headers())
-        resp.raise_for_status()
+        resp = await self._post_with_retry(url, body)
         data = resp.json()
         if isinstance(data, Mapping):
             msg_id = _get_first(data, "message_id", "messageId", "id")
@@ -400,32 +573,59 @@ class AgentMailAdapter:
         except httpx2.HTTPError as exc:
             logger.debug("Failed to mark AgentMail message %s as processed: %s", message.message_id, exc)
 
-    async def _fetch_attachment_bytes(self, message: InboundMessage, attachment: InboundAttachment) -> bytes | None:
-        if attachment.download_url and urlsplit(attachment.download_url).scheme.lower() == "https":
-            resp = await self._client.get(attachment.download_url)
+    async def _read_bounded_bytes(self, resp: httpx2.Response, label: str) -> bytes | None:
+        raw_cl = resp.headers.get("content-length", "").strip()
+        if raw_cl.isdigit() and int(raw_cl) > self._max_inbound_attachment_bytes:
+            logger.warning(
+                "Skipping oversized inbound attachment %s (Content-Length %s exceeds %d bytes)",
+                label,
+                raw_cl,
+                self._max_inbound_attachment_bytes,
+            )
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in resp.aiter_bytes():
+            total += len(chunk)
+            if total > self._max_inbound_attachment_bytes:
+                logger.warning(
+                    "Skipping oversized inbound attachment %s (exceeds %d bytes)",
+                    label,
+                    self._max_inbound_attachment_bytes,
+                )
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    async def _fetch_url_bounded(self, url: str, label: str, *, headers: dict[str, str] | None = None) -> bytes | None:
+        async with self._client.stream("GET", url, headers=headers) as resp:
             resp.raise_for_status()
-            return resp.content
+            return await self._read_bounded_bytes(resp, label)
+
+    async def _fetch_attachment_bytes(self, message: InboundMessage, attachment: InboundAttachment) -> bytes | None:
+        label = attachment.filename or attachment.attachment_id
+        if attachment.download_url and urlsplit(attachment.download_url).scheme.lower() == "https":
+            return await self._fetch_url_bounded(attachment.download_url, label)
 
         url = (
             f"{self._api_base}/inboxes/{self._quoted_inbox()}"
             f"/messages/{quote(message.message_id, safe='')}"
             f"/attachments/{quote(attachment.attachment_id, safe='')}"
         )
-        resp = await self._client.get(url, headers=self._auth_headers())
-        resp.raise_for_status()
-        content_type = resp.headers.get("content-type", "").lower()
-        if "application/json" not in content_type:
-            return resp.content
+        async with self._client.stream("GET", url, headers=self._auth_headers()) as resp:
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "").lower()
+            if "application/json" not in content_type:
+                return await self._read_bounded_bytes(resp, label)
+            await resp.aread()
+            data = resp.json()
 
-        data = resp.json()
         if not isinstance(data, Mapping):
             return None
         redirect_url = _get_first(data, "download_url", "downloadUrl")
         if not redirect_url or urlsplit(str(redirect_url)).scheme.lower() != "https":
             return None
-        file_resp = await self._client.get(str(redirect_url))
-        file_resp.raise_for_status()
-        return file_resp.content
+        return await self._fetch_url_bounded(str(redirect_url), label)
 
     async def download_attachment(
         self,
@@ -441,7 +641,7 @@ class AgentMailAdapter:
             return None
         if data is None:
             return None
-        return await asyncio.to_thread(_write_bytes_to_file, dest_dir / safe_name, data)
+        return await asyncio.to_thread(_write_unique_bytes, dest_dir, safe_name, attachment.attachment_id, data)
 
     async def close(self) -> None:
         self._closed = True

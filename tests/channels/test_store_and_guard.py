@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from quartz.channels.format import (
@@ -81,6 +82,66 @@ class TestChannelStore:
         finally:
             store.close()
 
+    def test_migration_adds_last_sender_column(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "legacy.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            CREATE TABLE threads (
+                channel TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                last_message_id TEXT,
+                status TEXT NOT NULL DEFAULT 'idle',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (channel, thread_id)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO threads VALUES ('email', 't1', 's1', 'Legacy', 'm0', 'idle', '2026-01-01', '2026-01-01')"
+        )
+        conn.commit()
+        conn.close()
+
+        store = ChannelStore(db_path)
+        try:
+            rec = store.get_thread("email", "t1")
+            assert rec is not None
+            assert rec.last_sender is None
+            store.set_thread_status("email", "t1", "working", last_sender="owner@example.com")
+            updated = store.get_thread_by_session_id("s1")
+            assert updated is not None
+            assert updated.last_sender == "owner@example.com"
+        finally:
+            store.close()
+
+    def test_channel_meta_and_startup_recovery_helpers(self, tmp_path: Path) -> None:
+        store = ChannelStore(tmp_path / "state.db")
+        try:
+            assert store.is_channel_initialized("email") is False
+            store.mark_channel_initialized("email")
+            assert store.is_channel_initialized("email") is True
+
+            store.upsert_thread("email", "t1", "s1", "Sub", status="working", last_sender="a@b.com")
+            store.upsert_thread("email", "t2", "s2", "Sub2", status="idle")
+            assert store.reset_stale_working_threads("email") == 1
+            rec = store.get_thread("email", "t1")
+            assert rec is not None and rec.status == "idle"
+            assert rec.last_sender == "a@b.com"
+
+            store.claim_inbound("email", "m-queued", "t1", "owner@example.com", status="queued")
+            store.claim_inbound("email", "m-done", "t1", "owner@example.com", status="processed")
+            assert store.is_inbound_known("email", "m-queued") is True
+            assert store.is_inbound_known("email", "m-missing") is False
+            assert store.reset_queued_inbound("email") == 1
+            assert store.is_inbound_known("email", "m-queued") is False
+            assert store.is_inbound_known("email", "m-done") is True
+        finally:
+            store.close()
+
 
 class TestInboundGuard:
     def _guard(self, *, require_auth: bool = True, max_replies_per_hour: int = 3) -> InboundGuard:
@@ -106,15 +167,31 @@ class TestInboundGuard:
         for msg in (
             _msg(headers={"Auto-Submitted": "auto-replied"}),
             _msg(headers={"Precedence": "bulk"}),
+            _msg(headers={"X-Autoreply": "yes"}),
+            _msg(headers={"X-Auto-Response-Suppress": "All"}),
+            _msg(headers={"List-Id": "<dev.example.com>"}),
             _msg(sender="mailer-daemon@example.com"),
             _msg(sender="no-reply@example.com"),
+            _msg(sender="bounce@example.com"),
+            _msg(sender="donotreply@example.com"),
+            _msg(sender="do-not-reply@example.com"),
         ):
             decision = guard.check_inbound(msg)
             assert decision.allowed is False
             assert decision.action is GuardAction.IGNORE_AUTO
 
-        ok = guard.check_inbound(_msg(headers={"Auto-Submitted": "no"}))
+        ok = guard.check_inbound(_msg(headers={"Auto-Submitted": "no", "X-Autoreply": "no"}))
         assert ok.allowed is True
+
+    def test_rejects_spoofed_reply_to(self) -> None:
+        guard = self._guard()
+        spoofed = guard.check_inbound(_msg(headers={"Reply-To": "Attacker <attacker@evil.com>"}))
+        assert spoofed.allowed is False
+        assert spoofed.action is GuardAction.REJECT_UNTRUSTED
+        assert "attacker@evil.com" in spoofed.reason
+
+        allowed = guard.check_inbound(_msg(headers={"Reply-To": "Owner <owner@example.com>"}))
+        assert allowed.allowed is True
 
     def test_rejects_spam(self) -> None:
         decision = self._guard().check_inbound(_msg(is_spam=True))
@@ -147,6 +224,11 @@ class TestInboundGuard:
         assert guard.classify_mid_turn("stop") is ControlIntent.ABORT
         assert guard.classify_mid_turn("Cancel!") is ControlIntent.ABORT
         assert guard.classify_mid_turn("/stop") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("stop\n\n--\nSent from my iPhone") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("cancel\nGet Outlook for iOS") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("stop\n\n___\nMobile sig") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("stop the server and restart it") is ControlIntent.NORMAL
+        assert guard.classify_mid_turn("stop\nplease also check logs") is ControlIntent.NORMAL
         assert guard.classify_mid_turn("any update?") is ControlIntent.NORMAL
 
 
