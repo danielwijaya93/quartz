@@ -2,7 +2,37 @@
 
 This runbook sets up a **private-only** [Stalwart Mail Server](https://stalw.art/) so Quartz instances and Thunderbird communicate over Tailscale using JMAP (RFC 8620 / 8621), IMAP IDLE, and SMTP submission — with **port 25 disabled** (no public MX exposure).
 
-## Target Topology
+## Fast Path: Automated Setup (`quartz channel setup` + `quartz channel doctor`)
+
+You do **not** need to click through Stalwart's WebUI wizard. Run the guided CLI setup:
+
+```bash
+# On the primary Stalwart host (native Linux or Docker):
+quartz channel setup
+
+# Non-interactive example (Linux native, cleanly resetting any previous Stalwart state):
+quartz channel setup \
+  --mode stalwart-native \
+  --domain example.internal \
+  --user-email user@example.internal \
+  --inbox quartz@example.internal \
+  --extra-inbox macmini@example.internal \
+  --reset --yes
+
+# Then run the 1 generated sudo script, start the user daemon, and verify end-to-end:
+sudo ~/.quartz/channels/apply-stalwart.sh
+systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
+quartz channel doctor --send-test
+```
+
+For secondary machines (like Mac Mini), run `quartz channel setup --mode remote-node`.
+For day-2 operations and troubleshooting, see [CHANNEL_MAINTENANCE.md](CHANNEL_MAINTENANCE.md).
+
+---
+
+## Manual Setup Reference
+
+### Target Topology
 
 Start by hosting Stalwart on this **Linux laptop**. You can move it to an always-on host later with a URL change.
 
@@ -20,7 +50,7 @@ Only **3 explicit accounts** exist (no catch-all, no `debian@` yet):
 
 ## 1. Install Stalwart on the Linux Laptop
 
-Use Stalwart's official installer, which downloads the single Rust binary, creates `_stalwart-mail`, and registers `stalwart-mail.service`:
+Use Stalwart's official installer, which downloads the single Rust binary, creates the `stalwart` user, and registers `stalwart.service`:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://get.stalw.art/install.sh -o /tmp/stalwart-install.sh
@@ -30,8 +60,8 @@ sudo sh /tmp/stalwart-install.sh
 Save the generated temporary admin password printed at the end, then verify the service:
 
 ```bash
-sudo systemctl status stalwart-mail
-sudo journalctl -u stalwart-mail -n 30 --no-pager
+sudo systemctl status stalwart
+sudo journalctl -u stalwart -n 30 --no-pager
 ```
 
 ### Keep it private-only
@@ -63,14 +93,14 @@ sudo ufw allow in on tailscale0 to any port 587 proto tcp
 TS_HOST="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 echo "$TS_HOST"
 
-sudo mkdir -p /opt/stalwart/etc/certs
+sudo mkdir -p /etc/stalwart/certs
 sudo tailscale cert \
-  --cert-file "/opt/stalwart/etc/certs/${TS_HOST}.crt" \
-  --key-file  "/opt/stalwart/etc/certs/${TS_HOST}.key" \
+  --cert-file "/etc/stalwart/certs/${TS_HOST}.crt" \
+  --key-file  "/etc/stalwart/certs/${TS_HOST}.key" \
   "$TS_HOST"
 
-sudo chown -R _stalwart-mail:_stalwart-mail /opt/stalwart/etc/certs
-sudo chmod 600 "/opt/stalwart/etc/certs/${TS_HOST}.key"
+sudo chown -R stalwart:stalwart /etc/stalwart/certs
+sudo chmod 600 "/etc/stalwart/certs/${TS_HOST}.key"
 ```
 
 In Stalwart Admin UI (**Settings > Security > Certificates**), register the certificate and private key paths above as the default certificate for `${TS_HOST}` and reload settings.
@@ -81,7 +111,7 @@ Tailscale certs expire every ~90 days. Add a monthly systemd timer or root cron 
 
 ```bash
 # Example root crontab entry (sudo crontab -e)
-17 4 1 * * tailscale cert --cert-file /opt/stalwart/etc/certs/<laptop>.<tailnet>.ts.net.crt --key-file /opt/stalwart/etc/certs/<laptop>.<tailnet>.ts.net.key <laptop>.<tailnet>.ts.net && chown _stalwart-mail:_stalwart-mail /opt/stalwart/etc/certs/<laptop>.<tailnet>.ts.net.* && chmod 600 /opt/stalwart/etc/certs/<laptop>.<tailnet>.ts.net.key && systemctl restart stalwart-mail
+17 4 1 * * tailscale cert --cert-file /etc/stalwart/certs/<laptop>.<tailnet>.ts.net.crt --key-file /etc/stalwart/certs/<laptop>.<tailnet>.ts.net.key <laptop>.<tailnet>.ts.net && chown stalwart:stalwart /etc/stalwart/certs/<laptop>.<tailnet>.ts.net.* && chmod 600 /etc/stalwart/certs/<laptop>.<tailnet>.ts.net.key && systemctl restart stalwart
 ```
 
 ---

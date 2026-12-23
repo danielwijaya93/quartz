@@ -479,3 +479,103 @@ def test_cli_rejects_non_positive_catchup_seconds_idle_minutes_and_invalid_env_t
             _handle_channel_cli(sub_args)
         assert exc.value.code == 2
         assert "Unsupported transport" in capsys.readouterr().err
+
+
+def test_cli_doctor_and_setup_and_provision_subcommands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from quartz.channels import doctor as doctor_mod
+    from quartz.channels import stalwart_provision as prov_mod
+    from quartz.channels.cli import _handle_channel_cli
+    from quartz.channels.doctor import DoctorCheck, DoctorReport
+
+    fake_report = DoctorReport(
+        transport="jmap",
+        inbox="quartz@example.internal",
+        server_url="https://host.ts.net",
+        checks=(DoctorCheck(name="config", status="pass", summary="ok"),),
+    )
+
+    async def _fake_doctor(_opts: object) -> DoctorReport:
+        return fake_report
+
+    monkeypatch.setattr(doctor_mod, "run_channel_doctor", _fake_doctor)
+    _handle_channel_cli(["doctor", "--json"])
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["ok"] is True
+    assert parsed["transport"] == "jmap"
+
+    fail_report = DoctorReport(
+        transport="jmap",
+        inbox="quartz@example.internal",
+        server_url="https://host.ts.net",
+        checks=(DoctorCheck(name="credentials", status="fail", summary="missing"),),
+    )
+
+    async def _fake_fail_doctor(_opts: object) -> DoctorReport:
+        return fail_report
+
+    monkeypatch.setattr(doctor_mod, "run_channel_doctor", _fake_fail_doctor)
+    with pytest.raises(SystemExit) as exc:
+        _handle_channel_cli(["doctor"])
+    assert exc.value.code == 1
+    assert "[FAIL]" in capsys.readouterr().out
+
+    # Setup subcommand non-interactive dry check into tmp_path
+    out_dir = tmp_path / "channels"
+    _handle_channel_cli(
+        [
+            "setup",
+            "--mode",
+            "stalwart-native",
+            "--hostname",
+            "host.tailnet.ts.net",
+            "--domain",
+            "example.internal",
+            "--user-email",
+            "user@example.internal",
+            "--inbox",
+            "quartz@example.internal",
+            "--extra-inbox",
+            "macmini@example.internal",
+            "--https-port",
+            "8444",
+            "--yes",
+            "--no-install-service",
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    setup_out = capsys.readouterr().out
+    assert "Quartz channel setup complete" in setup_out
+    assert (out_dir / "apply-stalwart.sh").is_file()
+    assert (out_dir / "jmap.password").is_file()
+
+    # provision-stalwart requires STALWART_RECOVERY_ADMIN
+    spec_file = tmp_path / "spec.json"
+    prov_mod.write_provision_spec(
+        prov_mod.StalwartProvisionSpec(hostname="host.tailnet.ts.net"),
+        spec_file,
+    )
+    monkeypatch.delenv("STALWART_RECOVERY_ADMIN", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        _handle_channel_cli(["provision-stalwart", "--phase", "bootstrap", "--spec", str(spec_file)])
+    assert exc.value.code == 2
+
+    async def _fake_wait(*_a: object, **_kw: object) -> dict[str, object]:
+        return {}
+
+    async def _fake_bootstrap(*_a: object, **_kw: object) -> dict[str, str]:
+        return {"username": "admin@example.internal", "secret": "never-print-me"}
+
+    monkeypatch.setenv("STALWART_RECOVERY_ADMIN", "admin:ephemeral-pass")
+    monkeypatch.setattr(prov_mod, "wait_for_stalwart_jmap", _fake_wait)
+    monkeypatch.setattr(prov_mod, "bootstrap_stalwart", _fake_bootstrap)
+    _handle_channel_cli(["provision-stalwart", "--phase", "bootstrap", "--spec", str(spec_file)])
+    prov_out = capsys.readouterr().out
+    assert "admin@example.internal" in prov_out
+    assert "never-print-me" not in prov_out

@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 from quartz.channels.agentmail import AgentMailAdapter, load_api_key, parse_agentmail_message
+from quartz.channels.doctor import (
+    DoctorCheck,
+    DoctorOptions,
+    DoctorProbes,
+    DoctorReport,
+    parse_systemd_unit_execstart,
+    run_channel_doctor,
+)
 from quartz.channels.format import (
     NO_REPLY_SENTINEL,
     extract_email_address,
@@ -24,6 +32,14 @@ from quartz.channels.jmap import (
     parse_jmap_email,
 )
 from quartz.channels.outbound import send_proactive_email
+from quartz.channels.setup import SetupMode, SetupResult, run_channel_setup
+from quartz.channels.stalwart_provision import (
+    StalwartAccountSpec,
+    StalwartProvisionError,
+    StalwartProvisionSpec,
+    bootstrap_stalwart,
+    configure_stalwart,
+)
 from quartz.channels.store import ChannelStore, ThreadRecord
 from quartz.channels.types import (
     ChannelAdapter,
@@ -44,6 +60,10 @@ __all__ = [
     "ChannelStore",
     "ChannelTurnView",
     "ControlIntent",
+    "DoctorCheck",
+    "DoctorOptions",
+    "DoctorProbes",
+    "DoctorReport",
     "GatewayConfig",
     "GuardAction",
     "GuardDecision",
@@ -58,8 +78,15 @@ __all__ = [
     "OutboundMessage",
     "OutboundReply",
     "OutboundSent",
+    "SetupMode",
+    "SetupResult",
+    "StalwartAccountSpec",
+    "StalwartProvisionError",
+    "StalwartProvisionSpec",
     "ThreadActor",
     "ThreadRecord",
+    "bootstrap_stalwart",
+    "configure_stalwart",
     "extract_email_address",
     "format_inbound_prompt",
     "is_no_reply",
@@ -68,7 +95,10 @@ __all__ = [
     "normalize_session_title",
     "parse_agentmail_message",
     "parse_jmap_email",
+    "parse_systemd_unit_execstart",
     "render_markdown_html",
+    "run_channel_doctor",
+    "run_channel_setup",
     "sanitize_filename",
     "send_proactive_email",
     "strip_html",
