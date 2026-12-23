@@ -1329,3 +1329,90 @@ async def test_empty_message_or_thread_id_dropped(tmp_path: Path) -> None:
         assert store.list_threads() == []
     finally:
         await gw.shutdown()
+
+
+async def test_gateway_default_config_reloads_config_json_between_threads(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import json
+
+    import quartz.bootstrap as bootstrap
+    import quartz.providers.openai as openai_mod
+    import quartz.providers.selection as selection_mod
+
+    home = tmp_path / "home"
+    home.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SESSION_DIR", str(sessions_dir))
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(cfg_path))
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("EFFORT", raising=False)
+
+    monkeypatch.setattr(bootstrap, "KernelClient", lambda cwd=None, **_kw: TrackingKernel(cwd=cwd))
+    monkeypatch.setattr(selection_mod, "list_logged_in_providers", lambda: ["deepseek", "openai"])
+    monkeypatch.setattr(
+        selection_mod,
+        "resolve_provider_credentials",
+        lambda p: ("sk-test", f"https://{p}.example.com/v1", "auth.json"),
+    )
+    monkeypatch.setattr(
+        selection_mod,
+        "resolve_effort",
+        lambda _p, _m, override=None, **_kw: override or "medium",
+    )
+
+    class _StubClient:
+        def __init__(self, **kw: Any) -> None:
+            self.base_url = kw.get("base_url")
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(openai_mod, "OpenAIProvider", _StubClient)
+
+    cfg_path.write_text(
+        json.dumps({"provider": "deepseek", "model": "deepseek-flash", "effort": "low"}),
+        encoding="utf-8",
+    )
+
+    seen_configs: list[tuple[str | None, str, str]] = []
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del sys_prompt, kernel
+        seen_configs.append((client.base_url, model, kw["effort"]))
+        return f"Used {model}", messages, 2
+
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, provider=None, model=None, effort=None, idle_timeout_s=5.0),
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "First thread", thread_id="t1"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert adapter.sent[0].text == "Used deepseek-flash"
+        assert seen_configs[-1] == ("https://deepseek.example.com/v1", "deepseek-flash", "low")
+        rt1 = gw._actors["t1"].runtime
+        assert rt1 is not None and (rt1.provider_name, rt1.model, rt1.effort) == ("deepseek", "deepseek-flash", "low")
+
+        # Update config.json without restarting ChannelGateway.
+        cfg_path.write_text(
+            json.dumps({"provider": "openai", "model": "gpt-4.1", "effort": "high"}),
+            encoding="utf-8",
+        )
+
+        await gw.handle_message(_msg("m2", "Second thread", thread_id="t2"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert adapter.sent[1].text == "Used gpt-4.1"
+        assert seen_configs[-1] == ("https://openai.example.com/v1", "gpt-4.1", "high")
+        rt2 = gw._actors["t2"].runtime
+        assert rt2 is not None and (rt2.provider_name, rt2.model, rt2.effort) == ("openai", "gpt-4.1", "high")
+    finally:
+        await gw.shutdown()
