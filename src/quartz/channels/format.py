@@ -28,14 +28,23 @@ NO_REPLY_SENTINEL = "NO_REPLY"
 _REPLY_PREFIX_RE = re.compile(r"^(?:(?:re|fwd|fw)\s*:\s*)+", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _HTML_SKIP_TAGS = frozenset({"script", "style"})
-_HTML_BLOCK_TAGS = frozenset({"br", "p", "div", "li"})
-_ORIG_MSG_RE = re.compile(
-    r"^\s*(?:--+ ?Original Message ?--+|_{10,}|--+ ?Forwarded message ?--+)\s*$",
-    re.IGNORECASE,
+_HTML_BLOCK_TAGS = frozenset(
+    {"br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "blockquote", "pre", "hr"}
 )
+_ORIG_MSG_RE = re.compile(r"^\s*-{2,}\s*Original Message\s*-{2,}\s*$", re.IGNORECASE)
+_OUTLOOK_RULE_RE = re.compile(r"^\s*_{10,}\s*$")
+_OUTLOOK_HEADER_RE = re.compile(r"^\s*(?:From|Sent|To|Cc|Date|Subject):\s+\S", re.IGNORECASE)
+_OUTLOOK_FROM_RE = re.compile(r"^\s*From:\s+\S", re.IGNORECASE)
+_SIGNATURE_DELIM_RE = re.compile(r"^\s*(?:--|—)\s*$")
+_MOBILE_FOOTER_RE = re.compile(r"^\s*(?:sent from my |get outlook for |sent (?:using|with) )", re.IGNORECASE)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MAX_FILENAME_BYTES = 255
 _ATTRIBUTION_RE = re.compile(r"^\s*On\b.+\bwrote:\s*$", re.IGNORECASE)
 _ATTRIBUTION_START_RE = re.compile(r"^\s*On\b", re.IGNORECASE)
 _WROTE_END_RE = re.compile(r"\bwrote:\s*$", re.IGNORECASE)
+_MAX_ATTRIBUTION_LINES = 3
+_MAX_ATTRIBUTION_CHARS = 300
+_MAX_TRAILING_SIG_LINES = 8
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -56,6 +65,13 @@ class _HTMLTextExtractor(HTMLParser):
         if lower in _HTML_SKIP_TAGS and self._skip_depth > 0:
             self._skip_depth -= 1
         elif lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower in _HTML_SKIP_TAGS:
+            return
+        if lower in _HTML_BLOCK_TAGS and self._skip_depth == 0:
             self._parts.append("\n")
 
     def handle_data(self, data: str) -> None:
@@ -81,19 +97,93 @@ def strip_html(raw_html: str) -> str:
     return parser.get_text()
 
 
-def _trim_attribution_tail(lines: list[str]) -> list[str]:
+def _is_outlook_separator(lines: list[str], idx: int) -> bool:
+    """Return True when an underscore rule is followed by Outlook reply headers."""
+    checked: list[str] = []
+    for candidate in lines[idx + 1 :]:
+        if not candidate.strip():
+            continue
+        checked.append(candidate)
+        if len(checked) >= 3:
+            break
+    if not checked:
+        return False
+    if _OUTLOOK_FROM_RE.match(checked[0]):
+        return True
+    header_hits = sum(1 for item in checked if _OUTLOOK_HEADER_RE.match(item))
+    return header_hits >= 2
+
+
+def _find_reply_separator_index(lines: list[str]) -> int:
+    """Locate the first reply separator outside fenced code blocks."""
+    in_fence = False
+    for idx, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if _ORIG_MSG_RE.match(line):
+            return idx
+        if _OUTLOOK_RULE_RE.match(line) and _is_outlook_separator(lines, idx):
+            return idx
+    return len(lines)
+
+
+def _strip_trailing_signature(lines: list[str]) -> list[str]:
+    """Tentatively strip a trailing signature block or mobile footer below a quote."""
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    if end == 0:
+        return []
+    start = max(0, end - _MAX_TRAILING_SIG_LINES)
+    for idx in range(end - 1, start - 1, -1):
+        if _SIGNATURE_DELIM_RE.match(lines[idx]):
+            return lines[:idx]
+    mobile_start = max(0, end - 3)
+    for idx in range(end - 1, mobile_start - 1, -1):
+        if _MOBILE_FOOTER_RE.match(lines[idx]):
+            return lines[:idx]
+    return lines[:end]
+
+
+def _find_attribution_start(lines: list[str]) -> int | None:
+    """Return the start index of a 1-, 2-, or 3-line ``On ... wrote:`` header."""
     while lines and not lines[-1].strip():
         lines.pop()
     if not lines:
-        return lines
-    if _ATTRIBUTION_RE.match(lines[-1]):
-        lines.pop()
-    elif len(lines) >= 2 and _WROTE_END_RE.search(lines[-1]) and _ATTRIBUTION_START_RE.match(lines[-2]):
-        lines.pop()
-        lines.pop()
+        return None
+    for span in range(1, _MAX_ATTRIBUTION_LINES + 1):
+        if len(lines) < span:
+            continue
+        tail = lines[-span:]
+        if any(not item.strip() or item.lstrip().startswith(">") for item in tail):
+            continue
+        if not _ATTRIBUTION_START_RE.match(tail[0]) or not _WROTE_END_RE.search(tail[-1]):
+            continue
+        joined = " ".join(item.strip() for item in tail)
+        if len(joined) <= _MAX_ATTRIBUTION_CHARS and _ATTRIBUTION_RE.match(joined):
+            return len(lines) - span
+    return None
+
+
+def _pop_trailing_quote_lines(lines: list[str]) -> bool:
+    """Pop trailing ``>`` quote lines (and blank lines between them)."""
     while lines and not lines[-1].strip():
         lines.pop()
-    return lines
+    saw_quote = False
+    while lines:
+        stripped = lines[-1].strip()
+        if not stripped:
+            lines.pop()
+            continue
+        if stripped.startswith(">"):
+            saw_quote = True
+            lines.pop()
+            continue
+        break
+    return saw_quote
 
 
 def strip_quoted_reply(text: str) -> str:
@@ -101,34 +191,51 @@ def strip_quoted_reply(text: str) -> str:
     if not text or not text.strip():
         return ""
     raw_lines = text.splitlines()
-    cut_index = len(raw_lines)
-    for idx, line in enumerate(raw_lines):
-        if _ORIG_MSG_RE.match(line):
-            cut_index = idx
-            break
+    cut_index = _find_reply_separator_index(raw_lines)
     lines = raw_lines[:cut_index]
 
-    saw_trailing_quote = False
-    while lines:
-        stripped = lines[-1].strip()
-        if not stripped:
-            lines.pop()
-            continue
-        if stripped.startswith(">"):
-            saw_trailing_quote = True
-            lines.pop()
-            continue
-        break
+    work = _strip_trailing_signature(lines)
+    while work and not work[-1].strip():
+        work.pop()
+    if not (work and work[-1].strip().startswith(">")):
+        work = list(lines)
+
+    saw_trailing_quote = _pop_trailing_quote_lines(work)
     if saw_trailing_quote:
-        lines = _trim_attribution_tail(lines)
+        attr_start = _find_attribution_start(work)
+        if attr_start is not None:
+            lines = work[:attr_start]
 
     cleaned = "\n".join(lines).strip()
     return cleaned if cleaned else text.strip()
 
 
+def _truncate_utf8_filename(name: str, max_bytes: int = _MAX_FILENAME_BYTES) -> str:
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    suffix = Path(name).suffix
+    suffix_bytes = suffix.encode("utf-8")
+    if suffix and len(suffix_bytes) < max_bytes:
+        stem = name[: len(name) - len(suffix)]
+        budget = max_bytes - len(suffix_bytes)
+    else:
+        stem = name
+        suffix = ""
+        budget = max_bytes
+    truncated_stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore").rstrip()
+    if not truncated_stem or truncated_stem in {".", ".."}:
+        fallback = "attachment" + suffix
+        return fallback if suffix and len(fallback.encode("utf-8")) <= max_bytes else "attachment"
+    return truncated_stem + suffix
+
+
 def sanitize_filename(filename: str) -> str:
-    """Strip directory components and reject dot-segments for safe local writes."""
-    candidate = filename.replace("\\", "/").split("/")[-1].strip()
+    """Strip control characters, directory components, dot-segments, and cap UTF-8 length."""
+    cleaned = _CONTROL_CHARS_RE.sub("", filename)
+    candidate = cleaned.replace("\\", "/").split("/")[-1].strip()
+    if not candidate or candidate in {".", ".."}:
+        return "attachment"
+    candidate = _truncate_utf8_filename(candidate)
     if not candidate or candidate in {".", ".."}:
         return "attachment"
     return candidate

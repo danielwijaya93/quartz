@@ -201,30 +201,52 @@ def _read_attachment_with_note(att: OutboundAttachment) -> tuple[bytes | None, s
     return att.path.read_bytes(), None
 
 
-def _unique_dest_path(dest_dir: Path, safe_name: str, attachment_id: str) -> Path:
-    candidate = dest_dir / safe_name
-    if not candidate.exists():
-        return candidate
-    p = Path(safe_name)
-    stem, suffix = p.stem, p.suffix
-    short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
-    if short_id:
-        alt = dest_dir / f"{stem}_{short_id}{suffix}"
-        if not alt.exists():
-            return alt
-    n = 1
-    while True:
-        alt = dest_dir / f"{stem}_{n}{suffix}"
-        if not alt.exists():
-            return alt
-        n += 1
+def _try_write_exclusive(
+    dest_dir: Path,
+    resolved_dir: Path,
+    candidate_name: str,
+    safe_name: str,
+    data: bytes,
+) -> Path | None:
+    candidate = dest_dir / candidate_name
+    if resolved_dir not in candidate.resolve().parents:
+        raise ValueError(f"Refusing to write attachment outside {dest_dir}: {safe_name!r}")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(candidate, flags, 0o600)
+    except FileExistsError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except Exception:
+        with suppress(OSError):
+            candidate.unlink()
+        raise
+    return candidate
 
 
 def _write_unique_bytes(dest_dir: Path, safe_name: str, attachment_id: str, data: bytes) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = _unique_dest_path(dest_dir, safe_name, attachment_id)
-    dest.write_bytes(data)
-    return dest
+    resolved_dir = dest_dir.resolve()
+    p = Path(safe_name)
+    stem, suffix = p.stem, p.suffix
+    short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
+    initial = [safe_name]
+    if short_id:
+        initial.append(f"{stem}_{short_id}{suffix}")
+    for name in initial:
+        written = _try_write_exclusive(dest_dir, resolved_dir, name, safe_name, data)
+        if written is not None:
+            return written
+    n = 1
+    while True:
+        written = _try_write_exclusive(dest_dir, resolved_dir, f"{stem}_{n}{suffix}", safe_name, data)
+        if written is not None:
+            return written
+        n += 1
 
 
 def _has_inline_body(item: Mapping[str, Any]) -> bool:
@@ -265,7 +287,7 @@ def _apply_skipped_notes(
         if html_body is not None:
             escaped = "<br>".join(html.escape(note) for note in skipped_notes)
             html_body = f"{html_body}<p>{escaped}</p>"
-    if not text and has_attachments:
+    if not text.strip() and has_attachments:
         text = "(See attached file(s).)"
     return text, html_body
 

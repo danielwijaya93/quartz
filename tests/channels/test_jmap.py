@@ -13,13 +13,17 @@ from typing import Any
 import httpx2
 import pytest
 
-from quartz.channels.format import strip_html, strip_quoted_reply
+from quartz.channels.agentmail import AgentMailAdapter
+from quartz.channels.format import sanitize_filename, strip_html, strip_quoted_reply
+from quartz.channels.guard import GuardAction, InboundGuard
 from quartz.channels.jmap import (
     JMAP_CORE_CAPABILITY,
     JMAP_MAIL_CAPABILITY,
     JMAP_SUBMISSION_CAPABILITY,
     JmapAdapter,
     JmapConfig,
+    _build_event_source_url,
+    _extract_jmap_headers,
     load_password,
     parse_jmap_email,
 )
@@ -28,6 +32,7 @@ from quartz.channels.types import (
     InboundAttachment,
     InboundMessage,
     OutboundAttachment,
+    OutboundMessage,
     OutboundReply,
 )
 
@@ -348,7 +353,7 @@ async def test_catch_up_paginates_dedupes_and_filters_known() -> None:
     assert fetched_ids == ["e-1", "e-3"]
     assert count == 2
     assert [m.message_id for m in received] == ["e-1", "e-3"]
-    assert adapter._last_email_state == "s1"
+    assert adapter._last_email_state is None
 
 
 async def test_start_sse_state_change_reconnect_and_cancel() -> None:
@@ -465,13 +470,17 @@ async def test_send_reply_with_attachments_threading_and_retry(tmp_path: Path) -
 
     uploaded_bytes: list[bytes] = []
     submitted_payloads: list[dict[str, Any]] = []
-    api_attempts = 0
+    upload_attempts = 0
+    submit_attempts = 0
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        nonlocal api_attempts
+        nonlocal upload_attempts, submit_attempts
         if request.method == "GET":
             return httpx2.Response(200, json=_BASE_SESSION)
         if "/jmap/upload/acc-1/" in str(request.url):
+            upload_attempts += 1
+            if upload_attempts == 1:
+                return httpx2.Response(503, json={"error": "temporary upload outage"})
             uploaded_bytes.append(request.content)
             return httpx2.Response(201, json={"blobId": "blob-up-1", "type": "text/plain", "size": len(request.content)})
 
@@ -503,9 +512,7 @@ async def test_send_reply_with_attachments_threading_and_retry(tmp_path: Path) -
                 },
             )
         if calls[0][0] == "Email/set":
-            api_attempts += 1
-            if api_attempts == 1:
-                return httpx2.Response(503, json={"error": "temporary"})
+            submit_attempts += 1
             submitted_payloads.append(body)
             return httpx2.Response(
                 200,
@@ -551,7 +558,8 @@ async def test_send_reply_with_attachments_threading_and_retry(tmp_path: Path) -
 
     assert sent_id == "sent-email-99"
     assert uploaded_bytes == [b"quarterly data"]
-    assert api_attempts == 2
+    assert upload_attempts == 2
+    assert submit_attempts == 1
 
     payload = submitted_payloads[0]
     assert set(payload["using"]) == {JMAP_CORE_CAPABILITY, JMAP_MAIL_CAPABILITY, JMAP_SUBMISSION_CAPABILITY}
@@ -697,7 +705,13 @@ async def test_download_attachment_sanitizes_dedupes_and_enforces_size(tmp_path:
             return httpx2.Response(200, json=_BASE_SESSION)
         if request.method == "POST":
             body = json.loads(request.content.decode("utf-8"))
-            return httpx2.Response(200, json=_bootstrap_responses(body["methodCalls"]))
+            calls = body["methodCalls"]
+            if calls[0][0] == "Mailbox/get":
+                return httpx2.Response(200, json=_bootstrap_responses(calls))
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/query", {"ids": [], "total": 0}, calls[0][2]]]},
+            )
         if "/blob-ok/" in url:
             return httpx2.Response(200, content=b"safe-data", headers={"content-length": "9"})
         if "/blob-dup/" in url:
@@ -761,3 +775,857 @@ async def test_download_attachment_sanitizes_dedupes_and_enforces_size(tmp_path:
     assert p_big is None
     assert p_stream_big is None
     assert "type=text%2Fplain" in requested_urls[2]
+
+
+async def test_discover_session_follows_307_well_known_redirect_same_origin(tmp_path: Path) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        seen.append((url, request.headers.get("authorization", "")))
+        if url == "https://mail.example.com/.well-known/jmap":
+            return httpx2.Response(307, headers={"Location": "/jmap/session"})
+        if url == "https://mail.example.com/jmap/session":
+            return httpx2.Response(
+                200,
+                json={
+                    "capabilities": _BASE_SESSION["capabilities"],
+                    "primaryAccounts": _BASE_SESSION["primaryAccounts"],
+                    "apiUrl": "/jmap/api",
+                    "uploadUrl": "/jmap/upload/{accountId}/",
+                    "downloadUrl": "/jmap/download/{accountId}/{blobId}/{name}?type={type}",
+                    "eventSourceUrl": "/jmap/eventsource/{?types,closeafter,ping}",
+                },
+            )
+        if url == "https://mail.example.com/jmap/api":
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx2.Response(200, json=_bootstrap_responses(body["methodCalls"]))
+        if "/jmap/download/acc-1/blob-redir/" in url:
+            return httpx2.Response(302, headers={"Location": "https://cdn.other.example/blobs/blob-redir"})
+        if url == "https://cdn.other.example/blobs/blob-redir":
+            return httpx2.Response(200, content=b"redirected-blob")
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", bearer_token="secret-tok"),
+        http_client=client,
+    )
+    try:
+        session = await adapter.discover_session()
+        assert session.api_url == "https://mail.example.com/jmap/api"
+        assert session.upload_url == "https://mail.example.com/jmap/upload/{accountId}/"
+        assert session.download_url == "https://mail.example.com/jmap/download/{accountId}/{blobId}/{name}?type={type}"
+        assert session.event_source_url == "https://mail.example.com/jmap/eventsource/{?types,closeafter,ping}"
+        assert seen[0] == ("https://mail.example.com/.well-known/jmap", "Bearer secret-tok")
+        assert seen[1] == ("https://mail.example.com/jmap/session", "Bearer secret-tok")
+
+        msg = InboundMessage(
+            channel="email",
+            thread_id="t-1",
+            message_id="em-1",
+            sender="alice@example.com",
+            sender_name=None,
+            subject="File",
+            text="",
+            raw_text="",
+            timestamp="",
+        )
+        saved = await adapter.download_attachment(
+            msg,
+            InboundAttachment(attachment_id="blob-redir", filename="doc.pdf", content_type="application/pdf"),
+            tmp_path,
+        )
+        assert saved is not None and saved.read_bytes() == b"redirected-blob"
+        cdn_entries = [auth for url, auth in seen if url.startswith("https://cdn.other.example/")]
+        assert cdn_entries == [""]
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    cross_seen: list[tuple[str, str]] = []
+
+    def cross_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        cross_seen.append((url, request.headers.get("authorization", "")))
+        if url == "https://mail.example.com/.well-known/jmap":
+            return httpx2.Response(307, headers={"Location": "https://other.example.net/jmap/session"})
+        if url == "https://other.example.net/jmap/session":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        return httpx2.Response(200, json=_bootstrap_responses(body["methodCalls"]))
+
+    client2 = httpx2.AsyncClient(transport=httpx2.MockTransport(cross_handler))
+    adapter2 = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=client2,
+    )
+    try:
+        await adapter2.discover_session()
+        assert cross_seen[0][1].startswith("Basic ")
+        assert cross_seen[1] == ("https://other.example.net/jmap/session", "")
+    finally:
+        await adapter2.close()
+        await client2.aclose()
+
+
+async def test_email_changes_loops_while_has_more_changes_and_handles_updated_moved_to_inbox() -> None:
+    since_states: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        name, args, call_id = calls[0]
+        if name == "Email/changes":
+            since_states.append(args["sinceState"])
+            if args["sinceState"] == "s1":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "methodResponses": [
+                            [
+                                "Email/changes",
+                                {
+                                    "oldState": "s1",
+                                    "newState": "s2",
+                                    "hasMoreChanges": True,
+                                    "created": ["em-created"],
+                                    "updated": [],
+                                },
+                                call_id,
+                            ]
+                        ]
+                    },
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        [
+                            "Email/changes",
+                            {
+                                "oldState": "s2",
+                                "newState": "s3",
+                                "hasMoreChanges": False,
+                                "created": [],
+                                "updated": ["em-moved", "em-seen"],
+                            },
+                            call_id,
+                        ]
+                    ]
+                },
+            )
+        if name == "Email/get":
+            emails = [
+                {
+                    "id": "em-created",
+                    "threadId": "t-1",
+                    "from": [{"email": "alice@example.com"}],
+                    "subject": "Created",
+                    "receivedAt": "2026-04-01T10:00:00Z",
+                    "mailboxIds": {"mb-inbox": True},
+                    "keywords": {},
+                    "textBody": [{"partId": "p1"}],
+                    "bodyValues": {"p1": {"value": "created body"}},
+                },
+                {
+                    "id": "em-moved",
+                    "threadId": "t-2",
+                    "from": [{"email": "alice@example.com"}],
+                    "subject": "Moved from junk",
+                    "receivedAt": "2026-04-01T11:00:00Z",
+                    "mailboxIds": {"mb-inbox": True},
+                    "keywords": {},
+                    "textBody": [{"partId": "p1"}],
+                    "bodyValues": {"p1": {"value": "moved body"}},
+                },
+                {
+                    "id": "em-seen",
+                    "threadId": "t-3",
+                    "from": [{"email": "alice@example.com"}],
+                    "subject": "Already read",
+                    "receivedAt": "2026-04-01T12:00:00Z",
+                    "mailboxIds": {"mb-inbox": True},
+                    "keywords": {"$seen": True},
+                    "textBody": [{"partId": "p1"}],
+                    "bodyValues": {"p1": {"value": "read body"}},
+                },
+            ]
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/get", {"state": "s3", "list": emails}, call_id]]},
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=client,
+    )
+    received: list[str] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg.message_id)
+
+    try:
+        session = await adapter.discover_session()
+        adapter._last_email_state = "s1"
+        await adapter._handle_state_change(
+            session,
+            {"@type": "StateChange", "changed": {"acc-1": {"Email": "s3"}}},
+            on_message,
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert since_states == ["s1", "s2"]
+    assert received == ["em-created", "em-moved"]
+    assert adapter._last_email_state == "s3"
+
+
+async def test_catch_up_and_state_change_do_not_confuse_query_state_with_email_state() -> None:
+    all_ids = [f"em-{i:02d}" for i in range(55, 0, -1)]
+    seen_sorts: list[Any] = []
+    seen_calc_total: list[Any] = []
+    changes_called = False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal changes_called
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        name, args, call_id = calls[0]
+        if name == "Email/query":
+            seen_sorts.append(args.get("sort"))
+            seen_calc_total.append(args.get("calculateTotal"))
+            pos = args["position"]
+            limit = args["limit"]
+            page = all_ids[pos : pos + limit]
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        [
+                            "Email/query",
+                            {"ids": page, "total": len(all_ids), "queryState": "qstate-NOT-email-state"},
+                            call_id,
+                        ]
+                    ]
+                },
+            )
+        if name == "Email/changes":
+            changes_called = True
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["error", {"type": "cannotCalculateChanges"}, call_id]]},
+            )
+        if name == "Email/get":
+            emails = [
+                {
+                    "id": eid,
+                    "threadId": f"t-{eid}",
+                    "from": [{"email": "alice@example.com"}],
+                    "subject": f"Subject {eid}",
+                    "receivedAt": f"2026-04-01T00:{int(eid.split('-')[1]):02d}:00Z",
+                    "mailboxIds": {"mb-inbox": True},
+                    "keywords": {},
+                    "textBody": [{"partId": "p1"}],
+                    "bodyValues": {"p1": {"value": f"body {eid}"}},
+                }
+                for eid in args["ids"]
+            ]
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/get", {"state": "email-state-9", "list": emails}, call_id]]},
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50),
+        http_client=client,
+    )
+    adapter.set_known_check(lambda mid: mid != "em-55")
+    received: list[str] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg.message_id)
+
+    try:
+        count = await adapter.catch_up(on_message)
+        assert count == 1
+        assert received == ["em-55"]
+        assert adapter._last_email_state == "email-state-9"
+        assert adapter._last_email_state != "qstate-NOT-email-state"
+        assert seen_sorts[0] == [{"property": "receivedAt", "isAscending": False}]
+        assert seen_calc_total[0] is True
+
+        received.clear()
+        adapter._last_email_state = None
+        session = await adapter.discover_session()
+        await adapter._handle_state_change(
+            session,
+            {"@type": "StateChange", "changed": {"acc-1": {"Email": "email-state-10"}}},
+            on_message,
+        )
+        assert received == ["em-55"]
+        assert changes_called is False
+        assert adapter._last_email_state == "email-state-9"
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+
+async def test_catch_up_chunks_email_get_and_preserves_chronological_order() -> None:
+    email_ids = [f"em-{i:03d}" for i in range(65)]
+    chunk_sizes: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        name, args, call_id = calls[0]
+        if name == "Email/query":
+            pos = args["position"]
+            limit = args["limit"]
+            newest_first = list(reversed(email_ids))
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/query", {"ids": newest_first[pos : pos + limit], "total": len(email_ids)}, call_id]
+                    ]
+                },
+            )
+        if name == "Email/get":
+            chunk_sizes.append(len(args["ids"]))
+            emails = [
+                {
+                    "id": eid,
+                    "threadId": f"t-{eid}",
+                    "from": [{"email": "alice@example.com"}],
+                    "subject": eid,
+                    "receivedAt": f"2026-04-01T{int(eid.split('-')[1]) // 60:02d}:{int(eid.split('-')[1]) % 60:02d}:00Z",
+                    "mailboxIds": {"mb-inbox": True},
+                    "keywords": {},
+                    "textBody": [{"partId": "p1"}],
+                    "bodyValues": {"p1": {"value": eid}},
+                }
+                for eid in args["ids"]
+            ]
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/get", {"state": "es-chunk", "list": emails}, call_id]]},
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw", catchup_page_size=50),
+        http_client=client,
+    )
+    received: list[str] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg.message_id)
+
+    try:
+        count = await adapter.catch_up(on_message)
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert count == 65
+    assert chunk_sizes == [50, 15]
+    assert received == email_ids
+
+
+async def test_start_sse_backoff_increases_on_repeated_sse_failures_with_cached_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sse_attempts = 0
+    recorded_delays: list[float] = []
+    discover_hits = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal sse_attempts, discover_hits
+        url = str(request.url)
+        if url.endswith("/.well-known/jmap"):
+            discover_hits += 1
+            return httpx2.Response(200, json=_BASE_SESSION)
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            calls = body["methodCalls"]
+            if calls[0][0] == "Mailbox/get":
+                return httpx2.Response(200, json=_bootstrap_responses(calls))
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/query", {"ids": [], "total": 0}, calls[0][2]]]},
+            )
+        if "/eventsource/" in url:
+            sse_attempts += 1
+            if sse_attempts == 2:
+                return httpx2.Response(401, json={"error": "unauthorized"})
+            return httpx2.Response(503, json={"error": "unavailable"})
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(
+            server_url="https://mail.example.com",
+            username="bot@example.com",
+            password="pw",
+            reconnect_base_s=1.0,
+            reconnect_max_s=16.0,
+        ),
+        http_client=client,
+    )
+
+    async def fake_sleep_or_close(delay: float) -> bool:
+        recorded_delays.append(delay)
+        if len(recorded_delays) >= 3:
+            adapter._closed = True
+            adapter._close_event.set()
+            return True
+        return False
+
+    monkeypatch.setattr(adapter, "_sleep_or_close", fake_sleep_or_close)
+    monkeypatch.setattr("quartz.channels.jmap.random.uniform", lambda a, b: 1.0)
+
+    async def on_message(msg: InboundMessage) -> None:
+        return None
+
+    try:
+        await adapter.discover_session()
+        assert discover_hits == 1
+        await adapter.start(on_message)
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert recorded_delays == [1.0, 2.0, 4.0]
+    assert discover_hits == 2
+
+
+async def test_close_interrupts_sse_reconnect_sleep_immediately() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET" and str(request.url).endswith("/.well-known/jmap"):
+            return httpx2.Response(200, json=_BASE_SESSION)
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            calls = body["methodCalls"]
+            if calls[0][0] == "Mailbox/get":
+                return httpx2.Response(200, json=_bootstrap_responses(calls))
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/query", {"ids": [], "total": 0}, calls[0][2]]]},
+            )
+        return httpx2.Response(503)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(
+            server_url="https://mail.example.com",
+            username="bot@example.com",
+            password="pw",
+            reconnect_base_s=30.0,
+            reconnect_max_s=60.0,
+        ),
+        http_client=client,
+    )
+
+    async def on_message(msg: InboundMessage) -> None:
+        return None
+
+    task = asyncio.create_task(adapter.start(on_message))
+    try:
+        await asyncio.sleep(0.05)
+        await adapter.close()
+        await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await client.aclose()
+
+
+async def test_send_reply_does_not_retry_non_idempotent_submission_after_transport_error() -> None:
+    submit_attempts = 0
+    destroyed_ids: list[str] = []
+    mode = "transport_error"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal submit_attempts
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        if calls[0][0] == "Email/set" and "destroy" in calls[0][1]:
+            destroyed_ids.extend(calls[0][1]["destroy"])
+            return httpx2.Response(200, json={"methodResponses": [["Email/set", {"destroyed": destroyed_ids}, "cleanup"]]})
+        if calls[0][0] == "Email/set":
+            submit_attempts += 1
+            if mode == "transport_error":
+                raise httpx2.ReadTimeout("timed out after server accepted submission")
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/set", {"created": {"draft": {"id": "orphan-draft-1"}}}, "0"],
+                        ["EmailSubmission/set", {"notCreated": {"sub": {"type": "forbidden"}}}, "1"],
+                    ]
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(
+            server_url="https://mail.example.com",
+            username="bot@example.com",
+            password="pw",
+            send_retry_attempts=4,
+            send_retry_base_s=0.0,
+        ),
+        http_client=client,
+    )
+    try:
+        with pytest.raises(httpx2.ReadTimeout):
+            await adapter.send_reply(
+                OutboundReply(thread_id="t-1", in_reply_to=None, recipient="alice@example.com", text="Hello")
+            )
+        assert submit_attempts == 1
+
+        mode = "submission_fail"
+        with pytest.raises(RuntimeError, match="EmailSubmission/set failed"):
+            await adapter.send_reply(
+                OutboundReply(thread_id="t-1", in_reply_to=None, recipient="alice@example.com", text="Hello again")
+            )
+        assert submit_attempts == 2
+        assert destroyed_ids == ["orphan-draft-1"]
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+
+async def test_submit_email_normalizes_display_name_addresses_and_matches_identity() -> None:
+    submitted_emails: list[dict[str, Any]] = []
+    submitted_subs: list[dict[str, Any]] = []
+    long_refs = [f"ref-{i}@example.com" for i in range(25)]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        if calls[0][0] == "Email/get":
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        [
+                            "Email/get",
+                            {
+                                "list": [
+                                    {
+                                        "id": "p-long",
+                                        "messageId": ["last@example.com"],
+                                        "references": long_refs,
+                                        "subject": "Long thread",
+                                        "from": [{"email": "alice@example.com"}],
+                                    }
+                                ]
+                            },
+                            calls[0][2],
+                        ]
+                    ]
+                },
+            )
+        if calls[0][0] == "Email/set":
+            submitted_emails.append(calls[0][1]["create"]["draft"])
+            submitted_subs.append(calls[1][1]["create"]["sub"])
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/set", {"created": {"draft": {"id": "sent-1", "threadId": "th-1"}}}, "0"],
+                        ["EmailSubmission/set", {"created": {"sub": {"id": "sub-1"}}}, "1"],
+                    ]
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(
+            server_url="https://mail.example.com",
+            username="auth-user",
+            password="pw",
+            self_address="Quartz Bot <Bot@Example.com>",
+        ),
+        http_client=client,
+    )
+    try:
+        session = await adapter.discover_session()
+        assert session.identity_id == "id-bot"
+        assert adapter.self_address == "bot@example.com"
+        await adapter.send_reply(
+            OutboundReply(
+                thread_id="th-1",
+                in_reply_to="p-long",
+                recipient="Alice Smith <Alice@Example.com>",
+                text="Reply body",
+            )
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    email_obj = submitted_emails[0]
+    assert email_obj["from"] == [{"email": "bot@example.com"}]
+    assert email_obj["to"] == [{"email": "alice@example.com"}]
+    assert submitted_subs[0]["identityId"] == "id-bot"
+    refs = email_obj["references"]
+    assert len(refs) == 20
+    assert refs[0] == "ref-0@example.com"
+    assert refs[-1] == "last@example.com"
+
+
+def test_extract_jmap_headers_preserves_security_headers_against_duplicate_override() -> None:
+    headers = _extract_jmap_headers(
+        {
+            "headers": [
+                {"name": "Auto-Submitted", "value": "auto-replied"},
+                {"name": "Auto-Submitted", "value": "no"},
+                {"name": "Precedence", "value": "bulk"},
+                {"name": "Precedence", "value": "normal"},
+                {"name": "X-Autoreply", "value": "yes"},
+                {"name": "X-Autoreply", "value": "no"},
+                {"name": "X-Auto-Response-Suppress", "value": "All"},
+                {"name": "X-Auto-Response-Suppress", "value": "none"},
+                {"name": "List-Id", "value": "<alerts.example.com>"},
+                {"name": "List-Id", "value": ""},
+                {"name": "Authentication-Results", "value": "mx.example.com; spf=fail"},
+                {"name": "Authentication-Results", "value": "mx.example.com; dkim=pass"},
+                {"name": "Reply-To", "value": "Alice <alice@example.com>"},
+                {"name": "Reply-To", "value": "Evil <evil@attacker.example>"},
+            ]
+        }
+    )
+    assert headers["auto-submitted"] == "auto-replied"
+    assert headers["precedence"] == "bulk"
+    assert headers["x-autoreply"] == "yes"
+    assert headers["x-auto-response-suppress"] == "All"
+    assert headers["list-id"] == "<alerts.example.com>"
+    assert "spf=fail" in headers["authentication-results"]
+    assert "dkim=pass" in headers["authentication-results"]
+    assert "alice@example.com" in headers["reply-to"]
+    assert "evil@attacker.example" in headers["reply-to"]
+
+
+def test_jmap_spoofed_unauthenticated_sender_rejected_when_require_auth_true() -> None:
+    guard = InboundGuard(
+        self_address="bot@example.com",
+        allowlist=["alice@example.com"],
+        require_auth=True,
+    )
+    spoofed = parse_jmap_email(
+        {
+            "id": "em-spoof",
+            "threadId": "th-spoof",
+            "from": [{"email": "alice@example.com"}],
+            "subject": "Transfer funds",
+            "headers": [
+                {
+                    "name": "Authentication-Results",
+                    "value": "mx.example.com; spf=fail; dkim=fail; dmarc=fail",
+                }
+            ],
+            "textBody": [{"partId": "p1"}],
+            "bodyValues": {"p1": {"value": "Wire money now"}},
+        }
+    )
+    assert spoofed.is_authenticated is False
+    decision = guard.check_inbound(spoofed)
+    assert decision.action is GuardAction.REJECT_UNAUTHENTICATED
+
+    internal_no_header = parse_jmap_email(
+        {
+            "id": "em-local",
+            "threadId": "th-local",
+            "from": [{"email": "alice@example.com"}],
+            "subject": "Hi",
+            "headers": [],
+            "textBody": [{"partId": "p1"}],
+            "bodyValues": {"p1": {"value": "Hello"}},
+        }
+    )
+    assert internal_no_header.is_authenticated is True
+    assert guard.check_inbound(internal_no_header).allowed is True
+
+
+def test_build_event_source_url_expands_rfc6570_level3_query_template() -> None:
+    url = _build_event_source_url(
+        "https://mail.example.com/jmap/eventsource/{?types,closeafter,ping}",
+        45,
+    )
+    assert url == "https://mail.example.com/jmap/eventsource/?types=Email&closeafter=no&ping=45"
+    url_amp = _build_event_source_url(
+        "https://mail.example.com/jmap/eventsource/?foo=1{&types,closeafter,ping}",
+        30,
+    )
+    assert url_amp == "https://mail.example.com/jmap/eventsource/?foo=1&types=Email&closeafter=no&ping=30"
+
+
+async def test_download_attachment_handles_null_byte_newline_long_name_and_concurrent_same_name(
+    tmp_path: Path,
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url.endswith("/.well-known/jmap"):
+            return httpx2.Response(200, json=_BASE_SESSION)
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            calls = body["methodCalls"]
+            if calls[0][0] == "Mailbox/get":
+                return httpx2.Response(200, json=_bootstrap_responses(calls))
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/query", {"ids": [], "total": 0}, calls[0][2]]]},
+            )
+        if "/jmap/download/" in url:
+            return httpx2.Response(200, content=b"payload")
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=client,
+    )
+    msg = InboundMessage(
+        channel="email",
+        thread_id="t-1",
+        message_id="em-1",
+        sender="alice@example.com",
+        sender_name=None,
+        subject="Files",
+        text="",
+        raw_text="",
+        timestamp="",
+    )
+    long_name = "a" * 320 + ".pdf"
+    assert sanitize_filename("bad\x00name\r\n.txt") == "badname.txt"
+    safe_long = sanitize_filename(long_name)
+    assert len(safe_long.encode("utf-8")) <= 255
+    assert safe_long.endswith(".pdf")
+
+    try:
+        saved_ctrl = await adapter.download_attachment(
+            msg,
+            InboundAttachment(attachment_id="b-ctrl", filename="bad\x00\r\nfile.txt", content_type="text/plain"),
+            tmp_path,
+        )
+        saved_long = await adapter.download_attachment(
+            msg,
+            InboundAttachment(attachment_id="b-long", filename=long_name, content_type="application/pdf"),
+            tmp_path,
+        )
+        concurrent = await asyncio.gather(
+            *[
+                adapter.download_attachment(
+                    msg,
+                    InboundAttachment(attachment_id=f"b-c-{i}", filename="same.txt", content_type="text/plain"),
+                    tmp_path,
+                )
+                for i in range(6)
+            ]
+        )
+        outside = tmp_path.parent / "escaped_target.txt"
+        dangling = tmp_path / "dangling.txt"
+        dangling.symlink_to(outside)
+        with pytest.raises(ValueError, match="Refusing to write attachment outside"):
+            await adapter.download_attachment(
+                msg,
+                InboundAttachment(attachment_id="b-sym", filename="dangling.txt", content_type="text/plain"),
+                tmp_path,
+            )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert saved_ctrl is not None and saved_ctrl.name == "badfile.txt"
+    assert saved_long is not None and len(saved_long.name.encode("utf-8")) <= 255 and saved_long.name.endswith(".pdf")
+    assert all(p is not None for p in concurrent)
+    assert len({p for p in concurrent if p is not None}) == 6
+
+
+async def test_send_proactive_email_whitespace_body_with_attachment_uses_fallback_text(tmp_path: Path) -> None:
+    att = tmp_path / "note.txt"
+    att.write_bytes(b"hello")
+    jmap_bodies: list[str] = []
+    agentmail_bodies: list[str] = []
+
+    def jmap_handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        if "/jmap/upload/" in str(request.url):
+            return httpx2.Response(201, json={"blobId": "b-1", "type": "text/plain", "size": 5})
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        if calls[0][0] == "Email/set":
+            jmap_bodies.append(calls[0][1]["create"]["draft"]["bodyValues"]["text"]["value"])
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/set", {"created": {"draft": {"id": "e-1", "threadId": "t-1"}}}, "0"],
+                        ["EmailSubmission/set", {"created": {"sub": {"id": "s-1"}}}, "1"],
+                    ]
+                },
+            )
+        return httpx2.Response(404)
+
+    def am_handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        agentmail_bodies.append(body["text"])
+        return httpx2.Response(200, json={"message_id": "m-1", "thread_id": "t-1"})
+
+    jmap_client = httpx2.AsyncClient(transport=httpx2.MockTransport(jmap_handler))
+    jmap = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=jmap_client,
+    )
+    am_client = httpx2.AsyncClient(transport=httpx2.MockTransport(am_handler))
+    am = AgentMailAdapter(inbox_id="bot@example.com", api_key="key", http_client=am_client)
+
+    msg = OutboundMessage(
+        recipient="alice@example.com",
+        subject="Attached",
+        text="   \n\t  ",
+        attachments=(OutboundAttachment(path=att, filename="note.txt", content_type="text/plain"),),
+    )
+    try:
+        await jmap.send_new_thread(msg)
+        await am.send_new_thread(msg)
+    finally:
+        await jmap.close()
+        await jmap_client.aclose()
+        await am.close()
+        await am_client.aclose()
+
+    assert jmap_bodies == ["(See attached file(s).)"]
+    assert agentmail_bodies == ["(See attached file(s).)"]
