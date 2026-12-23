@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 from collections.abc import Iterable
+from email.utils import getaddresses
 
 from quartz.channels.format import extract_email_address
 from quartz.channels.types import InboundMessage
@@ -81,7 +82,7 @@ def _is_auto_message(sender: str, headers: dict[str, str]) -> str | None:
     if x_autoreply is not None and x_autoreply not in ("", "no", "false", "0"):
         return f"X-Autoreply header: {x_autoreply}"
     x_suppress = _header_value(headers, "x-auto-response-suppress")
-    if x_suppress:
+    if x_suppress and x_suppress != "none":
         return f"X-Auto-Response-Suppress header: {x_suppress}"
     list_id = _header_value(headers, "list-id")
     if list_id:
@@ -121,12 +122,13 @@ class InboundGuard:
             return GuardDecision(GuardAction.REJECT_UNTRUSTED, f"sender not in allowlist: {sender}")
         reply_to = _header_value(msg.headers, "reply-to")
         if reply_to:
-            reply_to_addr = extract_email_address(reply_to)
-            if reply_to_addr and reply_to_addr not in self.allowlist:
-                return GuardDecision(
-                    GuardAction.REJECT_UNTRUSTED,
-                    f"Reply-To header not in allowlist: {reply_to_addr}",
-                )
+            for _name, addr in getaddresses([reply_to]):
+                reply_to_addr = extract_email_address(addr)
+                if reply_to_addr and reply_to_addr not in self.allowlist:
+                    return GuardDecision(
+                        GuardAction.REJECT_UNTRUSTED,
+                        f"Reply-To header not in allowlist: {reply_to_addr}",
+                    )
         return GuardDecision(GuardAction.ALLOW, "allowed")
 
     def check_outbound_rate(self, recent_count: int) -> GuardDecision:

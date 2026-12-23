@@ -141,10 +141,10 @@ class PreviewTokenStore:
         scope: Literal["file", "dir"] = "file",
         ttl_seconds: int | None = None,
     ) -> tuple[str, PreviewGrant]:
+        from quartz.server.files import resolve_workspace_path
+
         root = cwd.resolve()
-        target = (root / rel_path.lstrip("/")).resolve()
-        if not target.is_relative_to(root):
-            raise ValueError(f"Path outside workspace: {rel_path!r}")
+        target = resolve_workspace_path(root, rel_path)
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {rel_path!r}")
         clean_rel = target.relative_to(root).as_posix()
@@ -166,6 +166,8 @@ class PreviewTokenStore:
         return token, grant
 
     def resolve(self, token: str, file_path: str) -> Path | None:
+        from quartz.server.files import resolve_workspace_path
+
         if not token:
             return None
         grant = self._grants.get(token)
@@ -177,8 +179,9 @@ class PreviewTokenStore:
         raw = file_path.strip().lstrip("/")
         if not raw:
             return None
-        target = (grant.cwd / raw).resolve()
-        if not target.is_relative_to(grant.cwd):
+        try:
+            target = resolve_workspace_path(grant.cwd, raw)
+        except ValueError:
             return None
         if grant.scope == "file":
             expected = (grant.cwd / grant.rel_path).resolve()

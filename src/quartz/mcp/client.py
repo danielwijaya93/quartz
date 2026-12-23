@@ -95,8 +95,10 @@ class MCPManager:
         self._cwd = (cwd or Path.cwd()).resolve()
         self._stacks: dict[str, Any] = {}
         self._sessions: dict[str, Any] = {}
+        self._timeouts: dict[str, float] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._on_image = on_image
+        self._closed = False
 
     def __getattr__(self, server: str) -> _MCPServerProxy:
         if server.startswith("__") and server.endswith("__"):
@@ -133,6 +135,8 @@ class MCPManager:
         return value if value > 0 else DEFAULT_CONNECT_TIMEOUT
 
     async def _connect_session(self, server: str) -> Any:
+        if self._closed:
+            raise RuntimeError(f"MCPManager is closed; cannot connect to {server!r}")
         servers = self._servers()
         if server not in servers:
             available = ", ".join(sorted(servers)) or "(none)"
@@ -140,14 +144,26 @@ class MCPManager:
 
         spec = servers[server]
         connect_timeout = self._connect_timeout(spec)
+        raw_timeout = spec.get("timeout", DEFAULT_CALL_TIMEOUT)
+        try:
+            call_timeout = float(raw_timeout)
+        except TypeError, ValueError:
+            call_timeout = DEFAULT_CALL_TIMEOUT
+        if call_timeout <= 0:
+            call_timeout = DEFAULT_CALL_TIMEOUT
+
         handle = _ServerHandle(server, spec, self._cwd, connect_timeout)
         try:
             session = await handle.wait_ready()
         except BaseException:
             await handle.aclose()
             raise
+        if self._closed:
+            await handle.aclose()
+            raise RuntimeError(f"MCPManager was closed while connecting to {server!r}")
         self._stacks[server] = handle
         self._sessions[server] = session
+        self._timeouts[server] = call_timeout
         return session
 
     async def _list_tools_for(self, target_servers: list[str]) -> list[dict[str, Any]]:
@@ -196,7 +212,7 @@ class MCPManager:
             ]
             collected.extend(batch)
         if cache_updates:
-            save_mcp_tool_cache(cache_updates)
+            await asyncio.to_thread(save_mcp_tool_cache, cache_updates)
         return collected
 
     async def list_tools(self, server: str | None = None, *, refresh: bool = False) -> list[dict[str, Any]]:
@@ -277,6 +293,7 @@ class MCPManager:
             if session is not None and self._sessions.get(server) is not session:
                 return
             self._sessions.pop(server, None)
+            self._timeouts.pop(server, None)
             stack = self._stacks.pop(server, None)
         if stack is not None:
             try:
@@ -285,6 +302,9 @@ class MCPManager:
                 logger.debug("Failed to close MCP server stack", exc_info=True)
 
     def _call_timeout(self, server: str) -> float:
+        cached = self._timeouts.get(server)
+        if cached is not None:
+            return cached
         raw = self._servers().get(server, {}).get("timeout", DEFAULT_CALL_TIMEOUT)
         try:
             value = float(raw)
@@ -297,17 +317,24 @@ class MCPManager:
         tail_fn = getattr(handle, "stderr_tail", None)
         return str(tail_fn()) if callable(tail_fn) else ""
 
-    async def call_tool(self, server: str, tool: str, arguments: dict[str, Any] | None = None) -> Any:
+    async def call_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
         """Call a tool on an MCP server and return the unwrapped Python result."""
         session = await self._get_session(server)
-        timeout = self._call_timeout(server)
+        eff_timeout = timeout if (timeout is not None and timeout > 0) else self._call_timeout(server)
         try:
-            result = await asyncio.wait_for(session.call_tool(tool, arguments or {}), timeout=timeout)
+            result = await asyncio.wait_for(session.call_tool(tool, arguments or {}), timeout=eff_timeout)
         except TimeoutError:
             tail = self._server_stderr_tail(server)
             await self._drop_session(server, session)
             detail = f" (stderr: {tail})" if tail else ""
-            raise TimeoutError(f"MCP tool {server}.{tool} timed out after {timeout:g}s{detail}") from None
+            raise TimeoutError(f"MCP tool {server}.{tool} timed out after {eff_timeout:g}s{detail}") from None
         except Exception as exc:
             if not _is_application_error(exc):
                 tail = self._server_stderr_tail(server)
@@ -324,9 +351,11 @@ class MCPManager:
 
     async def close(self, timeout: float = 3.0) -> None:
         """Close all active MCP client sessions concurrently with a bounded timeout."""
+        self._closed = True
         stacks = list(self._stacks.values())
         self._stacks.clear()
         self._sessions.clear()
+        self._timeouts.clear()
         if stacks:
             with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
                 await asyncio.wait_for(
@@ -408,18 +437,20 @@ class HostMCPProxy:
         tool: str,
         arguments: dict[str, Any] | None = None,
         *,
-        timeout: float = 60.0,
+        timeout: float | None = None,
     ) -> Any:
         """Call a tool on an MCP server via the host and return the unwrapped Python result."""
         rpc_timeout = (timeout + 5.0) if timeout is not None else None
+        payload: dict[str, Any] = {
+            "server": server,
+            "tool": tool,
+            "arguments": dict(arguments) if arguments is not None else {},
+        }
+        if timeout is not None:
+            payload["timeout"] = timeout
         return await self._call(
             "mcp.call_tool",
-            {
-                "server": server,
-                "tool": tool,
-                "arguments": dict(arguments) if arguments is not None else {},
-                "timeout": timeout,
-            },
+            payload,
             timeout=rpc_timeout,
         )
 

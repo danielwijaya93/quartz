@@ -242,8 +242,11 @@ async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
         for sig in installed_signals:
             with suppress(NotImplementedError, ValueError):
                 loop.remove_signal_handler(sig)
+        from quartz.mcp.pool import aclose_shared_host_mcp_pool
         from quartz.providers.http_pool import close_shared_async_http_clients
 
+        with suppress(Exception):
+            await aclose_shared_host_mcp_pool()
         with suppress(Exception):
             await close_shared_async_http_clients()
 

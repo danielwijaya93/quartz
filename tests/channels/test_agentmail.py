@@ -418,7 +418,7 @@ async def test_catch_up_paginates_and_skips_known_hydration() -> None:
             )
         return httpx2.Response(404)
 
-    known = {f"m-{i:02d}" for i in range(50)} | {"m-50"}
+    known = {f"m-{i:02d}" for i in range(49)} | {"m-50"}
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     adapter = AgentMailAdapter(inbox_id="bot@example.com", api_key="k", http_client=client)
     adapter.set_known_check(lambda msg_id: msg_id in known)
@@ -434,10 +434,10 @@ async def test_catch_up_paginates_and_skips_known_hydration() -> None:
         await client.aclose()
 
     assert seen_page_tokens == [None, "page-2"]
-    assert hydrated_ids == ["m-51"]
-    assert count == 1
-    assert [m.message_id for m in received] == ["m-51"]
-    assert received[0].text == "body for m-51"
+    assert hydrated_ids == ["m-49", "m-51"]
+    assert count == 2
+    assert [m.message_id for m in received] == ["m-49", "m-51"]
+    assert received[1].text == "body for m-51"
 
 
 async def test_send_reply_hygiene_recipient_pin_oversized_note_and_retry(tmp_path: Path) -> None:

@@ -48,24 +48,31 @@ def save_mcp_tool_cache(
     cache_path: Path | None = None,
 ) -> None:
     """Merge and persist MCP tool summaries into the local cache file."""
+    from quartz._io import atomic_update_json
+
     path = cache_path or default_mcp_cache_path()
-    existing = load_mcp_tool_cache(path)
-    existing.update(updates)
     try:
-        _write_mcp_json(path, existing)
+        atomic_update_json(path, lambda existing: existing.update(updates), mode=0o600)
     except Exception:
         logger.debug("Failed to save MCP tool cache", exc_info=True)
 
 
 def invalidate_mcp_tool_cache(server: str, cache_path: Path | None = None) -> None:
     """Remove cached tool entries for `server` so the next lookup refreshes from the server."""
+    from quartz._io import atomic_update_json
+
     path = cache_path or default_mcp_cache_path()
-    existing = load_mcp_tool_cache(path)
-    if server not in existing:
+    if not path.is_file():
         return
-    del existing[server]
+
+    def _drop(existing: dict[str, Any]) -> bool:
+        if server not in existing:
+            return False
+        del existing[server]
+        return True
+
     try:
-        _write_mcp_json(path, existing)
+        atomic_update_json(path, _drop, mode=0o600, write_if=bool)
     except Exception:
         logger.debug("Failed to invalidate MCP tool cache", exc_info=True)
 
@@ -94,69 +101,60 @@ def load_raw_mcp_config(config_path: Path | None = None) -> dict[str, dict[str, 
     return {str(k): v for k, v in mcp_servers.items() if isinstance(v, dict)}
 
 
-def _write_mcp_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomically write MCP config JSON with 0o600 permissions."""
-    from quartz._io import atomic_write_json
-
-    atomic_write_json(path, data, mode=0o600)
-
-
 def add_mcp_server(name: str, spec: dict[str, Any], config_path: Path | None = None) -> Path:
     """Add or update an MCP server entry in ~/.quartz/mcp.json (or MCP_CONFIG)."""
+    from quartz._io import atomic_update_json
+
     path = config_path or default_mcp_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except OSError, json.JSONDecodeError:
-            data = {}
-    mcp_servers = data.setdefault("mcpServers", {})
-    if not isinstance(mcp_servers, dict):
-        mcp_servers = {}
-        data["mcpServers"] = mcp_servers
-    mcp_servers[name] = spec
-    _write_mcp_json(path, data)
+
+    def _add(data: dict[str, Any]) -> None:
+        mcp_servers = data.setdefault("mcpServers", {})
+        if not isinstance(mcp_servers, dict):
+            mcp_servers = {}
+            data["mcpServers"] = mcp_servers
+        mcp_servers[name] = spec
+
+    atomic_update_json(path, _add, mode=0o600)
     return path
 
 
 def remove_mcp_server(name: str, config_path: Path | None = None) -> bool:
     """Remove an MCP server entry from ~/.quartz/mcp.json (or MCP_CONFIG)."""
+    from quartz._io import atomic_update_json
+
     path = config_path or default_mcp_config_path()
     if not path.is_file():
         return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return False
-    mcp_servers = data.get("mcpServers")
-    if not isinstance(mcp_servers, dict) or name not in mcp_servers:
-        return False
-    del mcp_servers[name]
-    _write_mcp_json(path, data)
-    return True
+
+    def _remove(data: dict[str, Any]) -> bool:
+        mcp_servers = data.get("mcpServers")
+        if not isinstance(mcp_servers, dict) or name not in mcp_servers:
+            return False
+        del mcp_servers[name]
+        return True
+
+    return atomic_update_json(path, _remove, mode=0o600, write_if=bool)
 
 
 def set_mcp_server_enabled(name: str, enabled: bool, config_path: Path | None = None) -> bool:
     """Enable or disable an existing MCP server entry in ~/.quartz/mcp.json."""
+    from quartz._io import atomic_update_json
+
     path = config_path or default_mcp_config_path()
     if not path.is_file():
         return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return False
-    mcp_servers = data.get("mcpServers")
-    if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
-        return False
-    if enabled:
-        mcp_servers[name].pop("enabled", None)
-    else:
-        mcp_servers[name]["enabled"] = False
-    _write_mcp_json(path, data)
-    return True
+
+    def _set_enabled(data: dict[str, Any]) -> bool:
+        mcp_servers = data.get("mcpServers")
+        if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
+            return False
+        if enabled:
+            mcp_servers[name].pop("enabled", None)
+        else:
+            mcp_servers[name]["enabled"] = False
+        return True
+
+    return atomic_update_json(path, _set_enabled, mode=0o600, write_if=bool)
 
 
 def project_mcp_config_path(cwd: Path) -> Path:

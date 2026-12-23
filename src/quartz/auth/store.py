@@ -57,7 +57,8 @@ def read_auth_json(path: Path | None = None) -> dict[str, Any]:
         if not isinstance(data, dict):
             return {}
         if _scrub_legacy_credentials(data):
-            write_auth_json(data, cfg)
+            with contextlib.suppress(OSError):
+                write_auth_json(data, cfg)
             _scrub_legacy_side_files(cfg)
         return data
 
@@ -76,12 +77,11 @@ def update_auth_json[T](
     path: Path | None = None,
 ) -> T:
     """Atomically read, mutate, and write auth.json under the store lock."""
+    from quartz._io import atomic_update_json
+
     with _AUTH_LOCK:
         cfg = path or auth_file_path()
-        data = read_auth_json(cfg)
-        result = mutator(data)
-        write_auth_json(data, cfg)
-        return result
+        return atomic_update_json(cfg, mutator, mode=0o600)
 
 
 @dataclasses.dataclass
@@ -126,26 +126,29 @@ def save_provider_auth(
     path: Path | None = None,
 ) -> Path:
     """Save API-key credentials for a provider in auth.json with 0o600 permissions."""
-    with _AUTH_LOCK:
-        data = read_auth_json(path)
-        cleaned_url = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
-        creds = ApiKeyCredentials(api_key=api_key.strip(), base_url=cleaned_url)
-        data[provider] = creds.to_dict()
-        return write_auth_json(data, path)
+    cleaned_url = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
+    creds = ApiKeyCredentials(api_key=api_key.strip(), base_url=cleaned_url)
+    cfg = path or auth_file_path()
+    update_auth_json(lambda data: data.__setitem__(provider, creds.to_dict()), cfg)
+    return cfg
 
 
 def delete_provider_auth(provider: str, path: Path | None = None) -> bool:
     """Remove stored credentials for a provider from auth.json."""
+    from quartz._io import atomic_update_json
+
     with _AUTH_LOCK:
         cfg = path or auth_file_path()
         if not cfg.is_file():
             return False
-        data = read_auth_json(cfg)
-        if provider not in data:
-            return False
-        del data[provider]
-        write_auth_json(data, cfg)
-        return True
+
+        def _delete(data: dict[str, Any]) -> bool:
+            if provider not in data:
+                return False
+            del data[provider]
+            return True
+
+        return atomic_update_json(cfg, _delete, mode=0o600, write_if=bool)
 
 
 def list_logged_in_providers(path: Path | None = None) -> dict[str, str]:

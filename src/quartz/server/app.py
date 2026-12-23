@@ -13,12 +13,11 @@ from urllib.parse import quote, urlsplit
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.middleware import Middleware
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Scope
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from quartz import __version__
 from quartz.server.auth import COOKIE_NAME, PreviewTokenStore, ServerAuth
@@ -32,7 +31,7 @@ from quartz.server.files import (
     resolve_workspace_path,
     save_uploaded_stream,
 )
-from quartz.server.terminal import TerminalManager
+from quartz.server.terminal import MAX_INPUT_BYTES, TerminalManager
 from quartz.server.types import (
     ArtifactListPayload,
     AuthErrorPayload,
@@ -60,6 +59,11 @@ _SSE_HEADERS = {
 
 _PUBLIC_PATHS = frozenset({"/", "/api/health", "/api/auth/login", "/api/auth/logout"})
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024  # 1 MiB slack for multipart boundaries/headers
+
+
+class _UploadTooLargeError(Exception):
+    """Raised when a streamed upload body exceeds the allowed byte budget."""
 
 
 def _error(message: str, status_code: int) -> JSONResponse:
@@ -83,6 +87,12 @@ def _is_https_request(request: Request) -> bool:
     return first_proto == "https"
 
 
+def _has_bearer_auth(request: Request) -> bool:
+    auth_header = request.headers.get("authorization", "")
+    parts = auth_header.strip().split(None, 1)
+    return len(parts) == 2 and parts[0].lower() == "bearer" and bool(parts[1].strip())
+
+
 def _is_same_origin(origin_or_referer: str, request: Request) -> bool:
     parsed = urlsplit(origin_or_referer)
     if not parsed.scheme or not parsed.netloc:
@@ -90,14 +100,15 @@ def _is_same_origin(origin_or_referer: str, request: Request) -> bool:
     host = request.headers.get("host", "")
     if not host:
         return False
-    return parsed.scheme.lower() == request.url.scheme.lower() and parsed.netloc.lower() == host.lower()
+    effective_scheme = "https" if _is_https_request(request) else request.url.scheme.lower()
+    return parsed.scheme.lower() == effective_scheme and parsed.netloc.lower() == host.lower()
 
 
 def _csrf_allowed(request: Request) -> bool:
     """Reject cross-origin state-changing requests authenticated via cookie."""
     if request.method not in _STATE_CHANGING_METHODS:
         return True
-    if request.headers.get("authorization"):
+    if _has_bearer_auth(request):
         return True
     if not request.cookies.get(COOKIE_NAME):
         return True
@@ -132,12 +143,16 @@ async def _serve_resolved_file(
 
 
 async def _serve_file_under(cwd: Path, rel_path: str, *, inline: bool) -> Response:
+    def _resolve() -> tuple[Path, bool]:
+        resolved = resolve_workspace_path(cwd, rel_path)
+        return resolved, resolved.is_file()
+
     try:
-        target = resolve_workspace_path(cwd, rel_path)
+        target, is_file = await asyncio.to_thread(_resolve)
     except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    if not target.is_file():
-        return JSONResponse({"error": "File not found"}, status_code=404)
+        return _error(str(exc), 400)
+    if not is_file:
+        return _error("File not found", 404)
     return await _serve_resolved_file(target, inline=inline)
 
 
@@ -202,6 +217,8 @@ class _ServerRoutes:
         return resp
 
     async def auth_logout(self, request: Request) -> JSONResponse:
+        if not self.auth.disabled and not _csrf_allowed(request):
+            return _error("Cross-origin request blocked", 403)
         payload: OkPayload = {"ok": True}
         resp = JSONResponse(payload)
         resp.delete_cookie(COOKIE_NAME, path="/", secure=_is_https_request(request))
@@ -255,12 +272,12 @@ class _ServerRoutes:
         if not isinstance(body, dict):
             body = {}
         try:
-            term = self.terminals.create(
+            term = await self.terminals.async_create(
                 cwd=body.get("cwd"),
                 cols=int(body.get("cols") or 80),
                 rows=int(body.get("rows") or 24),
             )
-        except (FileNotFoundError, ValueError, OSError) as exc:
+        except (FileNotFoundError, ValueError, TypeError, OSError) as exc:
             return _error(str(exc), 400)
         payload: TerminalCreatePayload = {
             "term_id": term.term_id,
@@ -282,13 +299,16 @@ class _ServerRoutes:
         return JSONResponse(payload)
 
     async def stream_terminal(self, request: Request) -> Response:
+        term_id = request.path_params["term_id"]
+        if self.terminals.get(term_id) is None:
+            return _error("Terminal not found", 404)
         raw_seq = request.headers.get("last-event-id") or request.query_params.get("after_seq")
         after_seq: int | None = None
         if raw_seq:
             with contextlib.suppress(ValueError):
                 after_seq = int(raw_seq.strip())
         return StreamingResponse(
-            self.terminals.subscribe(request.path_params["term_id"], after_seq=after_seq),
+            self.terminals.subscribe(term_id, after_seq=after_seq),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
@@ -297,14 +317,16 @@ class _ServerRoutes:
         try:
             body = await request.json()
         except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+            return _error("Invalid JSON body", 400)
         data = str(body.get("data") or "") if isinstance(body, dict) else ""
+        if len(data.encode("utf-8")) > MAX_INPUT_BYTES:
+            return _error(f"Input exceeds {MAX_INPUT_BYTES // (1024 * 1024)} MiB limit", 413)
         try:
-            self.terminals.write_input(request.path_params["term_id"], data)
+            await self.terminals.async_write_input(request.path_params["term_id"], data)
         except FileNotFoundError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
-        except (ValueError, OSError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return _error(str(exc), 404)
+        except (ValueError, OSError, TimeoutError) as exc:
+            return _error(str(exc), 400)
         return JSONResponse({"ok": True})
 
     async def terminal_resize(self, request: Request) -> JSONResponse:
@@ -313,11 +335,11 @@ class _ServerRoutes:
             cols = int(body.get("cols", 80))
             rows = int(body.get("rows", 24))
         except Exception:
-            return JSONResponse({"error": "Invalid cols/rows"}, status_code=400)
+            return _error("Invalid cols/rows", 400)
         try:
             self.terminals.resize(request.path_params["term_id"], cols, rows)
         except FileNotFoundError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return _error(str(exc), 404)
         return JSONResponse({"ok": True})
 
     async def terminal_upload(self, request: Request) -> JSONResponse:
@@ -325,7 +347,27 @@ class _ServerRoutes:
         term = self.terminals.get(term_id)
         if term is None:
             return _error("Terminal not found", 404)
-        form = await request.form()
+        max_body_bytes = MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES
+        raw_cl = request.headers.get("content-length", "").strip()
+        if raw_cl.isdigit() and int(raw_cl) > max_body_bytes:
+            return _error(f"Upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit", 413)
+        received_bytes = 0
+        orig_receive = request.receive
+
+        async def _bounded_receive() -> Message:
+            nonlocal received_bytes
+            message = await orig_receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > max_body_bytes:
+                    raise _UploadTooLargeError()
+            return message
+
+        bounded_request = Request(request.scope, receive=_bounded_receive)
+        try:
+            form = await bounded_request.form()
+        except _UploadTooLargeError:
+            return _error(f"Upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit", 413)
         uploaded: list[UploadedFilePayload] = []
         try:
             for _key, value in form.multi_items():
@@ -354,8 +396,8 @@ class _ServerRoutes:
                 else:
                     parts.append(f"@{rel}")
             mentions = " ".join(parts) + " "
-            with contextlib.suppress(OSError, ValueError):
-                self.terminals.write_input(term_id, mentions)
+            with contextlib.suppress(OSError, ValueError, TimeoutError):
+                await self.terminals.async_write_input(term_id, mentions)
         payload: UploadResponsePayload = {"files": uploaded}
         return JSONResponse(payload, status_code=201)
 
@@ -363,23 +405,23 @@ class _ServerRoutes:
         term_id = request.path_params["term_id"]
         term = self.terminals.get(term_id)
         if term is None:
-            return JSONResponse({"error": "Terminal not found"}, status_code=404)
+            return _error("Terminal not found", 404)
         subpath = request.query_params.get("path", "")
         try:
             listing = await asyncio.to_thread(list_workspace_files, term.cwd, term_id, subpath=subpath)
         except FileNotFoundError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return _error(str(exc), 404)
         except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return _error(str(exc), 400)
         return JSONResponse(listing)
 
     async def terminal_download(self, request: Request) -> Response:
         term = self.terminals.get(request.path_params["term_id"])
         if term is None:
-            return JSONResponse({"error": "Terminal not found"}, status_code=404)
+            return _error("Terminal not found", 404)
         rel_path = request.query_params.get("path", "")
         if not rel_path:
-            return JSONResponse({"error": "Missing path parameter"}, status_code=400)
+            return _error("Missing path parameter", 400)
         return await _serve_file_under(term.cwd, rel_path, inline=False)
 
     async def terminal_artifacts(self, request: Request) -> JSONResponse:
@@ -392,7 +434,7 @@ class _ServerRoutes:
     async def terminal_preview(self, request: Request) -> Response:
         term = self.terminals.get(request.path_params["term_id"])
         if term is None:
-            return JSONResponse({"error": "Terminal not found"}, status_code=404)
+            return _error("Terminal not found", 404)
         return await _serve_file_under(term.cwd, request.path_params["file_path"], inline=True)
 
     async def create_preview_link(self, request: Request) -> JSONResponse:
@@ -418,7 +460,9 @@ class _ServerRoutes:
             except TypeError, ValueError:
                 return _error("Invalid ttl_seconds", 400)
         try:
-            token, grant = self.preview_tokens.issue(term.cwd, raw_path, scope=scope, ttl_seconds=ttl_seconds)
+            token, grant = await asyncio.to_thread(
+                self.preview_tokens.issue, term.cwd, raw_path, scope=scope, ttl_seconds=ttl_seconds
+            )
         except ValueError as exc:
             return _error(str(exc), 400)
         except FileNotFoundError as exc:
@@ -433,7 +477,7 @@ class _ServerRoutes:
     async def serve_scoped_preview(self, request: Request) -> Response:
         token = request.path_params["token"]
         file_path = request.path_params["file_path"]
-        target = self.preview_tokens.resolve(token, file_path)
+        target = await asyncio.to_thread(self.preview_tokens.resolve, token, file_path)
         if target is None:
             return _error("Preview link expired or not found", 404)
         return await _serve_resolved_file(
@@ -446,20 +490,31 @@ class _ServerRoutes:
         )
 
 
-class _AuthMiddleware(BaseHTTPMiddleware):
+class _AuthMiddleware:
+    """Pure ASGI auth and CSRF middleware (avoids BaseHTTPMiddleware streaming overhead)."""
+
     def __init__(self, app: ASGIApp, handlers: _ServerRoutes) -> None:
-        super().__init__(app)
+        self.app = app
         self._handlers = handlers
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
         path = request.url.path
         if path in _PUBLIC_PATHS or path.startswith(("/static/", "/p/")):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
         if not self._handlers._authorized(request):
-            return _unauthorized()
+            response = _unauthorized()
+            await response(scope, receive, send)
+            return
         if not self._handlers.auth.disabled and not _csrf_allowed(request):
-            return _error("Cross-origin request blocked", 403)
-        return await call_next(request)
+            response = _error("Cross-origin request blocked", 403)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 class _NoCacheStaticFiles(StaticFiles):

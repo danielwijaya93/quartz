@@ -29,11 +29,21 @@ const ACCENT_PRESETS = {
   mono:    { light: '#27272a', dark: '#e4e7ec', lightFg: '#ffffff', darkFg: '#0c0e11' },
 };
 
+function safeGetStorage(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function safeSetStorage(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
+
+function safeRemoveStorage(key) {
+  try { localStorage.removeItem(key); } catch {}
+}
+
 function storedAccentChoice() {
-  try {
-    const v = (localStorage.getItem('quartz_accent') || '').trim().toLowerCase();
-    if (v && Object.prototype.hasOwnProperty.call(ACCENT_PRESETS, v)) return v;
-  } catch {}
+  const v = (safeGetStorage('quartz_accent') || '').trim().toLowerCase();
+  if (v && Object.prototype.hasOwnProperty.call(ACCENT_PRESETS, v)) return v;
   return 'teal';
 }
 
@@ -46,20 +56,16 @@ function applyAccentChoice(choice, { persist = true } = {}) {
   root.setProperty('--accent-fg-light', preset.lightFg);
   root.setProperty('--accent-fg-dark', preset.darkFg);
   if (persist) {
-    try {
-      if (key === 'teal') localStorage.removeItem('quartz_accent');
-      else localStorage.setItem('quartz_accent', key);
-    } catch {}
+    if (key === 'teal') safeRemoveStorage('quartz_accent');
+    else safeSetStorage('quartz_accent', key);
   }
 }
 
 const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
 
 function storedThemeChoice() {
-  try {
-    const v = localStorage.getItem('color-scheme');
-    if (v === 'light' || v === 'dark') return v;
-  } catch {}
+  const v = safeGetStorage('color-scheme');
+  if (v === 'light' || v === 'dark') return v;
   return 'system';
 }
 
@@ -72,10 +78,8 @@ function applyThemeChoice(choice, { persist = true } = {}) {
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = choice === 'system' ? 'light dark' : choice;
   if (persist) {
-    try {
-      if (choice === 'system') localStorage.removeItem('color-scheme');
-      else localStorage.setItem('color-scheme', choice);
-    } catch {}
+    if (choice === 'system') safeRemoveStorage('color-scheme');
+    else safeSetStorage('color-scheme', choice);
   }
   const resolved = resolvedThemeName(choice);
   if (state.term) state.term.options.theme = XTERM_THEMES[resolved];
@@ -113,7 +117,7 @@ const state = {
   notifyES: null,
   term: null,
   fitAddon: null,
-  fontSize: Number(localStorage.getItem('quartz_term_font') || (window.innerWidth < 640 ? 12 : 14)),
+  fontSize: Number(safeGetStorage('quartz_term_font') || (window.innerWidth < 640 ? 12 : 14)),
   currentFilesPath: '',
   currentFileEntries: [],
   filesTab: 'files',
@@ -286,7 +290,7 @@ function setRailCollapsed(collapsed) {
 
 els.btnRailCollapse?.addEventListener('click', () => setRailCollapsed(true));
 els.btnRailReopen?.addEventListener('click', () => setRailCollapsed(false));
-if (localStorage.getItem('quartz_rail_collapsed') === '1') {
+if (safeGetStorage('quartz_rail_collapsed') === '1') {
   els.rail?.classList.add('is-collapsed');
   if (els.btnRailReopen) els.btnRailReopen.hidden = false;
 }
@@ -443,8 +447,10 @@ function syncResize({ force = false, immediate = false } = {}) {
 function updateJumpBottomVisibility() {
   if (!state.term) return;
   const buf = state.term.buffer.active;
-  const scrolledUp = buf.baseY - buf.viewportY > 2;
-  els.btnJumpBottom.hidden = !scrolledUp;
+  const nextHidden = !(buf.baseY - buf.viewportY > 2);
+  if (els.btnJumpBottom.hidden !== nextHidden) {
+    els.btnJumpBottom.hidden = nextHidden;
+  }
 }
 
 let fitRaf = null;
@@ -512,10 +518,13 @@ function initXterm() {
 function renderConnStatus() {
   if (!els.connStatus || !els.connStatusLabel) return;
   const info = describeConnectionState(state.connStatus, state.lastSyncMs, Date.now());
-  els.connStatus.dataset.connState = info.state;
-  els.connStatus.classList.toggle('is-stale', info.stale);
-  els.connStatusLabel.textContent = info.label;
-  if (els.btnConnRetry) {
+  if (els.connStatus.dataset.connState !== info.state) {
+    els.connStatus.dataset.connState = info.state;
+  }
+  if (els.connStatusLabel.textContent !== info.label) {
+    els.connStatusLabel.textContent = info.label;
+  }
+  if (els.btnConnRetry && els.btnConnRetry.hidden !== !info.canRetry) {
     els.btnConnRetry.hidden = !info.canRetry;
   }
 }
@@ -526,9 +535,16 @@ function setConnStatus(status, { synced = false } = {}) {
   renderConnStatus();
 }
 
+function ensureNotificationStream() {
+  if (!state.notifyES || state.notifyES.readyState === EventSource.CLOSED) {
+    connectNotificationStream();
+  }
+}
+
 function reconnectActiveTerminal() {
+  ensureNotificationStream();
   if (state.termId) {
-    connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq });
+    connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq > 0 ? state.lastSeq : null });
   } else {
     boot();
   }
@@ -560,7 +576,7 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   }
   state.termId = termId;
   touchMru(termId);
-  localStorage.setItem('quartz_last_term', termId);
+  safeSetStorage('quartz_last_term', termId);
   renderRail();
   setConnStatus(switchingTerm || !state.lastSyncMs ? 'connecting' : 'reconnecting');
 
@@ -601,7 +617,13 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
   es.addEventListener('output', (ev) => {
     if (es !== state.es) return;
     const data = JSON.parse(ev.data);
-    if (typeof data.seq === 'number') state.lastSeq = data.seq;
+    if (typeof data.seq === 'number') {
+      if (state.lastSeq > 0 && data.seq !== state.lastSeq + 1) {
+        connectTerminalStream(termId, { force: true, afterSeq: state.lastSeq });
+        return;
+      }
+      state.lastSeq = data.seq;
+    }
     setConnStatus('live', { synced: true });
     if (data.b64 && state.term) state.term.write(decodeB64Bytes(data.b64));
   });
@@ -613,8 +635,20 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
     renderArtifacts();
   });
 
-  es.addEventListener('error', () => {
+  es.addEventListener('error', (ev) => {
     if (es !== state.es) return;
+    if (ev && typeof ev.data === 'string' && ev.data) {
+      let msg = 'stream error';
+      try {
+        const parsed = JSON.parse(ev.data);
+        if (parsed && parsed.error) msg = parsed.error;
+      } catch {}
+      es.close();
+      state.es = null;
+      setConnStatus('disconnected');
+      showToast(msg);
+      return;
+    }
     if (es.readyState === EventSource.CLOSED || navigator.onLine === false) {
       setConnStatus('disconnected');
     } else {
@@ -624,6 +658,8 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
 
   es.addEventListener('exit', (ev) => {
     if (es !== state.es) return;
+    es.close();
+    state.es = null;
     const data = JSON.parse(ev.data);
     showToast(`quartz exited (${data.exit_code ?? 0})`);
     if (window.AndroidQuartz && typeof window.AndroidQuartz.onTerminalExited === 'function') {
@@ -634,11 +670,14 @@ function connectTerminalStream(termId, { force = false, afterSeq = null } = {}) 
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.termId) {
-    if (!state.es || state.es.readyState !== EventSource.OPEN) {
-      connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq });
-    } else {
-      renderConnStatus();
+  if (document.visibilityState === 'visible') {
+    ensureNotificationStream();
+    if (state.termId) {
+      if (!state.es || state.es.readyState !== EventSource.OPEN) {
+        connectTerminalStream(state.termId, { force: true, afterSeq: state.lastSeq > 0 ? state.lastSeq : null });
+      } else {
+        renderConnStatus();
+      }
     }
   }
 });
@@ -854,10 +893,14 @@ function renderInboxTerminals(alive, q) {
     clearBtn.title = 'Clear from Inbox (keeps session open)';
     clearBtn.textContent = '×';
     clearBtn.addEventListener('click', async () => {
-      await api(`/api/terminals/${encodeURIComponent(t.term_id)}/dismiss`, { method: 'POST' });
-      t.in_inbox = false;
-      renderRail();
-      renderActiveTerminals(state.localTerminals);
+      try {
+        await api(`/api/terminals/${encodeURIComponent(t.term_id)}/dismiss`, { method: 'POST' });
+        t.in_inbox = false;
+        renderRail();
+        renderActiveTerminals(state.localTerminals);
+      } catch (err) {
+        showToast(err.message || 'failed to dismiss');
+      }
     });
 
     if (pill) li.append(btn, pill, clearBtn);
@@ -930,12 +973,23 @@ function renderActiveTerminals(terminals) {
     kill.setAttribute('aria-label', `Close ${t.cwd}`);
     kill.textContent = '×';
     kill.addEventListener('click', async () => {
-      await api(`/api/terminals/${encodeURIComponent(t.term_id)}`, { method: 'DELETE' });
-      if (t.term_id === state.termId) {
-        state.termId = null;
-        state.term?.reset();
+      try {
+        await api(`/api/terminals/${encodeURIComponent(t.term_id)}`, { method: 'DELETE' });
+        if (t.term_id === state.termId) {
+          if (state.es) {
+            state.es.close();
+            state.es = null;
+          }
+          inputQueue.clear(t.term_id);
+          resizeScheduler.reset();
+          state.termId = null;
+          state.lastSeq = 0;
+          state.term?.reset();
+        }
+        await refreshDrawer();
+      } catch (err) {
+        showToast(err.message || 'failed to close session');
       }
-      await refreshDrawer();
     });
     const pill = makeStatusPill(t);
     if (pill) li.append(btn, pill, pin, kill);
@@ -983,7 +1037,9 @@ function renderRecentWorkspaces(workspaces) {
   }
 }
 
+let browseReqId = 0;
 async function loadBrowseDirs(dirPath) {
+  const reqId = ++browseReqId;
   renderListState(els.browseDirs, {
     viewState: resolveListViewState({ loading: true }),
     loadingText: 'loading folders…',
@@ -993,7 +1049,7 @@ async function loadBrowseDirs(dirPath) {
   try {
     data = await api(`/api/workspaces/browse${qs}`);
   } catch (err) {
-    if (err.message === 'Unauthorized') return;
+    if (reqId !== browseReqId || err.message === 'Unauthorized') return;
     renderListState(els.browseDirs, {
       viewState: resolveListViewState({ error: err }),
       errorText: err.message || 'failed to browse folder',
@@ -1001,6 +1057,7 @@ async function loadBrowseDirs(dirPath) {
     });
     return;
   }
+  if (reqId !== browseReqId) return;
   state.browsePath = data.path;
   els.browsePath.textContent = shortPath(data.path);
   els.openPathInput.value = data.path;
@@ -1247,7 +1304,9 @@ function renderFileList() {
   }
 }
 
+let filesReqId = 0;
 async function loadFiles(subpath = '') {
+  const reqId = ++filesReqId;
   if (!state.termId) {
     renderListState(els.filesList, {
       viewState: resolveListViewState({ count: 0 }),
@@ -1263,6 +1322,7 @@ async function loadFiles(subpath = '') {
   const qs = subpath ? `?path=${encodeURIComponent(subpath)}` : '';
   try {
     const data = await api(`/api/terminals/${encodeURIComponent(state.termId)}/files${qs}`);
+    if (reqId !== filesReqId) return;
     state.currentFilesPath = data.path || '';
     state.currentFileEntries = data.entries || [];
     els.filesCwdLabel.textContent = '/' + (data.path || '');
@@ -1271,14 +1331,14 @@ async function loadFiles(subpath = '') {
     if (els.filesFilter) els.filesFilter.value = '';
     renderFileList();
   } catch (err) {
-    if (err.message === 'Unauthorized') return;
+    if (reqId !== filesReqId || err.message === 'Unauthorized') return;
     renderListState(els.filesList, {
       viewState: resolveListViewState({ error: err }),
       errorText: err.message || 'failed to load files',
       onRetry: () => loadFiles(subpath),
     });
   } finally {
-    if (els.filesRefresh) els.filesRefresh.disabled = false;
+    if (reqId === filesReqId && els.filesRefresh) els.filesRefresh.disabled = false;
   }
 }
 
@@ -1363,7 +1423,7 @@ els.fileInput.addEventListener('change', async () => {
 
 // Drag-and-drop file upload onto the terminal workspace.
 let dropDepth = 0;
-const dropTarget = document.getElementById('terminal-stage') || document.body;
+const dropTarget = document.body;
 dropTarget.addEventListener('dragenter', (ev) => {
   if (!ev.dataTransfer?.types?.includes('Files')) return;
   ev.preventDefault();
@@ -1509,7 +1569,7 @@ async function boot() {
     connectNotificationStream();
 
     const params = new URLSearchParams(window.location.search);
-    const requestedTerm = params.get('term') || localStorage.getItem('quartz_last_term');
+    const requestedTerm = params.get('term') || safeGetStorage('quartz_last_term');
     const list = await api('/api/terminals');
     state.localTerminals = list.terminals || [];
     const alive = state.localTerminals.filter((t) => t.alive);

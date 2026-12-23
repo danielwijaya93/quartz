@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import inspect
 import logging
 import mimetypes
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.channels.format import (
@@ -275,13 +276,16 @@ class ThreadActor:
             self._pending_abort_messages.append(msg)
             self._abort.trigger("user cancelled via channel")
             return True
-        if self._steering is not None:
+        steering = self._steering
+        if steering is not None:
             saved_files: list[Path] = []
             if msg.attachments and self.runtime is not None:
                 saved_files = await self._download_attachments_raw(self.runtime, msg)
+            if not self._turn_in_progress or self._steering is not steering:
+                return False
             steered_text = format_inbound_prompt(msg, downloaded_files=saved_files or None)
             self._steered_records.append((steered_text, msg))
-            self._steering.put_nowait(steered_text)
+            steering.put_nowait(steered_text)
             return True
         return False
 
@@ -326,7 +330,7 @@ class ThreadActor:
             checked_busy = True
             wait_timeout = min(1.0, max(0.05, self.config.idle_timeout_s))
         else:
-            wait_timeout = min(remaining, 0.25) if self.runtime is not None else remaining
+            wait_timeout = remaining
         inbox_task: asyncio.Task[InboundMessage] = asyncio.create_task(self._inbox.get())
         wait_tasks: list[asyncio.Task[Any]] = [inbox_task]
         kernel_task: asyncio.Task[bool] | None = None
@@ -571,12 +575,13 @@ class ThreadActor:
         except Exception:
             logger.exception("Error handling kernel events for thread %s", self.thread_id)
 
-    async def _finalize_mid_turn_messages(self, unconsumed_texts: list[str]) -> None:
-        records = list(self._steered_records)
-        aborts = list(self._pending_abort_messages)
-        self._steered_records.clear()
-        self._pending_abort_messages.clear()
-
+    async def _finalize_mid_turn_messages(
+        self,
+        unconsumed_texts: list[str],
+        *,
+        records: list[tuple[str, InboundMessage]],
+        aborts: list[InboundMessage],
+    ) -> None:
         remaining_unconsumed: dict[str, int] = {}
         for text in unconsumed_texts:
             remaining_unconsumed[text] = remaining_unconsumed.get(text, 0) + 1
@@ -629,14 +634,18 @@ class ThreadActor:
                 loop_fn=self._loop_fn,
             )
         finally:
+            self._turn_in_progress = False
+            self._abort = None
+            self._steering = None
+            records = list(self._steered_records)
+            aborts = list(self._pending_abort_messages)
+            self._steered_records.clear()
+            self._pending_abort_messages.clear()
             unconsumed: list[str] = []
             while not steering.empty():
                 with contextlib.suppress(asyncio.QueueEmpty):
                     unconsumed.append(steering.get_nowait())
-            await self._finalize_mid_turn_messages(unconsumed)
-            self._turn_in_progress = False
-            self._abort = None
-            self._steering = None
+            await self._finalize_mid_turn_messages(unconsumed, records=records, aborts=aborts)
             await asyncio.to_thread(
                 self.store.set_thread_status,
                 self.channel,
@@ -904,12 +913,19 @@ class ChannelGateway:
                 logger.warning("Failed rehydrating thread %s for detached job %s", rec.thread_id, sid, exc_info=True)
                 self._actors.pop(rec.thread_id, None)
 
-    async def _retry_catchup(self, handler: MessageHandler) -> None:
+    async def _retry_catchup(self, handler: MessageHandler, *, hydrate: bool = True) -> bool:
         backoffs = (0.2, 0.5)
+        accepts_hydrate = False
+        if not hydrate:
+            with contextlib.suppress(TypeError, ValueError):
+                accepts_hydrate = "hydrate" in inspect.signature(self.adapter.catch_up).parameters
         for attempt in range(3):
             try:
-                await self.adapter.catch_up(handler)
-                return
+                if not hydrate and accepts_hydrate:
+                    await cast(Any, self.adapter).catch_up(handler, hydrate=False)
+                else:
+                    await self.adapter.catch_up(handler)
+                return True
             except Exception:
                 if attempt < len(backoffs):
                     logger.warning(
@@ -921,13 +937,14 @@ class ChannelGateway:
                     await asyncio.sleep(backoffs[attempt])
                 else:
                     logger.exception("Initial catch-up failed after retries for channel %s", self.adapter.name)
+        return False
 
     async def _initial_sync(self) -> None:
         channel = self.adapter.name
         if not await asyncio.to_thread(self.store.is_channel_initialized, channel):
             if not self.config.process_backlog:
-                await self._retry_catchup(self._seed_history_message)
-                await asyncio.to_thread(self.store.mark_channel_initialized, channel)
+                if await self._retry_catchup(self._seed_history_message, hydrate=False):
+                    await asyncio.to_thread(self.store.mark_channel_initialized, channel)
             else:
                 await asyncio.to_thread(self.store.mark_channel_initialized, channel)
                 await self._retry_catchup(self.handle_message)
@@ -957,12 +974,15 @@ class ChannelGateway:
             set_known(lambda mid: self.store.is_inbound_known(channel, mid))
         await self._rehydrate_detached_threads()
 
-        start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
-        await asyncio.sleep(0)
-        await self._initial_sync()
-        catchup_task = asyncio.create_task(self._catchup_loop(), name="channel-catchup-loop")
-        stop_task = asyncio.create_task(self._stop_event.wait(), name="channel-stop-wait")
+        start_task: asyncio.Task[None] | None = None
+        catchup_task: asyncio.Task[None] | None = None
+        stop_task: asyncio.Task[bool] | None = None
         try:
+            start_task = asyncio.create_task(self.adapter.start(self.handle_message), name="channel-adapter-start")
+            await asyncio.sleep(0)
+            await self._initial_sync()
+            catchup_task = asyncio.create_task(self._catchup_loop(), name="channel-catchup-loop")
+            stop_task = asyncio.create_task(self._stop_event.wait(), name="channel-stop-wait")
             done, pending = await asyncio.wait(
                 [start_task, catchup_task, stop_task],
                 return_when=asyncio.FIRST_COMPLETED,
@@ -977,12 +997,14 @@ class ChannelGateway:
                     exc = task.exception()
                     if exc is not None:
                         raise exc
-        except asyncio.CancelledError:
+        except BaseException:
             for task in (start_task, catchup_task, stop_task):
-                task.cancel()
+                if task is not None and not task.done():
+                    task.cancel()
             for task in (start_task, catchup_task, stop_task):
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+                if task is not None:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
             raise
         finally:
             await self.shutdown()

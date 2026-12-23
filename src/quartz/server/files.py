@@ -123,7 +123,10 @@ def _prepare_uploads_dir(cwd: Path) -> tuple[Path, Path]:
     root = cwd.resolve()
     uploads_dir = root / ".quartz" / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
-    return root, uploads_dir
+    resolved_uploads = uploads_dir.resolve()
+    if not resolved_uploads.is_relative_to(root):
+        raise ValueError("Uploads directory escapes workspace root")
+    return root, resolved_uploads
 
 
 def _finalize_uploaded_temp_file(
@@ -216,10 +219,7 @@ async def save_uploaded_stream(
                 await asyncio.to_thread(tmp_path.unlink, True)
 
 
-def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFileEntry:
-    """Return UI-friendly metadata for a single file or directory inside `cwd`."""
-    root = cwd.resolve()
-    resolved = path.resolve()
+def _describe_resolved_file(root: Path, resolved: Path, term_id: str) -> WorkspaceFileEntry:
     rel_path = resolved.relative_to(root).as_posix()
     stat = resolved.stat()
     is_dir = resolved.is_dir()
@@ -241,6 +241,11 @@ def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFil
     }
 
 
+def describe_workspace_file(cwd: Path, path: Path, term_id: str) -> WorkspaceFileEntry:
+    """Return UI-friendly metadata for a single file or directory inside `cwd`."""
+    return _describe_resolved_file(cwd.resolve(), path.resolve(), term_id)
+
+
 def list_workspace_files(
     cwd: Path,
     term_id: str,
@@ -255,13 +260,15 @@ def list_workspace_files(
         raise FileNotFoundError(f"Directory not found: {subpath!r}")
 
     entries: list[WorkspaceFileEntry] = []
-    for child in target_dir.iterdir():
-        if child.name in _SKIP_DIRS:
-            continue
-        try:
-            entries.append(describe_workspace_file(root, child, term_id))
-        except OSError, ValueError:
-            continue
+    with os.scandir(target_dir) as it:
+        for entry in it:
+            if entry.name in _SKIP_DIRS:
+                continue
+            try:
+                resolved = Path(entry.path).resolve()
+                entries.append(_describe_resolved_file(root, resolved, term_id))
+            except OSError, ValueError:
+                continue
 
     entries.sort(key=lambda item: (not item["is_dir"], -item["mtime"], item["name"].lower()))
     rel_dir = "" if target_dir == root else target_dir.relative_to(root).as_posix()

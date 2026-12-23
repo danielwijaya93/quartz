@@ -89,23 +89,29 @@ def _build_retry_transport(
             self._inner = wrapped
 
         async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-            body = getattr(request, "content", b"") or b""
+            is_streaming = False
+            try:
+                body = request.content or b""
+            except httpx2.RequestNotRead:
+                body = b""
+                is_streaming = True
             is_tool_call = request.method.upper() == "POST" and b'"tools/call"' in body
+            non_retryable = is_tool_call or is_streaming
             for attempt in range(max_retries + 1):
                 try:
                     response = await self._inner.handle_async_request(request)
                 except httpx2.ConnectError:
-                    if attempt >= max_retries:
+                    if is_streaming or attempt >= max_retries:
                         raise
                     await asyncio.sleep(base_delay * (2**attempt))
                     continue
                 except httpx2.ReadTimeout:
-                    if is_tool_call or attempt >= max_retries:
+                    if non_retryable or attempt >= max_retries:
                         raise
                     await asyncio.sleep(base_delay * (2**attempt))
                     continue
 
-                if is_tool_call or response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= max_retries:
+                if non_retryable or response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= max_retries:
                     return response
                 await response.aclose()
                 await asyncio.sleep(base_delay * (2**attempt))
@@ -209,10 +215,21 @@ class _BoundedStderrCapture:
                     os.close(w_fd)
             raise
         loop = asyncio.get_running_loop()
-        self._transport, _ = await loop.connect_read_pipe(
-            lambda: _StderrRingProtocol(self._buf, self._max_bytes),
-            self._r_file,
-        )
+        try:
+            self._transport, _ = await loop.connect_read_pipe(
+                lambda: _StderrRingProtocol(self._buf, self._max_bytes),
+                self._r_file,
+            )
+        except BaseException:
+            if self.writer is not None:
+                with contextlib.suppress(OSError):
+                    self.writer.close()
+                self.writer = None
+            if self._r_file is not None:
+                with contextlib.suppress(OSError):
+                    self._r_file.close()
+                self._r_file = None
+            raise
         return self.writer
 
     def _drain_nonblocking(self) -> None:

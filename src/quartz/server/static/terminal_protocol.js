@@ -308,7 +308,6 @@ export function describeConnectionState(
   status,
   lastSyncMs = null,
   nowMs = Date.now(),
-  { staleAfterMs = 15000 } = {},
 ) {
   const normalized = status === 'live' || status === 'reconnecting' || status === 'disconnected'
     ? status
@@ -407,10 +406,10 @@ export function parseArtifactLink(uri, termId) {
     relPath = encodedRel;
   }
   relPath = relPath.replace(/^\/+/, '');
-  if (!relPath || relPath.includes('..') || relPath.includes('\0')) return null;
+  if (!relPath || relPath.includes('\0')) return null;
 
   const parts = relPath.split('/').filter(Boolean);
-  if (parts.length === 0) return null;
+  if (parts.length === 0 || parts.includes('..')) return null;
   const name = parts.at(-1);
   const tid = encodeURIComponent(termId);
   const downloadUrl = `/api/terminals/${tid}/files/download?path=${encodeURIComponent(relPath)}`;
