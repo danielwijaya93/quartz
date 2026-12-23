@@ -12,6 +12,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`openai.py`), catalog, registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
+| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP/AgentMail adapters, proactive outbound threads, CLI, SQLite store) |
 | `src/quartz/server/` | `quartz serve` PTY server, SSE notifications, file endpoints, and web terminal UI (`static/`) |
 | `src/quartz/herdr.py` | Background subagent worker orchestration |
 | `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
@@ -31,6 +32,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | TUI rendering or keybindings | `src/quartz/tui/native_dock.py`, `native_renderer.py`, `native_screens.py`, `native_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
+| Email channels (JMAP / AgentMail / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `agentmail.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
 | Remote/mobile server | `src/quartz/server/app.py`, `terminal.py`, `events.py`, `files.py`, `static/terminal.js` |
 | Android companion app | `android/app/src/main/java/dev/quartz/mobile/` |
 
@@ -38,7 +40,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 
 - **Import DAG**: Subpackage dependencies form a strict acyclic DAG (`core/` must not import `tui/`, `cli/`, or `rich`; `tui/` must not import `cli/`, `kernel/`, etc.). Enforced by `tests/core/test_architecture.py`.
 - **Complexity & modularity**: Control-flow nesting depth is capped at 6 levels per function (enforced by `tests/core/test_architecture.py`). Line-count caps are retired; split modules and functions when coupling or clarity demands it rather than targeting strict line counts.
-- **Architectural Decisions**: See [`docs/adr/`](adr/README.md) for concise records of key design choices.
+- **Architectural Decisions**: See [`docs/adr/`](adr/README.md) for concise records of key design choices, [`docs/quartz-architecture.html`](quartz-architecture.html) for the interactive end-to-end architecture diagram, and [`docs/STALWART_SETUP.md`](STALWART_SETUP.md) for private Stalwart mail setup.
 
 ## Fast Verification Commands
 
