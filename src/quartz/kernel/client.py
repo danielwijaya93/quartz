@@ -56,6 +56,8 @@ class KernelClient(BaseKernel):
         shared_host_mcp: bool = False,
         prewarm: bool = True,
         warm_idle_ttl: float = 30.0,
+        session_id: str | None = None,
+        adopt_detached: bool = True,
     ) -> None:
         super().__init__(cwd)
         self._active_procs = {}
@@ -77,6 +79,8 @@ class KernelClient(BaseKernel):
             spawn_spec=self._build_bash_spawn_spec,
             on_bg_update=self._on_host_bg_update,
             on_event=self._push_event,
+            session_id=session_id,
+            adopt_detached=adopt_detached,
         )
         self._cron_manager = HostCronManager(
             on_bg_update=self._on_cron_bg_update,
@@ -397,9 +401,17 @@ class KernelClient(BaseKernel):
         headless: bool | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
         scratch_dir: Path | None = None,
+        session_id: str | None = None,
     ) -> None:
         self._apply_config_values(headless=headless, scratch_dir=scratch_dir)
-        self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
+        if session_id is not None:
+            self._bash_manager.configure(
+                headless=headless,
+                inline_wait_s=inline_wait_s,
+                session_id=session_id,
+            )
+        else:
+            self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
 
     async def _exec_cell_on_io_loop(self, cell_id: str, code: str, timeout: float | None) -> CellResult:
         self._bash_manager.begin_cell(cell_id)
@@ -457,6 +469,9 @@ class KernelClient(BaseKernel):
 
     def cancel_all_crons(self) -> int:
         return self._cron_manager.cancel_all()
+
+    def running_cron_count(self) -> int:
+        return self._cron_manager.running_count()
 
     def running_bash_count(self, timeout: float = 5.0) -> int:
         del timeout

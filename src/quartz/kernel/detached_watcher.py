@@ -130,14 +130,26 @@ class DetachedJobWatchers:
         self,
         registry: DetachedJobRegistry,
         on_event: Callable[[dict[str, Any]], None],
+        *,
+        session_id: str | None = None,
     ) -> None:
         self._registry = registry
         self._on_event = on_event
+        self._session_id = session_id
         self._tasks: dict[int, asyncio.Task[None]] = {}
         self._reserved: set[int] = set()
         self._suppressed: set[int] = set()
         self._adopted = False
         self._lock = threading.Lock()
+
+    def set_session_id(self, session_id: str | None) -> None:
+        """Update the session filter used by adoption; cancel watchers if it changed."""
+        changed = session_id != self._session_id
+        self._session_id = session_id
+        if changed:
+            self.cancel_all()
+        else:
+            self._adopted = False
 
     def suppress(self, pid: int) -> None:
         """Silence watcher events for a pid the caller is already awaiting.
@@ -162,7 +174,7 @@ class DetachedJobWatchers:
     def adopt(self) -> None:
         """Start watchers for detached jobs still running in the registry."""
         try:
-            entries = self._registry.running_detached()
+            entries = self._registry.running_detached(session_id=self._session_id)
         except Exception:
             logger.debug("Detached watcher adoption scan failed", exc_info=True)
             return

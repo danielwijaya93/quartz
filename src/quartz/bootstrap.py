@@ -88,11 +88,23 @@ class BootstrapOptions:
     # Model-facing per-turn `[harness]` status footer; enabled by default,
     # disabled via CLI `--no-meter`.
     meter: bool = True
+    # Channel Gateway mode: enables channel prompt rules, session-scoped detached
+    # job adoption, and defaults progress_every to 0.
+    channel: bool = False
+    # Share host MCP sessions across concurrent runtimes in the same process.
+    shared_host_mcp: bool = False
 
 
 def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
-    kernel_cls = options.kernel_factory or KernelClient
-    return kernel_cls(cwd=cwd)
+    if options.kernel_factory is not None:
+        return options.kernel_factory(cwd=cwd)
+    if options.shared_host_mcp or options.channel:
+        return KernelClient(
+            cwd=cwd,
+            shared_host_mcp=options.shared_host_mcp,
+            adopt_detached=not options.channel,
+        )
+    return KernelClient(cwd=cwd)
 
 
 def _resolve_provider_client(
@@ -215,6 +227,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             system_prompt = build_system_prompt(
                 cwd,
                 headless=options.headless,
+                channel=options.channel,
                 meter=options.meter,
                 scratch_dir=scratch_dir,
             )
@@ -224,11 +237,19 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             raise kernel_err[0]
 
         _stamp_session_model_config(active_session, provider_name, model, effort)
-        kernel.configure(
-            headless=options.headless,
-            inline_wait_s=settings.headless_inline_wait_s,
-            scratch_dir=scratch_dir,
-        )
+        if options.channel:
+            kernel.configure(
+                headless=options.headless,
+                inline_wait_s=settings.headless_inline_wait_s,
+                scratch_dir=scratch_dir,
+                session_id=active_session.id,
+            )
+        else:
+            kernel.configure(
+                headless=options.headless,
+                inline_wait_s=settings.headless_inline_wait_s,
+                scratch_dir=scratch_dir,
+            )
 
         compact_reserve_tokens = (
             options.compact_reserve_tokens
@@ -259,9 +280,10 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             view_config=ViewConfig(verbose=options.verbose, plain_output=options.plain_output),
             options=RuntimeOptions(
                 headless=options.headless,
+                channel=options.channel,
                 progress_every=resolve_every(
                     options.progress_every,
-                    headless=options.headless,
+                    headless=options.headless or options.channel,
                     default=(
                         active_session.progress_every
                         if active_session.progress_every is not None

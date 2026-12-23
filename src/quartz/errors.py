@@ -7,6 +7,7 @@ Callers (agent loop, CLI) branch on the type, never on message text.
 from __future__ import annotations
 
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
 
 
@@ -102,6 +103,21 @@ class SessionNotFoundError(FileNotFoundError):
     def __init__(self, cwd: Any) -> None:
         super().__init__(f"No previous session found for {cwd}.")
         self.cwd = cwd
+
+
+class SessionLockedError(AgentError):
+    """Raised when a session is already locked by another active handle or process."""
+
+    def __init__(
+        self,
+        session_id: str,
+        *,
+        lock_path: Path | None = None,
+        message: str | None = None,
+    ) -> None:
+        super().__init__(message or f"Session {session_id} is currently active in another process.")
+        self.session_id = session_id
+        self.lock_path = lock_path
 
 
 # Phrases providers use when a request is rejected for being too long.
