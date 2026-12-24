@@ -94,7 +94,15 @@ def _make_es256_registration(
     cred_id = os.urandom(32)
     rp_hash = hashlib.sha256(rp_id.encode("utf-8")).digest()
     aaguid = bytes(16)
-    auth_data = rp_hash + bytes([flags]) + struct.pack(">I", sign_count) + aaguid + struct.pack(">H", len(cred_id)) + cred_id + _cbor_encode(cose_key)
+    auth_data = (
+        rp_hash
+        + bytes([flags])
+        + struct.pack(">I", sign_count)
+        + aaguid
+        + struct.pack(">H", len(cred_id))
+        + cred_id
+        + _cbor_encode(cose_key)
+    )
     att_obj = _cbor_encode({"fmt": "none", "attStmt": {}, "authData": auth_data})
     client_data = json.dumps({"type": "webauthn.create", "challenge": challenge_b64, "origin": origin}).encode("utf-8")
     resp_json = {
@@ -120,7 +128,15 @@ def _make_ed25519_registration(
     cose_key = {1: 1, 3: COSE_ALG_EDDSA, -1: 6, -2: pub_raw}
     cred_id = os.urandom(32)
     rp_hash = hashlib.sha256(rp_id.encode("utf-8")).digest()
-    auth_data = rp_hash + bytes([FLAG_UP | FLAG_UV | FLAG_AT]) + struct.pack(">I", 0) + bytes(16) + struct.pack(">H", len(cred_id)) + cred_id + _cbor_encode(cose_key)
+    auth_data = (
+        rp_hash
+        + bytes([FLAG_UP | FLAG_UV | FLAG_AT])
+        + struct.pack(">I", 0)
+        + bytes(16)
+        + struct.pack(">H", len(cred_id))
+        + cred_id
+        + _cbor_encode(cose_key)
+    )
     att_obj = _cbor_encode({"fmt": "none", "attStmt": {}, "authData": auth_data})
     client_data = json.dumps({"type": "webauthn.create", "challenge": challenge_b64, "origin": origin}).encode("utf-8")
     resp_json = {
@@ -229,7 +245,9 @@ def test_webauthn_es256_and_ed25519_roundtrip() -> None:
     assert stored.alg == COSE_ALG_ES256
 
     auth_chal = b64url_encode(os.urandom(32))
-    assertion = _make_assertion(priv=priv, cred_id=cred_id, rp_id=rp_id, origin=origin, challenge_b64=auth_chal, sign_count=2)
+    assertion = _make_assertion(
+        priv=priv, cred_id=cred_id, rp_id=rp_id, origin=origin, challenge_b64=auth_chal, sign_count=2
+    )
     matched = verify_assertion(
         response_json=assertion,
         credentials=[stored],
@@ -285,7 +303,9 @@ def test_webauthn_es256_and_ed25519_roundtrip() -> None:
         expected_origin=origin,
     )
     assert ed_stored.alg == COSE_ALG_EDDSA
-    ed_assert = _make_assertion(priv=ed_priv, cred_id=ed_id, rp_id=rp_id, origin=origin, challenge_b64=auth_chal, sign_count=0)
+    ed_assert = _make_assertion(
+        priv=ed_priv, cred_id=ed_id, rp_id=rp_id, origin=origin, challenge_b64=auth_chal, sign_count=0
+    )
     verify_assertion(
         response_json=ed_assert,
         credentials=[ed_stored],
@@ -504,7 +524,12 @@ def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
     notify_file.write_text(json.dumps({"type": "none"}), encoding="utf-8")
     t_web = threading.Thread(
         target=serve_web,
-        kwargs={"ctrl_sock": cfg.ctrl_sock, "web_sock": None, "tcp_bind": ("127.0.0.1", port), "notify_file": notify_file},
+        kwargs={
+            "ctrl_sock": cfg.ctrl_sock,
+            "web_sock": None,
+            "tcp_bind": ("127.0.0.1", port),
+            "notify_file": notify_file,
+        },
         daemon=True,
     )
     t_web.start()
@@ -674,5 +699,3 @@ def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) 
     assert detected["to_addr"] == "user@example.internal"
     assert detected["jmap_url"] == "https://laptop.tail999.ts.net"
     assert detected["password"] == "mac-jmap-secret"
-
-

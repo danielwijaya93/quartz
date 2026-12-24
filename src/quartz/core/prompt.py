@@ -149,22 +149,17 @@ def _format_quartz_docs_section() -> str | None:
     readme, docs_dir = resolve_quartz_docs()
     if readme is None and docs_dir is None:
         return None
-    lines = [
-        "## Quartz Documentation",
-        "",
-        "Read only when the user asks about Quartz itself, its setup, troubleshooting, or CLI features. "
-        "Resolve `docs/...` paths under Additional docs, not `cwd`:",
-    ]
+    parts: list[str] = []
     if readme is not None:
-        lines.append(f"- Main documentation: `{readme}`")
+        parts.append(f"README: `{readme}`")
     if docs_dir is not None:
-        lines.append(f"- Additional docs: `{docs_dir}`")
-    lines.append(
-        "- Topics: email channel & Stalwart JMAP (`README.md`, `docs/CHANNEL_MAINTENANCE.md`, `quartz channel doctor`), "
-        "mobile biometric sudo (`README.md`, `quartz sudo doctor`, `sudo-req`), providers/auth (`quartz auth`), "
-        "MCP (`quartz mcp`), sandboxes (`README.md`), codebase map (`docs/CODEBASE_MAP.md`)."
+        parts.append(f"docs: `{docs_dir}`")
+    return (
+        "## Quartz Docs\n\n"
+        f"Read only when asked about Quartz itself ({', '.join(parts)}; resolve `docs/...` under docs, not `cwd`): "
+        "email/Stalwart JMAP (`CHANNEL_MAINTENANCE.md`, `quartz channel doctor`), mobile sudo (`quartz sudo doctor`, `sudo-req`), "
+        "`quartz auth`, `quartz mcp`, `CODEBASE_MAP.md`."
     )
-    return "\n".join(lines)
 
 
 def build_system_prompt(

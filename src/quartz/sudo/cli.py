@@ -26,7 +26,9 @@ def _build_parser() -> argparse.ArgumentParser:
     st_p.add_argument("request_id", help="Request ID returned by --async")
 
     setup_p = sub.add_parser("setup", help="Install broker, systemd units, Tailscale HTTPS, and enroll passkey (root)")
-    setup_p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Dedicated Tailscale HTTPS port (default {DEFAULT_PORT})")
+    setup_p.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"Dedicated Tailscale HTTPS port (default {DEFAULT_PORT})"
+    )
     setup_p.add_argument("--user", help="Unix username allowed to submit sudo requests (default: SUDO_USER)")
     setup_p.add_argument("--notify", choices=["jmap", "webhook", "none"], help="Override wake-up notifier type")
     setup_p.add_argument("--to", dest="to_addr", help="Override wake-up recipient email")
