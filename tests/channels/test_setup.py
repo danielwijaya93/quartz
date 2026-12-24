@@ -265,29 +265,6 @@ def test_render_launchd_plist_escapes_xml_and_rejects_newlines(tmp_path: Path) -
         )
 
 
-def test_agentmail_setup_mode(tmp_path: Path) -> None:
-    out_dir = tmp_path / "agentmail"
-    sys_dir = tmp_path / "systemd"
-    res = run_channel_setup(
-        mode="agentmail",
-        user_email="user@example.com",
-        inbox="bot@agentmail.to",
-        api_key="am_test_key_123",
-        yes=True,
-        output_dir=out_dir,
-        systemd_unit_dir=sys_dir,
-        target_platform="linux",
-        output_fn=lambda _s: None,
-    )
-    key_file = out_dir / "agentmail.key"
-    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
-    assert key_file.read_text(encoding="utf-8").strip() == "am_test_key_123"
-    assert res.systemd_unit_path is not None
-    unit_text = res.systemd_unit_path.read_text(encoding="utf-8")
-    assert "am_test_key_123" not in unit_text
-    assert "bot@agentmail.to" in unit_text
-
-
 def test_interactive_prompts_used_when_not_yes(tmp_path: Path) -> None:
     answers = iter(
         [
@@ -424,7 +401,7 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
     assert generate_docker_add_account_script(spec_path=tmp_path / "s.json")
 
 
-def test_launchd_plist_includes_path_and_custom_logs_and_agentmail(tmp_path: Path) -> None:
+def test_launchd_plist_includes_path_and_custom_logs(tmp_path: Path) -> None:
     out_dir = tmp_path / "custom-ch"
     launchd_dir = tmp_path / "LaunchAgents"
 
@@ -449,26 +426,6 @@ def test_launchd_plist_includes_path_and_custom_logs_and_agentmail(tmp_path: Pat
     assert "/Users/me/.local/bin" in env_path
     assert plist_data["StandardOutPath"] == str(out_dir / "email.out.log")
     assert plist_data["StandardErrorPath"] == str(out_dir / "email.err.log")
-
-    # AgentMail on macOS writes a launchd plist (not a Linux systemd unit)
-    am_out = tmp_path / "am-mac"
-    am_res = run_channel_setup(
-        mode="agentmail",
-        user_email="user@example.com",
-        inbox="bot@agentmail.to",
-        api_key="am_mac_key",
-        yes=True,
-        output_dir=am_out,
-        launchd_agents_dir=launchd_dir,
-        target_platform="darwin",
-        output_fn=lambda _s: None,
-    )
-    assert am_res.launchd_plist_path is not None
-    assert am_res.systemd_unit_path is None
-    assert "launchctl load -w" in am_res.next_steps[0]
-    am_plist = plistlib.loads(am_res.launchd_plist_path.read_bytes())
-    assert "--api-key-file" in am_plist["ProgramArguments"]
-    assert "am_mac_key" not in res.launchd_plist_path.read_text(encoding="utf-8")
 
 
 def test_docker_compose_port_443_and_bootstrap_reset(tmp_path: Path) -> None:

@@ -6,17 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from quartz.channels.agentmail import AgentMailAdapter
 from quartz.channels.cli import build_channel_adapter, build_parser, render_systemd_unit
 from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_PASSWORD_FILE, JmapAdapter
 
 
 def test_render_systemd_unit_has_restart_flags_and_no_secrets(tmp_path: Path) -> None:
-    key_file = tmp_path / "agentmail.key"
+    pw_file = tmp_path / "jmap.password"
     unit = render_systemd_unit(
         inbox="quartz@example.com",
         allowed_senders=["alice@example.com", "bob@example.com"],
-        api_key_file=key_file,
+        jmap_url="https://mail.example.com",
+        password_file=pw_file,
         cwd=tmp_path,
         provider="openai",
         model="gpt-5",
@@ -26,11 +26,10 @@ def test_render_systemd_unit_has_restart_flags_and_no_secrets(tmp_path: Path) ->
     assert "--inbox quartz@example.com" in unit
     assert "--allow alice@example.com" in unit
     assert "--allow bob@example.com" in unit
-    assert f"--api-key-file {key_file}" in unit
+    assert f"--password-file {pw_file}" in unit
     assert "--provider openai" in unit
     assert "--model gpt-5" in unit
     assert "--effort high" in unit
-    assert "AGENTMAIL_API_KEY=" not in unit
     assert "Bearer " not in unit
 
 
@@ -97,7 +96,8 @@ def test_render_systemd_unit_escapes_percent_quotes_spaces_and_optional_flags(tm
     unit = render_systemd_unit(
         inbox="quartz@example.com",
         allowed_senders=["alice@example.com"],
-        api_key_file=tmp_path / "agentmail.key",
+        jmap_url="https://mail.example.com",
+        password_file=tmp_path / "jmap.password",
         cwd=work_dir,
         idle_minutes=45.0,
         catchup_seconds=120.0,
@@ -178,35 +178,6 @@ def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, t
     assert env_args.transport == "jmap"
     assert env_args.jmap_url == "https://env.tail.ts.net"
     assert env_args.jmap_username == "envuser@example.internal"
-
-
-def test_build_channel_adapter_agentmail_default_and_explicit(tmp_path: Path) -> None:
-    key_file = tmp_path / "agentmail.key"
-    key_file.write_text("secret-agentmail-key\n", encoding="utf-8")
-    parser = build_parser()
-
-    default_args = parser.parse_args(
-        ["email", "--inbox", "bot@example.com", "--api-key-file", str(key_file), "--allow", "alice@example.com"]
-    )
-    default_adapter = build_channel_adapter(parser, default_args, inbox="bot@example.com")
-    assert isinstance(default_adapter, AgentMailAdapter)
-    assert default_adapter.inbox_id == "bot@example.com"
-
-    explicit_args = parser.parse_args(
-        [
-            "email",
-            "--transport",
-            "agentmail",
-            "--inbox",
-            "bot@example.com",
-            "--api-key-file",
-            str(key_file),
-            "--allow",
-            "alice@example.com",
-        ]
-    )
-    explicit_adapter = build_channel_adapter(parser, explicit_args, inbox="bot@example.com")
-    assert isinstance(explicit_adapter, AgentMailAdapter)
 
 
 def test_build_channel_adapter_jmap_config_and_validation(
@@ -412,7 +383,6 @@ def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_st
         {"jmap_url": "https://mail.example.com\nEnvironment=FOO=1"},
         {"jmap_username": "user\rname"},
         {"password_file": tmp_path / "pw\nfile"},
-        {"api_key_file": tmp_path / "key\rfile"},
         {"provider": "openai\nRestart=no"},
         {"model": "gpt-5\rbad"},
         {"effort": "high\nbad"},

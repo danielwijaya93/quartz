@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 from pathlib import Path
@@ -27,7 +26,6 @@ from quartz.channels import (
     OutboundSent,
     send_proactive_email,
 )
-from quartz.channels.agentmail import MAX_INLINE_ATTACHMENT_BYTES, AgentMailAdapter
 from quartz.channels.cli import _handle_channel_cli, build_parser
 from quartz.channels.jmap import (
     JMAP_CORE_CAPABILITY,
@@ -167,9 +165,6 @@ def _make_jmap_adapter(
 def test_protocol_conformance_all_adapters() -> None:
     fake = FakeAdapter("quartz@example.internal")
     assert isinstance(fake, ChannelAdapter)
-
-    agentmail = AgentMailAdapter(inbox_id="quartz@agentmail.to", api_key="k")
-    assert isinstance(agentmail, ChannelAdapter)
 
     jmap = JmapAdapter(JmapConfig(server_url="https://mail.example.com", username="quartz@example.internal"))
     assert isinstance(jmap, ChannelAdapter)
@@ -323,66 +318,6 @@ async def test_jmap_send_new_thread_falls_back_to_message_id_if_thread_lookup_fa
         await adapter.close()
 
     assert sent == OutboundSent(thread_id="em-300", message_id="em-300")
-
-
-async def test_agentmail_send_new_thread_payload_attachments_and_oversized(tmp_path: Path) -> None:
-    small_file = tmp_path / "summary.txt"
-    small_file.write_text("ok", encoding="utf-8")
-    big_file = tmp_path / "huge.bin"
-    with big_file.open("wb") as fh:
-        fh.truncate(MAX_INLINE_ATTACHMENT_BYTES + 1)
-
-    recorded: list[tuple[bytes, dict[str, Any]]] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        recorded.append((request.url.raw_path, json.loads(request.content.decode("utf-8"))))
-        if len(recorded) == 1:
-            return httpx2.Response(200, json={"thread_id": "am-thr-1", "message_id": "am-msg-1"})
-        return httpx2.Response(200, json={"threadId": "am-thr-2", "messageId": "am-msg-2"})
-
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    adapter = AgentMailAdapter(
-        inbox_id="quartz@agentmail.to",
-        api_key="test-key",
-        http_client=client,
-        send_retry_attempts=1,
-    )
-    try:
-        sent1 = await adapter.send_new_thread(
-            OutboundMessage(
-                recipient="user@example.com",
-                subject="Morning briefing",
-                text="All systems nominal.",
-                html="<p>All systems nominal.</p>",
-                attachments=(
-                    OutboundAttachment(path=small_file, filename="summary.txt", content_type="text/plain"),
-                    OutboundAttachment(path=big_file, filename="huge.bin", content_type="application/octet-stream"),
-                ),
-            )
-        )
-        sent2 = await adapter.send_new_thread(
-            OutboundMessage(recipient="user@example.com", subject="Follow-up", text="Ping")
-        )
-    finally:
-        await adapter.close()
-
-    assert sent1 == OutboundSent(thread_id="am-thr-1", message_id="am-msg-1")
-    assert sent2 == OutboundSent(thread_id="am-thr-2", message_id="am-msg-2")
-
-    path1, body1 = recorded[0]
-    assert path1 == b"/v0/inboxes/quartz%40agentmail.to/messages/send"
-    assert body1["to"] == ["user@example.com"]
-    assert body1["subject"] == "Morning briefing"
-    assert "All systems nominal." in body1["text"]
-    assert "exceeds 5 MB inline limit" in body1["text"]
-    assert "exceeds 5 MB inline limit" in body1["html"]
-    assert body1["attachments"] == [
-        {
-            "filename": "summary.txt",
-            "content": base64.b64encode(b"ok").decode("ascii"),
-            "content_type": "text/plain",
-        }
-    ]
 
 
 def test_store_bind_outbound_thread_and_rate_limit(tmp_path: Path) -> None:

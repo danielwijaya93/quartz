@@ -199,20 +199,7 @@ def test_parse_systemd_unit_execstart_jmap_and_escaping(tmp_path: Path) -> None:
     assert parsed["allow_senders"] == ("alice@example.com", "bob@example.com")
 
 
-def test_parse_systemd_unit_execstart_agentmail_and_edge_cases(tmp_path: Path) -> None:
-    key_file = tmp_path / "agentmail.key"
-    unit_text = render_systemd_unit(
-        inbox="quartz@agentmail.to",
-        allowed_senders=["owner@example.com"],
-        api_key_file=key_file,
-        cwd=tmp_path,
-    )
-    parsed = parse_systemd_unit_execstart(unit_text)
-    assert parsed["inbox"] == "quartz@agentmail.to"
-    assert parsed["api_key_file"] == key_file
-    assert parsed["allow_senders"] == ("owner@example.com",)
-    assert "jmap_url" not in parsed
-
+def test_parse_systemd_unit_execstart_edge_cases(tmp_path: Path) -> None:
     # Missing file returns empty dict cleanly
     assert parse_systemd_unit_execstart(tmp_path / "missing.service") == {}
 
@@ -294,46 +281,6 @@ def test_run_channel_doctor_jmap_happy_path_autodiscovery(tmp_path: Path, monkey
     assert "Summary: OK" in text
     assert _SECRET_PW not in text
     assert _SECRET_PW not in as_json
-
-
-def test_run_channel_doctor_agentmail_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AGENTMAIL_API_KEY", raising=False)
-    key_file = _write_secret(tmp_path / "agentmail.key", _SECRET_KEY, mode=0o600)
-    unit_path = tmp_path / "quartz-channel-email.service"
-    unit_path.write_text(
-        render_systemd_unit(
-            inbox="bot@agentmail.to",
-            allowed_senders=["alice@example.com"],
-            api_key_file=key_file,
-            state_db=tmp_path / "missing.db",
-            cwd=tmp_path,
-        ),
-        encoding="utf-8",
-    )
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        assert request.headers["authorization"] == f"Bearer {_SECRET_KEY}"
-        return httpx2.Response(200, json={"messages": []})
-
-    async def _run() -> Any:
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-            return await run_channel_doctor(
-                DoctorOptions(systemd_unit_path=unit_path),
-                http_client=client,
-                probes=_make_probes(tailscale_missing=True, systemctl_missing=True),
-            )
-
-    report = asyncio.run(_run())
-    assert report.ok is True
-    assert report.transport == "agentmail"
-    checks = _checks_by_name(report)
-    assert checks["credentials"].status == "pass"
-    assert checks["agentmail_api"].status == "pass"
-    assert checks["tailscale"].status == "skip"
-    assert checks["service"].status == "skip"
-    assert checks["state_db"].status == "skip"
-    assert _SECRET_KEY not in report.format_text()
-    assert _SECRET_KEY not in json.dumps(report.to_dict())
 
 
 def test_credentials_missing_empty_and_loose_permissions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

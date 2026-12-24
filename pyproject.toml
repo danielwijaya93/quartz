@@ -45,6 +45,13 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/quartz"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"README.md" = "quartz/_docs/README.md"
+"SECURITY.md" = "quartz/_docs/SECURITY.md"
+"docs/CHANNEL_MAINTENANCE.md" = "quartz/_docs/docs/CHANNEL_MAINTENANCE.md"
+"docs/STALWART_SETUP.md" = "quartz/_docs/docs/STALWART_SETUP.md"
+"docs/CODEBASE_MAP.md" = "quartz/_docs/docs/CODEBASE_MAP.md"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

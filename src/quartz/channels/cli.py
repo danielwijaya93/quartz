@@ -31,29 +31,22 @@ __all__ = [
     "render_systemd_unit",
 ]
 
-DEFAULT_KEY_FILE = Path.home() / ".quartz" / "channels" / "agentmail.key"
 DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
-SUPPORTED_TRANSPORTS = ("agentmail", "jmap")
+SUPPORTED_TRANSPORTS = ("jmap",)
 
 
 def _add_transport_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
-    default_transport = (os.getenv("QUARTZ_CHANNEL_TRANSPORT") or "agentmail").strip().lower()
+    default_transport = (os.getenv("QUARTZ_CHANNEL_TRANSPORT") or "jmap").strip().lower()
     parser.add_argument(
         "--transport",
         choices=SUPPORTED_TRANSPORTS,
         default=default_transport,
-        help="Email channel transport backend (default: QUARTZ_CHANNEL_TRANSPORT or 'agentmail').",
+        help="Email channel transport backend (default: QUARTZ_CHANNEL_TRANSPORT or 'jmap').",
     )
     parser.add_argument(
         "--inbox",
         default=os.getenv("QUARTZ_CHANNEL_INBOX"),
         help="Email inbox ID/address (or QUARTZ_CHANNEL_INBOX).",
-    )
-    parser.add_argument(
-        "--api-key-file",
-        type=Path,
-        default=DEFAULT_KEY_FILE,
-        help=f"Path to file containing AgentMail API key (default: {DEFAULT_KEY_FILE}).",
     )
     parser.add_argument(
         "--jmap-url",
@@ -152,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     email_parser = sub.add_parser(
         "email",
         aliases=["run"],
-        help="Run the email channel gateway daemon (AgentMail or JMAP).",
+        help="Run the email channel gateway daemon (JMAP).",
     )
     _add_email_options(email_parser)
 
@@ -226,13 +219,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--transport",
         choices=SUPPORTED_TRANSPORTS,
         default=None,
-        help="Override detected transport backend (jmap or agentmail).",
+        help="Override detected transport backend (jmap).",
     )
     doctor_parser.add_argument("--inbox", default=None, help="Override detected inbox address.")
     doctor_parser.add_argument("--jmap-url", default=None, help="Override detected JMAP server URL.")
     doctor_parser.add_argument("--jmap-username", default=None, help="Override detected JMAP login username.")
     doctor_parser.add_argument("--password-file", type=Path, default=None, help="Override JMAP password file.")
-    doctor_parser.add_argument("--api-key-file", type=Path, default=None, help="Override AgentMail API key file.")
     doctor_parser.add_argument("--state-db", type=Path, default=None, help="Override channel state.db path.")
     doctor_parser.add_argument("--allow", action="append", default=[], help="Allowed sender (repeatable).")
     doctor_parser.add_argument(
@@ -275,11 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup_parser = sub.add_parser(
         "setup",
-        help="Interactive or scripted wizard to set up private Stalwart (native/Docker), remote node, or AgentMail.",
+        help="Interactive or scripted wizard to set up private Stalwart (native/Docker) or remote node.",
     )
     setup_parser.add_argument(
         "--mode",
-        choices=("stalwart-native", "stalwart-docker", "remote-node", "agentmail"),
+        choices=("stalwart-native", "stalwart-docker", "remote-node"),
         default=None,
         help="Setup mode (default: prompts interactively).",
     )
@@ -413,7 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_transport(args: argparse.Namespace, parser: argparse.ArgumentParser | None = None) -> str:
-    transport = str(getattr(args, "transport", None) or "agentmail").strip().lower()
+    transport = str(getattr(args, "transport", None) or "jmap").strip().lower()
     if parser is not None and transport not in SUPPORTED_TRANSPORTS:
         parser.error(f"Unsupported transport {transport!r}. Choose one of: {', '.join(SUPPORTED_TRANSPORTS)}.")
     return transport
@@ -468,12 +460,6 @@ def build_channel_adapter(
 ) -> ChannelAdapter:
     """Construct the configured :class:`ChannelAdapter` for `quartz channel` commands."""
     transport = _resolve_transport(args, parser)
-    if transport == "agentmail":
-        from quartz.channels.agentmail import AgentMailAdapter, load_api_key
-
-        api_key = load_api_key(api_key_file=getattr(args, "api_key_file", None))
-        return AgentMailAdapter(inbox_id=inbox, api_key=api_key)
-
     if transport == "jmap":
         from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
 
@@ -508,7 +494,6 @@ def render_systemd_unit(
     *,
     inbox: str,
     allowed_senders: list[str],
-    api_key_file: Path = DEFAULT_KEY_FILE,
     cwd: Path | None = None,
     provider: str | None = None,
     model: str | None = None,
@@ -518,7 +503,7 @@ def render_systemd_unit(
     max_replies_per_hour: int | None = None,
     state_db: Path | None = None,
     executable: str = "quartz",
-    transport: str = "agentmail",
+    transport: str = "jmap",
     jmap_url: str | None = None,
     jmap_username: str | None = None,
     password_file: Path = DEFAULT_PASSWORD_FILE,
@@ -530,7 +515,6 @@ def render_systemd_unit(
     for sender in allowed_senders:
         _reject_unit_newlines("allowed_senders", sender)
     _reject_unit_newlines("cwd", str(work_dir))
-    _reject_unit_newlines("api_key_file", str(api_key_file))
     _reject_unit_newlines("password_file", str(password_file))
     _reject_unit_newlines("executable", executable)
     if provider is not None:
@@ -551,19 +535,7 @@ def render_systemd_unit(
         raise ValueError("catchup_seconds must be greater than 0")
 
     norm_transport = transport.strip().lower()
-    if norm_transport == "agentmail":
-        cmd: list[str] = [
-            executable,
-            "channel",
-            "email",
-            "--inbox",
-            inbox,
-            "--api-key-file",
-            str(api_key_file),
-            "--cwd",
-            str(work_dir),
-        ]
-    elif norm_transport == "jmap":
+    if norm_transport == "jmap":
         url = (jmap_url or "").strip()
         if not url:
             raise ValueError("jmap_url is required when transport='jmap'")
@@ -776,7 +748,6 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
     unit = render_systemd_unit(
         inbox=inbox,
         allowed_senders=senders,
-        api_key_file=args.api_key_file,
         cwd=args.cwd,
         provider=args.provider,
         model=args.model,
@@ -911,7 +882,6 @@ def _run_doctor_command(args: argparse.Namespace) -> None:
         jmap_url=args.jmap_url,
         jmap_username=args.jmap_username,
         password_file=args.password_file,
-        api_key_file=args.api_key_file,
         state_db=args.state_db,
         allow_senders=tuple(s.strip().lower() for s in args.allow if s.strip()),
         verify_tls=not args.insecure_tls,

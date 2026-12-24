@@ -13,7 +13,6 @@ from typing import Any
 import httpx2
 import pytest
 
-from quartz.channels.agentmail import AgentMailAdapter
 from quartz.channels.format import sanitize_filename, strip_html, strip_quoted_reply
 from quartz.channels.guard import GuardAction, InboundGuard
 from quartz.channels.jmap import (
@@ -1588,7 +1587,6 @@ async def test_send_proactive_email_whitespace_body_with_attachment_uses_fallbac
     att = tmp_path / "note.txt"
     att.write_bytes(b"hello")
     jmap_bodies: list[str] = []
-    agentmail_bodies: list[str] = []
 
     def jmap_handler(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET":
@@ -1612,18 +1610,11 @@ async def test_send_proactive_email_whitespace_body_with_attachment_uses_fallbac
             )
         return httpx2.Response(404)
 
-    def am_handler(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content.decode("utf-8"))
-        agentmail_bodies.append(body["text"])
-        return httpx2.Response(200, json={"message_id": "m-1", "thread_id": "t-1"})
-
     jmap_client = httpx2.AsyncClient(transport=httpx2.MockTransport(jmap_handler))
     jmap = JmapAdapter(
         JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
         http_client=jmap_client,
     )
-    am_client = httpx2.AsyncClient(transport=httpx2.MockTransport(am_handler))
-    am = AgentMailAdapter(inbox_id="bot@example.com", api_key="key", http_client=am_client)
 
     msg = OutboundMessage(
         recipient="alice@example.com",
@@ -1633,12 +1624,8 @@ async def test_send_proactive_email_whitespace_body_with_attachment_uses_fallbac
     )
     try:
         await jmap.send_new_thread(msg)
-        await am.send_new_thread(msg)
     finally:
         await jmap.close()
         await jmap_client.aclose()
-        await am.close()
-        await am_client.aclose()
 
     assert jmap_bodies == ["(See attached file(s).)"]
-    assert agentmail_bodies == ["(See attached file(s).)"]

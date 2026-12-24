@@ -219,21 +219,15 @@ quartz channel send \
 ```
 Replying to that email in Thunderbird automatically resumes the exact bound Quartz session.
 
-### Option 2: 2-Minute Cloud Quickstart (AgentMail or Existing JMAP)
+### Option 2: Bring-Your-Own JMAP Provider (e.g. Fastmail)
 
-- **AgentMail (free tier, zero server):**
-  ```bash
-  quartz channel setup --mode agentmail
-  quartz channel doctor
-  ```
-- **Bring-your-own JMAP provider (e.g. Fastmail):**
-  ```bash
-  quartz channel email \
-    --transport jmap \
-    --jmap-url https://api.fastmail.com \
-    --inbox you@fastmail.com \
-    --allow you@fastmail.com
-  ```
+```bash
+quartz channel email \
+  --transport jmap \
+  --jmap-url https://api.fastmail.com \
+  --inbox you@fastmail.com \
+  --allow you@fastmail.com
+```
 
 ### Channel Documentation
 - [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference

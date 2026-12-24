@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from quartz.channels.agentmail import AgentMailAdapter, load_api_key, parse_agentmail_message
 from quartz.channels.doctor import (
     DoctorCheck,
     DoctorOptions,
@@ -54,7 +53,6 @@ from quartz.channels.types import (
 
 __all__ = [
     "NO_REPLY_SENTINEL",
-    "AgentMailAdapter",
     "ChannelAdapter",
     "ChannelGateway",
     "ChannelStore",
@@ -90,10 +88,8 @@ __all__ = [
     "extract_email_address",
     "format_inbound_prompt",
     "is_no_reply",
-    "load_api_key",
     "load_password",
     "normalize_session_title",
-    "parse_agentmail_message",
     "parse_jmap_email",
     "parse_systemd_unit_execstart",
     "render_markdown_html",
