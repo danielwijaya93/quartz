@@ -16,6 +16,7 @@ A lightweight, token-efficient coding agent built around stateless Python cells 
 - **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 (`bm25()`) exposed directly to the agent (`search_history`, `read_session`) and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
 - **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
 - **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), and kick off proactive cron-to-email threads that resume on reply.
+- **Biometric mobile sudo (`quartz sudo`):** Approve or deny privileged commands from your phone using FaceID/fingerprint (WebAuthn Passkey) over Tailscale HTTPS — zero root shell, zero password sharing, cryptographic command binding.
 
 ## Installation
 
@@ -238,6 +239,52 @@ Replying to that email in Thunderbird automatically resumes the exact bound Quar
 - [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference
 - [Maintenance & Troubleshooting](docs/CHANNEL_MAINTENANCE.md) — health checks, 90-day cert renewal, backups, and troubleshooting playbook
 - [Interactive Architecture Diagram](docs/quartz-architecture.html) — end-to-end topology & data flows
+
+## Mobile Sudo Approval (`quartz sudo` — Biometric Passkey over Tailscale)
+
+Let Quartz request one-off privileged commands while you are away from your keyboard, and approve or deny each command from your phone using **phone biometrics (WebAuthn / Passkey)** over **Tailscale HTTPS**:
+
+- **Zero password sharing & zero shell:** Commands execute via `execve` with absolute root-owned binary paths, `/root` cwd, minimal environment, bounded 64 KiB output tails, and process-group timeouts.
+- **Cryptographic command binding & TOCTOU protection:** Each biometric approval signs a challenge bound to the exact `argv` and SHA-256 hashes of any non-root file arguments, which are re-verified right before execution.
+- **Privilege-separated:** The root broker runs offline (`PrivateNetwork=yes`); the unprivileged web UI (`sudobroker`) serves over a `0600` Unix socket in its own `0700` runtime directory (`/run/quartz-sudo-web/web.sock`), exposed exclusively to your tailnet via `tailscale serve` on a dedicated origin (`:9443`). Outbound wake-up emails carry only a link and hold zero approval power.
+
+### Prerequisites
+
+- Linux with `systemd` and `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
+- System `python3-cryptography` (on Debian/Ubuntu: `sudo apt install python3-cryptography`; optional `qrencode` for terminal QR codes).
+- A phone with biometrics connected to the same tailnet.
+
+### Setup & Usage
+
+```bash
+# 1. Automated setup: installs immutable root-owned runtime, systemd units,
+#    Tailscale HTTPS (:9443), auto-detects quartz-channel email for wake-up pings,
+#    and prompts you to enroll your phone's passkey via link/QR code.
+sudo "$(which quartz)" sudo setup
+
+# 2. Verify all layers (runtime, systemd units, sockets, Tailscale serve, passkeys)
+sudo "$(which quartz)" sudo doctor
+
+# 3. Test a privileged command (sends wake-up email -> open link -> tap Approve with Biometrics)
+sudo-req --reason "Test biometric approval" -- /usr/bin/id
+```
+
+**Other commands:**
+
+```bash
+# Enroll a backup phone/passkey
+sudo "$(which quartz)" sudo enroll --label "Backup Phone"
+
+# Non-blocking request (returns request_id immediately) & status check
+sudo-req --async --reason "Update apt cache" -- /usr/bin/apt-get update
+quartz sudo status <request_id>
+
+# Use a webhook (ntfy / Pushover / Telegram) instead of email for wake-up pings
+sudo "$(which quartz)" sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
+
+# Remove services, runtime, and (with --purge) /etc/quartz-sudo & logs
+sudo "$(which quartz)" sudo uninstall --purge
+```
 
 ## Customization & Extensibility
 
