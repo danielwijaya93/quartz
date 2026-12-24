@@ -251,13 +251,13 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 ### Setup & Usage
 
 ```bash
-# 1. Automated setup: installs immutable root-owned runtime, systemd units,
+# 1. Automated setup: installs immutable root-owned runtime, systemd/launchd services,
 #    Tailscale HTTPS (:9443), auto-detects quartz-channel email for wake-up pings,
 #    and prompts you to enroll your phone's passkey via link/QR code.
-sudo "$(which quartz)" sudo setup
+sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo setup
 
-# 2. Verify all layers (runtime, systemd units, sockets, Tailscale serve, passkeys)
-sudo "$(which quartz)" sudo doctor
+# 2. Verify all layers (runtime, services, sockets, Tailscale serve, passkeys)
+sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo doctor
 
 # 3. Test a privileged command (sends wake-up email -> open link -> tap Approve with Biometrics)
 sudo-req --reason "Test biometric approval" -- /usr/bin/id
@@ -267,17 +267,17 @@ sudo-req --reason "Test biometric approval" -- /usr/bin/id
 
 ```bash
 # Enroll a backup phone/passkey
-sudo "$(which quartz)" sudo enroll --label "Backup Phone"
+sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo enroll --label "Backup Phone"
 
 # Non-blocking request (returns request_id immediately) & status check
 sudo-req --async --reason "Update apt cache" -- /usr/bin/apt-get update
 quartz sudo status <request_id>
 
 # Use a webhook (ntfy / Pushover / Telegram) instead of email for wake-up pings
-sudo "$(which quartz)" sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
+sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
 
 # Remove services, runtime, and (with --purge) /etc/quartz-sudo & logs
-sudo "$(which quartz)" sudo uninstall --purge
+sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo uninstall --purge
 ```
 
 ## Customization & Extensibility
