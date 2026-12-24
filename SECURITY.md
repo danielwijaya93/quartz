@@ -16,7 +16,7 @@ We will acknowledge receipt promptly and coordinate a fix before public disclosu
 
 - **Credentials:** Provider API keys and OAuth tokens are stored locally in `~/.quartz/auth.json` (`0600` permissions). Quartz intentionally does **not** load provider API keys from `.env` files to avoid accidental leaks from project repositories.
 - **Email Channel (`quartz channel`):**
-  - Channel credentials (`~/.quartz/channels/jmap.password`, `~/.quartz/channels/agentmail.key`) are stored with `0600` permissions and never embedded into systemd/launchd unit files or setup scripts.
+  - Channel credentials (`~/.quartz/channels/jmap.password`) are stored with `0600` permissions and never embedded into systemd/launchd unit files or setup scripts.
   - `InboundGuard` enforces an explicit sender allowlist (`--allow`), loop/auto-reply suppression, `Authentication-Results` validation, per-thread outbound rate limiting, and immediate `/stop` turn abortion.
   - For self-hosted Stalwart deployments, keep public SMTP port `25` disabled and connect over private Tailscale TLS (`tailscale cert` / `tailscale serve`).
   - Never send raw API keys or passwords over email; perform secret and OAuth logins via a local terminal or SSH over Tailscale.

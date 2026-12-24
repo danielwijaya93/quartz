@@ -77,7 +77,12 @@ def _cbor_read_uint(data: bytes, pos: int, ai: int) -> tuple[int, int]:
     raise WebAuthnError(f"Unsupported CBOR additional info: {ai}")
 
 
-def _cbor_decode_one(data: bytes, pos: int) -> tuple[Any, int]:
+_MAX_CBOR_DEPTH = 32
+
+
+def _cbor_decode_one(data: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
+    if depth > _MAX_CBOR_DEPTH:
+        raise WebAuthnError("CBOR nesting depth exceeded")
     if pos >= len(data):
         raise WebAuthnError("Truncated CBOR input")
     initial = data[pos]
@@ -107,20 +112,22 @@ def _cbor_decode_one(data: bytes, pos: int) -> tuple[Any, int]:
         length, pos = _cbor_read_uint(data, pos, ai)
         arr = []
         for _ in range(length):
-            item, pos = _cbor_decode_one(data, pos)
+            item, pos = _cbor_decode_one(data, pos, depth + 1)
             arr.append(item)
         return arr, pos
     if major == 5:  # map
         length, pos = _cbor_read_uint(data, pos, ai)
         mp: dict[Any, Any] = {}
         for _ in range(length):
-            k, pos = _cbor_decode_one(data, pos)
-            v, pos = _cbor_decode_one(data, pos)
+            k, pos = _cbor_decode_one(data, pos, depth + 1)
+            if not isinstance(k, (int, str, bytes)):
+                raise WebAuthnError("CBOR map key must be int, str, or bytes")
+            v, pos = _cbor_decode_one(data, pos, depth + 1)
             mp[k] = v
         return mp, pos
     if major == 6:  # tag (skip tag number, decode inner value)
         _, pos = _cbor_read_uint(data, pos, ai)
-        return _cbor_decode_one(data, pos)
+        return _cbor_decode_one(data, pos, depth + 1)
     if major == 7:  # simple values
         if ai == 20:
             return False, pos
@@ -137,7 +144,9 @@ def cbor_decode(data: bytes) -> Any:
     try:
         value, _ = _cbor_decode_one(data, 0)
         return value
-    except (IndexError, struct.error, UnicodeDecodeError) as exc:
+    except WebAuthnError:
+        raise
+    except (IndexError, struct.error, UnicodeDecodeError, TypeError, RecursionError) as exc:
         raise WebAuthnError(f"Malformed CBOR data: {exc}") from exc
 
 
@@ -159,11 +168,14 @@ def cose_key_to_pem(cose: dict[Any, Any]) -> tuple[int, str]:
         y = cose.get(-3)
         if crv != 1 or not isinstance(x, bytes) or not isinstance(y, bytes) or len(x) != 32 or len(y) != 32:
             raise WebAuthnError("Invalid ES256 (P-256) COSE key parameters")
-        pub = ec.EllipticCurvePublicNumbers(
-            int.from_bytes(x, "big"),
-            int.from_bytes(y, "big"),
-            ec.SECP256R1(),
-        ).public_key()
+        try:
+            pub = ec.EllipticCurvePublicNumbers(
+                int.from_bytes(x, "big"),
+                int.from_bytes(y, "big"),
+                ec.SECP256R1(),
+            ).public_key()
+        except ValueError as exc:
+            raise WebAuthnError(f"Invalid ES256 (P-256) public key point: {exc}") from exc
         pem = pub.public_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -175,7 +187,10 @@ def cose_key_to_pem(cose: dict[Any, Any]) -> tuple[int, str]:
         x = cose.get(-2)
         if crv != 6 or not isinstance(x, bytes) or len(x) != 32:
             raise WebAuthnError("Invalid EdDSA (Ed25519) COSE key parameters")
-        pub_ed = ed25519.Ed25519PublicKey.from_public_bytes(x)
+        try:
+            pub_ed = ed25519.Ed25519PublicKey.from_public_bytes(x)
+        except ValueError as exc:
+            raise WebAuthnError(f"Invalid EdDSA (Ed25519) public key: {exc}") from exc
         pem = pub_ed.public_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -185,12 +200,16 @@ def cose_key_to_pem(cose: dict[Any, Any]) -> tuple[int, str]:
     if alg == COSE_ALG_RS256 and kty == 3:
         n = cose.get(-1)
         e = cose.get(-2)
-        if not isinstance(n, bytes) or not isinstance(e, bytes) or len(n) < 256:
+        if not isinstance(n, bytes) or not isinstance(e, bytes):
             raise WebAuthnError("Invalid RS256 COSE key parameters")
-        pub_rsa = rsa.RSAPublicNumbers(
-            int.from_bytes(e, "big"),
-            int.from_bytes(n, "big"),
-        ).public_key()
+        n_int = int.from_bytes(n, "big")
+        e_int = int.from_bytes(e, "big")
+        if n_int.bit_length() < 2048 or e_int < 3 or e_int % 2 == 0:
+            raise WebAuthnError("Invalid RS256 modulus/exponent")
+        try:
+            pub_rsa = rsa.RSAPublicNumbers(e_int, n_int).public_key()
+        except ValueError as exc:
+            raise WebAuthnError(f"Invalid RS256 public key: {exc}") from exc
         pem = pub_rsa.public_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -381,6 +400,8 @@ def verify_registration(
         f"{aaguid_bytes[8:10].hex()}-{aaguid_bytes[10:16].hex()}"
     )
     cred_id_len = struct.unpack_from(">H", auth_data, 53)[0]
+    if cred_id_len == 0 or cred_id_len > 1023:
+        raise WebAuthnError(f"Invalid credential ID length: {cred_id_len}")
     cred_id_end = 55 + cred_id_len
     if cred_id_end >= len(auth_data):
         raise WebAuthnError("Truncated credential ID in authData")

@@ -146,6 +146,7 @@ class PendingRequest:
     challenge_b64: str
     created_wall: float
     expires_mono: float
+    cwd: str = DEFAULT_EXEC_CWD
     status: str = "pending"  # pending | approved | running | completed | denied | expired | failed
     attempts: int = 0
     approved_by_cred: str | None = None
@@ -164,7 +165,7 @@ class PendingRequest:
             "argv": self.argv,
             "file_snapshots": self.file_snapshots,
             "command_hash": self.command_hash,
-            "cwd": "/root",
+            "cwd": self.cwd,
             "expires_in": remaining,
             "attempts": self.attempts,
             "created_at": self.created_wall,
@@ -200,8 +201,8 @@ def _get_peer_cred(conn: socket.socket) -> tuple[int, int, int]:
         raw_pid = conn.getsockopt(sol_local, local_peerpid, struct.calcsize("i"))
         pid = struct.unpack("i", raw_pid)[0]
         return pid, uid, gid
-    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    pid, uid, gid = struct.unpack("3i", creds)
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+    pid, uid, gid = struct.unpack("iII", creds)
     return pid, uid, gid
 
 
@@ -209,16 +210,20 @@ def _drain_stream_tail(stream: Any, max_bytes: int, out_holder: list[bytes]) -> 
     """Drain a pipe completely while retaining only the last ``max_bytes``."""
     buf = bytearray()
     truncated = False
-    while True:
-        chunk = stream.read(8192)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
-            del buf[: len(buf) - max_bytes]
-            truncated = True
-    prefix = b"[...output truncated...]\n" if truncated else b""
-    out_holder.append(prefix + bytes(buf))
+    try:
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                del buf[: len(buf) - max_bytes]
+                truncated = True
+    except OSError:
+        pass
+    finally:
+        prefix = b"[...output truncated...]\n" if truncated else b""
+        out_holder.append(prefix + bytes(buf))
 
 
 def _apply_child_rlimits(cmd_timeout_s: int) -> None:
@@ -375,6 +380,7 @@ class SudoBroker:
                 challenge_b64=challenge_b64,
                 created_wall=time.time(),
                 expires_mono=now + self.cfg.request_timeout_s,
+                cwd=self.cfg.exec_cwd,
             )
             self._pending = req
             self._request_timestamps.append(now)
@@ -542,10 +548,11 @@ class SudoBroker:
             req.done_event.set()
 
         return {
-            "ok": True,
+            "ok": bool(exec_res.get("ok")),
+            "auth_ok": True,
             "status": req.status,
             "exit_code": exec_res.get("exit_code"),
-            "duration_s": exec_res.get("duration_s"),
+            "duration_s": exec_res.get("duration_s", 0.0),
             "error": exec_res.get("error"),
         }
 
@@ -578,6 +585,10 @@ class SudoBroker:
             expires_mono=time.monotonic() + ttl_s,
         )
         with self._lock:
+            prev = self._enrollment
+            if prev is not None:
+                prev.result = {"ok": False, "error": "Superseded by a newer enrollment"}
+                prev.done_event.set()
             self._enrollment = enr
             self._audit("enroll_started", label=label, ttl_s=ttl_s)
         return {
@@ -605,7 +616,10 @@ class SudoBroker:
             enr = self._enrollment
             if enr is None or not secrets.compare_digest(enr.token, token):
                 return {"ok": False, "error": "Invalid or expired enrollment token"}
-            creds = load_credentials(self.cfg.credentials_file)
+            try:
+                creds = load_credentials(self.cfg.credentials_file)
+            except Exception as exc:
+                return {"ok": False, "error": f"Credentials store unreadable: {exc}"}
             options = {
                 "challenge": enr.challenge_b64,
                 "rp": {"id": self.cfg.rp_id, "name": "Quartz Sudo Broker"},
@@ -646,7 +660,10 @@ class SudoBroker:
                 self._audit("enroll_failed", error=str(exc))
                 return {"ok": False, "error": str(exc)}
 
-            creds = load_credentials(self.cfg.credentials_file)
+            try:
+                creds = load_credentials(self.cfg.credentials_file)
+            except Exception as exc:
+                return {"ok": False, "error": f"Credentials store unreadable: {exc}"}
             if any(c.credential_id == cred.credential_id for c in creds):
                 return {"ok": False, "error": "Passkey already enrolled"}
             creds.append(cred)
@@ -682,7 +699,13 @@ class SudoBroker:
             verify_file_snapshots(req.file_snapshots)
         except ValidationError as exc:
             self._audit("exec_blocked_toctou", request_id=req.request_id, error=str(exc))
-            return {"ok": False, "status": "blocked_toctou", "error": str(exc), "exit_code": 126}
+            return {
+                "ok": False,
+                "status": "blocked_toctou",
+                "error": str(exc),
+                "exit_code": 126,
+                "duration_s": round(time.monotonic() - started, 3),
+            }
 
         argv_exec = [req.resolved_binary, *req.argv[1:]]
         proc: subprocess.Popen[bytes] | None = None
@@ -726,13 +749,26 @@ class SudoBroker:
             t_err.join(timeout=5.0)
         except Exception as exc:
             self._audit("exec_error", request_id=req.request_id, error=str(exc))
-            return {"ok": False, "status": "exec_error", "error": str(exc), "exit_code": 127}
+            return {
+                "ok": False,
+                "status": "exec_error",
+                "error": str(exc),
+                "exit_code": 127,
+                "duration_s": round(time.monotonic() - started, 3),
+            }
         finally:
-            if proc is not None and proc.poll() is None:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                with contextlib.suppress(Exception):
-                    proc.wait(timeout=5.0)
+            if proc is not None:
+                if proc.poll() is None:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    with contextlib.suppress(Exception):
+                        proc.wait(timeout=5.0)
+                if proc.stdout is not None:
+                    with contextlib.suppress(OSError):
+                        proc.stdout.close()
+                if proc.stderr is not None:
+                    with contextlib.suppress(OSError):
+                        proc.stderr.close()
 
         duration = round(time.monotonic() - started, 3)
         stdout_text = (stdout_holder[0] if stdout_holder else b"").decode("utf-8", errors="replace")
@@ -773,7 +809,10 @@ class SudoBroker:
                     wait=bool(msg.get("wait", True)),
                 )
             elif action == "status":
-                resp = self.get_status(str(msg.get("request_id", "")))
+                if self.cfg.allowed_uids and uid not in self.cfg.allowed_uids:
+                    resp = {"ok": False, "error": f"UID {uid} is not allowed to query sudo status"}
+                else:
+                    resp = self.get_status(str(msg.get("request_id", "")))
             elif action == "ping":
                 resp = {"ok": True, "service": "quartz-sudo-broker"}
             else:
@@ -844,7 +883,11 @@ def _bind_unix_socket(path: Path, mode: int, group_name: str = "") -> socket.soc
     if path.exists():
         path.unlink()
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.bind(str(path))
+    old_umask = os.umask(0o077)
+    try:
+        sock.bind(str(path))
+    finally:
+        os.umask(old_umask)
     if group_name and os.geteuid() == 0:
         try:
             gid = grp.getgrnam(group_name).gr_gid
@@ -856,14 +899,15 @@ def _bind_unix_socket(path: Path, mode: int, group_name: str = "") -> socket.soc
     return sock
 
 
-def serve_broker(cfg: BrokerConfig) -> None:
+def serve_broker(cfg: BrokerConfig, *, stop_event: threading.Event | None = None) -> None:
     broker = SudoBroker(cfg)
     req_sock = _bind_unix_socket(cfg.req_sock, 0o660, cfg.req_group)
     ctrl_sock = _bind_unix_socket(cfg.ctrl_sock, 0o660, cfg.web_group)
-    stop_event = threading.Event()
+    stop_ev = stop_event if stop_event is not None else threading.Event()
+    conn_sem = threading.Semaphore(32)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
-        stop_event.set()
+        stop_ev.set()
         with contextlib.suppress(OSError):
             req_sock.close()
         with contextlib.suppress(OSError):
@@ -873,13 +917,26 @@ def serve_broker(cfg: BrokerConfig) -> None:
         signal.signal(signal.SIGTERM, _on_signal)
         signal.signal(signal.SIGINT, _on_signal)
 
+    def _run_conn(handler: Any, conn: socket.socket) -> None:
+        try:
+            handler(conn)
+        finally:
+            conn_sem.release()
+
     def _accept_loop(sock: socket.socket, handler: Any) -> None:
-        while not stop_event.is_set():
+        sock.settimeout(0.5)
+        while not stop_ev.is_set():
             try:
                 conn, _ = sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 break
-            threading.Thread(target=handler, args=(conn,), daemon=True).start()
+            if not conn_sem.acquire(blocking=False):
+                with contextlib.suppress(OSError):
+                    conn.close()
+                continue
+            threading.Thread(target=_run_conn, args=(handler, conn), daemon=True).start()
 
     t_req = threading.Thread(target=_accept_loop, args=(req_sock, broker.handle_req_conn), daemon=True)
     t_ctrl = threading.Thread(target=_accept_loop, args=(ctrl_sock, broker.handle_ctrl_conn), daemon=True)
@@ -887,8 +944,14 @@ def serve_broker(cfg: BrokerConfig) -> None:
     t_ctrl.start()
     log.info("quartz-sudo-broker listening on %s and %s", cfg.req_sock, cfg.ctrl_sock)
 
-    while not stop_event.is_set():
-        stop_event.wait(timeout=1.0)
+    try:
+        while not stop_ev.is_set():
+            stop_ev.wait(timeout=0.5)
+    finally:
+        with contextlib.suppress(OSError):
+            req_sock.close()
+        with contextlib.suppress(OSError):
+            ctrl_sock.close()
 
 
 def main(argv: list[str] | None = None) -> None:

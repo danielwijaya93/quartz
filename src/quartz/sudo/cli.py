@@ -30,7 +30,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=DEFAULT_PORT, help=f"Dedicated Tailscale HTTPS port (default {DEFAULT_PORT})"
     )
     setup_p.add_argument("--user", help="Unix username allowed to submit sudo requests (default: SUDO_USER)")
-    setup_p.add_argument("--notify", choices=["jmap", "webhook", "none"], help="Override wake-up notifier type")
+    setup_p.add_argument("--notify", choices=["jmap", "smtp", "webhook", "none"], help="Override wake-up notifier type")
     setup_p.add_argument("--to", dest="to_addr", help="Override wake-up recipient email")
     setup_p.add_argument("--from", dest="from_addr", help="Override wake-up sender email")
     setup_p.add_argument("--jmap-url", help="Override JMAP URL")
@@ -91,7 +91,11 @@ def _handle_sudo_cli(argv: list[str]) -> None:
         sys.exit(int(res.get("exit_code", 0)))
 
     if args.action == "status":
-        res = ipc_call(REQ_SOCK, {"action": "status", "request_id": args.request_id}, timeout=15.0)
+        try:
+            res = ipc_call(REQ_SOCK, {"action": "status", "request_id": args.request_id}, timeout=15.0)
+        except OSError as exc:
+            sys.stderr.write(f"Error connecting to {REQ_SOCK}: {exc}\nRun `quartz sudo doctor` to check the broker.\n")
+            sys.exit(1)
         print(json.dumps(res, indent=2))
         sys.exit(0 if res.get("ok") else 1)
 
