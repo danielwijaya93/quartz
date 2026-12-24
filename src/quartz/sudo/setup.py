@@ -587,7 +587,7 @@ def run_setup(
             if ipc_call(CTRL_SOCK, {"action": "ping"}, timeout=1.0).get("ok"):
                 ready = True
                 break
-        except OSError, EOFError, ValueError:
+        except (OSError, EOFError, ValueError) as _exc:
             pass
         time.sleep(0.1)
     if not ready:

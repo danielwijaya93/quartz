@@ -714,6 +714,14 @@ def test_cbor_and_cose_adversarial_inputs() -> None:
         cose_key_to_pem({1: 2, 3: COSE_ALG_ES256, -1: 1, -2: b"\x00" * 32, -3: b"\x00" * 32})
 
 
+def test_sudo_runtime_modules_are_python_313_syntax_compatible() -> None:
+    import ast
+
+    sudo_dir = Path(__file__).resolve().parents[1] / "src" / "quartz" / "sudo"
+    for py_file in sorted(sudo_dir.glob("*.py")):
+        ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file), feature_version=(3, 13))
+
+
 def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) -> None:
     import plistlib
 
