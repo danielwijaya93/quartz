@@ -411,7 +411,16 @@ def _install_launchd_daemons(python_bin: str, web_user: str, web_uid: int, web_g
 
     for label, plist_path in ((BROKER_LAUNCHD_LABEL, BROKER_PLIST), (WEB_LAUNCHD_LABEL, WEB_PLIST)):
         subprocess.run(["launchctl", "bootout", f"system/{label}"], check=False, capture_output=True)
-        subprocess.run(["launchctl", "bootstrap", "system", str(plist_path)], check=True)
+        # launchctl bootout is asynchronous on macOS; wait briefly for teardown before bootstrap.
+        for _ in range(30):
+            chk = subprocess.run(["launchctl", "print", f"system/{label}"], capture_output=True)
+            if chk.returncode != 0:
+                break
+            time.sleep(0.1)
+        res = subprocess.run(["launchctl", "bootstrap", "system", str(plist_path)], capture_output=True, text=True)
+        if res.returncode != 0:
+            time.sleep(1.0)
+            subprocess.run(["launchctl", "bootstrap", "system", str(plist_path)], check=True)
 
 
 def _print_qr_or_url(url: str) -> None:
