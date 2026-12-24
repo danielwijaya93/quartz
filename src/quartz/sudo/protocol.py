@@ -176,7 +176,7 @@ def _is_unresolved_root_owned_safe_file(path: Path) -> bool:
         _check_root_owned_safe_path(path, expect_file=False)
         st = os.lstat(path)
         return stat.S_ISREG(st.st_mode)
-    except ValidationError, OSError:
+    except (ValidationError, OSError) as _exc:
         return False
 
 
