@@ -12,7 +12,8 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`openai.py`), catalog, registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
-| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP/AgentMail adapters, setup/doctor, proactive outbound threads, CLI, SQLite store) |
+| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP adapter, setup/doctor, proactive outbound threads, CLI, SQLite store) |
+| `src/quartz/sudo/` | Privilege-separated mobile sudo broker (offline root executor + Tailscale HTTPS WebAuthn Passkey UI + wake-up notifier) |
 | `src/quartz/herdr.py` | Background subagent worker orchestration and OSC 7501 / `herdr-core` integration |
 | `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
 | `src/quartz/mcp/` | MCP client and connection pool |
@@ -30,7 +31,8 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | TUI rendering or keybindings | `src/quartz/tui/native_dock.py`, `native_renderer.py`, `native_screens.py`, `native_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
-| Email channels (JMAP / AgentMail / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `agentmail.py`, `setup.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
+| Email channels (JMAP / Stalwart / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `setup.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
+| Mobile biometric sudo (`quartz sudo` / `sudo-req`) | `src/quartz/sudo/broker.py`, `web.py`, `webauthn.py`, `protocol.py`, `notifier.py`, `setup.py`, `cli.py` |
 
 ## Architecture Rules
 

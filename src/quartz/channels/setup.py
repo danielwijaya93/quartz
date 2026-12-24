@@ -57,8 +57,8 @@ __all__ = [
     "run_channel_setup",
 ]
 
-SetupMode = Literal["stalwart-native", "stalwart-docker", "remote-node", "agentmail"]
-_VALID_MODES: tuple[SetupMode, ...] = ("stalwart-native", "stalwart-docker", "remote-node", "agentmail")
+SetupMode = Literal["stalwart-native", "stalwart-docker", "remote-node"]
+_VALID_MODES: tuple[SetupMode, ...] = ("stalwart-native", "stalwart-docker", "remote-node")
 _STALWART_BIN_DEFAULT = Path("/usr/local/bin/stalwart")
 _DEFAULT_OUTPUT_DIR = Path.home() / ".quartz" / "channels"
 _SYSTEMD_USER_DIR = Path.home() / ".config" / "systemd" / "user"
@@ -844,7 +844,6 @@ def render_launchd_plist(
     allowed_senders: Sequence[str],
     jmap_url: str | None = None,
     password_file: Path | None = None,
-    api_key_file: Path | None = None,
     transport: str = "jmap",
     cwd: Path | None = None,
     executable: str = "quartz",
@@ -886,21 +885,6 @@ def render_launchd_plist(
             url,
             "--password-file",
             str(pw_path),
-            "--cwd",
-            str(work_dir),
-        ]
-    elif norm_transport == "agentmail":
-        key_path = api_key_file if api_key_file is not None else home / ".quartz" / "channels" / "agentmail.key"
-        args = [
-            executable,
-            "channel",
-            "email",
-            "--transport",
-            "agentmail",
-            "--inbox",
-            inbox,
-            "--api-key-file",
-            str(key_path),
             "--cwd",
             str(work_dir),
         ]
@@ -1076,7 +1060,6 @@ def _install_service_files(
     allowed_senders: list[str],
     jmap_url: str | None,
     password_file: Path,
-    api_key_file: Path,
     out_dir: Path,
     transport: str,
     quartz_bin: str,
@@ -1089,7 +1072,6 @@ def _install_service_files(
             allowed_senders=allowed_senders,
             jmap_url=jmap_url,
             password_file=password_file,
-            api_key_file=api_key_file,
             transport=transport,
             executable=quartz_bin,
             stdout_path=out_dir / "email.out.log",
@@ -1103,7 +1085,6 @@ def _install_service_files(
     unit = render_systemd_unit(
         inbox=inbox,
         allowed_senders=allowed_senders,
-        api_key_file=api_key_file,
         executable=quartz_bin,
         transport=transport,
         jmap_url=jmap_url,
@@ -1216,7 +1197,6 @@ def _setup_stalwart_server(
         allowed_senders=[norm_user_email.lower()],
         jmap_url=jmap_url,
         password_file=pw_file,
-        api_key_file=out_dir / "agentmail.key",
         out_dir=out_dir,
         transport="jmap",
         quartz_bin=quartz_bin,
@@ -1297,7 +1277,6 @@ def _setup_remote_node(
         allowed_senders=[norm_user.lower()],
         jmap_url=jmap_url,
         password_file=pw_file,
-        api_key_file=out_dir / "agentmail.key",
         out_dir=out_dir,
         transport="jmap",
         quartz_bin=quartz_bin,
@@ -1332,82 +1311,6 @@ def _setup_remote_node(
         jmap_url=jmap_url,
         inbox=norm_inbox,
         allowed_senders=(norm_user.lower(),),
-        files_written=tuple(files),
-        next_steps=next_steps,
-        systemd_unit_path=unit_path if install_service else None,
-        launchd_plist_path=plist_path if install_service else None,
-    )
-
-
-def _setup_agentmail(
-    *,
-    out_dir: Path,
-    user_email: str,
-    inbox: str,
-    api_key: str | None,
-    yes: bool,
-    quartz_bin: str,
-    install_service: bool,
-    is_macos: bool,
-    systemd_unit_dir: Path,
-    launchd_agents_dir: Path,
-    output_fn: Callable[[str], None],
-) -> SetupResult:
-    key_file = out_dir / "agentmail.key"
-    files: list[Path] = []
-    secret = api_key or os.getenv("AGENTMAIL_API_KEY") or ""
-    if not secret and not yes and not key_file.is_file():
-        secret = getpass.getpass("AgentMail API key: ").strip()
-    if secret:
-        write_private_file(key_file, f"{secret}\n", mode=0o600)
-        files.append(key_file)
-    elif not key_file.is_file():
-        raise ValueError(
-            "AgentMail setup requires an API key (via api_key param, AGENTMAIL_API_KEY, or existing agentmail.key)."
-        )
-
-    unit_path, plist_path = _install_service_files(
-        is_macos=is_macos,
-        install_service=install_service,
-        inbox=inbox,
-        allowed_senders=[user_email.lower()],
-        jmap_url=None,
-        password_file=out_dir / "jmap.password",
-        api_key_file=key_file,
-        out_dir=out_dir,
-        transport="agentmail",
-        quartz_bin=quartz_bin,
-        systemd_unit_dir=systemd_unit_dir,
-        launchd_agents_dir=launchd_agents_dir,
-    )
-    if is_macos:
-        if plist_path is not None and install_service:
-            files.append(plist_path)
-        next_steps = (
-            _service_start_step(is_macos=True, plist_path=plist_path, launchd_agents_dir=launchd_agents_dir),
-            f"tail -n 20 {out_dir / 'email.err.log'}",
-            "quartz channel doctor --send-test",
-        )
-    else:
-        if unit_path is not None and install_service:
-            files.append(unit_path)
-        next_steps = (
-            _service_start_step(is_macos=False, plist_path=None, launchd_agents_dir=launchd_agents_dir),
-            f"journalctl --user -u {SYSTEMD_UNIT_NAME} -n 20 --no-pager",
-            "quartz channel doctor --send-test",
-        )
-
-    output_fn(f"Configured AgentMail channel in {out_dir}")
-    output_fn("Next steps:")
-    for idx, step in enumerate(next_steps, 1):
-        output_fn(f"  {idx}. {step}")
-
-    return SetupResult(
-        mode="agentmail",
-        output_dir=out_dir,
-        jmap_url=None,
-        inbox=inbox,
-        allowed_senders=(user_email.lower(),),
         files_written=tuple(files),
         next_steps=next_steps,
         systemd_unit_path=unit_path if install_service else None,
@@ -1678,21 +1581,6 @@ def run_channel_setup(
         yes=yes,
         input_fn=input_fn,
     )
-
-    if chosen_mode == "agentmail":
-        return _setup_agentmail(
-            out_dir=out_dir,
-            user_email=eff_user,
-            inbox=eff_inbox,
-            api_key=api_key,
-            yes=yes,
-            quartz_bin=effective_quartz_bin,
-            install_service=install_service,
-            is_macos=is_macos,
-            systemd_unit_dir=eff_systemd_dir,
-            launchd_agents_dir=eff_launchd_dir,
-            output_fn=output_fn,
-        )
 
     if chosen_mode == "remote-node":
         eff_hostname = (

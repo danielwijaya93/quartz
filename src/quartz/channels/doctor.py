@@ -1,4 +1,4 @@
-"""Diagnostic engine for verifying Quartz email channel setups (JMAP & AgentMail)."""
+"""Diagnostic engine for verifying Quartz email channel setups (JMAP)."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from quartz.channels._common import (
     parse_tailscale_serve_port_443,
     sanitize_url,
 )
-from quartz.channels.agentmail import DEFAULT_API_BASE, DEFAULT_API_KEY_FILE, AgentMailAdapter
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE, JmapAdapter, JmapConfig, JmapSession
 from quartz.channels.outbound import send_proactive_email
 from quartz.channels.store import DEFAULT_STORE_PATH
@@ -57,7 +56,7 @@ __all__ = [
 
 CheckStatus = Literal["pass", "warn", "fail", "skip"]
 
-_SUPPORTED_TRANSPORTS = frozenset({"jmap", "agentmail"})
+_SUPPORTED_TRANSPORTS = frozenset({"jmap"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _TLS_WARN_DAYS = 21.0
 _PROBE_TIMEOUT_S = 5.0
@@ -90,7 +89,6 @@ _UNIT_VALUE_FLAGS: dict[str, str] = {
 
 _UNIT_PATH_FLAGS: dict[str, str] = {
     "--password-file": "password_file",
-    "--api-key-file": "api_key_file",
     "--state-db": "state_db",
 }
 
@@ -125,7 +123,6 @@ class DoctorOptions:
     jmap_url: str | None = None
     jmap_username: str | None = None
     password_file: Path | None = None
-    api_key_file: Path | None = None
     state_db: Path | None = None
     allow_senders: tuple[str, ...] = ()
     verify_tls: bool = True
@@ -209,7 +206,6 @@ class _ResolvedConfig:
     jmap_url: str | None
     jmap_username: str | None
     password_file: Path
-    api_key_file: Path
     state_db: Path
     allow_senders: tuple[str, ...]
     unit_path: Path
@@ -297,7 +293,7 @@ def parse_systemd_unit_execstart(source: str | Path) -> dict[str, Any]:
     """Parse ``ExecStart=`` from a systemd user unit file or text.
 
     Extracts ``transport``, ``inbox``, ``jmap_url``, ``jmap_username``,
-    ``password_file``, ``api_key_file``, ``state_db``, and ``allow_senders``.
+    ``password_file``, ``state_db``, and ``allow_senders``.
     Returns an empty dict if *source* is a missing file or has no ``ExecStart=``.
     """
     if isinstance(source, Path):
@@ -475,17 +471,11 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
     )
     if raw_transport:
         transport = raw_transport.lower()
-    elif jmap_url:
-        transport = "jmap"
-        transport_src = "inferred"
-    elif "api_key_file" in unit_data and "password_file" not in unit_data:
-        transport = "agentmail"
-        transport_src = "inferred"
-    elif "password_file" in unit_data:
+    elif jmap_url or "password_file" in unit_data:
         transport = "jmap"
         transport_src = "inferred"
     else:
-        transport = "agentmail"
+        transport = "jmap"
         transport_src = "default"
 
     jmap_username, user_src = _pick_str(
@@ -502,12 +492,6 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         options.password_file,
         unit_data.get("password_file"),
         DEFAULT_PASSWORD_FILE,
-        service_source=service_kind,
-    )
-    api_key_file, key_src = _pick_path(
-        options.api_key_file,
-        unit_data.get("api_key_file"),
-        DEFAULT_API_KEY_FILE,
         service_source=service_kind,
     )
     state_db, db_src = _pick_path(
@@ -529,7 +513,6 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         jmap_url=jmap_url,
         jmap_username=jmap_username,
         password_file=password_file,
-        api_key_file=api_key_file,
         state_db=state_db,
         allow_senders=allow_senders,
         unit_path=unit_path,
@@ -541,7 +524,6 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
             "jmap_url": url_src,
             "jmap_username": user_src,
             "password_file": pw_src,
-            "api_key_file": key_src,
             "state_db": db_src,
             "allow_senders": allow_src,
         },
@@ -643,7 +625,7 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
             name="config",
             status="fail",
             summary=f"Unsupported transport {cfg.transport!r}",
-            remediation="Use --transport jmap or --transport agentmail.",
+            remediation="Use --transport jmap.",
             details=details,
         )
 
@@ -701,10 +683,6 @@ def _check_credentials(cfg: _ResolvedConfig) -> tuple[DoctorCheck, str | None]:
         cred_path = cfg.password_file
         env_name = "QUARTZ_JMAP_PASSWORD"
         label = "JMAP password"
-    elif cfg.transport == "agentmail":
-        cred_path = cfg.api_key_file
-        env_name = "AGENTMAIL_API_KEY"
-        label = "AgentMail API key"
     else:
         return (
             DoctorCheck(
@@ -1298,65 +1276,6 @@ async def _check_jmap_discovery(
     return _describe_jmap_session(cfg, session), adapter
 
 
-async def _check_agentmail_api(
-    cfg: _ResolvedConfig,
-    secret: str | None,
-    http_client: httpx2.AsyncClient | None,
-) -> tuple[DoctorCheck, AgentMailAdapter | None]:
-    if not cfg.inbox or not secret:
-        return (
-            DoctorCheck(
-                name="agentmail_api",
-                status="skip",
-                summary="Skipped because config or credentials check failed",
-            ),
-            None,
-        )
-
-    owns_client = http_client is None
-    client = http_client or httpx2.AsyncClient(timeout=15.0)
-    adapter = AgentMailAdapter(inbox_id=cfg.inbox, api_key=secret, http_client=client, send_retry_attempts=1)
-    url = f"{DEFAULT_API_BASE}/inboxes/{quote(cfg.inbox, safe='')}/messages"
-    try:
-        resp = await client.get(url, params={"limit": 1}, headers={"Authorization": f"Bearer {secret}"})
-        resp.raise_for_status()
-        resp.json()
-    except httpx2.HTTPStatusError as exc:
-        code = exc.response.status_code
-        if code in (401, 403):
-            summary = f"AgentMail authentication failed (HTTP {code})"
-            fix = "Verify the API key in --api-key-file or AGENTMAIL_API_KEY."
-        elif code == 404:
-            summary = f"AgentMail inbox {cfg.inbox!r} not found (HTTP 404)"
-            fix = "Verify --inbox matches an existing AgentMail inbox ID/address."
-        else:
-            summary = _redact_secret(f"AgentMail API returned HTTP {code}", secret)
-            fix = "Check AgentMail service status and inbox configuration."
-        if owns_client:
-            await client.aclose()
-        return DoctorCheck(name="agentmail_api", status="fail", summary=summary, remediation=fix), None
-    except Exception as exc:
-        if owns_client:
-            await client.aclose()
-        return (
-            DoctorCheck(
-                name="agentmail_api",
-                status="fail",
-                summary=_redact_secret(f"AgentMail API check failed: {exc}", secret),
-                remediation="Verify network connectivity to api.agentmail.to and API key validity.",
-            ),
-            None,
-        )
-
-    check = DoctorCheck(
-        name="agentmail_api",
-        status="pass",
-        summary=f"AgentMail inbox {cfg.inbox} reachable",
-        details={"inbox": cfg.inbox, "api_base": DEFAULT_API_BASE},
-    )
-    return check, adapter
-
-
 def _check_launchd_service(
     cfg: _ResolvedConfig,
     run_cmd: Callable[[list[str], float], tuple[int, str, str]],
@@ -1602,14 +1521,11 @@ async def _check_send_test(
     )
 
 
-async def _close_adapter(adapter: ChannelAdapter | None, *, owns_agentmail_client: bool) -> None:
+async def _close_adapter(adapter: ChannelAdapter | None) -> None:
     if adapter is None:
         return
     with suppress(Exception):
         await adapter.close()
-    if owns_agentmail_client and isinstance(adapter, AgentMailAdapter):
-        with suppress(Exception):
-            await adapter._client.aclose()
 
 
 async def run_channel_doctor(
@@ -1646,7 +1562,7 @@ async def run_channel_doctor(
         lp_chk = await _check_local_ports_async(cfg, options, local_names, run_cmd, tcp_connect)
         return ts_chk, lp_chk
 
-    async def _run_api_check() -> tuple[DoctorCheck | None, ChannelAdapter | None, bool]:
+    async def _run_api_check() -> tuple[DoctorCheck | None, ChannelAdapter | None]:
         if cfg.transport == "jmap":
             if config_check.status == "fail":
                 return (
@@ -1656,24 +1572,9 @@ async def run_channel_doctor(
                         summary="Skipped because config check failed",
                     ),
                     None,
-                    False,
                 )
-            chk, adp = await _check_jmap_discovery(cfg, options, secret, http_client)
-            return chk, adp, False
-        if cfg.transport == "agentmail":
-            if config_check.status == "fail":
-                return (
-                    DoctorCheck(
-                        name="agentmail_api",
-                        status="skip",
-                        summary="Skipped because config check failed",
-                    ),
-                    None,
-                    False,
-                )
-            chk, adp = await _check_agentmail_api(cfg, secret, http_client)
-            return chk, adp, http_client is None
-        return None, None, False
+            return await _check_jmap_discovery(cfg, options, secret, http_client)
+        return None, None
 
     async def _run_tls_check() -> DoctorCheck | None:
         if cfg.transport != "jmap":
@@ -1681,12 +1582,11 @@ async def run_channel_doctor(
         return await _check_tls_mail_ports_async(cfg, options, inspect_tls, now_ts)
 
     adapter: ChannelAdapter | None = None
-    owns_agentmail_client = False
     try:
         (
             (ts_check, local_ports_check),
             tls_check,
-            (api_check, adapter, owns_agentmail_client),
+            (api_check, adapter),
             svc_check,
             db_check,
         ) = await asyncio.gather(
@@ -1710,7 +1610,7 @@ async def run_channel_doctor(
         if options.send_test:
             checks.append(await _check_send_test(cfg, options, adapter, secret))
     finally:
-        await _close_adapter(adapter, owns_agentmail_client=owns_agentmail_client)
+        await _close_adapter(adapter)
 
     return DoctorReport(
         transport=cfg.transport,

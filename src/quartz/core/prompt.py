@@ -131,6 +131,42 @@ def _mcp_tool_counts() -> dict[str, int]:
     }
 
 
+def resolve_quartz_docs() -> tuple[Path | None, Path | None]:
+    """Locate Quartz's own ``README.md`` and ``docs/`` directory (source checkout or wheel bundle)."""
+    pkg_dir = Path(__file__).resolve().parents[1]  # .../quartz
+    repo_root = pkg_dir.parents[1] if pkg_dir.parent.name == "src" else None
+    for base in (repo_root, pkg_dir / "_docs"):
+        if base is None:
+            continue
+        readme = base / "README.md"
+        docs_dir = base / "docs"
+        if readme.is_file() or docs_dir.is_dir():
+            return (readme if readme.is_file() else None, docs_dir if docs_dir.is_dir() else None)
+    return None, None
+
+
+def _format_quartz_docs_section() -> str | None:
+    readme, docs_dir = resolve_quartz_docs()
+    if readme is None and docs_dir is None:
+        return None
+    lines = [
+        "## Quartz Documentation",
+        "",
+        "Read only when the user asks about Quartz itself, its setup, troubleshooting, or CLI features. "
+        "Resolve `docs/...` paths under Additional docs, not `cwd`:",
+    ]
+    if readme is not None:
+        lines.append(f"- Main documentation: `{readme}`")
+    if docs_dir is not None:
+        lines.append(f"- Additional docs: `{docs_dir}`")
+    lines.append(
+        "- Topics: email channel & Stalwart JMAP (`README.md`, `docs/CHANNEL_MAINTENANCE.md`, `quartz channel doctor`), "
+        "mobile biometric sudo (`README.md`, `quartz sudo doctor`, `sudo-req`), providers/auth (`quartz auth`), "
+        "MCP (`quartz mcp`), sandboxes (`README.md`), codebase map (`docs/CODEBASE_MAP.md`)."
+    )
+    return "\n".join(lines)
+
+
 def build_system_prompt(
     cwd: Path | None = None,
     *,
@@ -167,7 +203,13 @@ def build_system_prompt(
             "(throwaway scripts, intermediate data, and scratch files go here—keep the repo clean; "
             "`scratch()` returns this path)"
         )
+    if channel:
+        env_block += "\nChannel: email (JMAP / Stalwart; run `quartz channel doctor` to inspect or diagnose)"
     sections.append(env_block)
+
+    docs_section = _format_quartz_docs_section()
+    if docs_section is not None:
+        sections.append(docs_section)
 
     if not headless and channel:
         workflow_block = (
