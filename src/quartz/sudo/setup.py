@@ -547,8 +547,11 @@ def run_setup(
     )
 
     for _ in range(50):
-        if CTRL_SOCK.exists():
-            break
+        try:
+            if ipc_call(CTRL_SOCK, {"action": "ping"}, timeout=1.0).get("ok"):
+                break
+        except OSError:
+            pass
         time.sleep(0.1)
 
     if skip_enroll:
