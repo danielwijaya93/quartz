@@ -140,7 +140,11 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
                         }
                     },
                     **(
-                        {"onSuccessUpdateEmail": {"#sub1": {f"mailboxIds/{drafts_id}": None, f"mailboxIds/{sent_id}": True}}}
+                        {
+                            "onSuccessUpdateEmail": {
+                                "#sub1": {f"mailboxIds/{drafts_id}": None, f"mailboxIds/{sent_id}": True}
+                            }
+                        }
                         if sent_id and sent_id != drafts_id
                         else {}
                     ),

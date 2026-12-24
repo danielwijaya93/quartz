@@ -52,6 +52,8 @@ TRUSTED_BIN_DIRS: tuple[str, ...] = (
     "/sbin",
     "/usr/local/bin",
     "/usr/local/sbin",
+    "/usr/lib",
+    "/usr/libexec",
 )
 
 # Unicode bidirectional / invisible control characters that can visually spoof commands.

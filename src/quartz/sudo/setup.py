@@ -579,7 +579,11 @@ def run_doctor() -> int:
 
     ts = subprocess.run(["tailscale", "serve", "status"], capture_output=True, text=True)
     has_serve = str(WEB_SOCK) in ts.stdout
-    _check("tailscale serve", has_serve, f"unix:{WEB_SOCK} configured" if has_serve else "not found in tailscale serve status")
+    _check(
+        "tailscale serve",
+        has_serve,
+        f"unix:{WEB_SOCK} configured" if has_serve else "not found in tailscale serve status",
+    )
 
     return 0 if ok_all else 1
 
@@ -607,5 +611,7 @@ def run_uninstall(*, purge: bool = False) -> int:
         for d in (CONFIG_DIR, LOG_DIR):
             if d.exists():
                 shutil.rmtree(d)
-    print("Quartz Sudo Broker uninstalled. (If desired, remove the Tailscale serve rule with `tailscale serve status`.)")
+    print(
+        "Quartz Sudo Broker uninstalled. (If desired, remove the Tailscale serve rule with `tailscale serve status`.)"
+    )
     return 0

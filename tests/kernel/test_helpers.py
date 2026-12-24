@@ -1012,8 +1012,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     # Fresh install (no custom helpers.py) must not reference personal/project-only helpers.
     assert "verify" not in prompt
     assert "wait(" not in prompt
-    # budget: grows only when AGENTS.md/skills demand it (phase-batching paragraph)
-    assert estimate_text_tokens(prompt) < 1050
+    # budget: grows only when AGENTS.md/skills demand it (includes compact Quartz Docs pointer)
+    assert estimate_text_tokens(prompt) < 1180
     assert "Chain aggressively in ONE cell" not in prompt
     assert "Change files surgically" not in prompt
 

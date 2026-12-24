@@ -241,7 +241,9 @@ def _render_approval_page(req: dict[str, Any], nonce: str) -> str:
         files_block = ""
 
     disabled = " disabled" if status != "pending" else ""
-    status_banner = "" if status == "pending" else f'<div class="warn">Request status: <strong>{html.escape(status)}</strong></div>'
+    status_banner = (
+        "" if status == "pending" else f'<div class="warn">Request status: <strong>{html.escape(status)}</strong></div>'
+    )
 
     js = f"""
 {_WEBAUTHN_HELPERS_JS}
@@ -579,7 +581,9 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 if not res.get("ok"):
                     self._send_html(
                         404,
-                        _render_simple_page("Request Unavailable", str(res.get("error", "Not found or expired.")), nonce),
+                        _render_simple_page(
+                            "Request Unavailable", str(res.get("error", "Not found or expired.")), nonce
+                        ),
                         nonce,
                     )
                     return
@@ -595,7 +599,9 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 if not res.get("ok"):
                     self._send_html(
                         404,
-                        _render_simple_page("Enrollment Expired", str(res.get("error", "Invalid or expired token.")), nonce),
+                        _render_simple_page(
+                            "Enrollment Expired", str(res.get("error", "Invalid or expired token.")), nonce
+                        ),
                         nonce,
                     )
                     return
@@ -667,7 +673,9 @@ def _notify_worker(ctrl_sock: Path, notify_file: Path, stop_event: threading.Eve
             res = ipc_call(ctrl_sock, {"action": "wait_notify", "timeout_s": 20.0}, timeout=25.0)
             event = res.get("event")
             if event:
-                notify_cfg = json.loads(notify_file.read_text(encoding="utf-8")) if notify_file.exists() else {"type": "none"}
+                notify_cfg = (
+                    json.loads(notify_file.read_text(encoding="utf-8")) if notify_file.exists() else {"type": "none"}
+                )
                 send_wakeup(notify_cfg, event)
         except Exception as exc:
             if not stop_event.is_set():
