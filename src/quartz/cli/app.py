@@ -25,6 +25,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "_handle_auth_cli": ("quartz.cli.subcommands", "_handle_auth_cli"),
     "_handle_channel_cli": ("quartz.channels.cli", "_handle_channel_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
+    "_handle_sudo_cli": ("quartz.sudo.cli", "_handle_sudo_cli"),
     "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
     "resolve_context_tokens": ("quartz.providers.registry", "resolve_context_tokens"),
     "build_provider": ("quartz.providers.selection", "build_provider"),
@@ -473,6 +474,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "channel":
         _get_attr("_handle_channel_cli")(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "sudo":
+        _get_attr("_handle_sudo_cli")(sys.argv[2:])
         return
 
     received_sigterm = False
