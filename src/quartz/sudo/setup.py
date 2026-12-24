@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -179,23 +180,34 @@ def _install_runtime_files() -> None:
 
 
 def _ensure_daemon_python(*, is_macos: bool = IS_MACOS) -> str:
-    """Return a root-owned Python interpreter with ``cryptography`` installed."""
+    """Return a root-owned Python 3.12+ interpreter with ``cryptography`` installed."""
     sys_py = "/usr/bin/python3"
-    probe = subprocess.run([sys_py, "-c", "import cryptography"], capture_output=True)
+    probe = subprocess.run(
+        [sys_py, "-s", "-c", "import sys, cryptography; assert sys.version_info >= (3, 12)"],
+        capture_output=True,
+    )
     if probe.returncode == 0:
         return sys_py
     if not is_macos:
         raise RuntimeError(
-            "System /usr/bin/python3 is missing `cryptography`. Install it with: sudo apt install python3-cryptography"
+            "System /usr/bin/python3 (3.12+) is missing `cryptography`. Install it with: sudo apt install python3-cryptography"
         )
 
-    # On macOS, create a root-owned venv under /usr/local/lib/quartz-sudo/.venv with cryptography.
+    # On macOS, create a root-owned venv under /usr/local/lib/quartz-sudo/.venv using a
+    # world-accessible Python (outside $HOME so `_www` can execute it) with `cryptography`.
     venv_dir = RUNTIME_DIR / ".venv"
     venv_py = venv_dir / "bin" / "python3"
     if not venv_py.exists():
-        base_py = sys.executable if Path(sys.executable).exists() else sys_py
+        candidates = (
+            "/opt/homebrew/bin/python3.14",
+            "/opt/homebrew/bin/python3.13",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            sys.executable,
+        )
+        base_py = next((c for c in candidates if c and Path(c).exists()), sys_py)
         subprocess.run([base_py, "-m", "venv", str(venv_dir)], check=True)
-    has_crypto = subprocess.run([str(venv_py), "-c", "import cryptography"], capture_output=True)
+    has_crypto = subprocess.run([str(venv_py), "-s", "-c", "import cryptography"], capture_output=True)
     if has_crypto.returncode != 0:
         uv_bin = shutil.which("uv")
         if uv_bin:
@@ -524,6 +536,11 @@ def run_setup(
         ["tailscale", "serve", "--bg", f"--https={port}", f"unix:{WEB_SOCK}"],
         check=True,
     )
+
+    for _ in range(50):
+        if CTRL_SOCK.exists():
+            break
+        time.sleep(0.1)
 
     if skip_enroll:
         print("6/6 Skipping passkey enrollment (--skip-enroll). Run `sudo quartz sudo enroll` when ready.")

@@ -525,7 +525,7 @@ wheels = [
 
 [[package]]
 name = "quartz-agent"
-version = "0.95.1"
+version = "0.95.2"
 source = { editable = "." }
 dependencies = [
     { name = "httpx2" },
