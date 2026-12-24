@@ -11,17 +11,21 @@ import json
 import os
 import socket
 import stat
+import sys
 import unicodedata
 from pathlib import Path
 from typing import Any
+
+IS_MACOS = sys.platform == "darwin"
 
 # Default runtime paths
 RUNTIME_DIR = Path("/usr/local/lib/quartz-sudo")
 CONFIG_DIR = Path("/etc/quartz-sudo")
 STATE_DIR = Path("/var/lib/quartz-sudo")
 LOG_DIR = Path("/var/log/quartz-sudo")
-RUN_DIR = Path("/run/quartz-sudo")
-WEB_RUN_DIR = Path("/run/quartz-sudo-web")
+RUN_DIR = Path("/var/run/quartz-sudo") if IS_MACOS else Path("/run/quartz-sudo")
+WEB_RUN_DIR = Path("/var/run/quartz-sudo-web") if IS_MACOS else Path("/run/quartz-sudo-web")
+DEFAULT_EXEC_CWD = "/var/root" if IS_MACOS else "/root"
 
 REQ_SOCK = RUN_DIR / "req.sock"
 CTRL_SOCK = RUN_DIR / "ctrl.sock"

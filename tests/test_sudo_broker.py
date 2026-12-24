@@ -615,3 +615,64 @@ def test_web_serves_over_unix_domain_socket(tmp_path: Path) -> None:
     assert b"200 OK" in resp
     assert b'"quartz-sudo-web"' in resp
 
+
+def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) -> None:
+    import plistlib
+
+    from quartz.sudo.broker import _unpack_macos_xucred
+    from quartz.sudo.setup import (
+        _detect_existing_email_channel,
+        render_launchd_broker_plist,
+        render_launchd_web_plist,
+    )
+
+    # 1. macOS xucred unpacking (version=0, uid=501, ngroups=1, pad=0, gid=20)
+    raw_xucred = struct.pack("IIh2x16I", 0, 501, 1, 20, *([0] * 15))
+    assert _unpack_macos_xucred(raw_xucred) == (501, 20)
+
+    # 2. LaunchDaemon plists
+    broker_p = plistlib.loads(render_launchd_broker_plist("/usr/local/lib/quartz-sudo/.venv/bin/python3"))
+    assert broker_p["Label"] == "com.quartz.sudo.broker"
+    assert broker_p["UserName"] == "root"
+    assert broker_p["ProgramArguments"][0] == "/usr/local/lib/quartz-sudo/.venv/bin/python3"
+
+    web_p = plistlib.loads(render_launchd_web_plist("/usr/local/lib/quartz-sudo/.venv/bin/python3", "_www"))
+    assert web_p["Label"] == "com.quartz.sudo.web"
+    assert web_p["UserName"] == "_www"
+    assert "quartz.sudo.web" in web_p["ProgramArguments"]
+
+    # 3. Auto-detect macOS LaunchAgent email channel
+    pw_file = tmp_path / "jmap.password"
+    pw_file.write_text("mac-jmap-secret\n", encoding="utf-8")
+    la_dir = tmp_path / "Library/LaunchAgents"
+    la_dir.mkdir(parents=True)
+    (la_dir / "com.quartz.channel.email.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "com.quartz.channel.email",
+                "ProgramArguments": [
+                    "/Users/daniel/.local/bin/quartz",
+                    "channel",
+                    "email",
+                    "--transport",
+                    "jmap",
+                    "--inbox",
+                    "macmini@q.network",
+                    "--jmap-url",
+                    "https://dw-yoga.tail67cef1.ts.net",
+                    "--password-file",
+                    str(pw_file),
+                    "--allow",
+                    "daniel@q.network",
+                ],
+            }
+        )
+    )
+    detected = _detect_existing_email_channel(tmp_path)
+    assert detected is not None
+    assert detected["from_addr"] == "macmini@q.network"
+    assert detected["to_addr"] == "daniel@q.network"
+    assert detected["jmap_url"] == "https://dw-yoga.tail67cef1.ts.net"
+    assert detected["password"] == "mac-jmap-secret"
+
+

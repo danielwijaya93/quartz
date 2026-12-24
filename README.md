@@ -244,9 +244,9 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 
 ### Prerequisites
 
-- Linux with `systemd` and `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
-- System `python3-cryptography` (on Debian/Ubuntu: `sudo apt install python3-cryptography`; optional `qrencode` for terminal QR codes).
-- A phone with biometrics connected to the same tailnet.
+- **Linux** (`systemd`) or **macOS** (`launchd`) with `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
+- On Linux: system `python3-cryptography` (Debian/Ubuntu: `sudo apt install python3-cryptography`). On macOS, `quartz sudo setup` automatically creates a root-owned venv with `cryptography`.
+- Optional `qrencode` for terminal QR codes; a phone with biometrics connected to the same tailnet.
 
 ### Setup & Usage
 

@@ -43,6 +43,7 @@ from quartz.sudo.protocol import (
     CTRL_SOCK,
     DEFAULT_CMD_TIMEOUT_SECONDS,
     DEFAULT_COOLDOWN_SECONDS,
+    DEFAULT_EXEC_CWD,
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_REQUESTS_PER_HOUR,
     DEFAULT_OUTPUT_TAIL_BYTES,
@@ -100,7 +101,7 @@ class BrokerConfig:
     output_tail_bytes: int = DEFAULT_OUTPUT_TAIL_BYTES
     trusted_dirs: tuple[str, ...] = TRUSTED_BIN_DIRS
     check_root_ownership: bool = True
-    exec_cwd: str = "/root"
+    exec_cwd: str = DEFAULT_EXEC_CWD
     web_group: str = "sudobroker"
     req_group: str = ""
 
@@ -126,7 +127,7 @@ class BrokerConfig:
             output_tail_bytes=int(data.get("output_tail_bytes", DEFAULT_OUTPUT_TAIL_BYTES)),
             trusted_dirs=tuple(data.get("trusted_dirs", TRUSTED_BIN_DIRS)),
             check_root_ownership=bool(data.get("check_root_ownership", True)),
-            exec_cwd=str(data.get("exec_cwd", "/root")),
+            exec_cwd=str(data.get("exec_cwd", DEFAULT_EXEC_CWD)),
             web_group=str(data.get("web_group", "sudobroker")),
             req_group=str(data.get("req_group", "")),
         )
@@ -180,8 +181,25 @@ class PendingEnrollment:
     result: dict[str, Any] | None = None
 
 
+def _unpack_macos_xucred(raw: bytes) -> tuple[int, int]:
+    """Unpack macOS ``struct xucred`` (version, uid, ngroups, groups[16]) -> ``(uid, gid)``."""
+    _version, uid, ngroups = struct.unpack_from("IIh", raw, 0)
+    # 2 bytes padding before cr_groups[16] (unsigned ints) on 64-bit Darwin.
+    gid = struct.unpack_from("I", raw, 12)[0] if ngroups > 0 and len(raw) >= 16 else 0
+    return int(uid), int(gid)
+
+
 def _get_peer_cred(conn: socket.socket) -> tuple[int, int, int]:
-    """Return ``(pid, uid, gid)`` of the connected Unix domain socket peer."""
+    """Return ``(pid, uid, gid)`` of the connected Unix domain socket peer (Linux & macOS)."""
+    if sys.platform == "darwin":
+        sol_local = 0
+        local_peercred = 0x001
+        local_peerpid = 0x002
+        raw_cred = conn.getsockopt(sol_local, local_peercred, 76)
+        uid, gid = _unpack_macos_xucred(raw_cred)
+        raw_pid = conn.getsockopt(sol_local, local_peerpid, struct.calcsize("i"))
+        pid = struct.unpack("i", raw_pid)[0]
+        return pid, uid, gid
     creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
     pid, uid, gid = struct.unpack("3i", creds)
     return pid, uid, gid
@@ -678,7 +696,7 @@ class SudoBroker:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.cfg.exec_cwd,
-                env=FIXED_ENV,
+                env={**FIXED_ENV, "HOME": self.cfg.exec_cwd},
                 start_new_session=True,
                 close_fds=True,
                 preexec_fn=lambda: _apply_child_rlimits(self.cfg.cmd_timeout_s),

@@ -1,7 +1,7 @@
 """Automated setup, passkey enrollment, diagnostics, and uninstall for ``quartz sudo``.
 
-Mirrors ``quartz channel setup`` / ``quartz channel doctor`` so users only need
-``sudo quartz sudo setup`` and never have to follow a manual installation guide.
+Supports both Linux (``systemd``) and macOS (``launchd`` LaunchDaemons) so users
+only need ``sudo "$(which quartz)" sudo setup`` on any machine in their tailnet.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import grp
 import json
 import os
+import plistlib
 import pwd
 import re
 import shutil
@@ -23,10 +24,13 @@ from quartz.sudo.protocol import (
     CONFIG_FILE,
     CREDENTIALS_FILE,
     CTRL_SOCK,
+    DEFAULT_EXEC_CWD,
     DEFAULT_PORT,
+    IS_MACOS,
     LOG_DIR,
     NOTIFY_FILE,
     REQ_SOCK,
+    RUN_DIR,
     RUNTIME_DIR,
     WEB_RUN_DIR,
     WEB_SOCK,
@@ -37,8 +41,16 @@ from quartz.sudo.webauthn import load_credentials
 SYSTEMD_DIR = Path("/etc/systemd/system")
 BROKER_UNIT = SYSTEMD_DIR / "quartz-sudo-broker.service"
 WEB_UNIT = SYSTEMD_DIR / "quartz-sudo-web.service"
+
+LAUNCHD_DAEMONS_DIR = Path("/Library/LaunchDaemons")
+BROKER_LAUNCHD_LABEL = "com.quartz.sudo.broker"
+WEB_LAUNCHD_LABEL = "com.quartz.sudo.web"
+BROKER_PLIST = LAUNCHD_DAEMONS_DIR / f"{BROKER_LAUNCHD_LABEL}.plist"
+WEB_PLIST = LAUNCHD_DAEMONS_DIR / f"{WEB_LAUNCHD_LABEL}.plist"
+
 SUDO_REQ_BIN = Path("/usr/local/bin/sudo-req")
-WEB_USER = "sudobroker"
+LINUX_WEB_USER = "sudobroker"
+MACOS_WEB_USER = "_www"
 
 _RUNTIME_MODULES = ("protocol.py", "webauthn.py", "broker.py", "web.py", "notifier.py")
 
@@ -59,7 +71,9 @@ def _detect_tailscale_dns() -> str:
     data = json.loads(proc.stdout)
     dns = str(data.get("Self", {}).get("DNSName", "")).rstrip(".")
     if not dns:
-        raise RuntimeError("Could not detect Tailscale MagicDNS name. Ensure Tailscale is connected and MagicDNS/HTTPS are enabled.")
+        raise RuntimeError(
+            "Could not detect Tailscale MagicDNS name. Ensure Tailscale is connected and MagicDNS/HTTPS are enabled."
+        )
     return dns
 
 
@@ -70,32 +84,75 @@ def _detect_target_user(explicit_user: str | None) -> tuple[str, int, str]:
     return pw.pw_name, pw.pw_uid, gr.gr_name
 
 
+def _parse_channel_cli_args(args: list[str]) -> dict[str, str]:
+    """Extract ``--inbox``, ``--allow``, ``--password-file``, and ``--jmap-url`` from argv."""
+    found: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        for flag, key in (
+            ("--inbox", "inbox"),
+            ("--allow", "allow"),
+            ("--password-file", "password_file"),
+            ("--jmap-url", "jmap_url"),
+        ):
+            if tok == flag and i + 1 < len(args):
+                found.setdefault(key, args[i + 1])
+                i += 1
+                break
+            if tok.startswith(f"{flag}="):
+                found.setdefault(key, tok.split("=", 1)[1])
+                break
+        i += 1
+    return found
+
+
 def _detect_existing_email_channel(target_home: Path) -> dict[str, Any] | None:
-    """Auto-detect existing ``quartz-channel-email.service`` JMAP settings if present."""
+    """Auto-detect existing ``quartz channel email`` JMAP settings (Linux systemd or macOS launchd)."""
+    found: dict[str, str] = {}
+
+    plist = target_home / "Library/LaunchAgents/com.quartz.channel.email.plist"
     unit = target_home / ".config/systemd/user/quartz-channel-email.service"
-    if not unit.exists():
+
+    from_plist = False
+    if plist.is_file():
+        from_plist = True
+        try:
+            data = plistlib.loads(plist.read_bytes())
+            prog_args = data.get("ProgramArguments")
+            if isinstance(prog_args, list):
+                found = _parse_channel_cli_args([str(x) for x in prog_args])
+        except Exception:
+            found = {}
+    elif unit.is_file():
+        text = unit.read_text(encoding="utf-8", errors="ignore")
+        for flag, key in (
+            ("--inbox", "inbox"),
+            ("--allow", "allow"),
+            ("--password-file", "password_file"),
+            ("--jmap-url", "jmap_url"),
+        ):
+            m = re.search(rf"{re.escape(flag)}(?:=|\s+)(\S+)", text)
+            if m:
+                found[key] = m.group(1)
+
+    if not (found.get("inbox") and found.get("allow") and found.get("password_file")):
         return None
-    text = unit.read_text(encoding="utf-8", errors="ignore")
-    m_inbox = re.search(r"--inbox\s+(\S+)", text)
-    m_allow = re.search(r"--allow\s+(\S+)", text)
-    m_pass = re.search(r"--password-file\s+(\S+)", text)
-    m_url = re.search(r"--jmap-url\s+(\S+)", text)
-    if not (m_inbox and m_allow and m_pass):
-        return None
-    # Prefer loopback Stalwart if local stalwart is active; otherwise use configured URL.
-    jmap_url = "http://127.0.0.1:8080"
-    if m_url and "127.0.0.1" not in m_url.group(1):
+
+    jmap_url = found.get("jmap_url") or "http://127.0.0.1:8080"
+    if not from_plist and not IS_MACOS and "127.0.0.1" not in jmap_url:
         res = subprocess.run(["systemctl", "is-active", "stalwart.service"], capture_output=True, text=True)
-        if res.returncode != 0:
-            jmap_url = m_url.group(1)
-    pass_path = Path(m_pass.group(1))
+        if res.returncode == 0:
+            jmap_url = "http://127.0.0.1:8080"
+
+    pass_path = Path(found["password_file"])
     if not pass_path.exists():
         return None
     return {
         "type": "jmap",
         "jmap_url": jmap_url,
-        "from_addr": m_inbox.group(1),
-        "to_addr": m_allow.group(1),
+        "from_addr": found["inbox"],
+        "to_addr": found["allow"],
         "password": pass_path.read_text(encoding="utf-8").strip(),
     }
 
@@ -105,7 +162,6 @@ def _install_runtime_files() -> None:
     pkg_root = RUNTIME_DIR / "quartz" / "sudo"
     pkg_root.mkdir(parents=True, exist_ok=True)
 
-    # Create minimal __init__.py files so `PYTHONPATH=/usr/local/lib/quartz-sudo python3 -m quartz.sudo.broker` works.
     for init_file in (RUNTIME_DIR / "quartz" / "__init__.py", pkg_root / "__init__.py"):
         init_file.write_text('"""Quartz sudo immutable runtime."""\n', encoding="utf-8")
         os.chown(init_file, 0, 0)
@@ -122,22 +178,56 @@ def _install_runtime_files() -> None:
         os.chmod(d, 0o755)
 
 
-def _ensure_web_user() -> tuple[int, int]:
+def _ensure_daemon_python(*, is_macos: bool = IS_MACOS) -> str:
+    """Return a root-owned Python interpreter with ``cryptography`` installed."""
+    sys_py = "/usr/bin/python3"
+    probe = subprocess.run([sys_py, "-c", "import cryptography"], capture_output=True)
+    if probe.returncode == 0:
+        return sys_py
+    if not is_macos:
+        raise RuntimeError(
+            "System /usr/bin/python3 is missing `cryptography`. Install it with: sudo apt install python3-cryptography"
+        )
+
+    # On macOS, create a root-owned venv under /usr/local/lib/quartz-sudo/.venv with cryptography.
+    venv_dir = RUNTIME_DIR / ".venv"
+    venv_py = venv_dir / "bin" / "python3"
+    if not venv_py.exists():
+        base_py = sys.executable if Path(sys.executable).exists() else sys_py
+        subprocess.run([base_py, "-m", "venv", str(venv_dir)], check=True)
+    has_crypto = subprocess.run([str(venv_py), "-c", "import cryptography"], capture_output=True)
+    if has_crypto.returncode != 0:
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            subprocess.run([uv_bin, "pip", "install", "--python", str(venv_py), "cryptography"], check=True)
+        else:
+            subprocess.run([str(venv_py), "-m", "pip", "install", "cryptography"], check=True)
+    subprocess.run(["chown", "-R", "0:0", str(venv_dir)], check=True)
+    return str(venv_py)
+
+
+def _ensure_web_user(*, is_macos: bool = IS_MACOS) -> tuple[str, int, int, str]:
+    """Return ``(username, uid, gid, groupname)`` for the unprivileged web daemon."""
+    if is_macos:
+        pw = pwd.getpwnam(MACOS_WEB_USER)
+        gr = grp.getgrgid(pw.pw_gid)
+        return pw.pw_name, pw.pw_uid, pw.pw_gid, gr.gr_name
+
     try:
-        pw = pwd.getpwnam(WEB_USER)
-        return pw.pw_uid, pw.pw_gid
+        pw = pwd.getpwnam(LINUX_WEB_USER)
     except KeyError:
         subprocess.run(
-            ["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", WEB_USER],
+            ["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", LINUX_WEB_USER],
             check=True,
         )
-        pw = pwd.getpwnam(WEB_USER)
-        return pw.pw_uid, pw.pw_gid
+        pw = pwd.getpwnam(LINUX_WEB_USER)
+    gr = grp.getgrgid(pw.pw_gid)
+    return pw.pw_name, pw.pw_uid, pw.pw_gid, gr.gr_name
 
 
-def _install_sudo_req_wrapper() -> None:
+def _install_sudo_req_wrapper(python_bin: str = "/usr/bin/python3") -> None:
     """Install a standalone root-owned ``/usr/local/bin/sudo-req`` CLI wrapper."""
-    script = f"""#!/usr/bin/python3
+    script = f"""#!{python_bin}
 import argparse
 import sys
 sys.path.insert(0, "{RUNTIME_DIR}")
@@ -187,12 +277,13 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 """
+    SUDO_REQ_BIN.parent.mkdir(parents=True, exist_ok=True)
     SUDO_REQ_BIN.write_text(script, encoding="utf-8")
     os.chown(SUDO_REQ_BIN, 0, 0)
     os.chmod(SUDO_REQ_BIN, 0o755)
 
 
-def _write_systemd_units() -> None:
+def _write_systemd_units(python_bin: str, web_user: str, web_group: str) -> None:
     broker_service = f"""[Unit]
 Description=Quartz Privileged Sudo Broker (Root, Offline)
 After=local-fs.target
@@ -202,7 +293,7 @@ Type=simple
 User=root
 Group=root
 Environment=PYTHONPATH={RUNTIME_DIR}
-ExecStart=/usr/bin/python3 -m quartz.sudo.broker --config {CONFIG_FILE}
+ExecStart={python_bin} -m quartz.sudo.broker --config {CONFIG_FILE}
 RuntimeDirectory=quartz-sudo
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
@@ -222,10 +313,10 @@ Requires=quartz-sudo-broker.service
 
 [Service]
 Type=simple
-User={WEB_USER}
-Group={WEB_USER}
+User={web_user}
+Group={web_group}
 Environment=PYTHONPATH={RUNTIME_DIR}
-ExecStart=/usr/bin/python3 -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
+ExecStart={python_bin} -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
 RuntimeDirectory={WEB_RUN_DIR.name}
 RuntimeDirectoryMode=0700
 NoNewPrivileges=yes
@@ -244,6 +335,71 @@ WantedBy=multi-user.target
     WEB_UNIT.write_text(web_service, encoding="utf-8")
     os.chmod(BROKER_UNIT, 0o644)
     os.chmod(WEB_UNIT, 0o644)
+
+
+def render_launchd_broker_plist(python_bin: str) -> bytes:
+    """Render macOS LaunchDaemon plist for ``quartz-sudo-broker`` (root)."""
+    data: dict[str, Any] = {
+        "Label": BROKER_LAUNCHD_LABEL,
+        "ProgramArguments": [python_bin, "-m", "quartz.sudo.broker", "--config", str(CONFIG_FILE)],
+        "EnvironmentVariables": {"PYTHONPATH": str(RUNTIME_DIR)},
+        "UserName": "root",
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(LOG_DIR / "broker.out.log"),
+        "StandardErrorPath": str(LOG_DIR / "broker.err.log"),
+    }
+    return plistlib.dumps(data)
+
+
+def render_launchd_web_plist(python_bin: str, web_user: str = MACOS_WEB_USER) -> bytes:
+    """Render macOS LaunchDaemon plist for ``quartz-sudo-web`` (unprivileged ``_www``)."""
+    data: dict[str, Any] = {
+        "Label": WEB_LAUNCHD_LABEL,
+        "ProgramArguments": [
+            python_bin,
+            "-m",
+            "quartz.sudo.web",
+            "--config",
+            str(CONFIG_FILE),
+            "--notify-config",
+            str(NOTIFY_FILE),
+        ],
+        "EnvironmentVariables": {"PYTHONPATH": str(RUNTIME_DIR)},
+        "UserName": web_user,
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(LOG_DIR / "web.out.log"),
+        "StandardErrorPath": str(LOG_DIR / "web.err.log"),
+    }
+    return plistlib.dumps(data)
+
+
+def _install_launchd_daemons(python_bin: str, web_user: str, web_uid: int, web_gid: int) -> None:
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    os.chown(RUN_DIR, 0, 0)
+    os.chmod(RUN_DIR, 0o755)
+
+    WEB_RUN_DIR.mkdir(parents=True, exist_ok=True)
+    os.chown(WEB_RUN_DIR, web_uid, web_gid)
+    os.chmod(WEB_RUN_DIR, 0o700)
+
+    # Allow _www to write its own stderr/stdout logs in LOG_DIR
+    for log_name in ("web.out.log", "web.err.log"):
+        lp = LOG_DIR / log_name
+        lp.touch(exist_ok=True)
+        os.chown(lp, web_uid, web_gid)
+        os.chmod(lp, 0o640)
+
+    BROKER_PLIST.write_bytes(render_launchd_broker_plist(python_bin))
+    WEB_PLIST.write_bytes(render_launchd_web_plist(python_bin, web_user))
+    for p in (BROKER_PLIST, WEB_PLIST):
+        os.chown(p, 0, 0)
+        os.chmod(p, 0o644)
+
+    for label, plist_path in ((BROKER_LAUNCHD_LABEL, BROKER_PLIST), (WEB_LAUNCHD_LABEL, WEB_PLIST)):
+        subprocess.run(["launchctl", "bootout", f"system/{label}"], check=False, capture_output=True)
+        subprocess.run(["launchctl", "bootstrap", "system", str(plist_path)], check=True)
 
 
 def _print_qr_or_url(url: str) -> None:
@@ -294,16 +450,17 @@ def run_setup(
 
     print("2/6 Installing immutable root-owned runtime to /usr/local/lib/quartz-sudo/...")
     _install_runtime_files()
-    _install_sudo_req_wrapper()
-    _web_uid, web_gid = _ensure_web_user()
+    python_bin = _ensure_daemon_python(is_macos=IS_MACOS)
+    _install_sudo_req_wrapper(python_bin)
+    web_user, web_uid, web_gid, web_group = _ensure_web_user(is_macos=IS_MACOS)
 
     print("3/6 Writing /etc/quartz-sudo/config.json and notify.json...")
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     os.chown(CONFIG_DIR, 0, web_gid)
     os.chmod(CONFIG_DIR, 0o750)
-    os.chown(LOG_DIR, 0, 0)
-    os.chmod(LOG_DIR, 0o700)
+    os.chown(LOG_DIR, 0, web_gid if IS_MACOS else 0)
+    os.chmod(LOG_DIR, 0o750 if IS_MACOS else 0o700)
 
     broker_cfg = {
         "rp_id": rp_id,
@@ -311,7 +468,8 @@ def run_setup(
         "origin": origin,
         "allowed_uids": [uid],
         "req_group": groupname,
-        "web_group": WEB_USER,
+        "web_group": web_group,
+        "exec_cwd": DEFAULT_EXEC_CWD,
         "req_sock": str(REQ_SOCK),
         "ctrl_sock": str(CTRL_SOCK),
         "web_sock": str(WEB_SOCK),
@@ -337,7 +495,9 @@ def run_setup(
             if jmap_url:
                 detected["jmap_url"] = jmap_url
             notify_cfg = detected
-            print(f"    Auto-detected email notifier: {detected['from_addr']} -> {detected['to_addr']} via {detected['jmap_url']}")
+            print(
+                f"    Auto-detected email notifier: {detected['from_addr']} -> {detected['to_addr']} via {detected['jmap_url']}"
+            )
         elif not NOTIFY_FILE.exists():
             notify_cfg = {"type": "none"}
             print("    No existing email channel detected; notifier set to 'none' (edit /etc/quartz-sudo/notify.json).")
@@ -347,13 +507,17 @@ def run_setup(
         os.chown(NOTIFY_FILE, 0, web_gid)
         os.chmod(NOTIFY_FILE, 0o640)
 
-    print("4/6 Installing and starting systemd units...")
-    _write_systemd_units()
-    subprocess.run(["systemctl", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "enable", "--now", "quartz-sudo-broker.service"], check=True)
-    subprocess.run(["systemctl", "restart", "quartz-sudo-broker.service"], check=True)
-    subprocess.run(["systemctl", "enable", "--now", "quartz-sudo-web.service"], check=True)
-    subprocess.run(["systemctl", "restart", "quartz-sudo-web.service"], check=True)
+    if IS_MACOS:
+        print("4/6 Installing and loading macOS LaunchDaemons...")
+        _install_launchd_daemons(python_bin, web_user, web_uid, web_gid)
+    else:
+        print("4/6 Installing and starting systemd units...")
+        _write_systemd_units(python_bin, web_user, web_group)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "enable", "--now", "quartz-sudo-broker.service"], check=True)
+        subprocess.run(["systemctl", "restart", "quartz-sudo-broker.service"], check=True)
+        subprocess.run(["systemctl", "enable", "--now", "quartz-sudo-web.service"], check=True)
+        subprocess.run(["systemctl", "restart", "quartz-sudo-web.service"], check=True)
 
     print(f"5/6 Exposing {WEB_SOCK} on {origin} via tailscale serve...")
     subprocess.run(
@@ -388,9 +552,15 @@ def run_doctor() -> int:
     _check("runtime", (RUNTIME_DIR / "quartz/sudo/broker.py").exists(), str(RUNTIME_DIR))
     _check("sudo-req", SUDO_REQ_BIN.exists(), str(SUDO_REQ_BIN))
 
-    for unit in ("quartz-sudo-broker.service", "quartz-sudo-web.service"):
-        res = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
-        _check(unit, res.returncode == 0, res.stdout.strip() or res.stderr.strip())
+    if IS_MACOS:
+        for label in (BROKER_LAUNCHD_LABEL, WEB_LAUNCHD_LABEL):
+            res = subprocess.run(["launchctl", "print", f"system/{label}"], capture_output=True, text=True)
+            running = res.returncode == 0 and "state = running" in res.stdout
+            _check(label, running, "running" if running else "not running")
+    else:
+        for unit in ("quartz-sudo-broker.service", "quartz-sudo-web.service"):
+            res = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
+            _check(unit, res.returncode == 0, res.stdout.strip() or res.stderr.strip())
 
     try:
         pong = ipc_call(REQ_SOCK, {"action": "ping"}, timeout=5.0)
@@ -416,12 +586,21 @@ def run_doctor() -> int:
 
 def run_uninstall(*, purge: bool = False) -> int:
     _require_root("uninstall")
-    subprocess.run(["systemctl", "disable", "--now", "quartz-sudo-web.service"], check=False)
-    subprocess.run(["systemctl", "disable", "--now", "quartz-sudo-broker.service"], check=False)
-    for path in (WEB_UNIT, BROKER_UNIT, SUDO_REQ_BIN):
-        if path.exists():
-            path.unlink()
-    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    if IS_MACOS:
+        for label, plist_path in ((WEB_LAUNCHD_LABEL, WEB_PLIST), (BROKER_LAUNCHD_LABEL, BROKER_PLIST)):
+            subprocess.run(["launchctl", "bootout", f"system/{label}"], check=False, capture_output=True)
+            if plist_path.exists():
+                plist_path.unlink()
+    else:
+        subprocess.run(["systemctl", "disable", "--now", "quartz-sudo-web.service"], check=False)
+        subprocess.run(["systemctl", "disable", "--now", "quartz-sudo-broker.service"], check=False)
+        for path in (WEB_UNIT, BROKER_UNIT):
+            if path.exists():
+                path.unlink()
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+
+    if SUDO_REQ_BIN.exists():
+        SUDO_REQ_BIN.unlink()
     if RUNTIME_DIR.exists():
         shutil.rmtree(RUNTIME_DIR)
     if purge:
