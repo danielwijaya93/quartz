@@ -240,7 +240,7 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 
 - **Zero password sharing & zero shell:** Commands execute via `execve` with absolute root-owned binary paths, `/root` cwd, minimal environment, bounded 64 KiB output tails, and process-group timeouts.
 - **Cryptographic command binding & TOCTOU protection:** Each biometric approval signs a challenge bound to the exact `argv` and SHA-256 hashes of any non-root file arguments, which are re-verified right before execution.
-- **Privilege-separated:** The root broker runs offline (`PrivateNetwork=yes`); the unprivileged web UI (`sudobroker`) serves over a `0600` Unix socket in its own `0700` runtime directory (`/run/quartz-sudo-web/web.sock`), exposed exclusively to your tailnet via `tailscale serve` on a dedicated origin (`:9443`). Outbound wake-up emails carry only a link and hold zero approval power.
+- **Privilege-separated:** The root broker accepts no network connections and runs commands without a shell; the unprivileged web UI (`sudobroker` on Linux, `_www` on macOS) serves over a `0600` Unix socket in its own `0700` runtime directory, exposed exclusively to your tailnet via `tailscale serve` on a dedicated origin (`:9443`). Outbound wake-up emails carry only a link and hold zero approval power.
 
 ### Prerequisites
 

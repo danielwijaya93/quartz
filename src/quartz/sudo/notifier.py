@@ -63,7 +63,7 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
     session_url = f"{base_url}/.well-known/jmap"
     req = urllib.request.Request(session_url, headers=headers)
     with urllib.request.urlopen(req, timeout=15) as resp:
-        session = json.loads(resp.read().decode("utf-8"))
+        session = json.loads(resp.read(262_144).decode("utf-8"))
 
     api_url = str(session.get("apiUrl") or f"{base_url}/jmap")
     account_id = str(session["primaryAccounts"]["urn:ietf:params:jmap:mail"])
@@ -88,10 +88,13 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
         method="POST",
     )
     with urllib.request.urlopen(lookup_req, timeout=15) as resp:
-        lookup = json.loads(resp.read().decode("utf-8"))
+        lookup = json.loads(resp.read(262_144).decode("utf-8"))
 
-    identities = lookup["methodResponses"][0][1].get("list", [])
-    mailboxes = lookup["methodResponses"][1][1].get("list", [])
+    responses = lookup.get("methodResponses", [])
+    if len(responses) < 2 or responses[0][0] == "error" or responses[1][0] == "error":
+        raise RuntimeError(f"JMAP identity/mailbox lookup failed: {lookup}")
+    identities = responses[0][1].get("list", [])
+    mailboxes = responses[1][1].get("list", [])
     identity_id = next(
         (i["id"] for i in identities if i.get("email", "").lower() == username.lower()),
         identities[0]["id"] if identities else None,
@@ -160,7 +163,7 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
         method="POST",
     )
     with urllib.request.urlopen(send_req, timeout=15) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
+        result = json.loads(resp.read(262_144).decode("utf-8"))
     for name, payload, _cid in result.get("methodResponses", []):
         if name == "error" or payload.get("notCreated"):
             raise RuntimeError(f"JMAP send failed: {result}")

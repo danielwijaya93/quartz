@@ -1,9 +1,8 @@
 """Unprivileged WebAuthn approval web server & wake-up dispatcher (``quartz-sudo-web.service``).
 
-Runs as ``sudobroker`` with strict systemd sandboxing (``NoNewPrivileges=yes``,
-``ProtectSystem=strict``, ``ProtectHome=yes``). Listens on a Unix domain socket
-(``/run/quartz-sudo/web.sock``, mode ``0600``) exposed exclusively to your
-tailnet via ``tailscale serve --bg --https=9443 unix:/run/quartz-sudo/web.sock``.
+Runs as ``sudobroker`` (Linux) or ``_www`` (macOS). Listens on a Unix domain
+socket (``/run/quartz-sudo-web/web.sock`` or ``/var/run/quartz-sudo-web/web.sock``,
+mode ``0600``) exposed exclusively to your tailnet via ``tailscale serve``.
 """
 
 from __future__ import annotations
@@ -220,6 +219,10 @@ function serializeAttestation(cred) {
 """
 
 
+def _safe_js_json(val: Any) -> str:
+    return json.dumps(val).replace("</", "<\\/")
+
+
 def _render_approval_page(req: dict[str, Any], nonce: str) -> str:
     req_id = html.escape(str(req["request_id"]))
     status = str(req.get("status", "pending"))
@@ -247,8 +250,8 @@ def _render_approval_page(req: dict[str, Any], nonce: str) -> str:
 
     js = f"""
 {_WEBAUTHN_HELPERS_JS}
-const reqId = {json.dumps(str(req["request_id"]))};
-const cmdHash = {json.dumps(str(req.get("command_hash", "")))};
+const reqId = {_safe_js_json(str(req["request_id"]))};
+const cmdHash = {_safe_js_json(str(req.get("command_hash", "")))};
 let remaining = {expires_in};
 const timerEl = document.getElementById('timer');
 const statusEl = document.getElementById('status');
@@ -305,7 +308,9 @@ approveBtn.addEventListener('click', async () => {{
     }});
     const verData = await verResp.json();
     if (verResp.ok && verData.ok) {{
-      setStatus('Approved and executed (exit code ' + verData.exit_code + ', ' + verData.duration_s + 's).');
+      setStatus('Approved and executed (exit code ' + verData.exit_code + ', ' + (verData.duration_s ?? 0) + 's).');
+    }} else if (verData.auth_ok) {{
+      setStatus('Approved, but execution failed (' + (verData.status || 'error') + '): ' + (verData.error || 'exit ' + verData.exit_code));
     }} else {{
       if (verResp.status === 404 && typeof PublicKeyCredential.signalUnknownCredential === 'function') {{
         try {{
@@ -385,7 +390,7 @@ denyBtn.addEventListener('click', async () => {{
 def _render_enroll_page(token: str, label: str, nonce: str) -> str:
     js = f"""
 {_WEBAUTHN_HELPERS_JS}
-const token = {json.dumps(token)};
+const token = {_safe_js_json(token)};
 const btn = document.getElementById('enroll-btn');
 const statusEl = document.getElementById('status');
 function setStatus(msg) {{
@@ -508,11 +513,17 @@ class _UnixThreadingHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStr
 def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
     class SudoWebHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 15.0
 
         def address_string(self) -> str:
             if isinstance(self.client_address, tuple):
                 return str(self.client_address[0])
             return "unix"
+
+        def _check_same_origin_post(self) -> bool:
+            """Reject cross-site POSTs using Fetch Metadata (Sec-Fetch-Site) when present."""
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            return not (sfs and sfs not in ("same-origin", "none"))
 
         def log_message(self, format: str, *args: Any) -> None:
             log.info("%s", format % args)
@@ -577,7 +588,13 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 if not req_id or "/" in req_id:
                     self._send_html(404, _render_simple_page("Not Found", "Invalid request URL.", nonce), nonce)
                     return
-                res = ipc_call(ctrl_sock, {"action": "get_request", "request_id": req_id})
+                try:
+                    res = ipc_call(ctrl_sock, {"action": "get_request", "request_id": req_id})
+                except (OSError, EOFError, ValueError) as exc:
+                    self._send_html(
+                        503, _render_simple_page("Broker Unavailable", f"Could not reach broker: {exc}", nonce), nonce
+                    )
+                    return
                 if not res.get("ok"):
                     self._send_html(
                         404,
@@ -587,7 +604,14 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                         nonce,
                     )
                     return
-                self._send_html(200, _render_approval_page(res["request"], nonce), nonce)
+                req_obj = res["request"]
+                if req_obj.get("status") != "pending":
+                    st = str(req_obj.get("status", "finished"))
+                    err = (req_obj.get("result") or {}).get("error")
+                    msg = f"Request {req_id} is {st}." + (f" ({err})" if err else "")
+                    self._send_html(200, _render_simple_page("Request Finished", msg, nonce), nonce)
+                    return
+                self._send_html(200, _render_approval_page(req_obj, nonce), nonce)
                 return
 
             if path.startswith("/enroll/"):
@@ -595,7 +619,13 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 if not token or "/" in token:
                     self._send_html(404, _render_simple_page("Not Found", "Invalid enrollment URL.", nonce), nonce)
                     return
-                res = ipc_call(ctrl_sock, {"action": "get_enroll_options", "token": token})
+                try:
+                    res = ipc_call(ctrl_sock, {"action": "get_enroll_options", "token": token})
+                except (OSError, EOFError, ValueError) as exc:
+                    self._send_html(
+                        503, _render_simple_page("Broker Unavailable", f"Could not reach broker: {exc}", nonce), nonce
+                    )
+                    return
                 if not res.get("ok"):
                     self._send_html(
                         404,
@@ -616,6 +646,9 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if not self._check_same_origin_post():
+                self._send_json(403, {"ok": False, "error": "Cross-site POST forbidden"})
+                return
             try:
                 body = self._read_json_body()
             except Exception as exc:
@@ -623,44 +656,48 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 return
 
             parts = [p for p in path.split("/") if p]
-            if len(parts) == 4 and parts[0] == "api" and parts[1] == "r":
-                req_id, verb = parts[2], parts[3]
-                if verb == "options":
-                    res = ipc_call(ctrl_sock, {"action": "get_auth_options", "request_id": req_id})
-                    self._send_json(200 if res.get("ok") else 404, res)
-                    return
-                if verb == "approve":
-                    res = ipc_call(
-                        ctrl_sock,
-                        {
-                            "action": "submit_assertion",
-                            "request_id": req_id,
-                            "assertion": body.get("assertion", {}),
-                            "command_hash": body.get("command_hash"),
-                        },
-                        timeout=150.0,
-                    )
-                    code = 200 if res.get("ok") else int(res.get("status", 400))
-                    self._send_json(code, res)
-                    return
-                if verb == "deny":
-                    res = ipc_call(ctrl_sock, {"action": "deny_request", "request_id": req_id})
-                    self._send_json(200 if res.get("ok") else 404, res)
-                    return
+            try:
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "r":
+                    req_id, verb = parts[2], parts[3]
+                    if verb == "options":
+                        res = ipc_call(ctrl_sock, {"action": "get_auth_options", "request_id": req_id})
+                        self._send_json(200 if res.get("ok") else 404, res)
+                        return
+                    if verb == "approve":
+                        res = ipc_call(
+                            ctrl_sock,
+                            {
+                                "action": "submit_assertion",
+                                "request_id": req_id,
+                                "assertion": body.get("assertion", {}),
+                                "command_hash": body.get("command_hash"),
+                            },
+                            timeout=150.0,
+                        )
+                        code = 200 if (res.get("ok") or res.get("auth_ok")) else int(res.get("status", 400))
+                        self._send_json(code, res)
+                        return
+                    if verb == "deny":
+                        res = ipc_call(ctrl_sock, {"action": "deny_request", "request_id": req_id})
+                        self._send_json(200 if res.get("ok") else 404, res)
+                        return
 
-            if len(parts) == 4 and parts[0] == "api" and parts[1] == "enroll":
-                token, verb = parts[2], parts[3]
-                if verb == "options":
-                    res = ipc_call(ctrl_sock, {"action": "get_enroll_options", "token": token})
-                    self._send_json(200 if res.get("ok") else 404, res)
-                    return
-                if verb == "complete":
-                    res = ipc_call(
-                        ctrl_sock,
-                        {"action": "complete_enroll", "token": token, "response": body.get("response", {})},
-                    )
-                    self._send_json(200 if res.get("ok") else 400, res)
-                    return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "enroll":
+                    token, verb = parts[2], parts[3]
+                    if verb == "options":
+                        res = ipc_call(ctrl_sock, {"action": "get_enroll_options", "token": token})
+                        self._send_json(200 if res.get("ok") else 404, res)
+                        return
+                    if verb == "complete":
+                        res = ipc_call(
+                            ctrl_sock,
+                            {"action": "complete_enroll", "token": token, "response": body.get("response", {})},
+                        )
+                        self._send_json(200 if res.get("ok") else 400, res)
+                        return
+            except (OSError, EOFError, ValueError) as exc:
+                self._send_json(503, {"ok": False, "error": f"Broker unavailable: {exc}"})
+                return
 
             self._send_json(404, {"ok": False, "error": "Unknown endpoint"})
 
@@ -689,8 +726,9 @@ def serve_web(
     web_sock: Path | None = WEB_SOCK,
     tcp_bind: tuple[str, int] | None = None,
     notify_file: Path = NOTIFY_FILE,
+    stop_event: threading.Event | None = None,
 ) -> None:
-    stop_event = threading.Event()
+    stop_ev = stop_event if stop_event is not None else threading.Event()
     handler_cls = _make_handler(ctrl_sock)
 
     if tcp_bind is not None:
@@ -701,30 +739,40 @@ def serve_web(
         web_sock.parent.mkdir(parents=True, exist_ok=True)
         if web_sock.exists():
             web_sock.unlink()
-        server = _UnixThreadingHTTPServer(str(web_sock), handler_cls)
-        # Mode 0600 owned by sudobroker: tailscaled (root) can connect, local agent cannot.
+        old_umask = os.umask(0o077)
+        try:
+            server = _UnixThreadingHTTPServer(str(web_sock), handler_cls)
+        finally:
+            os.umask(old_umask)
         os.chmod(web_sock, 0o600)
         listen_desc = f"unix:{web_sock}"
 
     def _on_signal(_signum: int, _frame: Any) -> None:
-        stop_event.set()
+        stop_ev.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _on_signal)
         signal.signal(signal.SIGINT, _on_signal)
 
+    def _watch_stop() -> None:
+        stop_ev.wait()
+        with contextlib.suppress(Exception):
+            server.shutdown()
+
+    threading.Thread(target=_watch_stop, daemon=True).start()
+
     t_notify = threading.Thread(
         target=_notify_worker,
-        args=(ctrl_sock, notify_file, stop_event),
+        args=(ctrl_sock, notify_file, stop_ev),
         daemon=True,
     )
     t_notify.start()
     log.info("quartz-sudo-web listening on %s (ctrl=%s)", listen_desc, ctrl_sock)
     try:
-        server.serve_forever(poll_interval=0.5)
+        server.serve_forever(poll_interval=0.2)
     finally:
-        stop_event.set()
+        stop_ev.set()
         with contextlib.suppress(Exception):
             server.server_close()
 

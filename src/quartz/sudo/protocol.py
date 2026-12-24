@@ -170,15 +170,25 @@ def validate_command(
     return str(resolved), list(argv)
 
 
-def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 * 1024) -> dict[str, dict[str, Any]]:
-    """Hash any existing non-root-owned regular file referenced in ``argv[1:]``.
+def _is_unresolved_root_owned_safe_file(path: Path) -> bool:
+    """Return True only if ``path`` and every parent are non-symlinks, root-owned, and non-writable by non-root."""
+    try:
+        _check_root_owned_safe_path(path, expect_file=False)
+        st = os.lstat(path)
+        return stat.S_ISREG(st.st_mode)
+    except ValidationError, OSError:
+        return False
 
-    Returns a mapping ``{arg_string: {"realpath": str, "sha256": str, "size": int, "uid": int}}``.
-    Re-verifying this mapping right before ``execve`` prevents argument TOCTOU swaps.
+
+def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 * 1024) -> dict[str, dict[str, Any]]:
+    """Hash any existing regular file referenced in ``argv[1:]`` whose path is not root-owned end-to-end.
+
+    Only skips a path when the *unresolved* path and all of its parent directories are
+    non-symlinks, root-owned, and non-writable by group/others. This prevents symlink-to-root
+    TOCTOU bypasses (e.g. ``/tmp/link -> /etc/hostname`` flipped to ``/tmp/evil``).
     """
     snapshots: dict[str, dict[str, Any]] = {}
     for arg in argv[1:]:
-        # Also inspect --flag=/path/to/file forms.
         candidate = arg
         if "=" in arg and arg.startswith("-"):
             _, rhs = arg.split("=", 1)
@@ -186,15 +196,14 @@ def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 
                 candidate = rhs
         if not candidate.startswith("/"):
             continue
+        if _is_unresolved_root_owned_safe_file(Path(candidate)):
+            continue
         try:
             real = os.path.realpath(candidate)
             st = os.stat(real)
         except OSError:
             continue
         if not stat.S_ISREG(st.st_mode):
-            continue
-        if st.st_uid == 0 and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
-            # Root-owned and not writable by non-root; cannot be swapped by unprivileged caller.
             continue
         if st.st_size > max_file_bytes:
             raise ValidationError(f"Non-root file argument {candidate} exceeds {max_file_bytes} bytes")
@@ -207,6 +216,8 @@ def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 
             "sha256": h.hexdigest(),
             "size": st.st_size,
             "uid": st.st_uid,
+            "dev": st.st_dev,
+            "ino": st.st_ino,
         }
     return snapshots
 
@@ -220,9 +231,14 @@ def verify_file_snapshots(snapshots: dict[str, dict[str, Any]]) -> None:
         except OSError as exc:
             raise ValidationError(f"File argument {arg} disappeared before execution: {exc}") from exc
         if real != expected["realpath"]:
-            raise ValidationError(f"File argument {arg} realpath changed before execution")
-        if not stat.S_ISREG(st.st_mode) or st.st_size != expected["size"]:
-            raise ValidationError(f"File argument {arg} modified before execution")
+            raise ValidationError(f"File argument {arg} realpath changed before execution (TOCTOU blocked)")
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_size != expected["size"]
+            or st.st_dev != expected.get("dev", st.st_dev)
+            or st.st_ino != expected.get("ino", st.st_ino)
+        ):
+            raise ValidationError(f"File argument {arg} modified before execution (TOCTOU blocked)")
         h = hashlib.sha256()
         with open(real, "rb") as f:
             while chunk := f.read(65_536):

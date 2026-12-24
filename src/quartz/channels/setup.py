@@ -1520,7 +1520,6 @@ def run_channel_setup(
     yes: bool = False,
     output_dir: Path | None = None,
     password: str | None = None,
-    api_key: str | None = None,
     quartz_bin: str | None = None,
     install_service: bool = True,
     systemd_unit_dir: Path | None = None,

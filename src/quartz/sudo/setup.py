@@ -135,7 +135,7 @@ def _detect_existing_email_channel(target_home: Path) -> dict[str, Any] | None:
         ):
             m = re.search(rf"{re.escape(flag)}(?:=|\s+)(\S+)", text)
             if m:
-                found[key] = m.group(1)
+                found[key] = m.group(1).strip("\"'")
 
     if not (found.get("inbox") and found.get("allow") and found.get("password_file")):
         return None
@@ -215,6 +215,15 @@ def _ensure_daemon_python(*, is_macos: bool = IS_MACOS) -> str:
         else:
             subprocess.run([str(venv_py), "-m", "pip", "install", "cryptography"], check=True)
     subprocess.run(["chown", "-R", "0:0", str(venv_dir)], check=True)
+    try:
+        real_base = Path(os.path.realpath(venv_py))
+        if real_base.stat().st_uid != 0:
+            print(
+                f"    [Note] macOS venv base interpreter ({real_base}) is owned by uid={real_base.stat().st_uid}; "
+                "for strict root-only isolation, install a root-owned Python 3.12+."
+            )
+    except OSError:
+        pass
     return str(venv_py)
 
 
@@ -239,24 +248,32 @@ def _ensure_web_user(*, is_macos: bool = IS_MACOS) -> tuple[str, int, int, str]:
 
 def _install_sudo_req_wrapper(python_bin: str = "/usr/bin/python3") -> None:
     """Install a standalone root-owned ``/usr/local/bin/sudo-req`` CLI wrapper."""
-    script = f"""#!{python_bin}
+    script = f"""#!{python_bin} -sB
 import argparse
+import json
 import sys
 sys.path.insert(0, "{RUNTIME_DIR}")
 from quartz.sudo.protocol import REQ_SOCK, ipc_call
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="sudo-req", description="Request biometric-approved root command execution")
-    parser.add_argument("--reason", required=True, help="Human-readable reason for the command")
+    parser.add_argument("--reason", help="Human-readable reason for the command")
     parser.add_argument("--async", dest="async_mode", action="store_true", help="Return immediately with request_id")
     parser.add_argument("--status", help="Check status of an async request_id")
     parser.add_argument("cmd", nargs=argparse.REMAINDER, help="Absolute binary path and arguments (after --)")
     args = parser.parse_args()
 
     if args.status:
-        res = ipc_call(REQ_SOCK, {{"action": "status", "request_id": args.status}}, timeout=15.0)
-        print(res)
+        try:
+            res = ipc_call(REQ_SOCK, {{"action": "status", "request_id": args.status}}, timeout=15.0)
+        except OSError as exc:
+            sys.stderr.write(f"sudo-req error connecting to {{REQ_SOCK}}: {{exc}}\\n")
+            sys.exit(1)
+        print(json.dumps(res, indent=2))
         sys.exit(0 if res.get("ok") else 1)
+
+    if not args.reason:
+        parser.error("--reason is required unless --status is used")
 
     argv = list(args.cmd)
     if argv and argv[0] == "--":
@@ -264,11 +281,15 @@ def main() -> None:
     if not argv:
         parser.error("Command is required (e.g. sudo-req --reason '...' -- /usr/bin/id)")
 
-    res = ipc_call(
-        REQ_SOCK,
-        {{"action": "request", "reason": args.reason, "argv": argv, "wait": not args.async_mode}},
-        timeout=420.0 if not args.async_mode else 15.0,
-    )
+    try:
+        res = ipc_call(
+            REQ_SOCK,
+            {{"action": "request", "reason": args.reason, "argv": argv, "wait": not args.async_mode}},
+            timeout=420.0 if not args.async_mode else 15.0,
+        )
+    except OSError as exc:
+        sys.stderr.write(f"sudo-req error connecting to {{REQ_SOCK}}: {{exc}}\\n")
+        sys.exit(1)
     if args.async_mode:
         if not res.get("ok"):
             sys.stderr.write(f"sudo-req error: {{res.get('error')}}\\n")
@@ -305,11 +326,10 @@ Type=simple
 User=root
 Group=root
 Environment=PYTHONPATH={RUNTIME_DIR}
-ExecStart={python_bin} -m quartz.sudo.broker --config {CONFIG_FILE}
+ExecStart={python_bin} -s -B -m quartz.sudo.broker --config {CONFIG_FILE}
 RuntimeDirectory=quartz-sudo
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-PrivateNetwork=yes
 PrivateTmp=yes
 ProtectHome=read-only
 Restart=on-failure
@@ -328,7 +348,7 @@ Type=simple
 User={web_user}
 Group={web_group}
 Environment=PYTHONPATH={RUNTIME_DIR}
-ExecStart={python_bin} -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
+ExecStart={python_bin} -s -B -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
 RuntimeDirectory={WEB_RUN_DIR.name}
 RuntimeDirectoryMode=0700
 NoNewPrivileges=yes
@@ -353,7 +373,7 @@ def render_launchd_broker_plist(python_bin: str) -> bytes:
     """Render macOS LaunchDaemon plist for ``quartz-sudo-broker`` (root)."""
     data: dict[str, Any] = {
         "Label": BROKER_LAUNCHD_LABEL,
-        "ProgramArguments": [python_bin, "-m", "quartz.sudo.broker", "--config", str(CONFIG_FILE)],
+        "ProgramArguments": [python_bin, "-s", "-B", "-m", "quartz.sudo.broker", "--config", str(CONFIG_FILE)],
         "EnvironmentVariables": {"PYTHONPATH": str(RUNTIME_DIR)},
         "UserName": "root",
         "RunAtLoad": True,
@@ -370,6 +390,8 @@ def render_launchd_web_plist(python_bin: str, web_user: str = MACOS_WEB_USER) ->
         "Label": WEB_LAUNCHD_LABEL,
         "ProgramArguments": [
             python_bin,
+            "-s",
+            "-B",
             "-m",
             "quartz.sudo.web",
             "--config",
@@ -502,7 +524,9 @@ def run_setup(
     os.chmod(CONFIG_FILE, 0o640)
 
     notify_cfg: dict[str, Any] | None = None
-    if notify_type == "webhook" and webhook_url:
+    if notify_type == "webhook":
+        if not webhook_url:
+            raise ValueError("--webhook-url is required when --notify webhook")
         notify_cfg = {"type": "webhook", "webhook_url": webhook_url}
     elif notify_type == "none":
         notify_cfg = {"type": "none"}
@@ -519,14 +543,25 @@ def run_setup(
             print(
                 f"    Auto-detected email notifier: {detected['from_addr']} -> {detected['to_addr']} via {detected['jmap_url']}"
             )
+        elif notify_type in ("jmap", "smtp"):
+            raise ValueError(
+                f"--notify {notify_type} specified but no existing quartz-channel email config was found; "
+                f"configure {NOTIFY_FILE} manually or set up `quartz channel setup` first."
+            )
         elif not NOTIFY_FILE.exists():
             notify_cfg = {"type": "none"}
             print("    No existing email channel detected; notifier set to 'none' (edit /etc/quartz-sudo/notify.json).")
 
     if notify_cfg is not None:
-        NOTIFY_FILE.write_text(json.dumps(notify_cfg, indent=2) + "\n", encoding="utf-8")
-        os.chown(NOTIFY_FILE, 0, web_gid)
-        os.chmod(NOTIFY_FILE, 0o640)
+        tmp_notify = NOTIFY_FILE.with_suffix(".tmp")
+        fd = os.open(str(tmp_notify), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+        try:
+            os.fchown(fd, 0, web_gid)
+            os.write(fd, (json.dumps(notify_cfg, indent=2) + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_notify, NOTIFY_FILE)
 
     if IS_MACOS:
         print("4/6 Installing and loading macOS LaunchDaemons...")
@@ -546,13 +581,19 @@ def run_setup(
         check=True,
     )
 
+    ready = False
     for _ in range(50):
         try:
             if ipc_call(CTRL_SOCK, {"action": "ping"}, timeout=1.0).get("ok"):
+                ready = True
                 break
-        except OSError:
+        except OSError, EOFError, ValueError:
             pass
         time.sleep(0.1)
+    if not ready:
+        log_hint = f"{LOG_DIR / 'broker.err.log'}" if IS_MACOS else "journalctl -u quartz-sudo-broker -n 30"
+        sys.stderr.write(f"Error: quartz-sudo-broker did not become ready on {CTRL_SOCK}. Check {log_hint}\n")
+        return 1
 
     if skip_enroll:
         print("6/6 Skipping passkey enrollment (--skip-enroll). Run `sudo quartz sudo enroll` when ready.")

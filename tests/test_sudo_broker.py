@@ -223,6 +223,21 @@ def test_file_argument_toctou_detection(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match=r"TOCTOU|modified"):
         verify_file_snapshots(snaps)
 
+    # Zero-race symlink-to-root-file TOCTOU bypass must be snapshotted and blocked!
+    root_target = Path("/etc/hosts")
+    if root_target.is_file():
+        sym = tmp_path / "payload_link"
+        sym.symlink_to(root_target)
+        sym_snaps = snapshot_file_arguments(["/usr/bin/cat", str(sym)])
+        assert str(sym) in sym_snaps
+        # Flip symlink to attacker-controlled file
+        evil = tmp_path / "evil.sh"
+        evil.write_text("echo pwned\n")
+        sym.unlink()
+        sym.symlink_to(evil)
+        with pytest.raises(ValidationError, match=r"TOCTOU|realpath"):
+            verify_file_snapshots(sym_snaps)
+
 
 # ---------------------------------------------------------------------------
 # 2. WebAuthn cryptographic verification tests
@@ -423,6 +438,8 @@ def test_broker_approve_executes_without_shell_and_blocks_toctou(tmp_path: Path)
         sign_count=3,
     )
     res2 = broker.ctrl_submit_assertion(req2, assertion2, opts2["command_hash"])
+    assert res2["ok"] is False
+    assert res2["auth_ok"] is True
     assert res2["status"] == "failed"
     assert "TOCTOU" in (res2.get("error") or "") or "modified" in (res2.get("error") or "")
 
@@ -513,7 +530,8 @@ def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
-    t_broker = threading.Thread(target=serve_broker, args=(cfg,), daemon=True)
+    stop_ev = threading.Event()
+    t_broker = threading.Thread(target=serve_broker, args=(cfg,), kwargs={"stop_event": stop_ev}, daemon=True)
     t_broker.start()
     for _ in range(50):
         if cfg.req_sock.exists() and cfg.ctrl_sock.exists():
@@ -529,86 +547,114 @@ def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
             "web_sock": None,
             "tcp_bind": ("127.0.0.1", port),
             "notify_file": notify_file,
+            "stop_event": stop_ev,
         },
         daemon=True,
     )
     t_web.start()
 
     base = f"http://127.0.0.1:{port}"
-    for _ in range(50):
-        try:
-            with urllib.request.urlopen(f"{base}/healthz", timeout=1) as resp:
-                if resp.status == 200:
-                    break
-        except Exception:
-            time.sleep(0.05)
+    try:
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"{base}/healthz", timeout=1) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
 
-    # Enroll via HTTP
-    enr = ipc_call(cfg.ctrl_sock, {"action": "begin_enroll", "label": "Test Phone"})
-    assert enr["ok"]
-    token = enr["token"]
+        # Cross-site POST must be blocked by Sec-Fetch-Site CSRF guard
+        csrf_req = urllib.request.Request(
+            f"{base}/api/r/fake/deny",
+            data=b"{}",
+            headers={"Sec-Fetch-Site": "cross-site"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(csrf_req)
+        assert exc_info.value.code == 403
 
-    with urllib.request.urlopen(f"{base}/enroll/{token}") as resp:
-        assert resp.status == 200
-        assert resp.headers["X-Frame-Options"] == "DENY"
-        assert resp.headers["X-Content-Type-Options"] == "nosniff"
-        assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]
-        assert "nonce-" in resp.headers["Content-Security-Policy"]
+        # Enroll via HTTP
+        enr = ipc_call(cfg.ctrl_sock, {"action": "begin_enroll", "label": "Test Phone"})
+        assert enr["ok"]
+        token = enr["token"]
 
-    req_opt = urllib.request.Request(f"{base}/api/enroll/{token}/options", data=b"{}", method="POST")
-    with urllib.request.urlopen(req_opt) as resp:
-        opt_data = json.loads(resp.read().decode("utf-8"))
-    priv, cred_id, reg_resp = _make_es256_registration(
-        rp_id=rp_id, origin=cfg.origin, challenge_b64=opt_data["options"]["challenge"]
-    )
-    req_done = urllib.request.Request(
-        f"{base}/api/enroll/{token}/complete",
-        data=json.dumps({"response": reg_resp}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req_done) as resp:
-        assert json.loads(resp.read().decode("utf-8"))["ok"]
+        with urllib.request.urlopen(f"{base}/enroll/{token}") as resp:
+            assert resp.status == 200
+            assert resp.headers["X-Frame-Options"] == "DENY"
+            assert resp.headers["X-Content-Type-Options"] == "nosniff"
+            assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]
+            assert "nonce-" in resp.headers["Content-Security-Policy"]
 
-    # Submit async request via req.sock and approve via HTTP
-    sub = ipc_call(
-        cfg.req_sock,
-        {"action": "request", "reason": "Verify end to end", "argv": ["/usr/bin/echo", "biometric-ok"], "wait": False},
-    )
-    assert sub["ok"]
-    req_id = sub["request_id"]
+        req_opt = urllib.request.Request(f"{base}/api/enroll/{token}/options", data=b"{}", method="POST")
+        with urllib.request.urlopen(req_opt) as resp:
+            opt_data = json.loads(resp.read().decode("utf-8"))
+        priv, cred_id, reg_resp = _make_es256_registration(
+            rp_id=rp_id, origin=cfg.origin, challenge_b64=opt_data["options"]["challenge"]
+        )
+        req_done = urllib.request.Request(
+            f"{base}/api/enroll/{token}/complete",
+            data=json.dumps({"response": reg_resp}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_done) as resp:
+            assert json.loads(resp.read().decode("utf-8"))["ok"]
 
-    with urllib.request.urlopen(f"{base}/r/{req_id}") as resp:
-        body = resp.read().decode("utf-8")
-        assert resp.status == 200
-        assert "biometric-ok" in body
-        assert "Approve with Biometrics" in body
+        # Submit async request via req.sock and approve via HTTP
+        sub = ipc_call(
+            cfg.req_sock,
+            {
+                "action": "request",
+                "reason": "Verify end to end",
+                "argv": ["/usr/bin/echo", "biometric-ok"],
+                "wait": False,
+            },
+        )
+        assert sub["ok"]
+        req_id = sub["request_id"]
 
-    opt_req = urllib.request.Request(f"{base}/api/r/{req_id}/options", data=b"{}", method="POST")
-    with urllib.request.urlopen(opt_req) as resp:
-        auth_opts = json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(f"{base}/r/{req_id}") as resp:
+            body = resp.read().decode("utf-8")
+            assert resp.status == 200
+            assert "biometric-ok" in body
+            assert "Approve with Biometrics" in body
 
-    assertion = _make_assertion(
-        priv=priv,
-        cred_id=cred_id,
-        rp_id=rp_id,
-        origin=cfg.origin,
-        challenge_b64=auth_opts["options"]["challenge"],
-        sign_count=2,
-    )
-    app_req = urllib.request.Request(
-        f"{base}/api/r/{req_id}/approve",
-        data=json.dumps({"assertion": assertion, "command_hash": auth_opts["command_hash"]}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(app_req) as resp:
-        app_res = json.loads(resp.read().decode("utf-8"))
-    assert app_res["ok"]
-    assert app_res["exit_code"] == 0
+        opt_req = urllib.request.Request(f"{base}/api/r/{req_id}/options", data=b"{}", method="POST")
+        with urllib.request.urlopen(opt_req) as resp:
+            auth_opts = json.loads(resp.read().decode("utf-8"))
 
-    st = ipc_call(cfg.req_sock, {"action": "status", "request_id": req_id})
-    assert st["result"]["stdout"] == "biometric-ok\n"
+        assertion = _make_assertion(
+            priv=priv,
+            cred_id=cred_id,
+            rp_id=rp_id,
+            origin=cfg.origin,
+            challenge_b64=auth_opts["options"]["challenge"],
+            sign_count=2,
+        )
+        app_req = urllib.request.Request(
+            f"{base}/api/r/{req_id}/approve",
+            data=json.dumps({"assertion": assertion, "command_hash": auth_opts["command_hash"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(app_req) as resp:
+            app_res = json.loads(resp.read().decode("utf-8"))
+        assert app_res["ok"]
+        assert app_res["exit_code"] == 0
+
+        # Viewing completed request renders a clean finished page (no broken empty form)
+        with urllib.request.urlopen(f"{base}/r/{req_id}") as resp:
+            done_html = resp.read().decode("utf-8")
+            assert "Request Finished" in done_html
+            assert "Approve with Biometrics" not in done_html
+
+        st = ipc_call(cfg.req_sock, {"action": "status", "request_id": req_id})
+        assert st["result"]["stdout"] == "biometric-ok\n"
+    finally:
+        stop_ev.set()
+        t_broker.join(timeout=3.0)
+        t_web.join(timeout=3.0)
 
 
 def test_web_serves_over_unix_domain_socket(tmp_path: Path) -> None:
@@ -618,27 +664,54 @@ def test_web_serves_over_unix_domain_socket(tmp_path: Path) -> None:
     ctrl_sock = tmp_path / "unused-ctrl.sock"
     notify_file = tmp_path / "notify.json"
     notify_file.write_text(json.dumps({"type": "none"}), encoding="utf-8")
+    stop_ev = threading.Event()
 
     t = threading.Thread(
         target=serve_web,
-        kwargs={"ctrl_sock": ctrl_sock, "web_sock": web_sock, "tcp_bind": None, "notify_file": notify_file},
+        kwargs={
+            "ctrl_sock": ctrl_sock,
+            "web_sock": web_sock,
+            "tcp_bind": None,
+            "notify_file": notify_file,
+            "stop_event": stop_ev,
+        },
         daemon=True,
     )
     t.start()
-    for _ in range(50):
-        if web_sock.exists():
-            break
-        time.sleep(0.05)
+    try:
+        for _ in range(50):
+            if web_sock.exists():
+                break
+            time.sleep(0.05)
 
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(5.0)
-        s.connect(str(web_sock))
-        s.sendall(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        resp = b""
-        while chunk := s.recv(4096):
-            resp += chunk
-    assert b"200 OK" in resp
-    assert b'"quartz-sudo-web"' in resp
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect(str(web_sock))
+            s.sendall(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            resp = b""
+            while chunk := s.recv(4096):
+                resp += chunk
+        assert b"200 OK" in resp
+        assert b'"quartz-sudo-web"' in resp
+    finally:
+        stop_ev.set()
+        t.join(timeout=3.0)
+
+
+def test_cbor_and_cose_adversarial_inputs() -> None:
+    from quartz.sudo.webauthn import cbor_decode, cose_key_to_pem
+
+    # Deeply nested CBOR tags must raise WebAuthnError, not RecursionError
+    with pytest.raises(WebAuthnError, match="depth"):
+        cbor_decode(b"\xc0" * 100 + b"\x00")
+
+    # Unhashable map key (array as map key) must raise WebAuthnError, not TypeError
+    with pytest.raises(WebAuthnError, match="map key"):
+        cbor_decode(b"\xa1\x80\x01")
+
+    # Off-curve EC point must raise WebAuthnError, not plain ValueError
+    with pytest.raises(WebAuthnError, match="point"):
+        cose_key_to_pem({1: 2, 3: COSE_ALG_ES256, -1: 1, -2: b"\x00" * 32, -3: b"\x00" * 32})
 
 
 def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) -> None:
