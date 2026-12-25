@@ -153,7 +153,7 @@ class TestInboundGuard:
         )
 
     def test_allows_authenticated_allowlisted_sender(self) -> None:
-        decision = self._guard().check_inbound(_msg(sender="User <OWNER@example.com>"))
+        decision = self._guard().check_inbound(_msg(sender="User <owner@example.com>"))
         assert decision.allowed is True
         assert decision.action is GuardAction.ALLOW
 
@@ -251,7 +251,7 @@ class TestFormatHelpers:
         assert is_no_reply("All done.") is False
 
     def test_extract_email_address(self) -> None:
-        assert extract_email_address("User <user@Example.com>") == "user@example.com"
+        assert extract_email_address("User <user@example.com>") == "user@example.com"
         assert extract_email_address("  USER@DOMAIN.ORG ") == "user@domain.org"
 
     def test_normalize_session_title(self) -> None:

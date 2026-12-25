@@ -539,6 +539,9 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     apply_text = (out_native / "apply-stalwart.sh").read_text()
     _assert_bash_syntax_ok(apply_text, tmp_path, "webmail-apply.sh")
     assert f"https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/" in apply_text
+    assert "SHA256SUMS.txt" in apply_text
+    assert "EXPECTED_SHA256" in apply_text
+    assert "checksum mismatch" in apply_text
     assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8505/mail" in apply_text
 
     unit_text = res.webmail_service_path.read_text()
@@ -575,4 +578,3 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     boot_text = (out_mac / "bootstrap.sh").read_text()
     _assert_bash_syntax_ok(boot_text, tmp_path, "webmail-boot.sh")
     assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8510/mail" in boot_text
-

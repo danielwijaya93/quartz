@@ -50,6 +50,7 @@ __all__ = [
     "detect_port_443_in_use_by_tailscale_serve",
     "detect_stalwart_installed",
     "detect_tailscale_fqdn",
+    "detect_tailscale_user_login",
     "detect_webmail_artifact_name",
     "generate_docker_add_account_script",
     "generate_docker_bootstrap_script",
@@ -144,6 +145,51 @@ def detect_tailscale_fqdn() -> str | None:
     return cleaned or None
 
 
+def detect_tailscale_user_login() -> str | None:
+    """Return this node's owner's Tailscale login from ``tailscale status --json``, or ``None``.
+
+    Used to pin the quartz-mail BFF to the operator's own tailnet identity
+    (``Tailscale-User-Login`` header injected by Tailscale Serve) instead
+    of accepting any tailnet device as the mailbox owner.
+    """
+    ts_bin = find_tailscale_bin()
+    if ts_bin is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [ts_bin, "status", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    self_info = data.get("Self")
+    users = data.get("User")
+    if not isinstance(self_info, dict) or not isinstance(users, dict):
+        return None
+    user_id = self_info.get("UserID")
+    entry = users.get(str(user_id)) if user_id is not None else None
+    if not isinstance(entry, dict):
+        return None
+    login = entry.get("LoginName")
+    if not isinstance(login, str):
+        return None
+    cleaned = login.strip().lower()
+    if not cleaned or any(ch.isspace() or ch == "," for ch in cleaned):
+        return None
+    return cleaned
+
+
 def detect_port_443_in_use_by_tailscale_serve() -> bool:
     """Return True if ``tailscale serve status`` indicates HTTPS port 443 is already bound."""
     ts_bin = find_tailscale_bin()
@@ -190,8 +236,7 @@ def detect_webmail_artifact_name(
     elif sys_name == "darwin" and arch in ("arm64", "aarch64"):
         return "quartz-mail-darwin-arm64"
     raise ValueError(
-        f"No prebuilt quartz-mail binary for {sys_name}/{arch}. "
-        f"Supported: linux/x86_64, linux/arm64, darwin/arm64."
+        f"No prebuilt quartz-mail binary for {sys_name}/{arch}. Supported: linux/x86_64, linux/arm64, darwin/arm64."
     )
 
 
@@ -222,7 +267,18 @@ def _render_webmail_install_lines(
         f"{pad}esac",
         f'{pad}if [[ {"true" if reset else "false"} == "true" || ! -x "${{WEBMAIL_BIN}}" ]]; then',
         f'{pad}  WEBMAIL_URL="https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/${{WEBMAIL_ARTIFACT}}"',
+        f'{pad}  WEBMAIL_SUMS_URL="https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/SHA256SUMS.txt"',
         f'{pad}  curl -fsSL "${{WEBMAIL_URL}}" -o "${{WEBMAIL_BIN}}.tmp"',
+        f'{pad}  curl -fsSL "${{WEBMAIL_SUMS_URL}}" -o "${{WEBMAIL_BIN}}.tmp.sha256sums"',
+        f'{pad}  EXPECTED_SHA256="$(grep " ${{WEBMAIL_ARTIFACT}}$" "${{WEBMAIL_BIN}}.tmp.sha256sums" | head -n 1 | cut -d" " -f1)"',
+        f'{pad}  if [[ -z "${{EXPECTED_SHA256}}" ]]; then echo "ERROR: no SHA256SUMS entry for ${{WEBMAIL_ARTIFACT}}" >&2; exit 1; fi',
+        f"{pad}  if command -v sha256sum >/dev/null 2>&1; then",
+        f'{pad}    ACTUAL_SHA256="$(sha256sum "${{WEBMAIL_BIN}}.tmp" | cut -d" " -f1)"',
+        f"{pad}  else",
+        f'{pad}    ACTUAL_SHA256="$(shasum -a 256 "${{WEBMAIL_BIN}}.tmp" | cut -d" " -f1)"',
+        f"{pad}  fi",
+        f'{pad}  if [[ "${{ACTUAL_SHA256}}" != "${{EXPECTED_SHA256}}" ]]; then echo "ERROR: checksum mismatch for ${{WEBMAIL_ARTIFACT}} (expected ${{EXPECTED_SHA256}}, got ${{ACTUAL_SHA256}})" >&2; exit 1; fi',
+        f'{pad}  rm -f "${{WEBMAIL_BIN}}.tmp.sha256sums"',
         f'{pad}  chmod 0755 "${{WEBMAIL_BIN}}.tmp"',
         f'{pad}  mv "${{WEBMAIL_BIN}}.tmp" "${{WEBMAIL_BIN}}"',
         f"{pad}fi",
@@ -243,6 +299,7 @@ def render_webmail_systemd_unit(
     username: str,
     password_file: Path,
     stalwart_url: str = "http://127.0.0.1:8080",
+    allowed_tailnet_users: Sequence[str] | None = None,
 ) -> str:
     """Render a systemd user service unit for the standalone ``quartz-mail`` binary."""
     for field_name, val in (
@@ -269,6 +326,11 @@ def render_webmail_systemd_unit(
         "--password-file",
         str(password_file),
     ]
+    tailnet_users = [str(u).strip() for u in allowed_tailnet_users or [] if str(u).strip()]
+    for user in tailnet_users:
+        reject_newlines("allowed_tailnet_users", user)
+    if tailnet_users:
+        exec_parts.extend(["--allowed-tailnet-users", ",".join(tailnet_users)])
     exec_start = " ".join(shlex.quote(p) for p in exec_parts)
     return "\n".join(
         [
@@ -299,6 +361,7 @@ def render_webmail_launchd_plist(
     password_file: Path,
     log_dir: Path,
     stalwart_url: str = "http://127.0.0.1:8080",
+    allowed_tailnet_users: Sequence[str] | None = None,
 ) -> str:
     """Render a macOS launchd plist for the standalone ``quartz-mail`` binary."""
     args = [
@@ -316,6 +379,11 @@ def render_webmail_launchd_plist(
         "--password-file",
         str(password_file),
     ]
+    tailnet_users = [str(u).strip() for u in allowed_tailnet_users or [] if str(u).strip()]
+    for user in tailnet_users:
+        reject_newlines("allowed_tailnet_users", user)
+    if tailnet_users:
+        args.extend(["--allowed-tailnet-users", ",".join(tailnet_users)])
     arg_lines = "\n".join(f"        <string>{xml_escape(a)}</string>" for a in args)
     stdout_log = xml_escape(str(log_dir / "quartz-mail.log"))
     stderr_log = xml_escape(str(log_dir / "quartz-mail.err.log"))
@@ -1465,6 +1533,8 @@ def _setup_stalwart_server(
         files.append(plist_path)
 
     webmail_service_path: Path | None = None
+    detected_tailnet_user = detect_tailscale_user_login()
+    allowed_tailnet_users = [detected_tailnet_user] if detected_tailnet_user else None
     if webmail and webmail_pw_file is not None and install_service:
         if is_macos:
             wm_plist = render_webmail_launchd_plist(
@@ -1474,6 +1544,7 @@ def _setup_stalwart_server(
                 username=norm_user_email,
                 password_file=webmail_pw_file,
                 log_dir=out_dir,
+                allowed_tailnet_users=allowed_tailnet_users,
             )
             webmail_service_path = write_private_file(
                 launchd_agents_dir / WEBMAIL_LAUNCHD_PLIST_NAME,
@@ -1487,6 +1558,7 @@ def _setup_stalwart_server(
                 base_path=_WEBMAIL_DEFAULT_BASE_PATH,
                 username=norm_user_email,
                 password_file=webmail_pw_file,
+                allowed_tailnet_users=allowed_tailnet_users,
             )
             webmail_service_path = write_private_file(
                 systemd_unit_dir / WEBMAIL_SYSTEMD_UNIT_NAME,
@@ -1718,7 +1790,9 @@ def run_channel_add_account(
 
     detected = _detect_existing_host_metadata(out_dir, eff_systemd_dir, eff_launchd_dir)
     explicit_domain = domain.strip() if domain else ""
-    eff_domain = explicit_domain or _infer_domain_from_addresses(account) or detected.get("domain") or "example.internal"
+    eff_domain = (
+        explicit_domain or _infer_domain_from_addresses(account) or detected.get("domain") or "example.internal"
+    )
     local_name, norm_address = _split_account_name(account, eff_domain, enforce_domain=bool(explicit_domain))
     _, norm_domain = norm_address.split("@", 1)
 

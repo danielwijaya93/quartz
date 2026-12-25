@@ -174,7 +174,9 @@ def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setenv("QUARTZ_JMAP_URL", "https://env.tail.ts.net")
     monkeypatch.setenv("QUARTZ_JMAP_USERNAME", "envuser@example.internal")
     env_parser = build_parser()
-    env_args = env_parser.parse_args(["email", "--inbox", "quartz@example.internal", "--allow", "user@example.internal"])
+    env_args = env_parser.parse_args(
+        ["email", "--inbox", "quartz@example.internal", "--allow", "user@example.internal"]
+    )
     assert env_args.transport == "jmap"
     assert env_args.jmap_url == "https://env.tail.ts.net"
     assert env_args.jmap_username == "envuser@example.internal"

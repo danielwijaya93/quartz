@@ -1,6 +1,6 @@
 FROM python:3.14-slim
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.15 /uv /uvx /usr/local/bin/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -28,7 +28,6 @@ RUN useradd --create-home --shell /bin/bash quartz \
 USER quartz
 WORKDIR /workspace
 
-EXPOSE 8765
 
 ENTRYPOINT ["quartz"]
-CMD ["serve", "--host", "0.0.0.0"]
+CMD ["--help"]

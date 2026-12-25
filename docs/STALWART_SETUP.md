@@ -136,9 +136,18 @@ Tailscale certs expire every ~90 days. Add a monthly systemd timer or root cron 
 Install `stalwart-cli` (or use the Web Admin UI at `http://127.0.0.1:8080/admin`):
 
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-installer.sh | sh
+# Verified install (do not pipe the installer script to sh unverified):
+# download the release tarball plus its .sha256 sidecar, verify, then install.
+cd "$(mktemp -d)"
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-x86_64-unknown-linux-gnu.tar.xz
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-x86_64-unknown-linux-gnu.tar.xz.sha256
+sha256sum -c stalwart-cli-x86_64-unknown-linux-gnu.tar.xz.sha256
+tar -xf stalwart-cli-x86_64-unknown-linux-gnu.tar.xz
+mkdir -p ~/.local/bin
+install -m 0755 stalwart-cli-x86_64-unknown-linux-gnu/stalwart-cli ~/.local/bin/stalwart-cli
 ```
+
+Pick the `stalwart-cli-<arch>-<os>` asset matching your machine (other tarballs ship their own `.sha256` too); on macOS use `shasum -a 256 -c <file>.sha256` instead of `sha256sum -c`.
 
 Point `stalwart-cli` at your local server and create the domain + 3 accounts with strong unique passwords:
 

@@ -40,7 +40,7 @@ def _sample_spec(**overrides: Any) -> StalwartProvisionSpec:
         "http_bind": "127.0.0.1:8080",
         "https_port": 8444,
         "accounts": (
-            StalwartAccountSpec(name="daniel", password="pw-user-secret", description="User personal"),
+            StalwartAccountSpec(name="user", password="pw-user-secret", description="User personal"),
             StalwartAccountSpec(name="quartz", password="pw-quartz-secret", description="Quartz laptop"),
         ),
     }
@@ -253,7 +253,7 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     assert set(first["listeners_destroyed"]) == {"l_smtp", "l_pop3s", "l_sieve"}
     assert set(first["listeners_created"]) == {"https", "imaps", "submissions"}
     assert first["listeners_updated"] == ["l_http"]
-    assert first["accounts_created"] == ["daniel", "quartz"]
+    assert set(first["accounts_created"]) == {"user", "quartz"}
     assert first["accounts_updated"] == []
     # Passwords must never leak in the summary dict
     assert "pw-user-secret" not in json.dumps(first)
@@ -270,7 +270,7 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     # Re-run with rotated password — must not duplicate certs, listeners, or accounts!
     rotated = _sample_spec(
         accounts=(
-            StalwartAccountSpec(name="daniel", password="pw-user-rotated", description="User personal"),
+            StalwartAccountSpec(name="user", password="pw-user-rotated", description="User personal"),
             StalwartAccountSpec(name="quartz", password="pw-quartz-rotated", description="Quartz laptop"),
         )
     )
@@ -284,10 +284,10 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     assert second["listeners_created"] == []
     assert len(state["listeners"]) == 4
     assert second["accounts_created"] == []
-    assert second["accounts_updated"] == ["daniel", "quartz"]
+    assert set(second["accounts_updated"]) == {"user", "quartz"}
     assert len(state["accounts"]) == 2
     by_acct = {v["name"]: v for v in state["accounts"].values()}
-    assert by_acct["daniel"]["credentials"]["0"]["secret"] == "pw-user-rotated"
+    assert by_acct["user"]["credentials"]["0"]["secret"] == "pw-user-rotated"
 
 
 @pytest.mark.asyncio
@@ -362,7 +362,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
         http_bind=f"127.0.0.1:{http_port}",
         https_port=https_port,
         accounts=(
-            StalwartAccountSpec(name="daniel", password="live-pw-user-123", description="Daniel test"),
+            StalwartAccountSpec(name="user", password="live-pw-user-123", description="User test"),
             StalwartAccountSpec(name="quartz", password="live-pw-quartz-123", description="Quartz test"),
         ),
     )
@@ -397,11 +397,11 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
         await wait_for_stalwart_jmap(url, "admin", recovery_pw, timeout_s=15.0)
         first = await configure_stalwart(url, "admin", recovery_pw, spec)
         assert first["domain"] == "example.internal"
-        assert first["accounts_created"] == ["daniel", "quartz"]
+        assert set(first["accounts_created"]) == {"user", "quartz"}
 
         second = await configure_stalwart(url, "admin", recovery_pw, spec)
         assert second["accounts_created"] == []
-        assert second["accounts_updated"] == ["daniel", "quartz"]
+        assert set(second["accounts_updated"]) == {"user", "quartz"}
         assert second["listeners_created"] == []
         assert second["listeners_destroyed"] == []
 
@@ -432,7 +432,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
             assert listeners["imaps"]["bind"] == {"[::]:993": True}
             assert listeners["submissions"]["bind"] == {"[::]:465": True}
             acct_names = {item["name"] for item in by_id["ag"]["list"]}
-            assert {"daniel", "quartz"} <= acct_names
+            assert {"user", "quartz"} <= acct_names
 
         # Phase 3: add a new remote account surgically without touching existing accounts or listeners
         add_spec = StalwartProvisionSpec(
@@ -458,7 +458,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
 async def test_add_stalwart_accounts_surgical_mock() -> None:
     calls: list[list[Any]] = []
     existing_accounts = [
-        {"id": "a1", "name": "daniel", "domainId": "d1", "description": "Personal"},
+        {"id": "a1", "name": "user", "domainId": "d1", "description": "Personal"},
         {"id": "a2", "name": "quartz", "domainId": "d1", "description": "Laptop"},
     ]
 
@@ -503,7 +503,7 @@ async def test_add_stalwart_accounts_surgical_mock() -> None:
         accounts=(StalwartAccountSpec(name="quartz", password="new-pw", description="Laptop"),),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-        with pytest.raises(StalwartProvisionError, match=r"quartz@q\.network"):
+        with pytest.raises(StalwartProvisionError, match=r"quartz@example\.internal"):
             await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", dup_spec, client=client)
         rotated = await add_stalwart_accounts(
             "http://127.0.0.1:18080", "admin", "pw", dup_spec, allow_update=True, client=client

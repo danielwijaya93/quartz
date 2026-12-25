@@ -796,7 +796,14 @@ async def test_restart_recovers_stuck_queued_and_working(tmp_path: Path) -> None
     try:
         await _wait_until(lambda: len(adapter.sent) == 1)
         assert adapter.sent[0].text == "Replayed ok"
-        assert _inbound_status(store, "m-stuck") == "processed"
+        # Reply is sent before the inbound row is marked processed; wait
+        # for that update instead of racing it.
+        await _wait_until(
+            lambda: (
+                _inbound_status(store, "m-stuck") == "processed"
+                and getattr(store.get_thread("email", "t1"), "status", None) == "idle"
+            )
+        )
         rec = store.get_thread("email", "t1")
         assert rec is not None and rec.status == "idle"
     finally:

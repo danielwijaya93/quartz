@@ -65,6 +65,7 @@ _SESSION_INVALIDATE_STATUS_CODES = frozenset({401, 404})
 _AUTO_PRECEDENCE = frozenset({"bulk", "junk", "auto_reply", "list"})
 _REPLY_PREFIX_RE = re.compile(r"^\s*re\s*:", re.IGNORECASE)
 _AUTH_FAIL_RE = re.compile(r"\b(?:spf|dkim|dmarc)\s*=\s*(?:fail|softfail)\b", re.IGNORECASE)
+_AUTH_PASS_RE = re.compile(r"\b(?:spf|dkim|dmarc)\s*=\s*pass\b", re.IGNORECASE)
 _RFC6570_QUERY_RE = re.compile(r"\{([?&])([^}]+)\}")
 
 _EMAIL_GET_PROPERTIES = (
@@ -385,10 +386,27 @@ def _extract_jmap_headers(raw: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _check_is_authenticated(headers: Mapping[str, str]) -> bool:
+    """Positive authentication only: a pass result from the receiving server.
+
+    Fail closed: a missing/empty ``Authentication-Results`` header, or
+    ``none``/``neutral``-only results, count as *unauthenticated*. Any
+    explicit ``fail``/``softfail`` anywhere in the merged header value also
+    fails, so a sender-injected "pass" header cannot hide the receiving
+    server's own failure entry appended below it. The pass must appear in
+    the first (outermost, most recently added by the receiving server)
+    header instance; ``_extract_jmap_headers`` merges instances in wire
+    order, outermost first. Locally delivered mail with no header at all
+    can still be admitted by :class:`InboundGuard`'s explicit
+    internal-domain exception -- that decision belongs to the policy
+    layer, not to header parsing.
+    """
     auth_results = headers.get("authentication-results", "")
     if not auth_results:
-        return True
-    return _AUTH_FAIL_RE.search(auth_results) is None
+        return False
+    if _AUTH_FAIL_RE.search(auth_results):
+        return False
+    first_instance = auth_results.splitlines()[0] if auth_results.splitlines() else ""
+    return _AUTH_PASS_RE.search(first_instance) is not None
 
 
 def _extract_jmap_attachments(raw: Mapping[str, Any]) -> tuple[InboundAttachment, ...]:
