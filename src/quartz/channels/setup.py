@@ -39,6 +39,10 @@ from quartz.channels.stalwart_provision import (
 __all__ = [
     "LAUNCHD_LABEL",
     "LAUNCHD_PLIST_NAME",
+    "QUARTZ_MAIL_REPO",
+    "WEBMAIL_LAUNCHD_LABEL",
+    "WEBMAIL_LAUNCHD_PLIST_NAME",
+    "WEBMAIL_SYSTEMD_UNIT_NAME",
     "AddAccountResult",
     "SetupMode",
     "SetupResult",
@@ -46,6 +50,7 @@ __all__ = [
     "detect_port_443_in_use_by_tailscale_serve",
     "detect_stalwart_installed",
     "detect_tailscale_fqdn",
+    "detect_webmail_artifact_name",
     "generate_docker_add_account_script",
     "generate_docker_bootstrap_script",
     "generate_docker_compose",
@@ -53,6 +58,8 @@ __all__ = [
     "generate_native_apply_script",
     "render_credentials_summary",
     "render_launchd_plist",
+    "render_webmail_launchd_plist",
+    "render_webmail_systemd_unit",
     "run_channel_add_account",
     "run_channel_setup",
 ]
@@ -60,6 +67,12 @@ __all__ = [
 SetupMode = Literal["stalwart-native", "stalwart-docker", "remote-node"]
 _VALID_MODES: tuple[SetupMode, ...] = ("stalwart-native", "stalwart-docker", "remote-node")
 _STALWART_BIN_DEFAULT = Path("/usr/local/bin/stalwart")
+QUARTZ_MAIL_REPO = "danielwijaya93/quartz-mail"
+WEBMAIL_SYSTEMD_UNIT_NAME = "quartz-mail.service"
+WEBMAIL_LAUNCHD_LABEL = "com.quartz.mail"
+WEBMAIL_LAUNCHD_PLIST_NAME = f"{WEBMAIL_LAUNCHD_LABEL}.plist"
+_WEBMAIL_DEFAULT_PORT = 8505
+_WEBMAIL_DEFAULT_BASE_PATH = "/mail"
 _DEFAULT_OUTPUT_DIR = Path.home() / ".quartz" / "channels"
 _SYSTEMD_USER_DIR = Path.home() / ".config" / "systemd" / "user"
 _LAUNCHD_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
@@ -81,6 +94,8 @@ class SetupResult:
     systemd_unit_path: Path | None = None
     launchd_plist_path: Path | None = None
     docker_compose_path: Path | None = None
+    webmail_service_path: Path | None = None
+    webmail_url: str | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -158,6 +173,175 @@ def detect_docker_available() -> bool:
 def detect_stalwart_installed(binary: Path = _STALWART_BIN_DEFAULT) -> bool:
     """Return True when the Stalwart binary exists at *binary*."""
     return binary.is_file()
+
+
+def detect_webmail_artifact_name(
+    system: str | None = None,
+    machine: str | None = None,
+) -> str:
+    """Return the GitHub Release binary name for ``quartz-mail`` on the target OS/arch."""
+    sys_name = (system or platform.system()).strip().lower()
+    arch = (machine or platform.machine()).strip().lower()
+    if sys_name == "linux":
+        if arch in ("x86_64", "amd64"):
+            return "quartz-mail-linux-x64"
+        if arch in ("aarch64", "arm64"):
+            return "quartz-mail-linux-arm64"
+    elif sys_name == "darwin" and arch in ("arm64", "aarch64"):
+        return "quartz-mail-darwin-arm64"
+    raise ValueError(
+        f"No prebuilt quartz-mail binary for {sys_name}/{arch}. "
+        f"Supported: linux/x86_64, linux/arm64, darwin/arm64."
+    )
+
+
+def _render_webmail_install_lines(
+    *,
+    webmail_bin: Path,
+    port: int,
+    base_path: str,
+    configure_tailscale_serve: bool,
+    reset: bool,
+    indented: bool = False,
+) -> list[str]:
+    """Render shell steps to download the standalone ``quartz-mail`` binary and expose ``/mail``."""
+    q = shlex.quote
+    pad = "  " if indented else ""
+    clean_base = "/" + base_path.strip("/")
+    lines = [
+        f'{pad}echo "==> Installing optional quartz-mail webmail binary..."',
+        f"{pad}WEBMAIL_BIN={q(str(webmail_bin))}",
+        f'{pad}mkdir -p "$(dirname "${{WEBMAIL_BIN}}")"',
+        f'{pad}WEBMAIL_OS="$(uname -s | tr "[:upper:]" "[:lower:]")"',
+        f'{pad}WEBMAIL_ARCH="$(uname -m)"',
+        f'{pad}case "${{WEBMAIL_OS}}/${{WEBMAIL_ARCH}}" in',
+        f'{pad}  linux/x86_64|linux/amd64) WEBMAIL_ARTIFACT="quartz-mail-linux-x64" ;;',
+        f'{pad}  linux/aarch64|linux/arm64) WEBMAIL_ARTIFACT="quartz-mail-linux-arm64" ;;',
+        f'{pad}  darwin/arm64|darwin/aarch64) WEBMAIL_ARTIFACT="quartz-mail-darwin-arm64" ;;',
+        f'{pad}  *) echo "ERROR: unsupported OS/arch for quartz-mail: ${{WEBMAIL_OS}}/${{WEBMAIL_ARCH}}" >&2; exit 1 ;;',
+        f"{pad}esac",
+        f'{pad}if [[ {"true" if reset else "false"} == "true" || ! -x "${{WEBMAIL_BIN}}" ]]; then',
+        f'{pad}  WEBMAIL_URL="https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/${{WEBMAIL_ARTIFACT}}"',
+        f'{pad}  curl -fsSL "${{WEBMAIL_URL}}" -o "${{WEBMAIL_BIN}}.tmp"',
+        f'{pad}  chmod 0755 "${{WEBMAIL_BIN}}.tmp"',
+        f'{pad}  mv "${{WEBMAIL_BIN}}.tmp" "${{WEBMAIL_BIN}}"',
+        f"{pad}fi",
+    ]
+    if configure_tailscale_serve:
+        lines.append(
+            f"{pad}tailscale serve --bg --set-path {q(clean_base)} {q(f'http://127.0.0.1:{port}{clean_base}')}"
+        )
+    lines.append("")
+    return lines
+
+
+def render_webmail_systemd_unit(
+    *,
+    webmail_bin: Path,
+    port: int,
+    base_path: str,
+    username: str,
+    password_file: Path,
+    stalwart_url: str = "http://127.0.0.1:8080",
+) -> str:
+    """Render a systemd user service unit for the standalone ``quartz-mail`` binary."""
+    for field_name, val in (
+        ("webmail_bin", str(webmail_bin)),
+        ("base_path", base_path),
+        ("username", username),
+        ("password_file", str(password_file)),
+        ("stalwart_url", stalwart_url),
+    ):
+        reject_newlines(field_name, val)
+
+    exec_parts = [
+        str(webmail_bin),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--base-path",
+        base_path,
+        "--stalwart-url",
+        stalwart_url,
+        "--username",
+        username,
+        "--password-file",
+        str(password_file),
+    ]
+    exec_start = " ".join(shlex.quote(p) for p in exec_parts)
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Quartz Mail — Modern JMAP Webmail",
+            "After=network-online.target",
+            "Wants=network-online.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            f"ExecStart={exec_start}",
+            "Restart=always",
+            "RestartSec=3",
+            "",
+            "[Install]",
+            "WantedBy=default.target",
+            "",
+        ]
+    )
+
+
+def render_webmail_launchd_plist(
+    *,
+    webmail_bin: Path,
+    port: int,
+    base_path: str,
+    username: str,
+    password_file: Path,
+    log_dir: Path,
+    stalwart_url: str = "http://127.0.0.1:8080",
+) -> str:
+    """Render a macOS launchd plist for the standalone ``quartz-mail`` binary."""
+    args = [
+        str(webmail_bin),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--base-path",
+        base_path,
+        "--stalwart-url",
+        stalwart_url,
+        "--username",
+        username,
+        "--password-file",
+        str(password_file),
+    ]
+    arg_lines = "\n".join(f"        <string>{xml_escape(a)}</string>" for a in args)
+    stdout_log = xml_escape(str(log_dir / "quartz-mail.log"))
+    stderr_log = xml_escape(str(log_dir / "quartz-mail.err.log"))
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        "<dict>\n"
+        "    <key>Label</key>\n"
+        f"    <string>{xml_escape(WEBMAIL_LAUNCHD_LABEL)}</string>\n"
+        "    <key>ProgramArguments</key>\n"
+        "    <array>\n"
+        f"{arg_lines}\n"
+        "    </array>\n"
+        "    <key>RunAtLoad</key>\n"
+        "    <true/>\n"
+        "    <key>KeepAlive</key>\n"
+        "    <true/>\n"
+        "    <key>StandardOutPath</key>\n"
+        f"    <string>{stdout_log}</string>\n"
+        "    <key>StandardErrorPath</key>\n"
+        f"    <string>{stderr_log}</string>\n"
+        "</dict>\n"
+        "</plist>\n"
+    )
 
 
 def _normalize_fqdn(raw: str) -> str:
@@ -409,6 +593,9 @@ def generate_native_apply_script(
     recovery_port: int = 18080,
     install_cert_renewal_cron: bool = True,
     configure_tailscale_serve: bool | None = None,
+    webmail: bool = False,
+    webmail_port: int = _WEBMAIL_DEFAULT_PORT,
+    webmail_bin: Path = Path("/usr/local/bin/quartz-mail"),
 ) -> str:
     """Generate an idempotent root bash script to install, TLS-enable, and provision native Stalwart."""
     clean_host = _normalize_fqdn(hostname)
@@ -519,6 +706,17 @@ def generate_native_apply_script(
                 "tailscale serve --bg --set-path /.well-known/jmap http://127.0.0.1:8080/.well-known/jmap",
                 "",
             ]
+        )
+
+    if webmail:
+        lines.extend(
+            _render_webmail_install_lines(
+                webmail_bin=webmail_bin,
+                port=webmail_port,
+                base_path=_WEBMAIL_DEFAULT_BASE_PATH,
+                configure_tailscale_serve=use_ts_serve,
+                reset=reset,
+            )
         )
 
     if install_cert_renewal_cron:
@@ -711,6 +909,9 @@ def generate_docker_bootstrap_script(
     recovery_port: int = 18080,
     image: str = "stalwartlabs/stalwart:latest",
     configure_tailscale_serve: bool | None = None,
+    webmail: bool = False,
+    webmail_port: int = _WEBMAIL_DEFAULT_PORT,
+    webmail_bin: Path | None = None,
 ) -> str:
     """Generate a bash script to issue certs, bootstrap, and configure a Dockerized Stalwart server."""
     clean_host = _normalize_fqdn(hostname)
@@ -806,6 +1007,17 @@ def generate_docker_bootstrap_script(
                 "fi",
                 "",
             ]
+        )
+    if webmail:
+        eff_bin = webmail_bin or (Path.home() / ".local" / "bin" / "quartz-mail")
+        lines.extend(
+            _render_webmail_install_lines(
+                webmail_bin=eff_bin,
+                port=webmail_port,
+                base_path=_WEBMAIL_DEFAULT_BASE_PATH,
+                configure_tailscale_serve=use_ts_serve,
+                reset=reset,
+            )
         )
     lines.extend(['echo "Docker Stalwart setup complete."', ""])
     return "\n".join(lines)
@@ -938,6 +1150,8 @@ def render_credentials_summary(
     https_port: int,
     accounts: Sequence[StalwartAccountSpec],
     extra_inboxes: Sequence[str] = (),
+    webmail_url: str | None = None,
+    webmail_port: int = _WEBMAIL_DEFAULT_PORT,
 ) -> str:
     """Render the ``0600`` credentials summary with Thunderbird Android and remote-node cards."""
     remote_jmap_url = f"https://{hostname}"
@@ -954,6 +1168,19 @@ def render_credentials_summary(
     for acct in accounts:
         lines.append(f"  - {acct.name}@{domain}  ({acct.description or 'account'})")
         lines.append(f"    password: {acct.password}")
+
+    if webmail_url:
+        lines.extend(
+            [
+                "",
+                "----------------------------------------------------------------",
+                "Quartz Mail Webmail (Optional Browser Client)",
+                "----------------------------------------------------------------",
+                f"Tailnet URL : {webmail_url}",
+                f"Local URL   : http://127.0.0.1:{webmail_port}{_WEBMAIL_DEFAULT_BASE_PATH}/",
+                f"Account     : {user_email}",
+            ]
+        )
 
     lines.extend(
         [
@@ -1119,6 +1346,8 @@ def _setup_stalwart_server(
     systemd_unit_dir: Path,
     launchd_agents_dir: Path,
     configure_tailscale_serve: bool | None,
+    webmail: bool,
+    webmail_port: int,
     output_fn: Callable[[str], None],
 ) -> SetupResult:
     clean_host = _normalize_fqdn(hostname)
@@ -1130,10 +1359,24 @@ def _setup_stalwart_server(
     )
     inbox_local, _ = _split_account_name(norm_inbox, domain, enforce_domain=True)
     local_password = next(a.password for a in accounts if a.name.lower() == inbox_local.lower())
+    user_local, _ = _split_account_name(norm_user_email, domain, enforce_domain=True)
+    user_password = next(a.password for a in accounts if a.name.lower() == user_local.lower())
 
     files: list[Path] = []
     pw_file = write_private_file(out_dir / "jmap.password", f"{local_password}\n", mode=0o600)
     files.append(pw_file)
+
+    webmail_pw_file: Path | None = None
+    webmail_url: str | None = None
+    webmail_bin = (
+        Path("/usr/local/bin/quartz-mail")
+        if mode == "stalwart-native"
+        else (Path.home() / ".local" / "bin" / "quartz-mail")
+    )
+    if webmail:
+        webmail_pw_file = write_private_file(out_dir / "webmail.password", f"{user_password}\n", mode=0o600)
+        files.append(webmail_pw_file)
+        webmail_url = f"https://{clean_host}{_WEBMAIL_DEFAULT_BASE_PATH}/"
 
     cert_path = f"/etc/stalwart/certs/{clean_host}.crt"
     key_path = f"/etc/stalwart/certs/{clean_host}.key"
@@ -1155,6 +1398,8 @@ def _setup_stalwart_server(
         https_port=https_port,
         accounts=accounts,
         extra_inboxes=norm_extras,
+        webmail_url=webmail_url,
+        webmail_port=webmail_port,
     )
     creds_path = write_private_file(out_dir / "stalwart-credentials.txt", creds_text, mode=0o600)
     files.append(creds_path)
@@ -1169,6 +1414,9 @@ def _setup_stalwart_server(
             https_port=https_port,
             reset=reset,
             configure_tailscale_serve=configure_tailscale_serve,
+            webmail=webmail,
+            webmail_port=webmail_port,
+            webmail_bin=webmail_bin,
         )
         apply_script = write_private_file(out_dir / "apply-stalwart.sh", script_text, mode=0o700)
         files.append(apply_script)
@@ -1184,6 +1432,9 @@ def _setup_stalwart_server(
             https_port=https_port,
             reset=reset,
             configure_tailscale_serve=configure_tailscale_serve,
+            webmail=webmail,
+            webmail_port=webmail_port,
+            webmail_bin=webmail_bin,
         )
         apply_script = write_private_file(out_dir / "bootstrap.sh", bootstrap_text, mode=0o700)
         files.append(apply_script)
@@ -1208,11 +1459,54 @@ def _setup_stalwart_server(
     if plist_path is not None and install_service:
         files.append(plist_path)
 
-    next_steps = (
+    webmail_service_path: Path | None = None
+    if webmail and webmail_pw_file is not None and install_service:
+        if is_macos:
+            wm_plist = render_webmail_launchd_plist(
+                webmail_bin=webmail_bin,
+                port=webmail_port,
+                base_path=_WEBMAIL_DEFAULT_BASE_PATH,
+                username=norm_user_email,
+                password_file=webmail_pw_file,
+                log_dir=out_dir,
+            )
+            webmail_service_path = write_private_file(
+                launchd_agents_dir / WEBMAIL_LAUNCHD_PLIST_NAME,
+                wm_plist,
+                mode=0o644,
+            )
+        else:
+            wm_unit = render_webmail_systemd_unit(
+                webmail_bin=webmail_bin,
+                port=webmail_port,
+                base_path=_WEBMAIL_DEFAULT_BASE_PATH,
+                username=norm_user_email,
+                password_file=webmail_pw_file,
+            )
+            webmail_service_path = write_private_file(
+                systemd_unit_dir / WEBMAIL_SYSTEMD_UNIT_NAME,
+                wm_unit,
+                mode=0o644,
+            )
+        files.append(webmail_service_path)
+
+    steps_list = [
         first_step,
         _service_start_step(is_macos=is_macos, plist_path=plist_path, launchd_agents_dir=launchd_agents_dir),
-        "quartz channel doctor --send-test",
-    )
+    ]
+    if webmail:
+        if is_macos:
+            wm_plist_target = webmail_service_path or (launchd_agents_dir / WEBMAIL_LAUNCHD_PLIST_NAME)
+            steps_list.append(f"launchctl bootstrap gui/$(id -u) {wm_plist_target}")
+        else:
+            steps_list.append(
+                f"systemctl --user daemon-reload && systemctl --user enable --now {WEBMAIL_SYSTEMD_UNIT_NAME}"
+            )
+        if webmail_url:
+            steps_list.append(f"Open Quartz Mail at {webmail_url}")
+    steps_list.append("quartz channel doctor --send-test")
+    next_steps = tuple(steps_list)
+
     output_fn(f"Wrote setup files to {out_dir}")
     output_fn(f"Credentials (0600): {creds_path}")
     output_fn("Next steps:")
@@ -1232,6 +1526,8 @@ def _setup_stalwart_server(
         systemd_unit_path=unit_path if install_service else None,
         launchd_plist_path=plist_path if install_service else None,
         docker_compose_path=docker_compose_path,
+        webmail_service_path=webmail_service_path,
+        webmail_url=webmail_url,
     )
 
 
@@ -1526,6 +1822,8 @@ def run_channel_setup(
     launchd_agents_dir: Path | None = None,
     target_platform: str | None = None,
     configure_tailscale_serve: bool | None = None,
+    webmail: bool | None = None,
+    webmail_port: int = _WEBMAIL_DEFAULT_PORT,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> SetupResult:
@@ -1637,6 +1935,19 @@ def run_channel_setup(
         port_443_busy = detect_port_443_in_use_by_tailscale_serve()
         eff_https_port = 8444 if port_443_busy else 443
 
+    if webmail is not None:
+        eff_webmail = webmail
+    elif yes:
+        eff_webmail = False
+    else:
+        ans = _prompt_value(
+            "Install optional quartz-mail webmail at /mail (y/N)",
+            "n",
+            yes=False,
+            input_fn=input_fn,
+        ).lower()
+        eff_webmail = ans in ("y", "yes")
+
     return _setup_stalwart_server(
         mode=chosen_mode,
         out_dir=out_dir,
@@ -1653,5 +1964,7 @@ def run_channel_setup(
         systemd_unit_dir=eff_systemd_dir,
         launchd_agents_dir=eff_launchd_dir,
         configure_tailscale_serve=configure_tailscale_serve,
+        webmail=eff_webmail,
+        webmail_port=webmail_port,
         output_fn=output_fn,
     )

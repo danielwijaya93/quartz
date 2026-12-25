@@ -274,6 +274,7 @@ def test_interactive_prompts_used_when_not_yes(tmp_path: Path) -> None:
             "bot@corp.internal",
             "mail.tail.ts.net",
             "macmini@corp.internal",
+            "",
         ]
     )
     with patch("quartz.channels.setup.detect_port_443_in_use_by_tailscale_serve", return_value=False):
@@ -496,3 +497,82 @@ def test_native_scripts_secret_hygiene_traps_cron_and_validation(tmp_path: Path)
         patch("subprocess.run", return_value=other_port_serve),
     ):
         assert detect_port_443_in_use_by_tailscale_serve() is False
+
+
+def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> None:
+    from quartz.channels.setup import (
+        QUARTZ_MAIL_REPO,
+        WEBMAIL_LAUNCHD_PLIST_NAME,
+        WEBMAIL_SYSTEMD_UNIT_NAME,
+        detect_webmail_artifact_name,
+    )
+
+    assert detect_webmail_artifact_name("Linux", "x86_64") == "quartz-mail-linux-x64"
+    assert detect_webmail_artifact_name("Linux", "aarch64") == "quartz-mail-linux-arm64"
+    assert detect_webmail_artifact_name("Darwin", "arm64") == "quartz-mail-darwin-arm64"
+    with pytest.raises(ValueError, match="No prebuilt quartz-mail binary"):
+        detect_webmail_artifact_name("Windows", "AMD64")
+
+    # 1. Native Linux with --webmail
+    out_native = tmp_path / "native"
+    sys_dir = tmp_path / "systemd"
+    res = run_channel_setup(
+        mode="stalwart-native",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
+        https_port=8444,
+        yes=True,
+        webmail=True,
+        webmail_port=8505,
+        output_dir=out_native,
+        systemd_unit_dir=sys_dir,
+        target_platform="Linux",
+        output_fn=lambda _s: None,
+    )
+    assert res.webmail_url == "https://laptop.tail999.ts.net/mail/"
+    assert res.webmail_service_path == sys_dir / WEBMAIL_SYSTEMD_UNIT_NAME
+    assert (out_native / "webmail.password").is_file()
+    assert (out_native / "webmail.password").stat().st_mode & 0o777 == 0o600
+
+    apply_text = (out_native / "apply-stalwart.sh").read_text()
+    _assert_bash_syntax_ok(apply_text, tmp_path, "webmail-apply.sh")
+    assert f"https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/" in apply_text
+    assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8505/mail" in apply_text
+
+    unit_text = res.webmail_service_path.read_text()
+    assert "--username user@example.internal" in unit_text
+    assert "--port 8505" in unit_text
+    assert "--base-path /mail" in unit_text
+
+    creds_text = (out_native / "stalwart-credentials.txt").read_text()
+    assert "Quartz Mail Webmail" in creds_text
+    assert "https://laptop.tail999.ts.net/mail/" in creds_text
+
+    # 2. Docker macOS with --webmail
+    out_mac = tmp_path / "mac"
+    launchd_dir = tmp_path / "LaunchAgents"
+    res_mac = run_channel_setup(
+        mode="stalwart-docker",
+        hostname="macmini.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
+        https_port=8444,
+        yes=True,
+        webmail=True,
+        webmail_port=8510,
+        output_dir=out_mac,
+        launchd_agents_dir=launchd_dir,
+        target_platform="Darwin",
+        output_fn=lambda _s: None,
+    )
+    assert res_mac.webmail_service_path == launchd_dir / WEBMAIL_LAUNCHD_PLIST_NAME
+    plist_text = res_mac.webmail_service_path.read_text()
+    assert "<string>com.quartz.mail</string>" in plist_text
+    assert "<string>8510</string>" in plist_text
+    boot_text = (out_mac / "bootstrap.sh").read_text()
+    _assert_bash_syntax_ok(boot_text, tmp_path, "webmail-boot.sh")
+    assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8510/mail" in boot_text
+
