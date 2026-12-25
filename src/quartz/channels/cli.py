@@ -320,6 +320,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Do not write the systemd/launchd service file automatically.",
     )
+    setup_parser.add_argument(
+        "--webmail",
+        action="store_true",
+        default=None,
+        help="Also install and configure optional quartz-mail JMAP webmail at /mail.",
+    )
+    setup_parser.add_argument(
+        "--webmail-port",
+        type=int,
+        default=8505,
+        help="Local port for quartz-mail webmail when --webmail is enabled (default: 8505).",
+    )
 
     add_acct_parser = sub.add_parser(
         "add-account",
@@ -916,6 +928,8 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             yes=bool(args.yes),
             output_dir=args.output_dir,
             install_service=not args.no_install_service,
+            webmail=args.webmail,
+            webmail_port=args.webmail_port,
         )
     except ValueError as exc:
         parser.error(str(exc))
