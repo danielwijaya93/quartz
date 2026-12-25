@@ -157,7 +157,7 @@ The interactive dock is a native ANSI inline dock that preserves your terminal's
 
 ## Email Channel (`quartz channel` — Async Multi-Machine UX)
 
-Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) as an async inbox for Quartz:
+Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) — or the optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) Gmail-style JMAP webmail — as an async inbox for Quartz:
 - **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz --resume <session-id>`).
 - **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
 - **Rich deliverables:** Markdown-rendered HTML replies + file attachments (50 MB+ on self-hosted JMAP).
@@ -171,24 +171,26 @@ Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled,
 # 1. Guided setup wizard (supports Docker Compose or Linux native systemd)
 quartz channel setup
 
-#    Or non-interactive (example: Linux native with extra Mac Mini mailbox):
+#    Or non-interactive (example: Linux native with extra Mac Mini mailbox + optional webmail):
 quartz channel setup \
   --mode stalwart-native \
   --domain example.internal \
   --user-email you@example.internal \
   --inbox quartz@example.internal \
   --extra-inbox macmini@example.internal \
+  --webmail \
   --yes
 
 # 2. Apply the generated Stalwart bootstrap script (native: apply-stalwart.sh, Docker: bootstrap.sh)
 sudo ~/.quartz/channels/apply-stalwart.sh
 
-# 3. Start the user email daemon and verify every layer end-to-end
+# 3. Start the user email daemon (and quartz-mail.service if --webmail was enabled) and verify end-to-end
 systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
+systemctl --user enable --now quartz-mail.service   # if --webmail was enabled
 quartz channel doctor --send-test
 ```
 
-Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card and secondary-machine command.
+Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card, optional Quartz Mail URL (`https://<host>.<tailnet>.ts.net/mail/`), and secondary-machine command.
 
 **Adding a second machine (e.g. Mac Mini):**
 
