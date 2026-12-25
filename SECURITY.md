@@ -4,7 +4,7 @@
 
 If you discover a security vulnerability in Quartz, please do **not** open a public GitHub issue.
 
-Instead, report it privately via [GitHub Security Advisories](https://github.com/danielwijaya93/quartz/security/advisories/new) or email `37643906+danielwijaya93@users.noreply.github.com` with:
+Instead, report it privately via [GitHub Security Advisories](https://github.com/danielwijaya93/quartz/security/advisories/new) with:
 
 - A description of the vulnerability and its potential impact
 - Steps to reproduce or a minimal proof of concept

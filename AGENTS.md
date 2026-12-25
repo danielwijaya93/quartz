@@ -2,7 +2,7 @@
 
 ## Identity
 - **Repo**: `danielwijaya93/quartz` | **PyPI**: `quartz-agent` | **CLI**: `quartz` (`uv tool install --editable .`)
-- **Git Author**: `User <37643906+danielwijaya93@users.noreply.github.com>`
+- **Git Author**: configured locally via git config; do not record personal email addresses in this repo.
 
 ## Workflow
 - Always work on a branch off `main` — never commit directly to `main`. One coherent commit per change.
