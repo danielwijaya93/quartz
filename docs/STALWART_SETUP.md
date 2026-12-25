@@ -10,20 +10,24 @@ You do **not** need to click through Stalwart's WebUI wizard. Run the guided CLI
 # On the primary Stalwart host (native Linux or Docker):
 quartz channel setup
 
-# Non-interactive example (Linux native, cleanly resetting any previous Stalwart state):
+# Non-interactive example (Linux native, cleanly resetting any previous Stalwart state; add --webmail for optional Quartz Mail at /mail):
 quartz channel setup \
   --mode stalwart-native \
   --domain q.internal \
   --user-email daniel@q.internal \
   --inbox quartz@q.internal \
   --extra-inbox macmini@q.internal \
+  --webmail \
   --reset --yes
 
-# Then run the 1 generated sudo script, start the user daemon, and verify end-to-end:
+# Then run the 1 generated sudo script, start the user daemon(s), and verify end-to-end:
 sudo ~/.quartz/channels/apply-stalwart.sh
 systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
+systemctl --user enable --now quartz-mail.service   # if --webmail was enabled
 quartz channel doctor --send-test
 ```
+
+When `--webmail` is enabled (or selected interactively), setup downloads the standalone [quartz-mail](https://github.com/danielwijaya93/quartz-mail) binary, writes `~/.quartz/channels/webmail.password` (`0600`), installs `quartz-mail.service` (or `com.quartz.mail.plist` on macOS), and exposes it over Tailscale Serve at `https://<host>.<tailnet>.ts.net/mail/` (default port `8505`, override with `--webmail-port`).
 
 For secondary machines added later (like Mac Mini), create the mailbox on the Stalwart host first, then link the remote machine:
 
@@ -53,7 +57,7 @@ Only **3 explicit accounts** exist (no catch-all, no `debian@` yet):
 
 | Account | Role | Connects via |
 | :--- | :--- | :--- |
-| `daniel@q.internal` | Your personal inbox | Thunderbird (Android / Desktop) over Tailscale |
+| `daniel@q.internal` | Your personal inbox | Thunderbird (Android / Desktop) or optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) (`/mail/`) over Tailscale |
 | `quartz@q.internal` | Linux laptop Quartz daemon | `http://127.0.0.1:8080` or `https://<laptop>.<tailnet>.ts.net` |
 | `macmini@q.internal` | Mac Mini Quartz daemon | `https://<laptop>.<tailnet>.ts.net` over Tailscale |
 
