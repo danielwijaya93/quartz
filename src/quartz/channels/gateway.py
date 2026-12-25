@@ -899,6 +899,14 @@ class ChannelGateway:
     def _on_actor_parked(self, thread_id: str, actor: ThreadActor) -> None:
         if self._actors.get(thread_id) is actor and actor._inbox.empty():
             self._actors.pop(thread_id, None)
+        if not self._actors:
+            import gc
+
+            from quartz.kernel.zygote import close_shared_zygotes
+
+            with contextlib.suppress(Exception):
+                close_shared_zygotes()
+            gc.collect()
 
     def _get_or_create_actor(
         self,

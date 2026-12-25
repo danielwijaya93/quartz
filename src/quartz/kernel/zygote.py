@@ -375,13 +375,16 @@ def get_shared_zygote(pkg_root: str) -> ZygoteClient:
         return client
 
 
-def _close_all_shared_zygotes() -> None:
+def close_shared_zygotes() -> None:
+    """Shut down all shared fork-zygote workers; new ones spawn transparently on demand."""
     with _SHARED_LOCK:
         clients = list(_SHARED_CLIENTS.values())
         _SHARED_CLIENTS.clear()
     for client in clients:
         client.close()
 
+
+_close_all_shared_zygotes = close_shared_zygotes
 
 atexit.register(_close_all_shared_zygotes)
 

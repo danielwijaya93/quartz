@@ -326,6 +326,7 @@ Type=simple
 User=root
 Group=root
 Environment=PYTHONPATH={RUNTIME_DIR}
+Environment=MALLOC_ARENA_MAX=2
 ExecStart={python_bin} -s -B -m quartz.sudo.broker --config {CONFIG_FILE}
 RuntimeDirectory=quartz-sudo
 RuntimeDirectoryMode=0755
@@ -348,6 +349,7 @@ Type=simple
 User={web_user}
 Group={web_group}
 Environment=PYTHONPATH={RUNTIME_DIR}
+Environment=MALLOC_ARENA_MAX=2
 ExecStart={python_bin} -s -B -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
 RuntimeDirectory={WEB_RUN_DIR.name}
 RuntimeDirectoryMode=0700

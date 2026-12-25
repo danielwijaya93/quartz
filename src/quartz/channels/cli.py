@@ -613,6 +613,7 @@ def render_systemd_unit(
             "[Service]",
             "Type=simple",
             wd_line,
+            "Environment=MALLOC_ARENA_MAX=2",
             f"ExecStart={exec_start}",
             "Restart=always",
             "RestartSec=5",
