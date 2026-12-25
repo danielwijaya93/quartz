@@ -13,10 +13,10 @@ quartz channel setup
 # Non-interactive example (Linux native, cleanly resetting any previous Stalwart state; add --webmail for optional Quartz Mail at /mail):
 quartz channel setup \
   --mode stalwart-native \
-  --domain q.internal \
-  --user-email daniel@q.internal \
-  --inbox quartz@q.internal \
-  --extra-inbox macmini@q.internal \
+  --domain example.internal \
+  --user-email user@example.internal \
+  --inbox quartz@example.internal \
+  --extra-inbox macmini@example.internal \
   --webmail \
   --reset --yes
 
@@ -33,7 +33,7 @@ For secondary machines added later (like Mac Mini), create the mailbox on the St
 
 ```bash
 # 1. On the Stalwart host (native Linux or Docker — leaves existing accounts untouched):
-quartz channel add-account macmini@q.internal
+quartz channel add-account macmini@example.internal
 sudo ~/.quartz/channels/add-account-macmini.sh
 
 # 2. On the secondary machine (paste the password from ~/.quartz/channels/stalwart-credentials.txt):
@@ -57,9 +57,9 @@ Only **3 explicit accounts** exist (no catch-all, no `debian@` yet):
 
 | Account | Role | Connects via |
 | :--- | :--- | :--- |
-| `daniel@q.internal` | Your personal inbox | Thunderbird (Android / Desktop) or optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) (`/mail/`) over Tailscale |
-| `quartz@q.internal` | Linux laptop Quartz daemon | `http://127.0.0.1:8080` or `https://<laptop>.<tailnet>.ts.net` |
-| `macmini@q.internal` | Mac Mini Quartz daemon | `https://<laptop>.<tailnet>.ts.net` over Tailscale |
+| `user@example.internal` | Your personal inbox | Thunderbird (Android / Desktop) or optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) (`/mail/`) over Tailscale |
+| `quartz@example.internal` | Linux laptop Quartz daemon | `http://127.0.0.1:8080` or `https://<laptop>.<tailnet>.ts.net` |
+| `macmini@example.internal` | Mac Mini Quartz daemon | `https://<laptop>.<tailnet>.ts.net` over Tailscale |
 
 ---
 
@@ -88,7 +88,7 @@ Open the Web Admin UI at `http://127.0.0.1:8080/admin` (or install `stalwart-cli
    - **JMAP / HTTPS**: `443` (implicit TLS) — or `127.0.0.1:8080` (plain HTTP for local-only use)
    - **IMAP**: `993` (implicit TLS, supports IMAP IDLE push)
    - **SMTP Submission**: `465` (implicit TLS) or `587` (STARTTLS)
-3. Keep outbound relaying disabled; all mail stays local to `q.internal`.
+3. Keep outbound relaying disabled; all mail stays local to `example.internal`.
 4. If using a firewall (`ufw`), only allow `443`, `993`, and `465`/`587` on `tailscale0`:
 
 ```bash
@@ -131,14 +131,23 @@ Tailscale certs expire every ~90 days. Add a monthly systemd timer or root cron 
 
 ---
 
-## 3. Create Domain `q.internal` and the 3 Accounts
+## 3. Create Domain `example.internal` and the 3 Accounts
 
 Install `stalwart-cli` (or use the Web Admin UI at `http://127.0.0.1:8080/admin`):
 
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-installer.sh | sh
+# Verified install (do not pipe the installer script to sh unverified):
+# download the release tarball plus its .sha256 sidecar, verify, then install.
+cd "$(mktemp -d)"
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-x86_64-unknown-linux-gnu.tar.xz
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/stalwartlabs/cli/releases/latest/download/stalwart-cli-x86_64-unknown-linux-gnu.tar.xz.sha256
+sha256sum -c stalwart-cli-x86_64-unknown-linux-gnu.tar.xz.sha256
+tar -xf stalwart-cli-x86_64-unknown-linux-gnu.tar.xz
+mkdir -p ~/.local/bin
+install -m 0755 stalwart-cli-x86_64-unknown-linux-gnu/stalwart-cli ~/.local/bin/stalwart-cli
 ```
+
+Pick the `stalwart-cli-<arch>-<os>` asset matching your machine (other tarballs ship their own `.sha256` too); on macOS use `shasum -a 256 -c <file>.sha256` instead of `sha256sum -c`.
 
 Point `stalwart-cli` at your local server and create the domain + 3 accounts with strong unique passwords:
 
@@ -147,7 +156,7 @@ export STALWART_URL="http://127.0.0.1:8080"
 # Authenticate with the admin password printed during install (see `stalwart-cli --help`).
 
 stalwart-cli create domain \
-  --field name=q.internal \
+  --field name=example.internal \
   --field enable=true \
   --field description="Private Quartz mail domain" \
   --field 'certificateManagement={"@type":"Manual"}' \
@@ -160,9 +169,9 @@ stalwart-cli query Domain
 DOMAIN_ID="<DOMAIN-ID-FROM-ABOVE>"
 
 stalwart-cli create Account/User \
-  --field name=daniel \
+  --field name=user \
   --field domainId="$DOMAIN_ID" \
-  --field description="Daniel personal inbox" \
+  --field description="User personal inbox" \
   --field 'credentials={"0":{"@type":"Password","secret":"<STRONG_DANIEL_PASSWORD>"}}'
 
 stalwart-cli create Account/User \
@@ -188,7 +197,7 @@ Do **not** configure a catch-all address. Only these three explicit accounts sho
 
 Quartz reads the JMAP password from `~/.quartz/channels/jmap.password` (mode `0600`) or `QUARTZ_JMAP_PASSWORD`. `--jmap-username` defaults to `--inbox`.
 
-### Linux laptop (`quartz@q.internal`)
+### Linux laptop (`quartz@example.internal`)
 
 ```bash
 mkdir -p ~/.quartz/channels
@@ -198,10 +207,10 @@ chmod 600 ~/.quartz/channels/jmap.password
 # Foreground smoke test (local loopback):
 quartz channel email \
   --transport jmap \
-  --inbox quartz@q.internal \
+  --inbox quartz@example.internal \
   --jmap-url http://127.0.0.1:8080 \
   --password-file ~/.quartz/channels/jmap.password \
-  --allow daniel@q.internal
+  --allow user@example.internal
 ```
 
 Install as a systemd user service (no secrets embedded in the unit file):
@@ -209,10 +218,10 @@ Install as a systemd user service (no secrets embedded in the unit file):
 ```bash
 quartz channel systemd \
   --transport jmap \
-  --inbox quartz@q.internal \
+  --inbox quartz@example.internal \
   --jmap-url http://127.0.0.1:8080 \
   --password-file ~/.quartz/channels/jmap.password \
-  --allow daniel@q.internal \
+  --allow user@example.internal \
   --install
 
 systemctl --user daemon-reload
@@ -222,7 +231,7 @@ journalctl --user -u quartz-channel-email.service -f
 
 *(If connecting via Tailscale HTTPS instead of loopback, replace `--jmap-url` with `https://<laptop>.<tailnet>.ts.net`.)*
 
-### Mac Mini (`macmini@q.internal`)
+### Mac Mini (`macmini@example.internal`)
 
 Create the password file on the Mac Mini:
 
@@ -250,13 +259,13 @@ Save `~/Library/LaunchAgents/com.quartz.channel.email.plist`:
     <string>--transport</string>
     <string>jmap</string>
     <string>--inbox</string>
-    <string>macmini@q.internal</string>
+    <string>macmini@example.internal</string>
     <string>--jmap-url</string>
     <string>https://<laptop>.<tailnet>.ts.net</string>
     <string>--password-file</string>
     <string>/Users/<user>/.quartz/channels/jmap.password</string>
     <string>--allow</string>
-    <string>daniel@q.internal</string>
+    <string>user@example.internal</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/<user></string>
@@ -282,19 +291,19 @@ launchctl load -w ~/Library/LaunchAgents/com.quartz.channel.email.plist
 
 ## 5. Configure Thunderbird on Android
 
-Ensure Tailscale is connected on your phone, then add account `daniel@q.internal` manually:
+Ensure Tailscale is connected on your phone, then add account `user@example.internal` manually:
 
 - **Incoming (IMAP)**
   - Server: `<laptop>.<tailnet>.ts.net`
   - Port: `993`
   - Security: `SSL/TLS`
   - Authentication: `Normal password`
-  - Username: `daniel@q.internal`
+  - Username: `user@example.internal`
 - **Outgoing (SMTP)**
   - Server: `<laptop>.<tailnet>.ts.net`
   - Port: `465` (SSL/TLS) — or `587` (STARTTLS)
   - Authentication: `Normal password`
-  - Username: `daniel@q.internal`
+  - Username: `user@example.internal`
 
 For **instant push notifications**:
 1. In Thunderbird account settings under **Fetching mail**, enable **Push (IMAP IDLE)** for Inbox.
@@ -314,6 +323,6 @@ For **instant push notifications**:
 
 ## 7. Moving Stalwart to an Always-On Host Later
 
-1. Install Stalwart on the new host, copy `/opt/stalwart/data` (or recreate `q.internal` and the 3 accounts), and run `tailscale cert` for the new `.ts.net` hostname.
+1. Install Stalwart on the new host, copy `/opt/stalwart/data` (or recreate `example.internal` and the 3 accounts), and run `tailscale cert` for the new `.ts.net` hostname.
 2. Update `--jmap-url https://<new-host>.<tailnet>.ts.net` on each Quartz machine (`quartz channel systemd ... --install && systemctl --user daemon-reload && systemctl --user restart quartz-channel-email.service`).
 3. Update the incoming/outgoing server hostname in Thunderbird.

@@ -716,7 +716,7 @@
           <span class="version-chip">v0.91.0 · Stage 1 + 3 Implemented</span>
         </h1>
         <p class="subtitle">
-          Private Tailscale email UX (Stalwart on laptop + Thunderbird Android) across explicit per-machine Quartz nodes (<code>quartz@q.internal</code>, <code>macmini@q.internal</code>), LLM-driven live config hot-reload, Termux SSH break-glass, and built-in SQLite FTS5 <code>bm25()</code> retrieval via <code>search_history()</code> — zero static personality or hand-maintained memory files.
+          Private Tailscale email UX (Stalwart on laptop + Thunderbird Android) across explicit per-machine Quartz nodes (<code>quartz@example.internal</code>, <code>macmini@example.internal</code>), LLM-driven live config hot-reload, Termux SSH break-glass, and built-in SQLite FTS5 <code>bm25()</code> retrieval via <code>search_history()</code> — zero static personality or hand-maintained memory files.
         </p>
       </div>
       <div class="header-actions">
@@ -922,7 +922,7 @@
                 <g class="node status-built" tabindex="0" role="button" data-node="thunderbird" data-flows="email queue cron">
                   <rect class="node-box" x="40" y="44" width="365" height="80" />
                   <text class="node-title" x="56" y="68">Thunderbird (Android / Desktop)</text>
-                  <text class="node-mono" x="56" y="87">daniel@q.internal · IMAP IDLE + SMTP</text>
+                  <text class="node-mono" x="56" y="87">user@example.internal · IMAP IDLE + SMTP</text>
                   <text class="node-desc" x="56" y="106">Async triage, offline outbox, Android Share, push alerts</text>
                   <g class="badge-built" transform="translate(330, 52)">
                     <rect class="badge-rect" width="62" height="18" />
@@ -957,7 +957,7 @@
                   <rect class="node-box" x="40" y="198" width="465" height="92" />
                   <text class="node-title" x="56" y="222">Private Stalwart Mail Server (Host: Laptop)</text>
                   <text class="node-mono" x="56" y="241">IMAP/SMTP (Thunderbird) · JMAP HTTP+SSE (Quartz)</text>
-                  <text class="node-desc" x="56" y="260">Single binary · Local disk · 3 accounts: daniel@, quartz@, macmini@</text>
+                  <text class="node-desc" x="56" y="260">Single binary · Local disk · 3 accounts: user@, quartz@, macmini@</text>
                   <text class="node-desc" x="56" y="276">Unlimited sends &amp; storage · Decoupled (movable to always-on host later)</text>
                   <g class="badge-planned" transform="translate(421, 206)">
                     <rect class="badge-rect" width="70" height="18" />
@@ -992,7 +992,7 @@
                 <!-- Band 3 Nodes (Machine Fleet) -->
                 <g class="node status-built" tabindex="0" role="button" data-node="node-laptop" data-flows="email queue interactive search cron">
                   <rect class="node-box" x="40" y="368" width="365" height="92" />
-                  <text class="node-title" x="56" y="392">Linux Laptop · quartz@q.internal</text>
+                  <text class="node-title" x="56" y="392">Linux Laptop · quartz@example.internal</text>
                   <text class="node-mono" x="56" y="411">cwd: ~ (any repo) · Initial Stalwart Host</text>
                   <text class="node-desc" x="56" y="430">Primary dev machine (TUI local, JMAP localhost). LLM edits</text>
                   <text class="node-desc" x="56" y="446">config.json &amp; mcp.json with live hot-reload.</text>
@@ -1004,7 +1004,7 @@
 
                 <g class="node status-built" tabindex="0" role="button" data-node="node-macmini" data-flows="email cron">
                   <rect class="node-box" x="437" y="368" width="366" height="92" />
-                  <text class="node-title" x="453" y="392">Mac Mini · macmini@q.internal</text>
+                  <text class="node-title" x="453" y="392">Mac Mini · macmini@example.internal</text>
                   <text class="node-mono" x="453" y="411">macOS · Always-on · IB Gateway / local ops</text>
                   <text class="node-desc" x="453" y="430">Connects to Stalwart over Tailscale HTTPS. Ideal for</text>
                   <text class="node-desc" x="453" y="446">macOS ops and Stage 3 proactive cron digests.</text>
@@ -1017,7 +1017,7 @@
                 <g class="node status-bridge" tabindex="0" role="button" data-node="node-debian" data-flows="">
                   <rect class="node-box" x="835" y="368" width="365" height="92" />
                   <text class="node-title" x="851" y="392">Termux SSH Break-Glass &amp; Future Hosts</text>
-                  <text class="node-mono" x="851" y="411">ssh over Tailscale · Future: debian@q.internal</text>
+                  <text class="node-mono" x="851" y="411">ssh over Tailscale · Future: debian@example.internal</text>
                   <text class="node-desc" x="851" y="430">Rare admin only: new API keys, localhost OAuth, dead provider.</text>
                   <text class="node-desc" x="851" y="446">Add more machines later by creating 1 mailbox + 1 daemon.</text>
                   <g class="badge-bridge" transform="translate(1118, 376)">
@@ -1152,7 +1152,7 @@
             <section class="principles-grid" aria-label="Core architectural principles">
               <article class="principle-card">
                 <h3>1. Purposeful Addresses = Real Environments</h3>
-                <p>No ad-hoc catch-all sprawl. Explicit mailboxes (<code>quartz@q.internal</code> on laptop, <code>macmini@q.internal</code> on Mac Mini) map 1-to-1 to distinct machines; add more hosts later with zero redesign.</p>
+                <p>No ad-hoc catch-all sprawl. Explicit mailboxes (<code>quartz@example.internal</code> on laptop, <code>macmini@example.internal</code> on Mac Mini) map 1-to-1 to distinct machines; add more hosts later with zero redesign.</p>
               </article>
               <article class="principle-card">
                 <h3>2. Search Over History, Not Static Memory</h3>
@@ -1344,7 +1344,7 @@
                     <td><strong>Proactive Outbound Threads (Stage 3)</strong></td>
                     <td><span class="status-pill built">Built</span></td>
                     <td><code>src/quartz/channels/outbound.py</code> · <code>quartz channel send</code></td>
-                    <td>Lets cron or detached background jobs email <code>daniel@q.internal</code> and bind <code>thread_id ↔ session_id</code> in <code>state.db</code> so replying resumes the exact session.</td>
+                    <td>Lets cron or detached background jobs email <code>user@example.internal</code> and bind <code>thread_id ↔ session_id</code> in <code>state.db</code> so replying resumes the exact session.</td>
                   </tr>
                   <tr>
                     <td><strong>SQLite FTS5 bm25() Search</strong></td>
@@ -1356,7 +1356,7 @@
                     <td><strong>Private Stalwart Mail Server</strong></td>
                     <td><span class="status-pill planned">Deploy Ops</span></td>
                     <td>Single binary on Linux laptop (first) + <code>tailscale cert</code></td>
-                    <td>3 explicit accounts (<code>daniel@</code>, <code>quartz@</code>, <code>macmini@</code>). IMAP IDLE + SMTP for Thunderbird; JMAP for Quartz. Moveable to an always-on host later.</td>
+                    <td>3 explicit accounts (<code>user@</code>, <code>quartz@</code>, <code>macmini@</code>). IMAP IDLE + SMTP for Thunderbird; JMAP for Quartz. Moveable to an always-on host later.</td>
                   </tr>
                   <tr>
                     <td><strong>Channel Setup &amp; Doctor CLI</strong></td>
@@ -1485,13 +1485,13 @@
         },
         queue: {
           title: 'Flow: Sleeping Laptop Queueing',
-          desc: 'Because Stalwart runs decoupled on an always-on host (e.g., debian or macmini), emailing quartz@q.internal while your laptop lid is closed safely queues the message on disk until the laptop wakes and calls catch_up().',
+          desc: 'Because Stalwart runs decoupled on an always-on host (e.g., debian or macmini), emailing quartz@example.internal while your laptop lid is closed safely queues the message on disk until the laptop wakes and calls catch_up().',
           steps: ['Thunderbird sends to quartz@', 'Stalwart queues on always-on host', 'Laptop wakes & reconnects', 'JmapAdapter.catch_up()', 'ChannelGateway executes turn', 'Reply pushed to Android']
         },
         cron: {
           title: 'Flow: Stage 3 — Proactive Cron / Job → Conversational Reply',
-          desc: 'A scheduled cron or detached job on macmini or debian initiates a brand-new thread to daniel@q.internal (with charts/attachments) and binds thread_id ↔ session_id so hitting Reply resumes the exact job session.',
-          steps: ['Kernel Cron / Detached Job', 'Outbound Mail (Stage 3)', 'Stalwart → daniel@q.internal', 'Thunderbird Push Notification', 'User hits Reply', 'Resumes exact Cron Session']
+          desc: 'A scheduled cron or detached job on macmini or debian initiates a brand-new thread to user@example.internal (with charts/attachments) and binds thread_id ↔ session_id so hitting Reply resumes the exact job session.',
+          steps: ['Kernel Cron / Detached Job', 'Outbound Mail (Stage 3)', 'Stalwart → user@example.internal', 'Thunderbird Push Notification', 'User hits Reply', 'Resumes exact Cron Session']
         },
         interactive: {
           title: 'Flow: Interactive Local TUI & Tailscale SSH / herdr',
@@ -1588,7 +1588,7 @@
           title: 'Thunderbird (Android / Desktop)',
           badge: ['built', 'Client'],
           summary: 'Your primary async interface to Quartz. Connects to your private Stalwart server over Tailscale using standard IMAP IDLE (push notifications in ~1–2s) and SMTP.',
-          files: ['Account: daniel@q.internal'],
+          files: ['Account: user@example.internal'],
           bullets: [
             'Zero custom UI to build: full-text search, swipe archive, stars, offline outbox queueing, and Android Share Sheet attachments.',
             'Each reply preserves RFC threading (In-Reply-To / References) so 1 email thread = 1 Quartz session.',
@@ -1621,7 +1621,7 @@
           summary: 'Single-binary Rust mail server running privately on your Tailscale network — zero public port 25, zero MX/SPF/DKIM/spam ops. Hosted on this laptop first and movable to an always-on host later by changing one URL.',
           files: ['docs/STALWART_SETUP.md', 'TLS via: tailscale cert <host>.ts.net'],
           bullets: [
-            '3 explicit accounts: daniel@q.internal (you), quartz@q.internal (laptop), macmini@q.internal (Mac Mini).',
+            '3 explicit accounts: user@example.internal (you), quartz@example.internal (laptop), macmini@example.internal (Mac Mini).',
             'Strict by design: typos are rejected at SMTP time; each machine only holds credentials for its own mailbox.',
             'Speaks IMAP IDLE + SMTP to Thunderbird and JMAP (HTTP JSON + SSE push) to Quartz simultaneously.',
             'Removes all AgentMail limits: unlimited daily sends, 50+ MB attachments, and local disk retention.'
@@ -1648,20 +1648,20 @@
           ]
         },
         'node-laptop': {
-          title: 'Linux Laptop — quartz@q.internal',
+          title: 'Linux Laptop — quartz@example.internal',
           badge: ['built', 'Machine Node 1'],
-          summary: 'Your primary development machine. Runs a Quartz channel daemon watching quartz@q.internal with cwd=~ so it can operate across any local repo or scratch folder.',
-          files: ['Mailbox: quartz@q.internal', 'cwd: ~ (full local workspace)'],
+          summary: 'Your primary development machine. Runs a Quartz channel daemon watching quartz@example.internal with cwd=~ so it can operate across any local repo or scratch folder.',
+          files: ['Mailbox: quartz@example.internal', 'cwd: ~ (full local workspace)'],
           bullets: [
             'No need for per-folder email addresses: tell quartz@ which repo/folder to work in.',
             'Sleep-resilient: when the lid is closed, Stalwart holds incoming mail and catch_up() runs it upon wake.'
           ]
         },
         'node-macmini': {
-          title: 'Mac Mini — macmini@q.internal',
+          title: 'Mac Mini — macmini@example.internal',
           badge: ['built', 'Machine Node 2'],
-          summary: 'Always-on macOS environment (IB Gateway, macOS-specific workflows, scheduled digests). Runs its own decoupled Quartz daemon watching macmini@q.internal.',
-          files: ['Mailbox: macmini@q.internal', 'Connects to Stalwart over Tailscale'],
+          summary: 'Always-on macOS environment (IB Gateway, macOS-specific workflows, scheduled digests). Runs its own decoupled Quartz daemon watching macmini@example.internal.',
+          files: ['Mailbox: macmini@example.internal', 'Connects to Stalwart over Tailscale'],
           bullets: [
             'Distinct OS, credentials, and running services justify a dedicated address.',
             'Ideal origin for Stage 3 proactive cron reports (e.g., trading/account summaries).'
@@ -1670,7 +1670,7 @@
         'node-debian': {
           title: 'Termux SSH Break-Glass & Future Hosts',
           badge: ['bridge', 'Break-Glass / Future'],
-          summary: 'Rare administrative fallback over Tailscale SSH (for new raw API keys, localhost OAuth callbacks, dead provider recovery, or OS-level restarts), plus clean room to add future nodes like debian@q.internal.',
+          summary: 'Rare administrative fallback over Tailscale SSH (for new raw API keys, localhost OAuth callbacks, dead provider recovery, or OS-level restarts), plus clean room to add future nodes like debian@example.internal.',
           files: ['Termux SSH over Tailscale', 'Future: 1 mailbox + 1 daemon per host'],
           bullets: [
             'Everyday config (default model, effort, non-OAuth MCP servers) happens via plain-English email to the machine.',

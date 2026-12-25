@@ -59,6 +59,15 @@ class ControlIntent(enum.Enum):
     ABORT = "abort"
 
 
+def _domain_of(address: str) -> str:
+    # Accepts a bare domain ("example.internal"), a plain address
+    # ("user@example.internal"), or a display form ("User <u@example.internal>").
+    raw = str(address).strip()
+    addr = extract_email_address(raw) if "@" in raw else raw.lower()
+    addr = addr.strip().lower().strip("@")
+    return addr.rsplit("@", 1)[-1] if "@" in addr else addr
+
+
 def _header_value(headers: dict[str, str], name: str) -> str | None:
     target = name.lower()
     for key, val in headers.items():
@@ -100,11 +109,32 @@ class InboundGuard:
         allowlist: Iterable[str],
         require_auth: bool = True,
         max_replies_per_hour: int = 10,
+        internal_domains: Iterable[str] = (),
     ) -> None:
         self.self_address = extract_email_address(self_address)
         self.allowlist = frozenset(extract_email_address(addr) for addr in allowlist if str(addr).strip())
         self.require_auth = require_auth
         self.max_replies_per_hour = max_replies_per_hour
+        # Domains whose locally submitted mail legitimately carries no
+        # Authentication-Results header at all. This is an *explicit*
+        # operator-trusted exception, not a default: it only waives the
+        # header check for allowlisted senders on these domains when the
+        # header is entirely absent (see _is_internal_exception).
+        self.internal_domains = frozenset(_domain_of(addr) for addr in internal_domains if _domain_of(addr))
+
+    def _is_internal_exception(self, msg: InboundMessage, sender: str) -> bool:
+        """True only for allowlisted-domain mail with no auth header at all.
+
+        Any Authentication-Results header that is present but yielded no
+        positive pass (fail, softfail, or none/neutral only) is positive
+        evidence of unauthenticated origin and is never excused here.
+        The sender allowlist is still enforced by the caller afterwards.
+        """
+        if not self.internal_domains:
+            return False
+        if _header_value(msg.headers, "authentication-results"):
+            return False
+        return _domain_of(sender) in self.internal_domains
 
     def check_inbound(self, msg: InboundMessage) -> GuardDecision:
         """Evaluate whether *msg* should be processed by the gateway."""
@@ -116,7 +146,7 @@ class InboundGuard:
             return GuardDecision(GuardAction.IGNORE_AUTO, auto_reason)
         if msg.is_spam:
             return GuardDecision(GuardAction.REJECT_SPAM, "marked as spam by provider")
-        if self.require_auth and not msg.is_authenticated:
+        if self.require_auth and not msg.is_authenticated and not self._is_internal_exception(msg, sender):
             return GuardDecision(GuardAction.REJECT_UNAUTHENTICATED, "sender failed authentication")
         if sender not in self.allowlist:
             return GuardDecision(GuardAction.REJECT_UNTRUSTED, f"sender not in allowlist: {sender}")

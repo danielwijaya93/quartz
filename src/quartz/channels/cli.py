@@ -94,6 +94,12 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         help="Allowed sender email address (repeatable; falls back to QUARTZ_CHANNEL_ALLOW comma-separated).",
     )
     parser.add_argument(
+        "--internal-domain",
+        action="append",
+        default=[],
+        help="Domain whose locally submitted mail may lack Authentication-Results (repeatable; defaults to the inbox domain). Excused only when the header is entirely absent and the sender is allowlisted.",
+    )
+    parser.add_argument(
         "--cwd",
         type=Path,
         default=Path.home(),
@@ -279,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup_parser.add_argument(
         "--domain",
         default=None,
-        help="Private mail domain (inferred from --inbox/--user-email or defaults to q.internal).",
+        help="Private mail domain (inferred from --inbox/--user-email or defaults to example.internal).",
     )
     setup_parser.add_argument("--user-email", default=None, help="Your personal allowed sender email.")
     setup_parser.add_argument("--inbox", default=None, help="Local Quartz machine inbox address.")
@@ -287,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--extra-inbox",
         action="append",
         default=[],
-        help="Additional machine inbox to provision on Stalwart (repeatable, e.g. macmini@q.internal).",
+        help="Additional machine inbox to provision on Stalwart (repeatable, e.g. macmini@example.internal).",
     )
     setup_parser.add_argument(
         "--https-port",
@@ -339,7 +345,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_acct_parser.add_argument(
         "account",
-        help="New mailbox address or local name (e.g. macmini@q.internal or macmini).",
+        help="New mailbox address or local name (e.g. macmini@example.internal or macmini).",
     )
     add_acct_parser.add_argument(
         "--hostname",
@@ -431,6 +437,28 @@ def _resolve_allowlist(explicit: list[str]) -> list[str]:
     return senders
 
 
+def _resolve_internal_domains(args: argparse.Namespace, inbox: str) -> list[str]:
+    """Normalise --internal-domain values; default to the inbox domain."""
+    raw_values = list(getattr(args, "internal_domain", []) or [])
+    domains: list[str] = []
+    for raw in raw_values:
+        value = str(raw).strip().lower().rstrip(".")
+        if "@" in value:
+            value = value.rsplit("@", 1)[-1]
+        value = value.strip().strip("@")
+        if value and value not in domains:
+            domains.append(value)
+    if raw_values:
+        # Explicitly specified (even if all values were empty): respect it
+        # as-is, so `--internal-domain ""` disables the exception entirely.
+        return domains
+    if "@" in inbox:
+        inbox_domain = inbox.strip().lower().rsplit("@", 1)[-1].rstrip(".")
+        if inbox_domain:
+            domains.append(inbox_domain)
+    return domains
+
+
 def _require_inbox_and_allow(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, list[str]]:
     inbox = (args.inbox or "").strip()
     if not inbox:
@@ -520,12 +548,15 @@ def render_systemd_unit(
     jmap_username: str | None = None,
     password_file: Path = DEFAULT_PASSWORD_FILE,
     max_attachment_mb: float | None = None,
+    internal_domains: list[str] | None = None,
 ) -> str:
     """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
     work_dir = cwd if cwd is not None else Path.home()
     _reject_unit_newlines("inbox", inbox)
     for sender in allowed_senders:
         _reject_unit_newlines("allowed_senders", sender)
+    for domain in internal_domains or []:
+        _reject_unit_newlines("internal_domains", domain)
     _reject_unit_newlines("cwd", str(work_dir))
     _reject_unit_newlines("password_file", str(password_file))
     _reject_unit_newlines("executable", executable)
@@ -581,6 +612,8 @@ def render_systemd_unit(
 
     for sender in allowed_senders:
         cmd.extend(["--allow", sender])
+    for domain in internal_domains or []:
+        cmd.extend(["--internal-domain", domain])
     if provider:
         cmd.extend(["--provider", provider])
     if model:
@@ -695,11 +728,22 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     transport = _resolve_transport(args, parser)
     adapter = build_channel_adapter(parser, args, inbox=inbox)
     store = ChannelStore(args.state_db)
+    internal_domains = _resolve_internal_domains(args, inbox)
+    if internal_domains and not args.allow_unauthenticated:
+        print(
+            "WARNING: allowlisted mail from internal domain(s) "
+            f"{', '.join(internal_domains)} with no Authentication-Results header "
+            "will be accepted without sender authentication. Restrict "
+            "unauthenticated SMTP submission on your mail server, or pass "
+            "--internal-domain with an explicit empty value to disable.",
+            file=sys.stderr,
+        )
     guard = InboundGuard(
         self_address=inbox,
         allowlist=senders,
         require_auth=not args.allow_unauthenticated,
         max_replies_per_hour=args.max_replies_per_hour,
+        internal_domains=internal_domains,
     )
     config = GatewayConfig(
         cwd=args.cwd,
@@ -775,6 +819,7 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         jmap_username=args.jmap_username,
         password_file=args.password_file,
         max_attachment_mb=args.max_attachment_mb,
+        internal_domains=_resolve_internal_domains(args, inbox),
     )
     if not args.install:
         print(unit, end="")

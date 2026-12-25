@@ -796,7 +796,14 @@ async def test_restart_recovers_stuck_queued_and_working(tmp_path: Path) -> None
     try:
         await _wait_until(lambda: len(adapter.sent) == 1)
         assert adapter.sent[0].text == "Replayed ok"
-        assert _inbound_status(store, "m-stuck") == "processed"
+        # Reply is sent before the inbound row is marked processed; wait
+        # for that update instead of racing it.
+        await _wait_until(
+            lambda: (
+                _inbound_status(store, "m-stuck") == "processed"
+                and getattr(store.get_thread("email", "t1"), "status", None) == "idle"
+            )
+        )
         rec = store.get_thread("email", "t1")
         assert rec is not None and rec.status == "idle"
     finally:
@@ -1437,7 +1444,7 @@ async def test_initial_sync_does_not_execute_backlog_when_sse_event_arrives_duri
 
     class RacingSeedAdapter(FakeAdapter):
         def __init__(self) -> None:
-            super().__init__(self_address="quartz@q.internal")
+            super().__init__(self_address="quartz@example.internal")
             self.start_called = asyncio.Event()
             self.on_msg: MessageHandler | None = None
 
@@ -1480,7 +1487,7 @@ async def test_initial_sync_does_not_execute_backlog_when_sse_event_arrives_duri
         await adapter.start_called.wait()
         await asyncio.sleep(0.05)
         assert events == ["catch_up_start", "catch_up_end", "start"]
-        assert store.is_channel_initialized("email:quartz@q.internal") is True
+        assert store.is_channel_initialized("email:quartz@example.internal") is True
         assert _inbound_status(store, "m-backlog-1") == "skipped_history"
         assert calls == 0
         assert adapter.sent == []
@@ -1502,7 +1509,7 @@ async def test_transport_migration_agentmail_to_jmap_still_seeds_new_inbox_backl
 
     class JmapFakeAdapter(FakeAdapter):
         def __init__(self) -> None:
-            super().__init__(self_address="quartz@q.internal")
+            super().__init__(self_address="quartz@example.internal")
             self.on_msg: MessageHandler | None = None
             self.ready = asyncio.Event()
 
@@ -1536,7 +1543,7 @@ async def test_transport_migration_agentmail_to_jmap_still_seeds_new_inbox_backl
     run_task = asyncio.create_task(gw.run())
     try:
         await adapter.ready.wait()
-        assert store.is_channel_initialized("email:quartz@q.internal") is True
+        assert store.is_channel_initialized("email:quartz@example.internal") is True
         assert _inbound_status(store, "jmap-old-1") == "skipped_history"
         assert calls == 0
         assert adapter.sent == []
@@ -1553,7 +1560,7 @@ async def test_transport_migration_agentmail_to_jmap_still_seeds_new_inbox_backl
 
 
 async def test_proactive_outbound_binding_to_active_thread_session_does_not_self_lock(tmp_path: Path) -> None:
-    adapter = FakeAdapter(self_address="quartz@q.internal")
+    adapter = FakeAdapter(self_address="quartz@example.internal")
     store = ChannelStore(tmp_path / "state.db")
     guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
 

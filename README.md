@@ -15,7 +15,7 @@ A lightweight, token-efficient coding agent built around stateless Python cells 
 - **Long-running sessions:** Background job tracking and enforced progress check-ins keep you informed while a long task runs.
 - **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 (`bm25()`) exposed directly to the agent (`search_history`, `read_session`) and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
 - **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
-- **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@q.internal`, `macmini@q.internal`), and kick off proactive cron-to-email threads that resume on reply.
+- **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), and kick off proactive cron-to-email threads that resume on reply.
 - **Biometric mobile sudo (`quartz sudo`):** Approve or deny privileged commands from your phone using FaceID/fingerprint (WebAuthn Passkey) over Tailscale HTTPS — zero root shell, zero password sharing, cryptographic command binding.
 
 ## Installation
@@ -159,7 +159,7 @@ The interactive dock is a native ANSI inline dock that preserves your terminal's
 
 Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) — or the optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) Gmail-style JMAP webmail — as an async inbox for Quartz:
 - **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz --resume <session-id>`).
-- **1 explicit mailbox = 1 machine** (e.g. `quartz@q.internal` on your laptop, `macmini@q.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
+- **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
 - **Rich deliverables:** Markdown-rendered HTML replies + file attachments (50 MB+ on self-hosted JMAP).
 - **Live control:** Reply `/stop` to abort a running turn; email in plain English to update default model/effort (`~/.quartz/config.json`) or non-OAuth MCP servers (`~/.quartz/mcp.json`, hot-reloaded automatically). Keep raw API keys and interactive OAuth in local terminal or SSH.
 
@@ -174,10 +174,10 @@ quartz channel setup
 #    Or non-interactive (example: Linux native with extra Mac Mini mailbox + optional webmail):
 quartz channel setup \
   --mode stalwart-native \
-  --domain q.internal \
-  --user-email you@q.internal \
-  --inbox quartz@q.internal \
-  --extra-inbox macmini@q.internal \
+  --domain example.internal \
+  --user-email you@example.internal \
+  --inbox quartz@example.internal \
+  --extra-inbox macmini@example.internal \
   --webmail \
   --yes
 
@@ -196,7 +196,7 @@ Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-genera
 
 1. On your Stalwart host, create the new mailbox (auto-detects native vs Docker, leaves existing accounts untouched):
    ```bash
-   quartz channel add-account macmini@q.internal
+   quartz channel add-account macmini@example.internal
    sudo ~/.quartz/channels/add-account-macmini.sh
    ```
    Copy the generated password (and pre-filled remote command) from `~/.quartz/channels/stalwart-credentials.txt`.
@@ -212,8 +212,8 @@ Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-genera
 quartz channel send \
   --transport jmap \
   --jmap-url https://<host>.<tailnet>.ts.net \
-  --inbox quartz@q.internal \
-  --to you@q.internal \
+  --inbox quartz@example.internal \
+  --to you@example.internal \
   --subject "Morning briefing" \
   --body "Summary attached." \
   --attach report.pdf \

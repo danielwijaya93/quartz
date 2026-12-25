@@ -65,11 +65,11 @@ echo | openssl s_client -connect <host>.<tailnet>.ts.net:465 -servername <host>.
 quartz channel send \
   --transport jmap \
   --jmap-url https://<host>.<tailnet>.ts.net \
-  --inbox quartz@q.internal \
+  --inbox quartz@example.internal \
   --password-file ~/.quartz/channels/jmap.password \
-  --to daniel@q.internal \
+  --to user@example.internal \
   --subject "Quartz health check" \
-  --body "Smoke test from quartz@q.internal"
+  --body "Smoke test from quartz@example.internal"
 ```
 
 ---
@@ -111,19 +111,19 @@ sudo tailscale serve --bg http://localhost:8501
 To add a new remote machine mailbox later without touching existing accounts or opening the WebUI, run on the Stalwart host:
 
 ```bash
-quartz channel add-account macmini@q.internal
+quartz channel add-account macmini@example.internal
 sudo ~/.quartz/channels/add-account-macmini.sh   # omit sudo for Docker setups
 ```
 
 This appends the new credentials and a ready-to-run `quartz channel setup --mode remote-node ...` command to `~/.quartz/channels/stalwart-credentials.txt` (`0600`). Pass `--reset-password` to rotate an existing account's password via the same flow, or use the Admin WebUI:
 
-1. Open Stalwart Admin WebUI → **Accounts** → select the account (`quartz@q.internal`, `macmini@q.internal`, or `daniel@q.internal`) → update password → **Save**.
+1. Open Stalwart Admin WebUI → **Accounts** → select the account (`quartz@example.internal`, `macmini@example.internal`, or `user@example.internal`) → update password → **Save**.
 2. Update the local `0600` password file on the matching Quartz machine (use **single quotes** in both bash and fish so `$` / `!` are never expanded):
    ```bash
    printf '%s\n' 'NEW_PASSWORD' > ~/.quartz/channels/jmap.password && chmod 600 ~/.quartz/channels/jmap.password
    ```
 3. Restart the Quartz daemon: `systemctl --user restart quartz-channel-email.service` (or `launchctl` on macOS).
-4. For `daniel@q.internal`, update the incoming IMAP and outgoing SMTP password in Thunderbird.
+4. For `user@example.internal`, update the incoming IMAP and outgoing SMTP password in Thunderbird.
 
 ### D. Live Config Changes (No Restart Needed)
 
@@ -161,13 +161,13 @@ Because Quartz talks to Stalwart purely over HTTPS JMAP:
 
 ### 2. `Invalid server hostname` during Stalwart setup
 - **Cause:** Stalwart requires a valid FQDN with at least one dot (bare names like `quartz` are rejected).
-- **Fix:** Use your Tailscale MagicDNS FQDN (e.g. `dw-yoga.tail67cef1.ts.net`, no trailing dot), and turn **Automatically Obtain TLS Certificate** OFF (use `tailscale cert` instead).
+- **Fix:** Use your Tailscale MagicDNS FQDN (e.g. `laptop.tail999.ts.net`, no trailing dot), and turn **Automatically Obtain TLS Certificate** OFF (use `tailscale cert` instead).
 
 ### 3. `401 Unauthorized` on JMAP or `AUTHENTICATIONFAILED` on IMAP
 - **Causes & Fixes:**
   1. **No password set on account:** Stalwart `1.3+` creates accounts without a password until you open the account page and save a password.
-  2. **Password mismatch with `~/.quartz/channels/jmap.password`:** The file must contain the exact password set for `quartz@q.internal` in Stalwart. Rewrite it with **single quotes** (`printf '%s\n' '...' > ~/.quartz/channels/jmap.password`) so fish/bash doesn't expand `$` or `!`.
-  3. **Wrong username:** Stalwart uses full email usernames (`quartz@q.internal`, `daniel@q.internal`).
+  2. **Password mismatch with `~/.quartz/channels/jmap.password`:** The file must contain the exact password set for `quartz@example.internal` in Stalwart. Rewrite it with **single quotes** (`printf '%s\n' '...' > ~/.quartz/channels/jmap.password`) so fish/bash doesn't expand `$` or `!`.
+  3. **Wrong username:** Stalwart uses full email usernames (`quartz@example.internal`, `user@example.internal`).
 
 ### 4. `tailscale serve` already uses port `443`
 - **Symptom:** Stalwart fails to bind `[::]:443`, or JMAP `apiUrl` points to `https://<host>/jmap/` which hits another app on `:443`.
@@ -210,4 +210,4 @@ Because Quartz talks to Stalwart purely over HTTPS JMAP:
 
 ### 11. Quartz stopped responding after migrating from AgentMail to JMAP
 - **Check:** Verify `quartz channel status` and `journalctl --user -u quartz-channel-email.service -n 30`.
-- **Note:** First-run initialization in `state.db` is scoped per inbox (`email:quartz@q.internal`), so pre-existing unread emails in Stalwart are safely seeded as `skipped_history` rather than executed. Only new emails arriving after startup trigger turns (unless `--process-backlog` is explicitly passed).
+- **Note:** First-run initialization in `state.db` is scoped per inbox (`email:quartz@example.internal`), so pre-existing unread emails in Stalwart are safely seeded as `skipped_history` rather than executed. Only new emails arriving after startup trigger turns (unless `--process-backlog` is explicitly passed).

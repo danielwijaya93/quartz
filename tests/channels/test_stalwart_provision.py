@@ -31,16 +31,16 @@ STALWART_BIN = Path("/usr/local/bin/stalwart")
 
 def _sample_spec(**overrides: Any) -> StalwartProvisionSpec:
     defaults: dict[str, Any] = {
-        "hostname": "dw-yoga.tail67cef1.ts.net",
-        "domain": "q.internal",
+        "hostname": "laptop.tail999.ts.net",
+        "domain": "example.internal",
         "data_dir": "/var/lib/stalwart/",
         "log_dir": "/var/log/stalwart/",
-        "cert_path": "/etc/stalwart/certs/dw-yoga.tail67cef1.ts.net.crt",
-        "key_path": "/etc/stalwart/certs/dw-yoga.tail67cef1.ts.net.key",
+        "cert_path": "/etc/stalwart/certs/laptop.tail999.ts.net.crt",
+        "key_path": "/etc/stalwart/certs/laptop.tail999.ts.net.key",
         "http_bind": "127.0.0.1:8080",
         "https_port": 8444,
         "accounts": (
-            StalwartAccountSpec(name="daniel", password="pw-daniel-secret", description="Daniel personal"),
+            StalwartAccountSpec(name="user", password="pw-user-secret", description="User personal"),
             StalwartAccountSpec(name="quartz", password="pw-quartz-secret", description="Quartz laptop"),
         ),
     }
@@ -88,7 +88,7 @@ async def test_bootstrap_stalwart_sends_verified_payload() -> None:
                         {
                             "updated": {
                                 "singleton": {
-                                    "username": "admin@q.internal",
+                                    "username": "admin@example.internal",
                                     "secret": "generated-admin-pw",
                                 }
                             }
@@ -109,15 +109,15 @@ async def test_bootstrap_stalwart_sends_verified_payload() -> None:
             client=client,
         )
 
-    assert creds == {"username": "admin@q.internal", "secret": "generated-admin-pw"}
+    assert creds == {"username": "admin@example.internal", "secret": "generated-admin-pw"}
     assert len(seen) == 1
     assert seen[0]["using"] == ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
     method, args, call_id = seen[0]["methodCalls"][0]
     assert method == "x:Bootstrap/set"
     assert call_id == "b1"
     s = args["update"]["singleton"]
-    assert s["defaultHostname"] == "dw-yoga.tail67cef1.ts.net"
-    assert s["defaultDomain"] == "q.internal"
+    assert s["defaultHostname"] == "laptop.tail999.ts.net"
+    assert s["defaultDomain"] == "example.internal"
     assert s["requestTlsCertificate"] is False
     assert s["generateDkimKeys"] is False
     assert s["publishMx"] is False
@@ -157,7 +157,7 @@ async def test_bootstrap_stalwart_raises_on_not_updated() -> None:
 async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     """First run creates cert/listeners/accounts and destroys smtp/pop3s/sieve; second run updates without duplicating."""
     state: dict[str, Any] = {
-        "domains": [{"id": "d1", "name": "q.internal"}],
+        "domains": [{"id": "d1", "name": "example.internal"}],
         "certs": [],
         "default_cert": None,
         "listeners": {
@@ -253,10 +253,10 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     assert set(first["listeners_destroyed"]) == {"l_smtp", "l_pop3s", "l_sieve"}
     assert set(first["listeners_created"]) == {"https", "imaps", "submissions"}
     assert first["listeners_updated"] == ["l_http"]
-    assert first["accounts_created"] == ["daniel", "quartz"]
+    assert set(first["accounts_created"]) == {"user", "quartz"}
     assert first["accounts_updated"] == []
     # Passwords must never leak in the summary dict
-    assert "pw-daniel-secret" not in json.dumps(first)
+    assert "pw-user-secret" not in json.dumps(first)
     assert "pw-quartz-secret" not in json.dumps(first)
 
     # Verify exact listener bindings after first run
@@ -270,7 +270,7 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     # Re-run with rotated password — must not duplicate certs, listeners, or accounts!
     rotated = _sample_spec(
         accounts=(
-            StalwartAccountSpec(name="daniel", password="pw-daniel-rotated", description="Daniel personal"),
+            StalwartAccountSpec(name="user", password="pw-user-rotated", description="User personal"),
             StalwartAccountSpec(name="quartz", password="pw-quartz-rotated", description="Quartz laptop"),
         )
     )
@@ -284,10 +284,10 @@ async def test_configure_stalwart_creates_and_is_idempotent() -> None:
     assert second["listeners_created"] == []
     assert len(state["listeners"]) == 4
     assert second["accounts_created"] == []
-    assert second["accounts_updated"] == ["daniel", "quartz"]
+    assert set(second["accounts_updated"]) == {"user", "quartz"}
     assert len(state["accounts"]) == 2
     by_acct = {v["name"]: v for v in state["accounts"].values()}
-    assert by_acct["daniel"]["credentials"]["0"]["secret"] == "pw-daniel-rotated"
+    assert by_acct["user"]["credentials"]["0"]["secret"] == "pw-user-rotated"
 
 
 @pytest.mark.asyncio
@@ -354,7 +354,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
     url = f"http://127.0.0.1:{port}"
     spec = StalwartProvisionSpec(
         hostname="test-node.example.ts.net",
-        domain="q.internal",
+        domain="example.internal",
         data_dir=f"{data_dir}/",
         log_dir=f"{log_dir}/",
         cert_path=None,
@@ -362,7 +362,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
         http_bind=f"127.0.0.1:{http_port}",
         https_port=https_port,
         accounts=(
-            StalwartAccountSpec(name="daniel", password="live-pw-daniel-123", description="Daniel test"),
+            StalwartAccountSpec(name="user", password="live-pw-user-123", description="User test"),
             StalwartAccountSpec(name="quartz", password="live-pw-quartz-123", description="Quartz test"),
         ),
     )
@@ -385,7 +385,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
     try:
         await wait_for_stalwart_jmap(url, "admin", recovery_pw, timeout_s=15.0)
         creds = await bootstrap_stalwart(url, "admin", recovery_pw, spec)
-        assert creds["username"].endswith("@q.internal")
+        assert creds["username"].endswith("@example.internal")
         assert creds["secret"]
         assert config_path.is_file()
     finally:
@@ -396,12 +396,12 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
     try:
         await wait_for_stalwart_jmap(url, "admin", recovery_pw, timeout_s=15.0)
         first = await configure_stalwart(url, "admin", recovery_pw, spec)
-        assert first["domain"] == "q.internal"
-        assert first["accounts_created"] == ["daniel", "quartz"]
+        assert first["domain"] == "example.internal"
+        assert set(first["accounts_created"]) == {"user", "quartz"}
 
         second = await configure_stalwart(url, "admin", recovery_pw, spec)
         assert second["accounts_created"] == []
-        assert second["accounts_updated"] == ["daniel", "quartz"]
+        assert set(second["accounts_updated"]) == {"user", "quartz"}
         assert second["listeners_created"] == []
         assert second["listeners_destroyed"] == []
 
@@ -432,12 +432,12 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
             assert listeners["imaps"]["bind"] == {"[::]:993": True}
             assert listeners["submissions"]["bind"] == {"[::]:465": True}
             acct_names = {item["name"] for item in by_id["ag"]["list"]}
-            assert {"daniel", "quartz"} <= acct_names
+            assert {"user", "quartz"} <= acct_names
 
         # Phase 3: add a new remote account surgically without touching existing accounts or listeners
         add_spec = StalwartProvisionSpec(
             hostname="localhost.localdomain",
-            domain="q.internal",
+            domain="example.internal",
             accounts=(StalwartAccountSpec(name="macmini", password="macmini-test-pw", description="Mac Mini"),),
         )
         added = await add_stalwart_accounts(url, "admin", recovery_pw, add_spec)
@@ -458,7 +458,7 @@ async def test_live_stalwart_binary_bootstrap_and_configure(tmp_path: Path) -> N
 async def test_add_stalwart_accounts_surgical_mock() -> None:
     calls: list[list[Any]] = []
     existing_accounts = [
-        {"id": "a1", "name": "daniel", "domainId": "d1", "description": "Personal"},
+        {"id": "a1", "name": "user", "domainId": "d1", "description": "Personal"},
         {"id": "a2", "name": "quartz", "domainId": "d1", "description": "Laptop"},
     ]
 
@@ -468,7 +468,7 @@ async def test_add_stalwart_accounts_surgical_mock() -> None:
         for name, args, cid in body["methodCalls"]:
             calls.append([name, args, cid])
             if name == "x:Domain/get":
-                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "q.network"}]}, cid])
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "example.internal"}]}, cid])
             elif name == "x:Account/get":
                 responses.append(["x:Account/get", {"list": list(existing_accounts)}, cid])
             elif name == "x:Account/set":
@@ -478,15 +478,15 @@ async def test_add_stalwart_accounts_surgical_mock() -> None:
         return httpx2.Response(200, json={"methodResponses": responses})
 
     spec = StalwartProvisionSpec(
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
         accounts=(StalwartAccountSpec(name="macmini", password="mac-pw", description="Mac Mini"),),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         res = await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec, client=client)
 
     assert res == {
-        "domain": "q.network",
+        "domain": "example.internal",
         "domain_id": "d1",
         "accounts_created": ["macmini"],
         "accounts_updated": [],
@@ -498,12 +498,12 @@ async def test_add_stalwart_accounts_surgical_mock() -> None:
 
     # Duplicate account fails unless allow_update=True
     dup_spec = StalwartProvisionSpec(
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
         accounts=(StalwartAccountSpec(name="quartz", password="new-pw", description="Laptop"),),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-        with pytest.raises(StalwartProvisionError, match=r"quartz@q\.network"):
+        with pytest.raises(StalwartProvisionError, match=r"quartz@example\.internal"):
             await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", dup_spec, client=client)
         rotated = await add_stalwart_accounts(
             "http://127.0.0.1:18080", "admin", "pw", dup_spec, allow_update=True, client=client
@@ -535,7 +535,7 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
         responses: list[list[Any]] = []
         for name, args, cid in body["methodCalls"]:
             if name == "x:Domain/get":
-                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "q.network"}]}, cid])
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "example.internal"}]}, cid])
             elif name == "x:Account/get":
                 responses.append(["x:Account/get", {"list": list(existing_accounts)}, cid])
             elif name == "x:Account/set":
@@ -547,8 +547,8 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
 
     # Non-User Group named "macmini" with domainId=None must be ignored so User "macmini" is created
     spec_new = StalwartProvisionSpec(
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
         accounts=(StalwartAccountSpec(name="macmini", password="pw-1", description="Mac Mini"),),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
@@ -558,8 +558,8 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
 
     # Case-insensitive duplicate accounts in the same spec must raise StalwartProvisionError
     spec_dup = StalwartProvisionSpec(
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
         accounts=(
             StalwartAccountSpec(name="MacMini", password="pw-1"),
             StalwartAccountSpec(name="macmini", password="pw-2"),
@@ -571,8 +571,8 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
 
     # Password rotation clears secondary credential slot "1"
     spec_rot = StalwartProvisionSpec(
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
         accounts=(StalwartAccountSpec(name="quartz", password="rotated-pw"),),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
@@ -586,7 +586,7 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
         responses: list[list[Any]] = []
         for name, _args, cid in body["methodCalls"]:
             if name == "x:Domain/get":
-                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "q.network"}]}, cid])
+                responses.append(["x:Domain/get", {"list": [{"id": "d1", "name": "example.internal"}]}, cid])
             elif name == "x:Account/get":
                 responses.append(["x:Account/get", {"list": []}, cid])
             # Intentionally omit x:Account/set response

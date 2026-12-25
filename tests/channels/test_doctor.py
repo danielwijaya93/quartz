@@ -499,9 +499,9 @@ def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) 
     plist_path = tmp_path / "com.quartz.channel.email.plist"
     plist_path.write_text(
         render_launchd_plist(
-            inbox="macmini@q.network",
-            allowed_senders=("daniel@q.network",),
-            jmap_url="https://dw-yoga.tail67cef1.ts.net",
+            inbox="macmini@example.internal",
+            allowed_senders=("user@example.internal",),
+            jmap_url="https://laptop.tail999.ts.net",
             password_file=pw_file,
         ),
         encoding="utf-8",
@@ -509,24 +509,24 @@ def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) 
 
     parsed = parse_launchd_plist_args(plist_path)
     assert parsed["transport"] == "jmap"
-    assert parsed["inbox"] == "macmini@q.network"
-    assert parsed["jmap_url"] == "https://dw-yoga.tail67cef1.ts.net"
-    assert parsed["allow_senders"] == ("daniel@q.network",)
+    assert parsed["inbox"] == "macmini@example.internal"
+    assert parsed["jmap_url"] == "https://laptop.tail999.ts.net"
+    assert parsed["allow_senders"] == ("user@example.internal",)
 
     seen_cmds: list[list[str]] = []
 
     def run_cmd(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
         seen_cmds.append(cmd)
         if cmd[:3] == ["tailscale", "status", "--json"]:
-            # This machine is macmini, NOT dw-yoga (remote Stalwart host)
-            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail67cef1.ts.net."}}), ""
+            # This machine is macmini, NOT laptop (remote Stalwart host)
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail999.ts.net."}}), ""
         if cmd[:2] == ["launchctl", "list"]:
             return 0, '{\n "Label" = "com.quartz.channel.email";\n "PID" = 4242;\n};\n', ""
         raise AssertionError(f"Unexpected command on remote macOS node: {cmd}")
 
     probes = DoctorProbes(
         run_command=run_cmd,
-        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "dw-yoga.tail67cef1.ts.net", "days_remaining": 60.0},
+        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "laptop.tail999.ts.net", "days_remaining": 60.0},
         tcp_connect=lambda _h, _p, _t: True,
         local_hostnames=lambda: {"localhost", "127.0.0.1", "macmini"},
         now_fn=lambda: _FIXED_NOW,
@@ -534,7 +534,7 @@ def test_doctor_macos_launchd_and_remote_node_skips_local_serve(tmp_path: Path) 
 
     async def _run() -> Any:
         async with httpx2.AsyncClient(
-            transport=_make_jmap_transport(api_url="https://dw-yoga.tail67cef1.ts.net/jmap/api")
+            transport=_make_jmap_transport(api_url="https://laptop.tail999.ts.net/jmap/api")
         ) as client:
             return await run_channel_doctor(
                 DoctorOptions(
@@ -564,9 +564,9 @@ def test_doctor_macos_crashed_launchd_job_reports_fail(tmp_path: Path) -> None:
     plist_path = tmp_path / "com.quartz.channel.email.plist"
     plist_path.write_text(
         render_launchd_plist(
-            inbox="macmini@q.network",
-            allowed_senders=("daniel@q.network",),
-            jmap_url="https://dw-yoga.tail67cef1.ts.net",
+            inbox="macmini@example.internal",
+            allowed_senders=("user@example.internal",),
+            jmap_url="https://laptop.tail999.ts.net",
             password_file=pw_file,
         ),
         encoding="utf-8",
@@ -574,14 +574,14 @@ def test_doctor_macos_crashed_launchd_job_reports_fail(tmp_path: Path) -> None:
 
     def run_cmd(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
         if cmd[:3] == ["tailscale", "status", "--json"]:
-            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail67cef1.ts.net."}}), ""
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "macmini.tail999.ts.net."}}), ""
         if cmd[:2] == ["launchctl", "list"]:
             return 0, '{\n "Label" = "com.quartz.channel.email";\n "LastExitStatus" = 256;\n};\n', ""
         raise AssertionError(f"Unexpected command: {cmd}")
 
     probes = DoctorProbes(
         run_command=run_cmd,
-        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "dw-yoga.tail67cef1.ts.net", "days_remaining": 60.0},
+        inspect_tls_cert=lambda _h, _p, _t: {"common_name": "laptop.tail999.ts.net", "days_remaining": 60.0},
         tcp_connect=lambda _h, _p, _t: True,
         local_hostnames=lambda: {"localhost", "127.0.0.1", "macmini"},
         now_fn=lambda: _FIXED_NOW,
@@ -589,7 +589,7 @@ def test_doctor_macos_crashed_launchd_job_reports_fail(tmp_path: Path) -> None:
 
     async def _run() -> Any:
         async with httpx2.AsyncClient(
-            transport=_make_jmap_transport(api_url="https://dw-yoga.tail67cef1.ts.net/jmap/api")
+            transport=_make_jmap_transport(api_url="https://laptop.tail999.ts.net/jmap/api")
         ) as client:
             return await run_channel_doctor(
                 DoctorOptions(launchd_plist_path=plist_path, state_db=tmp_path / "missing.db"),

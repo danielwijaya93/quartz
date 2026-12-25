@@ -63,7 +63,7 @@ class StalwartProvisionSpec:
     """Declarative specification for bootstrapping and configuring a private Stalwart server."""
 
     hostname: str
-    domain: str = "q.internal"
+    domain: str = "example.internal"
     data_dir: str = "/var/lib/stalwart/"
     log_dir: str = "/var/log/stalwart/"
     cert_path: str | None = None
@@ -132,7 +132,7 @@ def load_provision_spec(path: Path) -> StalwartProvisionSpec:
     key_path = str(raw["key_path"]) if raw.get("key_path") else None
     return StalwartProvisionSpec(
         hostname=str(raw["hostname"]),
-        domain=str(raw.get("domain", "q.internal")),
+        domain=str(raw.get("domain", "example.internal")),
         data_dir=str(raw.get("data_dir", "/var/lib/stalwart/")),
         log_dir=str(raw.get("log_dir", "/var/log/stalwart/")),
         cert_path=cert_path,

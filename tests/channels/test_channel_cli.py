@@ -146,7 +146,7 @@ def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, t
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "https://laptop.tail.ts.net",
             "--password-file",
@@ -154,7 +154,7 @@ def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, t
             "--max-attachment-mb",
             "12.5",
             "--allow",
-            "daniel@q.internal",
+            "user@example.internal",
         ]
     )
     assert args.transport == "jmap"
@@ -165,19 +165,21 @@ def test_parse_jmap_options_and_env_fallbacks(monkeypatch: pytest.MonkeyPatch, t
     assert args.insecure_tls is False
 
     default_args = parser.parse_args(
-        ["email", "--transport", "jmap", "--inbox", "quartz@q.internal", "--jmap-url", "http://127.0.0.1:8080"]
+        ["email", "--transport", "jmap", "--inbox", "quartz@example.internal", "--jmap-url", "http://127.0.0.1:8080"]
     )
     assert default_args.password_file == DEFAULT_PASSWORD_FILE
     assert default_args.max_attachment_mb is None
 
     monkeypatch.setenv("QUARTZ_CHANNEL_TRANSPORT", "jmap")
     monkeypatch.setenv("QUARTZ_JMAP_URL", "https://env.tail.ts.net")
-    monkeypatch.setenv("QUARTZ_JMAP_USERNAME", "envuser@q.internal")
+    monkeypatch.setenv("QUARTZ_JMAP_USERNAME", "envuser@example.internal")
     env_parser = build_parser()
-    env_args = env_parser.parse_args(["email", "--inbox", "quartz@q.internal", "--allow", "daniel@q.internal"])
+    env_args = env_parser.parse_args(
+        ["email", "--inbox", "quartz@example.internal", "--allow", "user@example.internal"]
+    )
     assert env_args.transport == "jmap"
     assert env_args.jmap_url == "https://env.tail.ts.net"
-    assert env_args.jmap_username == "envuser@q.internal"
+    assert env_args.jmap_username == "envuser@example.internal"
 
 
 def test_build_channel_adapter_jmap_config_and_validation(
@@ -191,10 +193,10 @@ def test_build_channel_adapter_jmap_config_and_validation(
 
     # Missing --jmap-url fails fast via parser.error
     missing_url_args = parser.parse_args(
-        ["email", "--transport", "jmap", "--inbox", "quartz@q.internal", "--password-file", str(pw_file)]
+        ["email", "--transport", "jmap", "--inbox", "quartz@example.internal", "--password-file", str(pw_file)]
     )
     with pytest.raises(SystemExit):
-        build_channel_adapter(parser, missing_url_args, inbox="quartz@q.internal")
+        build_channel_adapter(parser, missing_url_args, inbox="quartz@example.internal")
 
     # Non-positive --max-attachment-mb fails fast via parser.error
     bad_size_args = parser.parse_args(
@@ -203,7 +205,7 @@ def test_build_channel_adapter_jmap_config_and_validation(
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "http://127.0.0.1:8080",
             "--password-file",
@@ -213,7 +215,7 @@ def test_build_channel_adapter_jmap_config_and_validation(
         ]
     )
     with pytest.raises(SystemExit):
-        build_channel_adapter(parser, bad_size_args, inbox="quartz@q.internal")
+        build_channel_adapter(parser, bad_size_args, inbox="quartz@example.internal")
 
     # Defaults: username falls back to inbox, attachment limit is adapter default, verify_tls=True
     jmap_args = parser.parse_args(
@@ -222,18 +224,18 @@ def test_build_channel_adapter_jmap_config_and_validation(
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "http://127.0.0.1:8080",
             "--password-file",
             str(pw_file),
         ]
     )
-    adapter = build_channel_adapter(parser, jmap_args, inbox="quartz@q.internal")
+    adapter = build_channel_adapter(parser, jmap_args, inbox="quartz@example.internal")
     assert isinstance(adapter, JmapAdapter)
     assert adapter._config.server_url == "http://127.0.0.1:8080"
-    assert adapter._config.username == "quartz@q.internal"
-    assert adapter._config.self_address == "quartz@q.internal"
+    assert adapter._config.username == "quartz@example.internal"
+    assert adapter._config.self_address == "quartz@example.internal"
     assert adapter._config.password == "super-secret-pw"
     assert adapter._config.max_attachment_bytes == DEFAULT_MAX_ATTACHMENT_BYTES
     assert adapter._config.max_inbound_attachment_bytes == DEFAULT_MAX_ATTACHMENT_BYTES
@@ -246,7 +248,7 @@ def test_build_channel_adapter_jmap_config_and_validation(
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "https://localhost:8443",
             "--jmap-username",
@@ -258,7 +260,7 @@ def test_build_channel_adapter_jmap_config_and_validation(
             "--insecure-tls",
         ]
     )
-    custom_adapter = build_channel_adapter(parser, custom_args, inbox="quartz@q.internal")
+    custom_adapter = build_channel_adapter(parser, custom_args, inbox="quartz@example.internal")
     assert isinstance(custom_adapter, JmapAdapter)
     assert custom_adapter._config.username == "login-user"
     assert custom_adapter._config.max_attachment_bytes == 10 * 1024 * 1024
@@ -272,18 +274,18 @@ def test_render_systemd_unit_jmap_omits_secrets_and_api_key_file(tmp_path: Path)
     pw_file.write_text("never-leak-this-password\n", encoding="utf-8")
 
     unit = render_systemd_unit(
-        inbox="quartz@q.internal",
-        allowed_senders=["daniel@q.internal"],
+        inbox="quartz@example.internal",
+        allowed_senders=["user@example.internal"],
         cwd=tmp_path,
         transport="jmap",
         jmap_url="https://laptop.tail.ts.net",
         password_file=pw_file,
     )
     assert "--transport jmap" in unit
-    assert "--inbox quartz@q.internal" in unit
+    assert "--inbox quartz@example.internal" in unit
     assert "--jmap-url https://laptop.tail.ts.net" in unit
     assert f"--password-file {pw_file}" in unit
-    assert "--allow daniel@q.internal" in unit
+    assert "--allow user@example.internal" in unit
     assert "--api-key-file" not in unit
     assert "--jmap-username" not in unit
     assert "--max-attachment-mb" not in unit
@@ -291,8 +293,8 @@ def test_render_systemd_unit_jmap_omits_secrets_and_api_key_file(tmp_path: Path)
     assert "QUARTZ_JMAP_PASSWORD=" not in unit
 
     custom_unit = render_systemd_unit(
-        inbox="quartz@q.internal",
-        allowed_senders=["daniel@q.internal"],
+        inbox="quartz@example.internal",
+        allowed_senders=["user@example.internal"],
         cwd=tmp_path,
         transport="jmap",
         jmap_url="https://laptop.tail.ts.net",
@@ -305,15 +307,15 @@ def test_render_systemd_unit_jmap_omits_secrets_and_api_key_file(tmp_path: Path)
 
     with pytest.raises(ValueError, match="jmap_url is required"):
         render_systemd_unit(
-            inbox="quartz@q.internal",
-            allowed_senders=["daniel@q.internal"],
+            inbox="quartz@example.internal",
+            allowed_senders=["user@example.internal"],
             transport="jmap",
         )
 
     with pytest.raises(ValueError, match="Unsupported transport"):
         render_systemd_unit(
-            inbox="quartz@q.internal",
-            allowed_senders=["daniel@q.internal"],
+            inbox="quartz@example.internal",
+            allowed_senders=["user@example.internal"],
             transport="smtp",
         )
 
@@ -323,7 +325,7 @@ def test_systemd_cli_validates_jmap_url_and_renders(tmp_path: Path, capsys: pyte
 
     with pytest.raises(SystemExit):
         _handle_channel_cli(
-            ["systemd", "--transport", "jmap", "--inbox", "quartz@q.internal", "--allow", "daniel@q.internal"]
+            ["systemd", "--transport", "jmap", "--inbox", "quartz@example.internal", "--allow", "user@example.internal"]
         )
 
     pw_file = tmp_path / "jmap.password"
@@ -333,13 +335,13 @@ def test_systemd_cli_validates_jmap_url_and_renders(tmp_path: Path, capsys: pyte
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "http://127.0.0.1:8080",
             "--password-file",
             str(pw_file),
             "--allow",
-            "daniel@q.internal",
+            "user@example.internal",
         ]
     )
     out = capsys.readouterr().out
@@ -363,8 +365,8 @@ def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_st
 ) -> None:
     work_dir = tmp_path / "ws%100"
     unit = render_systemd_unit(
-        inbox="quartz@q.internal",
-        allowed_senders=["daniel@q.internal"],
+        inbox="quartz@example.internal",
+        allowed_senders=["user@example.internal"],
         cwd=work_dir,
         transport="jmap",
         jmap_url="https://mail.example.com/jmap",
@@ -377,8 +379,8 @@ def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_st
 
     # Reject newlines in interpolated values (prevents systemd directive injection).
     for field_kwargs in (
-        {"inbox": "bot@q.internal\nExecStart=/bin/sh"},
-        {"allowed_senders": ["daniel@q.internal\nUser=root"]},
+        {"inbox": "bot@example.internal\nExecStart=/bin/sh"},
+        {"allowed_senders": ["user@example.internal\nUser=root"]},
         {"cwd": tmp_path / "bad\ndir"},
         {"jmap_url": "https://mail.example.com\nEnvironment=FOO=1"},
         {"jmap_username": "user\rname"},
@@ -390,8 +392,8 @@ def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_st
         {"executable": "quartz\nExecStart=/bin/true"},
     ):
         kwargs: dict[str, object] = {
-            "inbox": "quartz@q.internal",
-            "allowed_senders": ["daniel@q.internal"],
+            "inbox": "quartz@example.internal",
+            "allowed_senders": ["user@example.internal"],
             "cwd": tmp_path,
             "transport": "jmap",
             "jmap_url": "https://mail.example.com",
@@ -409,8 +411,8 @@ def test_render_systemd_unit_escapes_working_dir_percent_rejects_newlines_and_st
     ):
         with pytest.raises(ValueError, match="embedded credentials"):
             render_systemd_unit(
-                inbox="quartz@q.internal",
-                allowed_senders=["daniel@q.internal"],
+                inbox="quartz@example.internal",
+                allowed_senders=["user@example.internal"],
                 cwd=tmp_path,
                 transport="jmap",
                 jmap_url=bad_url,
@@ -465,7 +467,7 @@ def test_cli_doctor_and_setup_and_provision_subcommands(
 
     fake_report = DoctorReport(
         transport="jmap",
-        inbox="quartz@q.internal",
+        inbox="quartz@example.internal",
         server_url="https://host.ts.net",
         checks=(DoctorCheck(name="config", status="pass", summary="ok"),),
     )
@@ -481,7 +483,7 @@ def test_cli_doctor_and_setup_and_provision_subcommands(
 
     fail_report = DoctorReport(
         transport="jmap",
-        inbox="quartz@q.internal",
+        inbox="quartz@example.internal",
         server_url="https://host.ts.net",
         checks=(DoctorCheck(name="credentials", status="fail", summary="missing"),),
     )
@@ -505,13 +507,13 @@ def test_cli_doctor_and_setup_and_provision_subcommands(
             "--hostname",
             "host.tailnet.ts.net",
             "--domain",
-            "q.internal",
+            "example.internal",
             "--user-email",
-            "daniel@q.internal",
+            "user@example.internal",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--extra-inbox",
-            "macmini@q.internal",
+            "macmini@example.internal",
             "--https-port",
             "8444",
             "--yes",
@@ -540,12 +542,12 @@ def test_cli_doctor_and_setup_and_provision_subcommands(
         return {}
 
     async def _fake_bootstrap(*_a: object, **_kw: object) -> dict[str, str]:
-        return {"username": "admin@q.internal", "secret": "never-print-me"}
+        return {"username": "admin@example.internal", "secret": "never-print-me"}
 
     monkeypatch.setenv("STALWART_RECOVERY_ADMIN", "admin:ephemeral-pass")
     monkeypatch.setattr(prov_mod, "wait_for_stalwart_jmap", _fake_wait)
     monkeypatch.setattr(prov_mod, "bootstrap_stalwart", _fake_bootstrap)
     _handle_channel_cli(["provision-stalwart", "--phase", "bootstrap", "--spec", str(spec_file)])
     prov_out = capsys.readouterr().out
-    assert "admin@q.internal" in prov_out
+    assert "admin@example.internal" in prov_out
     assert "never-print-me" not in prov_out

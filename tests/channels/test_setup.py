@@ -44,16 +44,16 @@ def test_detect_tailscale_fqdn_and_port_443() -> None:
     fake_status = subprocess.CompletedProcess(
         args=["tailscale", "status", "--json"],
         returncode=0,
-        stdout=json.dumps({"Self": {"DNSName": "dw-yoga.tail67cef1.ts.net."}}),
+        stdout=json.dumps({"Self": {"DNSName": "laptop.tail999.ts.net."}}),
         stderr="",
     )
     with patch("shutil.which", return_value="/usr/bin/tailscale"), patch("subprocess.run", return_value=fake_status):
-        assert detect_tailscale_fqdn() == "dw-yoga.tail67cef1.ts.net"
+        assert detect_tailscale_fqdn() == "laptop.tail999.ts.net"
 
     busy_serve = subprocess.CompletedProcess(
         args=["tailscale", "serve", "status"],
         returncode=0,
-        stdout="https://dw-yoga.tail67cef1.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8787\n",
+        stdout="https://laptop.tail999.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8787\n",
         stderr="",
     )
     with patch("shutil.which", return_value="/usr/bin/tailscale"), patch("subprocess.run", return_value=busy_serve):
@@ -76,11 +76,11 @@ def test_native_setup_port_443_shared_no_reset(tmp_path: Path) -> None:
 
     res = run_channel_setup(
         mode="stalwart-native",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.internal",
-        user_email="daniel@q.internal",
-        inbox="quartz@q.internal",
-        extra_inboxes=("macmini@q.internal",),
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
+        extra_inboxes=("macmini@example.internal",),
         https_port=8444,
         reset=False,
         yes=True,
@@ -117,8 +117,8 @@ def test_native_setup_port_443_shared_no_reset(tmp_path: Path) -> None:
     passwords = _collect_passwords(spec_file)
     assert len(passwords) == 3  # daniel, quartz, macmini
     unit_text = unit_file.read_text(encoding="utf-8")
-    assert res.jmap_url == "https://dw-yoga.tail67cef1.ts.net"
-    assert "--jmap-url https://dw-yoga.tail67cef1.ts.net" in unit_text
+    assert res.jmap_url == "https://laptop.tail999.ts.net"
+    assert "--jmap-url https://laptop.tail999.ts.net" in unit_text
     for pw in passwords:
         assert pw not in script
         assert pw not in unit_text
@@ -128,7 +128,7 @@ def test_native_setup_port_443_shared_no_reset(tmp_path: Path) -> None:
     assert "Thunderbird Android" in creds_text
     assert "993" in creds_text
     assert "465" in creds_text
-    assert "macmini@q.internal" in creds_text
+    assert "macmini@example.internal" in creds_text
     assert len(res.next_steps) == 3
     assert res.next_steps[0].startswith("sudo ")
 
@@ -155,9 +155,9 @@ def test_docker_setup_generates_compose_without_port_25(tmp_path: Path) -> None:
     res = run_channel_setup(
         mode="stalwart-docker",
         hostname="srv.tail999.ts.net",
-        domain="q.internal",
-        user_email="daniel@q.internal",
-        inbox="quartz@q.internal",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
         https_port=8444,
         yes=True,
         output_dir=out_dir,
@@ -205,10 +205,10 @@ def test_remote_node_linux_and_macos(tmp_path: Path) -> None:
     sys_dir = tmp_path / "systemd"
     res_linux = run_channel_setup(
         mode="remote-node",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.internal",
-        user_email="daniel@q.internal",
-        inbox="macmini@q.internal",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="macmini@example.internal",
         password="remote-secret-value",
         yes=True,
         output_dir=out_linux,
@@ -222,17 +222,17 @@ def test_remote_node_linux_and_macos(tmp_path: Path) -> None:
     assert res_linux.systemd_unit_path is not None
     unit_text = res_linux.systemd_unit_path.read_text(encoding="utf-8")
     assert "remote-secret-value" not in unit_text
-    assert "https://dw-yoga.tail67cef1.ts.net" in unit_text
+    assert "https://laptop.tail999.ts.net" in unit_text
 
     # macOS launchd
     out_mac = tmp_path / "mac"
     launchd_dir = tmp_path / "LaunchAgents"
     res_mac = run_channel_setup(
         mode="remote-node",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.internal",
-        user_email="daniel@q.internal",
-        inbox="macmini@q.internal",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="macmini@example.internal",
         password="mac-secret-value",
         yes=True,
         output_dir=out_mac,
@@ -243,23 +243,23 @@ def test_remote_node_linux_and_macos(tmp_path: Path) -> None:
     assert res_mac.launchd_plist_path == launchd_dir / LAUNCHD_PLIST_NAME
     plist_text = res_mac.launchd_plist_path.read_text(encoding="utf-8")
     assert "com.quartz.channel.email" in plist_text
-    assert "macmini@q.internal" in plist_text
+    assert "macmini@example.internal" in plist_text
     assert "mac-secret-value" not in plist_text
     assert "launchctl load -w" in res_mac.next_steps[0]
 
 
 def test_render_launchd_plist_escapes_xml_and_rejects_newlines(tmp_path: Path) -> None:
     plist = render_launchd_plist(
-        inbox="a&b@q.internal",
-        allowed_senders=("daniel@q.internal",),
+        inbox="a&b@example.internal",
+        allowed_senders=("user@example.internal",),
         jmap_url="https://host.ts.net",
         password_file=tmp_path / "pw",
     )
-    assert "a&amp;b@q.internal" in plist
+    assert "a&amp;b@example.internal" in plist
     with pytest.raises(ValueError, match="newline"):
         render_launchd_plist(
-            inbox="bad\n@q.internal",
-            allowed_senders=("d@q.internal",),
+            inbox="bad\n@example.internal",
+            allowed_senders=("d@example.internal",),
             jmap_url="https://host.ts.net",
             password_file=tmp_path / "pw",
         )
@@ -297,14 +297,14 @@ def test_interactive_prompts_used_when_not_yes(tmp_path: Path) -> None:
 
 def test_remote_node_interactive_does_not_default_to_local_fqdn(tmp_path: Path) -> None:
     seen_prompts: list[str] = []
-    answers = iter(["q.network", "daniel@q.network", "macmini@q.network", "dw-yoga.tail67cef1.ts.net"])
+    answers = iter(["example.internal", "user@example.internal", "macmini@example.internal", "laptop.tail999.ts.net"])
 
     def fake_input(prompt: str) -> str:
         seen_prompts.append(prompt)
         return next(answers)
 
     with (
-        patch("quartz.channels.setup.detect_tailscale_fqdn", return_value="macmini.tail67cef1.ts.net"),
+        patch("quartz.channels.setup.detect_tailscale_fqdn", return_value="macmini.tail999.ts.net"),
         patch("quartz.channels.setup.getpass.getpass", return_value="remote-pw-123"),
     ):
         res = run_channel_setup(
@@ -317,10 +317,10 @@ def test_remote_node_interactive_does_not_default_to_local_fqdn(tmp_path: Path) 
             output_fn=lambda _msg: None,
         )
 
-    assert res.inbox == "macmini@q.network"
-    assert res.jmap_url == "https://dw-yoga.tail67cef1.ts.net"
+    assert res.inbox == "macmini@example.internal"
+    assert res.jmap_url == "https://laptop.tail999.ts.net"
     assert any("Inbox for this remote machine" in p for p in seen_prompts)
-    assert not any("macmini.tail67cef1.ts.net" in p for p in seen_prompts)
+    assert not any("macmini.tail999.ts.net" in p for p in seen_prompts)
 
 
 def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
@@ -330,10 +330,10 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
     # First run initial setup so stalwart-credentials.txt exists with host metadata
     run_channel_setup(
         mode="stalwart-native",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
-        user_email="daniel@q.network",
-        inbox="quartz@q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
         https_port=8444,
         yes=True,
         output_dir=out_dir,
@@ -354,10 +354,10 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
         output_fn=printed.append,
     )
     assert added.mode == "stalwart-native"
-    assert added.address == "macmini@q.network"
-    assert added.hostname == "dw-yoga.tail67cef1.ts.net"
-    assert added.domain == "q.network"
-    assert added.user_email == "daniel@q.network"
+    assert added.address == "macmini@example.internal"
+    assert added.hostname == "laptop.tail999.ts.net"
+    assert added.domain == "example.internal"
+    assert added.user_email == "user@example.internal"
     assert stat.S_IMODE(added.apply_script.stat().st_mode) == 0o700
     assert stat.S_IMODE(added.spec_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(added.credentials_file.stat().st_mode) == 0o600
@@ -376,18 +376,18 @@ def test_channel_add_account_native_and_docker(tmp_path: Path) -> None:
 
     updated_creds = added.credentials_file.read_text(encoding="utf-8")
     assert orig_creds in updated_creds
-    assert "macmini@q.network" in updated_creds
+    assert "macmini@example.internal" in updated_creds
     assert pw in updated_creds
-    assert "--domain q.network" in added.remote_setup_command
+    assert "--domain example.internal" in added.remote_setup_command
 
     # Docker script syntax & auto-detection when docker-compose.yml exists
     docker_dir = tmp_path / "docker-ch"
     docker_dir.mkdir()
     (docker_dir / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
     added_docker = run_channel_add_account(
-        account="debian@q.network",
+        account="debian@example.internal",
         hostname="srv.tail.ts.net",
-        user_email="daniel@q.network",
+        user_email="user@example.internal",
         reset_password=True,
         output_dir=docker_dir,
         systemd_unit_dir=tmp_path / "empty-sys",
@@ -408,10 +408,10 @@ def test_launchd_plist_includes_path_and_custom_logs(tmp_path: Path) -> None:
 
     res = run_channel_setup(
         mode="remote-node",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
-        user_email="daniel@q.network",
-        inbox="macmini@q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="macmini@example.internal",
         password="mac-secret-value",
         yes=True,
         output_dir=out_dir,
@@ -450,7 +450,7 @@ def test_docker_compose_port_443_and_bootstrap_reset(tmp_path: Path) -> None:
 
 def test_native_scripts_secret_hygiene_traps_cron_and_validation(tmp_path: Path) -> None:
     apply_script = generate_native_apply_script(
-        hostname="https://dw-yoga.tail67cef1.ts.net/",
+        hostname="https://laptop.tail999.ts.net/",
         spec_path=tmp_path / "spec.json",
         quartz_bin="/home/me/.local/bin/quartz",
         reset=True,
@@ -469,15 +469,15 @@ def test_native_scripts_secret_hygiene_traps_cron_and_validation(tmp_path: Path)
     assert "trap cleanup EXIT INT TERM" not in apply_script
     assert 'chmod 700 "${BACKUP_DIR}"' in apply_script
     assert "if [[ -d /etc/cron.monthly ]]; then" in apply_script
-    assert "HOSTNAME=dw-yoga.tail67cef1.ts.net" in apply_script
+    assert "HOSTNAME=laptop.tail999.ts.net" in apply_script
 
     # Domain mismatch must fail clearly instead of silently splitting domains
     with pytest.raises(ValueError, match="does not match configured mail domain"):
         run_channel_setup(
             mode="stalwart-native",
-            hostname="dw-yoga.tail67cef1.ts.net",
-            domain="q.internal",
-            user_email="daniel@q.internal",
+            hostname="laptop.tail999.ts.net",
+            domain="example.internal",
+            user_email="user@example.internal",
             inbox="quartz@other.internal",
             yes=True,
             output_dir=tmp_path / "bad-dom",
@@ -489,7 +489,7 @@ def test_native_scripts_secret_hygiene_traps_cron_and_validation(tmp_path: Path)
     other_port_serve = subprocess.CompletedProcess(
         args=["tailscale", "serve", "status"],
         returncode=0,
-        stdout="https://dw-yoga.tail67cef1.ts.net:9000 (tailnet only)\n|-- / proxy http://127.0.0.1:9000\n",
+        stdout="https://laptop.tail999.ts.net:9000 (tailnet only)\n|-- / proxy http://127.0.0.1:9000\n",
         stderr="",
     )
     with (
@@ -518,10 +518,10 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     sys_dir = tmp_path / "systemd"
     res = run_channel_setup(
         mode="stalwart-native",
-        hostname="dw-yoga.tail67cef1.ts.net",
-        domain="q.network",
-        user_email="daniel@q.network",
-        inbox="quartz@q.network",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
         https_port=8444,
         yes=True,
         webmail=True,
@@ -531,7 +531,7 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
         target_platform="Linux",
         output_fn=lambda _s: None,
     )
-    assert res.webmail_url == "https://dw-yoga.tail67cef1.ts.net/mail/"
+    assert res.webmail_url == "https://laptop.tail999.ts.net/mail/"
     assert res.webmail_service_path == sys_dir / WEBMAIL_SYSTEMD_UNIT_NAME
     assert (out_native / "webmail.password").is_file()
     assert (out_native / "webmail.password").stat().st_mode & 0o777 == 0o600
@@ -539,26 +539,29 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     apply_text = (out_native / "apply-stalwart.sh").read_text()
     _assert_bash_syntax_ok(apply_text, tmp_path, "webmail-apply.sh")
     assert f"https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/" in apply_text
+    assert "SHA256SUMS.txt" in apply_text
+    assert "EXPECTED_SHA256" in apply_text
+    assert "checksum mismatch" in apply_text
     assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8505/mail" in apply_text
 
     unit_text = res.webmail_service_path.read_text()
-    assert "--username daniel@q.network" in unit_text
+    assert "--username user@example.internal" in unit_text
     assert "--port 8505" in unit_text
     assert "--base-path /mail" in unit_text
 
     creds_text = (out_native / "stalwart-credentials.txt").read_text()
     assert "Quartz Mail Webmail" in creds_text
-    assert "https://dw-yoga.tail67cef1.ts.net/mail/" in creds_text
+    assert "https://laptop.tail999.ts.net/mail/" in creds_text
 
     # 2. Docker macOS with --webmail
     out_mac = tmp_path / "mac"
     launchd_dir = tmp_path / "LaunchAgents"
     res_mac = run_channel_setup(
         mode="stalwart-docker",
-        hostname="macmini.tail67cef1.ts.net",
-        domain="q.network",
-        user_email="daniel@q.network",
-        inbox="quartz@q.network",
+        hostname="macmini.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
         https_port=8444,
         yes=True,
         webmail=True,
@@ -575,4 +578,3 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     boot_text = (out_mac / "bootstrap.sh").read_text()
     _assert_bash_syntax_ok(boot_text, tmp_path, "webmail-boot.sh")
     assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8510/mail" in boot_text
-

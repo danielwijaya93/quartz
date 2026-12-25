@@ -245,7 +245,7 @@ def test_file_argument_toctou_detection(tmp_path: Path) -> None:
 
 
 def test_webauthn_es256_and_ed25519_roundtrip() -> None:
-    rp_id = "dw-yoga.tail67cef1.ts.net"
+    rp_id = "laptop.tail999.ts.net"
     origin = f"https://{rp_id}:9443"
 
     # ES256
@@ -336,7 +336,7 @@ def test_webauthn_es256_and_ed25519_roundtrip() -> None:
 
 
 def _make_broker(tmp_path: Path, **overrides: Any) -> SudoBroker:
-    rp_id = "dw-yoga.tail67cef1.ts.net"
+    rp_id = "laptop.tail999.ts.net"
     cfg = BrokerConfig(
         rp_id=rp_id,
         origin=f"https://{rp_id}:9443",
@@ -511,7 +511,7 @@ def test_broker_deny_and_lockout_cooldown(tmp_path: Path) -> None:
 
 
 def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
-    rp_id = "dw-yoga.tail67cef1.ts.net"
+    rp_id = "laptop.tail999.ts.net"
     cfg = BrokerConfig(
         rp_id=rp_id,
         origin=f"https://{rp_id}:9443",
@@ -763,20 +763,20 @@ def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) 
                     "--transport",
                     "jmap",
                     "--inbox",
-                    "macmini@q.network",
+                    "macmini@example.internal",
                     "--jmap-url",
-                    "https://dw-yoga.tail67cef1.ts.net",
+                    "https://laptop.tail999.ts.net",
                     "--password-file",
                     str(pw_file),
                     "--allow",
-                    "daniel@q.network",
+                    "user@example.internal",
                 ],
             }
         )
     )
     detected = _detect_existing_email_channel(tmp_path)
     assert detected is not None
-    assert detected["from_addr"] == "macmini@q.network"
-    assert detected["to_addr"] == "daniel@q.network"
-    assert detected["jmap_url"] == "https://dw-yoga.tail67cef1.ts.net"
+    assert detected["from_addr"] == "macmini@example.internal"
+    assert detected["to_addr"] == "user@example.internal"
+    assert detected["jmap_url"] == "https://laptop.tail999.ts.net"
     assert detected["password"] == "mac-jmap-secret"

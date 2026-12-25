@@ -65,7 +65,7 @@ def test_strip_quoted_reply_handles_thunderbird_android_footer_and_wrapped_attri
     assert strip_quoted_reply(mobile_footer_only) == "Thanks!"
 
     # A standalone signature without a quoted attribution must be preserved.
-    sig_no_quote = "Hello!\n\n> Quoted spec line\n\n-- \nDaniel"
+    sig_no_quote = "Hello!\n\n> Quoted spec line\n\n-- \nUser"
     assert strip_quoted_reply(sig_no_quote) == sig_no_quote
 
 

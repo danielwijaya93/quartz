@@ -160,7 +160,13 @@ def test_parse_jmap_email_text_html_attachments_and_spam() -> None:
         "receivedAt": "2026-04-01T10:00:00Z",
         "keywords": {"$flagged": True, "$seen": False},
         "mailboxIds": {"mb-inbox": True},
-        "headers": [{"name": "X-Custom", "value": "42"}],
+        "headers": [
+            {"name": "X-Custom", "value": "42"},
+            {
+                "name": "Authentication-Results",
+                "value": "mx.example.com; spf=pass; dkim=pass; dmarc=pass",
+            },
+        ],
         "textBody": [{"partId": "p1", "type": "text/plain"}],
         "bodyValues": {"p1": {"value": ("Please review.\n\nOn Tue, Mar 31, 2026 Alice wrote:\n> old line\n")}},
         "attachments": [
@@ -1484,8 +1490,19 @@ def test_jmap_spoofed_unauthenticated_sender_rejected_when_require_auth_true() -
             "bodyValues": {"p1": {"value": "Hello"}},
         }
     )
-    assert internal_no_header.is_authenticated is True
-    assert guard.check_inbound(internal_no_header).allowed is True
+    # Fail closed at parse layer: no header is not authentication.
+    assert internal_no_header.is_authenticated is False
+    assert guard.check_inbound(internal_no_header).action is GuardAction.REJECT_UNAUTHENTICATED
+    # Explicit internal-domain exception admits headerless local mail...
+    internal_guard = InboundGuard(
+        self_address="bot@example.com",
+        allowlist=["alice@example.com"],
+        require_auth=True,
+        internal_domains=["example.com"],
+    )
+    assert internal_guard.check_inbound(internal_no_header).allowed is True
+    # ...but never excuses a present-but-failing Authentication-Results.
+    assert internal_guard.check_inbound(spoofed).action is GuardAction.REJECT_UNAUTHENTICATED
 
 
 def test_build_event_source_url_expands_rfc6570_level3_query_template() -> None:

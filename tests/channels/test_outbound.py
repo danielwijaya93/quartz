@@ -57,7 +57,7 @@ class _FakeSession:
 
 
 class _FakeAdapter:
-    def __init__(self, self_address: str = "quartz@q.internal") -> None:
+    def __init__(self, self_address: str = "quartz@example.internal") -> None:
         self._self_address = self_address
         self.sent: list[OutboundReply] = []
         self.sent_threads: list[OutboundMessage] = []
@@ -134,7 +134,7 @@ _MAILBOXES: list[dict[str, Any]] = [
 ]
 
 _IDENTITIES: list[dict[str, Any]] = [
-    {"id": "id-bot", "email": "quartz@q.internal", "name": "Quartz"},
+    {"id": "id-bot", "email": "quartz@example.internal", "name": "Quartz"},
 ]
 
 
@@ -154,19 +154,19 @@ def _make_jmap_adapter(
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     cfg = JmapConfig(
         server_url="https://mail.example.com",
-        username="quartz@q.internal",
+        username="quartz@example.internal",
         password="secret",
-        self_address="quartz@q.internal",
+        self_address="quartz@example.internal",
         send_retry_attempts=1,
     )
     return JmapAdapter(cfg, http_client=client)
 
 
 def test_protocol_conformance_all_adapters() -> None:
-    fake = FakeAdapter("quartz@q.internal")
+    fake = FakeAdapter("quartz@example.internal")
     assert isinstance(fake, ChannelAdapter)
 
-    jmap = JmapAdapter(JmapConfig(server_url="https://mail.example.com", username="quartz@q.internal"))
+    jmap = JmapAdapter(JmapConfig(server_url="https://mail.example.com", username="quartz@example.internal"))
     assert isinstance(jmap, ChannelAdapter)
 
 
@@ -209,7 +209,7 @@ async def test_jmap_send_new_thread_with_direct_thread_id_and_attachment(tmp_pat
     try:
         sent = await adapter.send_new_thread(
             OutboundMessage(
-                recipient="daniel@q.internal",
+                recipient="user@example.internal",
                 subject="Nightly digest",
                 text="Everything passed.",
                 html="<p>Everything passed.</p>",
@@ -230,8 +230,8 @@ async def test_jmap_send_new_thread_with_direct_thread_id_and_attachment(tmp_pat
     assert not draft["subject"].startswith("Re:")
     assert "inReplyTo" not in draft
     assert "references" not in draft
-    assert draft["to"] == [{"email": "daniel@q.internal"}]
-    assert draft["from"] == [{"email": "quartz@q.internal"}]
+    assert draft["to"] == [{"email": "user@example.internal"}]
+    assert draft["from"] == [{"email": "quartz@example.internal"}]
     assert draft["htmlBody"] == [{"partId": "html", "type": "text/html"}]
     assert draft["bodyValues"]["html"]["value"] == "<p>Everything passed.</p>"
     assert draft["attachments"] == [
@@ -277,7 +277,7 @@ async def test_jmap_send_new_thread_fetches_thread_id_when_omitted() -> None:
     adapter = _make_jmap_adapter(handler)
     try:
         sent = await adapter.send_new_thread(
-            OutboundMessage(recipient="daniel@q.internal", subject="Backup OK", text="Done.")
+            OutboundMessage(recipient="user@example.internal", subject="Backup OK", text="Done.")
         )
     finally:
         await adapter.close()
@@ -312,7 +312,7 @@ async def test_jmap_send_new_thread_falls_back_to_message_id_if_thread_lookup_fa
     adapter = _make_jmap_adapter(handler)
     try:
         sent = await adapter.send_new_thread(
-            OutboundMessage(recipient="daniel@q.internal", subject="Cron alert", text="Check logs.")
+            OutboundMessage(recipient="user@example.internal", subject="Cron alert", text="Check logs.")
         )
     finally:
         await adapter.close()
@@ -328,7 +328,7 @@ def test_store_bind_outbound_thread_and_rate_limit(tmp_path: Path) -> None:
             "thr-proactive-1",
             "sess_cron_99",
             "Disk alert",
-            recipient="Daniel@Q.Internal",
+            recipient="user@example.internal",
             message_id="msg-proactive-1",
         )
         assert rec.channel == "email"
@@ -336,7 +336,7 @@ def test_store_bind_outbound_thread_and_rate_limit(tmp_path: Path) -> None:
         assert rec.session_id == "sess_cron_99"
         assert rec.subject == "Disk alert"
         assert rec.last_message_id == "msg-proactive-1"
-        assert rec.last_sender == "daniel@q.internal"
+        assert rec.last_sender == "user@example.internal"
         assert rec.status == "idle"
 
         fetched = store.get_thread("email", "thr-proactive-1")
@@ -350,14 +350,14 @@ def test_store_bind_outbound_thread_and_rate_limit(tmp_path: Path) -> None:
 async def test_send_proactive_email_helper_binding_and_validation(tmp_path: Path) -> None:
     report = tmp_path / "report.csv"
     report.write_text("k,v\na,1\n", encoding="utf-8")
-    adapter = FakeAdapter("quartz@q.internal")
+    adapter = FakeAdapter("quartz@example.internal")
     store = ChannelStore(tmp_path / "state.db")
     try:
         with pytest.raises(FileNotFoundError):
             await send_proactive_email(
                 adapter=adapter,
                 store=store,
-                recipient="daniel@q.internal",
+                recipient="user@example.internal",
                 subject="Missing att",
                 text="Hi",
                 attachments=[tmp_path / "does-not-exist.txt"],
@@ -367,7 +367,7 @@ async def test_send_proactive_email_helper_binding_and_validation(tmp_path: Path
         sent_bound = await send_proactive_email(
             adapter=adapter,
             store=store,
-            recipient="daniel@q.internal",
+            recipient="user@example.internal",
             subject="Daily **check**",
             text="All **green**.",
             attachments=[report],
@@ -386,7 +386,7 @@ async def test_send_proactive_email_helper_binding_and_validation(tmp_path: Path
         sent_unbound = await send_proactive_email(
             adapter=adapter,
             store=store,
-            recipient="daniel@q.internal",
+            recipient="user@example.internal",
             subject="One-way alert",
             text="Plain only",
             render_html=False,
@@ -399,9 +399,9 @@ async def test_send_proactive_email_helper_binding_and_validation(tmp_path: Path
 
 
 async def test_proactive_thread_resumes_exact_session_on_reply(tmp_path: Path) -> None:
-    adapter = FakeAdapter("quartz@q.internal")
+    adapter = FakeAdapter("quartz@example.internal")
     store = ChannelStore(tmp_path / "state.db")
-    guard = InboundGuard(self_address="quartz@q.internal", allowlist=["daniel@q.internal"])
+    guard = InboundGuard(self_address="quartz@example.internal", allowlist=["user@example.internal"])
     seen_resumes: list[str | None] = []
 
     def factory(*, resume_id: str | None = None) -> AgentRuntime:
@@ -431,7 +431,7 @@ async def test_proactive_thread_resumes_exact_session_on_reply(tmp_path: Path) -
     sent = await send_proactive_email(
         adapter=adapter,
         store=store,
-        recipient="daniel@q.internal",
+        recipient="user@example.internal",
         subject="Nightly build status",
         text="Build #42 finished with warnings.",
         session_id="sess_cron_42",
@@ -450,8 +450,8 @@ async def test_proactive_thread_resumes_exact_session_on_reply(tmp_path: Path) -
             channel="email",
             thread_id=sent.thread_id,
             message_id="reply-1",
-            sender="daniel@q.internal",
-            sender_name="Daniel",
+            sender="user@example.internal",
+            sender_name="User",
             subject="Re: Nightly build status",
             text="What were the warnings?",
             raw_text="What were the warnings?",
@@ -465,7 +465,7 @@ async def test_proactive_thread_resumes_exact_session_on_reply(tmp_path: Path) -
         outbound_reply = adapter.sent[0]
         assert outbound_reply.thread_id == sent.thread_id
         assert outbound_reply.in_reply_to == "reply-1"
-        assert outbound_reply.recipient == "daniel@q.internal"
+        assert outbound_reply.recipient == "user@example.internal"
         assert outbound_reply.text == "Resumed cron session cleanly!"
         # 1 proactive outbound + 1 reply = 2 total in outbox window
         assert store.count_recent_outbound("email", sent.thread_id) == 2
@@ -489,11 +489,11 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
             "--transport",
             "jmap",
             "--inbox",
-            "quartz@q.internal",
+            "quartz@example.internal",
             "--jmap-url",
             "http://127.0.0.1:8080",
             "--to",
-            "daniel@q.internal",
+            "user@example.internal",
             "--subject",
             "Job complete",
             "--body",
@@ -507,13 +507,13 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
         ]
     )
     assert args.subcommand == "send"
-    assert args.to == "daniel@q.internal"
+    assert args.to == "user@example.internal"
     assert args.subject == "Job complete"
     assert args.body == "All done"
     assert args.attach == [att]
     assert args.session_id == "sess_cli_1"
 
-    fake = FakeAdapter("quartz@q.internal")
+    fake = FakeAdapter("quartz@example.internal")
     with patch("quartz.channels.cli.build_channel_adapter", return_value=fake):
         _handle_channel_cli(
             [
@@ -521,11 +521,11 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
                 "--transport",
                 "jmap",
                 "--inbox",
-                "quartz@q.internal",
+                "quartz@example.internal",
                 "--jmap-url",
                 "http://127.0.0.1:8080",
                 "--to",
-                "daniel@q.internal",
+                "user@example.internal",
                 "--subject",
                 "Job complete",
                 "--body",
@@ -540,7 +540,7 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
         )
 
     out = capsys.readouterr().out
-    assert "Sent thread=out-thread-1 message=out-msg-1 to=daniel@q.internal session=sess_cli_1" in out
+    assert "Sent thread=out-thread-1 message=out-msg-1 to=user@example.internal session=sess_cli_1" in out
     assert fake.closed is True
     assert len(fake.sent_threads) == 1
     assert fake.sent_threads[0].attachments[0].filename == "note.txt"
@@ -553,13 +553,13 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
         store.close()
 
     # Env fallback for --to (QUARTZ_CHANNEL_ALLOW), stdin body, and --bind-current-session
-    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@q.internal")
-    monkeypatch.setenv("QUARTZ_CHANNEL_ALLOW", "daniel@q.internal,other@q.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@example.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_ALLOW", "user@example.internal,other@example.internal")
     monkeypatch.setenv("QUARTZ_SESSION_ID", "sess_from_env")
     monkeypatch.delenv("QUARTZ_CHANNEL_TO", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO("Body from stdin\n"))
 
-    fake2 = FakeAdapter("quartz@q.internal")
+    fake2 = FakeAdapter("quartz@example.internal")
     with patch("quartz.channels.cli.build_channel_adapter", return_value=fake2):
         _handle_channel_cli(
             [
@@ -572,7 +572,7 @@ def test_cli_send_parses_flags_and_executes_with_session_binding(
             ]
         )
     out2 = capsys.readouterr().out
-    assert "to=daniel@q.internal session=sess_from_env" in out2
+    assert "to=user@example.internal session=sess_from_env" in out2
     assert fake2.sent_threads[0].text == "Body from stdin\n"
     assert fake2.closed is True
 
@@ -582,8 +582,8 @@ def test_cli_send_errors_when_bind_current_session_missing_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("QUARTZ_SESSION_ID", raising=False)
-    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@q.internal")
-    monkeypatch.setenv("QUARTZ_CHANNEL_TO", "daniel@q.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@example.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_TO", "user@example.internal")
     with pytest.raises(SystemExit):
         _handle_channel_cli(
             [
@@ -658,10 +658,10 @@ def test_cli_send_with_attach_and_no_body_does_not_block_on_tty_stdin(
             raise AssertionError("stdin.read() must not be called on a TTY when --attach is supplied")
 
     monkeypatch.setattr("sys.stdin", _ExplodingTtyStdin())
-    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@q.internal")
-    monkeypatch.setenv("QUARTZ_CHANNEL_TO", "daniel@q.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_INBOX", "quartz@example.internal")
+    monkeypatch.setenv("QUARTZ_CHANNEL_TO", "user@example.internal")
 
-    fake = FakeAdapter("quartz@q.internal")
+    fake = FakeAdapter("quartz@example.internal")
     with patch("quartz.channels.cli.build_channel_adapter", return_value=fake):
         _handle_channel_cli(
             [

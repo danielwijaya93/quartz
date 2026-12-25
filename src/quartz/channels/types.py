@@ -48,7 +48,7 @@ class InboundMessage:
     labels: tuple[str, ...] = ()
     headers: dict[str, str] = dataclasses.field(default_factory=dict)
     attachments: tuple[InboundAttachment, ...] = ()
-    is_authenticated: bool = True
+    is_authenticated: bool = False  # fail closed: adapters must positively verify
     is_spam: bool = False
 
 
