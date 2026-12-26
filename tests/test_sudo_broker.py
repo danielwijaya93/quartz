@@ -1120,3 +1120,33 @@ def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) 
     assert detected["to_addr"] == "user@example.internal"
     assert detected["jmap_url"] == "https://laptop.tail999.ts.net"
     assert detected["password"] == "mac-jmap-secret"
+
+
+def test_snapshot_file_arguments_256m_default_and_total_cap(tmp_path: Path) -> None:
+    from quartz.sudo.protocol import (
+        DEFAULT_MAX_HASH_FILE_BYTES,
+        DEFAULT_MAX_TOTAL_HASH_BYTES,
+        snapshot_file_arguments,
+    )
+
+    assert DEFAULT_MAX_HASH_FILE_BYTES == 256 * 1024 * 1024
+    assert DEFAULT_MAX_TOTAL_HASH_BYTES == 512 * 1024 * 1024
+
+    f1 = tmp_path / "a.bin"
+    f2 = tmp_path / "b.bin"
+    f1.write_bytes(b"a" * 100)
+    f2.write_bytes(b"b" * 100)
+
+    snaps = snapshot_file_arguments(["/usr/bin/install", str(f1), str(f2)], max_file_bytes=120, max_total_bytes=250)
+    assert set(snaps.keys()) == {str(f1), str(f2)}
+
+    with pytest.raises(ValidationError, match="exceeds 50 bytes"):
+        snapshot_file_arguments(["/usr/bin/install", str(f1)], max_file_bytes=50)
+
+    with pytest.raises(ValidationError, match="Total non-root file arguments exceed 150 bytes"):
+        snapshot_file_arguments(["/usr/bin/install", str(f1), str(f2)], max_file_bytes=120, max_total_bytes=150)
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"rp_id": "host.ts.net", "max_hash_file_bytes": 128 * 1024 * 1024}))
+    cfg = BrokerConfig.from_file(cfg_path)
+    assert cfg.max_hash_file_bytes == 128 * 1024 * 1024

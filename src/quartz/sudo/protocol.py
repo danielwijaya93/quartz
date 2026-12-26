@@ -45,6 +45,8 @@ MAX_PENDING_REQUESTS = 5
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_MAX_REQUESTS_PER_HOUR = 30
 DEFAULT_OUTPUT_TAIL_BYTES = 65_536
+DEFAULT_MAX_HASH_FILE_BYTES = 256 * 1024 * 1024  # 256 MiB per file argument
+DEFAULT_MAX_TOTAL_HASH_BYTES = 512 * 1024 * 1024  # 512 MiB total per request
 MAX_IPC_MESSAGE_BYTES = 262_144  # 256 KiB
 
 TRUSTED_BIN_DIRS: tuple[str, ...] = (
@@ -182,7 +184,12 @@ def _is_unresolved_root_owned_safe_file(path: Path) -> bool:
         return False
 
 
-def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 * 1024) -> dict[str, dict[str, Any]]:
+def snapshot_file_arguments(
+    argv: list[str],
+    *,
+    max_file_bytes: int = DEFAULT_MAX_HASH_FILE_BYTES,
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_HASH_BYTES,
+) -> dict[str, dict[str, Any]]:
     """Hash any existing regular file referenced in ``argv[1:]`` whose path is not root-owned end-to-end.
 
     Only skips a path when the *unresolved* path and all of its parent directories are
@@ -190,6 +197,7 @@ def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 
     TOCTOU bypasses (e.g. ``/tmp/link -> /etc/hostname`` flipped to ``/tmp/evil``).
     """
     snapshots: dict[str, dict[str, Any]] = {}
+    total_bytes = 0
     for arg in argv[1:]:
         candidate = arg
         if "=" in arg and arg.startswith("-"):
@@ -209,6 +217,9 @@ def snapshot_file_arguments(argv: list[str], *, max_file_bytes: int = 32 * 1024 
             continue
         if st.st_size > max_file_bytes:
             raise ValidationError(f"Non-root file argument {candidate} exceeds {max_file_bytes} bytes")
+        total_bytes += st.st_size
+        if total_bytes > max_total_bytes:
+            raise ValidationError(f"Total non-root file arguments exceed {max_total_bytes} bytes")
         h = hashlib.sha256()
         with open(real, "rb") as f:
             while chunk := f.read(65_536):

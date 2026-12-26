@@ -45,6 +45,7 @@ from quartz.sudo.protocol import (
     DEFAULT_COOLDOWN_SECONDS,
     DEFAULT_EXEC_CWD,
     DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_MAX_HASH_FILE_BYTES,
     DEFAULT_MAX_REQUESTS_PER_HOUR,
     DEFAULT_OUTPUT_TAIL_BYTES,
     DEFAULT_PORT,
@@ -103,6 +104,7 @@ class BrokerConfig:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     max_requests_per_hour: int = DEFAULT_MAX_REQUESTS_PER_HOUR
     output_tail_bytes: int = DEFAULT_OUTPUT_TAIL_BYTES
+    max_hash_file_bytes: int = DEFAULT_MAX_HASH_FILE_BYTES
     trusted_dirs: tuple[str, ...] = TRUSTED_BIN_DIRS
     check_root_ownership: bool = True
     exec_cwd: str = DEFAULT_EXEC_CWD
@@ -131,6 +133,7 @@ class BrokerConfig:
             max_attempts=int(data.get("max_attempts", DEFAULT_MAX_ATTEMPTS)),
             max_requests_per_hour=int(data.get("max_requests_per_hour", DEFAULT_MAX_REQUESTS_PER_HOUR)),
             output_tail_bytes=int(data.get("output_tail_bytes", DEFAULT_OUTPUT_TAIL_BYTES)),
+            max_hash_file_bytes=int(data.get("max_hash_file_bytes", DEFAULT_MAX_HASH_FILE_BYTES)),
             trusted_dirs=tuple(data.get("trusted_dirs", TRUSTED_BIN_DIRS)),
             check_root_ownership=bool(data.get("check_root_ownership", True)),
             exec_cwd=str(data.get("exec_cwd", DEFAULT_EXEC_CWD)),
@@ -342,7 +345,7 @@ class SudoBroker:
                 trusted_dirs=self.cfg.trusted_dirs,
                 check_root_ownership=self.cfg.check_root_ownership,
             )
-            file_snaps = snapshot_file_arguments(clean_argv)
+            file_snaps = snapshot_file_arguments(clean_argv, max_file_bytes=self.cfg.max_hash_file_bytes)
         except ValidationError as exc:
             self._audit("request_rejected_validation", caller_uid=caller_uid, error=str(exc))
             return {"ok": False, "error": str(exc)}
