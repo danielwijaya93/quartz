@@ -26,6 +26,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "_handle_channel_cli": ("quartz.channels.cli", "_handle_channel_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
     "_handle_acp_cli": ("quartz.cli.subcommands", "_handle_acp_cli"),
+    "_handle_setup_cli": ("quartz.cli.onboarding", "_handle_setup_cli"),
     "_handle_sudo_cli": ("quartz.sudo.cli", "_handle_sudo_cli"),
     "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
     "resolve_context_tokens": ("quartz.providers.registry", "resolve_context_tokens"),
@@ -377,7 +378,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     providers = _get_attr("PROVIDERS")
     parser = argparse.ArgumentParser(
-        description="quartz — minimal coding agent with a stateless Python execution tool."
+        description="quartz — minimal coding agent with a stateless Python execution tool.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "subcommands:\n"
+            "  quartz setup     Interactive onboarding wizard (provider, model, sandbox, or agy acp)\n"
+            "  quartz auth      Manage provider API keys (login / status / logout)\n"
+            "  quartz mcp       Manage MCP servers in ~/.quartz/mcp.json\n"
+            "  quartz channel   Email channel gateway (setup / email / systemd / doctor / send)\n"
+            "  quartz acp       Check external ACP coding agent health (`quartz acp doctor`)\n"
+            "  quartz sudo      Biometric mobile sudo approval over Tailscale\n"
+        ),
     )
     parser.add_argument("-V", "--version", action="version", version=f"quartz {__version__}")
     parser.add_argument("-p", "--prompt", help="Run a single prompt in headless mode and exit.")
@@ -467,6 +478,9 @@ def main() -> None:
 
     _load_env_files()
 
+    if len(sys.argv) > 1 and sys.argv[1] == "setup":
+        _get_attr("_handle_setup_cli")(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "mcp":
         _get_attr("_handle_mcp_cli")(sys.argv[2:])
         return
@@ -506,6 +520,22 @@ def main() -> None:
     from quartz.logging_config import configure_logging
 
     configure_logging()
+    if (
+        args.prompt is None
+        and args.provider == "auto"
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    ):
+        from quartz.core.providers_service import list_logged_in_providers
+
+        if not list_logged_in_providers():
+            import asyncio
+
+            from quartz.cli.onboarding import run_onboarding_wizard
+
+            should_launch = asyncio.run(run_onboarding_wizard(cwd=args.cwd, allow_mode_choice=False))
+            if not should_launch:
+                return
     rt, resumed = _build_runtime(args)
     session_lock = None
     acquire_fn = getattr(rt.active_session, "acquire_lock", None)

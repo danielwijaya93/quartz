@@ -1,0 +1,439 @@
+"""First-run onboarding wizard (`quartz setup` and interactive zero-auth launch).
+
+Lives in `quartz.cli` so it can compose `tui` standalone pickers, `core`
+provider services, `settings`, and `acp` without introducing cross-layer
+imports in `tui/` or `core/`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import os
+import shlex
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from rich.markup import escape
+
+from quartz._io import atomic_write_json
+from quartz.acp.config import acp_config_from_dict, default_acp_config_path, load_acp_config, load_raw_acp_config
+from quartz.acp.manager import AgyManager
+from quartz.core.providers_service import PROVIDERS, saved_provider_base_url
+from quartz.settings import load_settings, update_config_json
+from quartz.tui.modals import _pick_option, _pick_theme, _prompt_input
+from quartz.tui.provider_setup import _login_provider
+from quartz.tui.render import console_print, dock_status
+
+__all__ = [
+    "SandboxEnv",
+    "_handle_setup_cli",
+    "build_nono_command",
+    "build_srt_settings",
+    "detect_sandbox_env",
+    "run_onboarding_wizard",
+    "write_acp_config",
+    "write_srt_settings",
+]
+
+_DEFAULT_SRT_DOMAINS: tuple[str, ...] = (
+    "openrouter.ai",
+    "api.openai.com",
+    "api.deepseek.com",
+    "opencode.ai",
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class SandboxEnv:
+    """Detected host sandboxing environment and install layout."""
+
+    in_sandbox: bool = False
+    has_nono: bool = False
+    has_srt: bool = False
+    has_docker: bool = False
+    editable_root: Path | None = None
+
+
+def _detect_editable_root() -> Path | None:
+    try:
+        import quartz
+
+        pkg_file = getattr(quartz, "__file__", None)
+        if not pkg_file:
+            return None
+        init_path = Path(pkg_file).resolve()
+        # Editable layout: <repo>/src/quartz/__init__.py with <repo>/pyproject.toml
+        if init_path.parent.name == "quartz" and init_path.parent.parent.name == "src":
+            repo_root = init_path.parent.parent.parent
+            if (repo_root / "pyproject.toml").is_file():
+                return repo_root
+    except Exception:
+        return None
+    return None
+
+
+def detect_sandbox_env() -> SandboxEnv:
+    """Detect whether Quartz is already sandboxed and which sandbox tools exist."""
+    in_sandbox = (
+        Path("/.dockerenv").exists()
+        or bool(os.getenv("SANDBOX_RUNTIME"))
+        or any(k.startswith(("SRT_", "NONO_")) for k in os.environ)
+    )
+    return SandboxEnv(
+        in_sandbox=in_sandbox,
+        has_nono=shutil.which("nono") is not None,
+        has_srt=shutil.which("srt") is not None,
+        has_docker=shutil.which("docker") is not None,
+        editable_root=_detect_editable_root(),
+    )
+
+
+def build_nono_command(editable_root: Path | None = None) -> str:
+    """Return a ready-to-paste `nono run` command tailored to this installation."""
+    lines = [
+        "nono run \\",
+        "  --allow-cwd \\",
+        "  --allow ~/.quartz \\",
+        "  --read ~/.local/share/uv \\",
+        "  --read ~/.local/bin \\",
+    ]
+    if editable_root is not None:
+        lines.append(f"  --read {shlex.quote(str(editable_root))} \\")
+    lines.append("  -- quartz")
+    return "\n".join(lines)
+
+
+def build_srt_settings(
+    provider: str | None = None,
+    *,
+    custom_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Build a minimal `~/.srt-settings.json` scoped to *provider*'s API host."""
+    domains: list[str] = []
+    url = ""
+    if provider == "custom":
+        url = (custom_base_url or saved_provider_base_url("custom") or "").strip()
+    elif provider and provider in PROVIDERS:
+        url = PROVIDERS[provider].base_url
+    if url:
+        host = urlsplit(url).hostname
+        if host:
+            domains.append(host)
+    if not domains:
+        domains = list(_DEFAULT_SRT_DOMAINS)
+    return {
+        "network": {
+            "allowedDomains": domains,
+            "deniedDomains": [],
+        },
+        "filesystem": {
+            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"],
+            "allowWrite": [".", "~/.quartz", "/tmp"],
+        },
+    }
+
+
+def write_srt_settings(payload: dict[str, Any], path: Path | None = None) -> Path:
+    """Atomically write `~/.srt-settings.json` (or *path*)."""
+    target = (path or (Path.home() / ".srt-settings.json")).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(target, payload)
+    return target
+
+
+def write_acp_config(updates: dict[str, Any], path: Path | None = None) -> Path:
+    """Merge *updates* into `~/.quartz/acp.json` (or *path*) and write atomically."""
+    target = (path or default_acp_config_path()).expanduser().resolve()
+    existing = load_raw_acp_config(target)
+    merged: dict[str, Any] = dict(existing)
+    for key, value in updates.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(target, merged)
+    return target
+
+
+def _print_sandbox_commands(env: SandboxEnv) -> None:
+    console_print("\n[bold]Sandbox wrapper commands[/bold]")
+    nono_tag = " [green](detected)[/green]" if env.has_nono else ""
+    srt_tag = " [green](detected)[/green]" if env.has_srt else ""
+    docker_tag = " [green](detected)[/green]" if env.has_docker else ""
+
+    console_print(f"\n[cyan]1. Nono[/cyan]{nono_tag} (Linux Landlock / macOS Seatbelt — zero config):")
+    console_print(f"[dim]{escape(build_nono_command(env.editable_root))}[/dim]")
+
+    console_print(f"\n[cyan]2. Anthropic Sandbox Runtime (srt)[/cyan]{srt_tag} (domain allowlist + filesystem):")
+    console_print("[dim]srt -- quartz[/dim]")
+
+    console_print(f"\n[cyan]3. Docker[/cyan]{docker_tag}:")
+    console_print(
+        "[dim]docker run --rm -it --cap-drop=ALL --security-opt=no-new-privileges "
+        '-v "$PWD:/workspace" -v "$HOME/.quartz:/home/quartz/.quartz" quartz --cwd /workspace[/dim]'
+    )
+
+
+async def _handle_sandbox_flow(
+    provider: str | None,
+    env: SandboxEnv,
+    *,
+    srt_path: Path | None = None,
+) -> None:
+    _print_sandbox_commands(env)
+    target_srt = (srt_path or (Path.home() / ".srt-settings.json")).expanduser()
+    action_label = (
+        f"Overwrite {target_srt} for {provider or 'default providers'}"
+        if target_srt.exists()
+        else f"Write minimal {target_srt} for {provider or 'default providers'}"
+    )
+    choice = await _pick_option(
+        "Anthropic Sandbox Runtime (srt) config",
+        [
+            ("write", action_label, "Allow only your provider API domain & deny ~/.ssh, ~/.aws, ~/.gnupg"),
+            ("skip", "Skip writing ~/.srt-settings.json", "Keep the printed commands only"),
+        ],
+    )
+    if choice == "write":
+        payload = build_srt_settings(provider)
+        written = write_srt_settings(payload, target_srt)
+        domains = ", ".join(payload["network"]["allowedDomains"])
+        console_print(f"[green]Wrote {escape(str(written))}[/green] [dim](allowedDomains: {escape(domains)})[/dim]")
+
+
+async def _pick_and_save_theme() -> str | None:
+    current = load_settings().theme
+    chosen = await _pick_theme(current)
+    if chosen:
+        update_config_json(lambda data: {**data, "theme": chosen})
+        console_print(f"[green]Saved theme [bold]{escape(chosen)}[/bold].[/green]")
+    return chosen
+
+
+def _print_next_steps() -> None:
+    console_print(
+        "[dim]Tips: /help for commands · /model to switch models · quartz mcp add <name> for MCP · "
+        "quartz channel setup (email) · quartz acp doctor (agy acp) · quartz sudo setup (mobile sudo)[/dim]"
+    )
+
+
+async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
+    """Interactive setup for driving an external ACP coding agent (e.g. `agy acp`)."""
+    console_print("[bold]Direct ACP Agent Setup (agy acp)[/bold]")
+    console_print(
+        "[dim]Forwards a dedicated email inbox verbatim to an external ACP agent "
+        "(no Quartz LLM credentials or IPython kernel required).[/dim]"
+    )
+    current = load_acp_config(config_path)
+    command = await _prompt_input(
+        "ACP agent binary",
+        title="Direct ACP Agent (agy acp)",
+        default=current.command,
+        placeholder="agy",
+    )
+    if not command:
+        console_print("[dim]Cancelled.[/dim]")
+        return
+
+    mode = await _pick_option(
+        "ACP session mode",
+        [
+            ("auto", "auto (Recommended)", "Allow read, edit, delete, move, execute, and MCP/other tools"),
+            ("accept-edits", "accept-edits", "Allow read/edit/delete/move; deny shell execute"),
+            ("plan", "plan", "Read-only research & planning"),
+        ],
+        current=current.mode,
+    )
+    if not mode:
+        console_print("[dim]Cancelled.[/dim]")
+        return
+
+    probe_cfg = acp_config_from_dict(
+        {
+            "enabled": True,
+            "command": command,
+            "mode": mode,
+            "permission_policy": {"execute": True},
+        }
+    )
+    manager = AgyManager(cwd, probe_cfg)
+    try:
+        with dock_status(f"[dim]Probing {command} acp (sends no prompt)...[/dim]"):
+            report = await manager.doctor()
+    finally:
+        await manager.aclose()
+
+    if not report.found or report.error is not None:
+        console_print(
+            f"[red]ACP probe failed for {escape(str(report.command))}:[/red] "
+            f"{escape(str(report.error or 'binary not found'))}"
+        )
+        console_print(
+            "[dim]Install the agent CLI (or pass its path above), then run `agy acp --login` once in a terminal "
+            "and re-run `quartz acp doctor`.[/dim]"
+        )
+        return
+
+    console_print(
+        f"[green]Connected to {escape(str(report.agent_name or report.command))} "
+        f"{escape(str(report.agent_version or ''))}[/green] ({escape(str(report.command))})"
+    )
+
+    chosen_model: str | None = current.model
+    if report.models:
+        model_opts: list[tuple[str, str, str]] = [("", "(Agent default)", "Use the agent's default model")]
+        model_opts.extend((m, m, "") for m in report.models)
+        picked_model = await _pick_option("Default ACP model", model_opts, current=current.model or "")
+        if picked_model is None:
+            console_print("[dim]Cancelled.[/dim]")
+            return
+        chosen_model = picked_model or None
+
+    chosen_thought: str | None = current.thought_level
+    if report.thought_levels:
+        thought_opts: list[tuple[str, str, str]] = [("", "(Agent default)", "Use the agent's default thinking level")]
+        thought_opts.extend((t, t, "") for t in report.thought_levels)
+        picked_thought = await _pick_option("Default ACP thought level", thought_opts, current=current.thought_level or "")
+        if picked_thought is None:
+            console_print("[dim]Cancelled.[/dim]")
+            return
+        chosen_thought = picked_thought or None
+
+    saved_path = write_acp_config(
+        {
+            "enabled": True,
+            "command": command,
+            "mode": mode,
+            "model": chosen_model,
+            "thought_level": chosen_thought,
+            "permission_policy": {"execute": True},
+        },
+        path=config_path,
+    )
+    console_print(f"[green]Saved ACP config to {escape(str(saved_path))}.[/green]")
+    console_print("\n[bold]Next steps for direct ACP email gateway:[/bold]")
+    console_print("  [dim]1. Verify health anytime:[/dim] quartz acp doctor")
+    console_print(
+        "  [dim]2. Install dedicated systemd unit (uses agy-state.db & quartz-channel-agy.service):[/dim]\n"
+        "     quartz channel systemd --inbox agy@example.internal --allow you@example.internal \\\n"
+        "       --jmap-url https://<host>.<tailnet>.ts.net --acp-direct --install"
+    )
+    console_print(
+        "  [dim]3. Enable & start:[/dim]\n"
+        "     systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-agy.service"
+    )
+
+
+async def run_onboarding_wizard(
+    *,
+    cwd: Path,
+    allow_mode_choice: bool = False,
+    acp_only: bool = False,
+    srt_path: Path | None = None,
+    acp_config_path: Path | None = None,
+) -> bool:
+    """Run the interactive Quartz onboarding wizard.
+
+    Returns ``True`` when the caller should proceed directly into the
+    interactive Quartz dock, or ``False`` when setup exited (cancelled,
+    printed sandbox commands for relaunch, or ran `quartz setup` standalone).
+    """
+    if acp_only:
+        await _run_acp_setup(cwd, config_path=acp_config_path)
+        return False
+
+    if allow_mode_choice:
+        console_print("[bold]Welcome to Quartz setup[/bold]")
+        mode_choice = await _pick_option(
+            "What would you like to configure?",
+            [
+                ("quartz", "Quartz coding agent", "Provider API key, default model, sandbox & theme"),
+                ("acp", "Direct ACP email agent (agy acp)", "Probe agy acp, write ~/.quartz/acp.json & gateway command"),
+            ],
+        )
+        if not mode_choice:
+            console_print("[dim]Cancelled.[/dim]")
+            return False
+        if mode_choice == "acp":
+            await _run_acp_setup(cwd, config_path=acp_config_path)
+            return False
+    else:
+        console_print("[bold]Welcome to Quartz[/bold] [dim]— let's configure your first provider (~30s).[/dim]")
+
+    provider = await _login_provider(prompt_model=True)
+    if not provider:
+        return False
+
+    env = detect_sandbox_env()
+    if env.in_sandbox:
+        _print_next_steps()
+        return not allow_mode_choice
+
+    detected = [name for name, ok in (("nono", env.has_nono), ("srt", env.has_srt), ("docker", env.has_docker)) if ok]
+    detected_note = f" Detected on PATH: {', '.join(detected)}." if detected else ""
+    console_print(
+        f"[yellow]Safety note:[/yellow] Quartz runs Python/bash directly on your machine by default. "
+        f"For OS isolation, wrap it with nono, srt, or Docker.{escape(detected_note)}"
+    )
+
+    if allow_mode_choice:
+        next_opts: list[tuple[str, str, str]] = [
+            ("done", "Finish setup", "Run `quartz` anytime to start coding"),
+            ("sandbox", "Configure / show sandbox (nono / srt / Docker)", "Print commands & optionally write ~/.srt-settings.json"),
+            ("theme", "Pick a terminal theme", "Live preview & save to ~/.quartz/config.json"),
+            ("acp", "Also configure Direct ACP email agent (agy acp)", "Probe agy acp & write ~/.quartz/acp.json"),
+        ]
+    else:
+        next_opts = [
+            ("start", "Start Quartz now", "Launch interactive session (unsandboxed)"),
+            ("sandbox", "Configure / show sandbox & exit", "Print commands & optionally write ~/.srt-settings.json"),
+            ("theme", "Pick a theme first", "Live preview & save a theme, then start"),
+        ]
+
+    action = await _pick_option("Ready to launch", next_opts)
+    if action == "theme":
+        await _pick_and_save_theme()
+        _print_next_steps()
+        return not allow_mode_choice
+    if action == "sandbox":
+        await _handle_sandbox_flow(provider, env, srt_path=srt_path)
+        return False
+    if action == "acp":
+        await _run_acp_setup(cwd, config_path=acp_config_path)
+        return False
+    if action == "start":
+        _print_next_steps()
+        return True
+    if action == "done":
+        _print_next_steps()
+        return False
+    return False
+
+
+def _build_setup_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quartz setup",
+        description="Interactive onboarding wizard for Quartz (provider, model, sandbox, theme, or agy acp).",
+    )
+    parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="Working directory for ACP probe.")
+    parser.add_argument(
+        "--acp",
+        action="store_true",
+        default=False,
+        help="Jump directly to Direct ACP email agent (agy acp) setup.",
+    )
+    return parser
+
+
+def _handle_setup_cli(argv: list[str]) -> None:
+    args = _build_setup_parser().parse_args(argv)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        console_print("[red]Error: `quartz setup` requires an interactive terminal.[/red]")
+        sys.exit(1)
+    asyncio.run(run_onboarding_wizard(cwd=args.cwd, allow_mode_choice=True, acp_only=bool(args.acp)))

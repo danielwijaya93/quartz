@@ -17,6 +17,7 @@ from quartz.providers.registry import (
     load_model_config,
     policy_efforts,
     resolve_effort,
+    save_model_config,
     save_provider_auth,
 )
 from quartz.providers.selection import _provider_ready, _provider_status_label
@@ -34,6 +35,7 @@ __all__ = [
     "policy_efforts",
     "provider_status_label",
     "resolve_effort",
+    "save_model_config",
     "save_provider_auth",
     "saved_provider_base_url",
 ]

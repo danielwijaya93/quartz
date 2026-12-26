@@ -142,6 +142,11 @@ def build_provider(
     )
     api_key, base_url, _ = resolve_provider_credentials(chosen_provider)
     if not api_key:
+        if provider == "auto" and not list_logged_in_providers():
+            raise CredentialError(
+                "No provider credentials configured yet. "
+                "Run `quartz setup` (or `quartz auth login`) in an interactive terminal."
+            )
         raise CredentialError(
             f"No credentials found for '{chosen_provider}'. "
             f"Run `/login {chosen_provider}` or `quartz auth login {chosen_provider}`."

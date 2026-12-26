@@ -5,29 +5,55 @@
 [![CI](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml/badge.svg)](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A lightweight, token-efficient coding agent built around stateless Python cells — with an inline terminal UI and an async multi-machine email channel.
+A lightweight, token-efficient coding agent built around stateless Python cells — with a scrollback-native inline terminal UI, an async multi-machine email channel (supporting both Quartz's REPL loop and direct `agy acp` forwarding), and biometric mobile sudo.
 
 ## Why Quartz
 
-- **Token-efficient by design:** Gives the model a Python 3.14 REPL (`ipython`) with built-in helpers (`read`, `edit`, `rg`, `outline`, `env_info`, `bash`), chaining multi-step work into fewer round-trips instead of burning tokens on dozens of shell calls.
-- **Fast and light on resources:** ~162 ms CLI startup and ~43 MB per headless run, defying Python's heavy-runtime reputation.
+- **Token-efficient by design:** Gives the model a Python 3.14 REPL (`ipython`) with built-in helpers (`read`, `edit`, `rg`, `outline`, `env_info`, `bash`), chaining multi-step work into one cell instead of burning tokens on dozens of separate tool calls.
+- **Fast and light on resources:** ~162 ms CLI startup and ~43 MB per headless run.
 - **Built-in non-blocking subagents:** Delegate parallel tasks to background `quartz -p` workers without blocking the main session.
-- **Long-running sessions:** Background job tracking and enforced progress check-ins keep you informed while a long task runs.
-- **Self-improving workflow:** Instant session search via SQLite WAL + FTS5 (`bm25()`) exposed directly to the agent (`search_history`, `read_session`) and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py` functions.
-- **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and multi-provider login-only auth (`~/.quartz/auth.json`) for OpenAI, OpenRouter, DeepSeek, OpenCode Go, and custom OpenAI-compatible endpoints.
-- **Async email channel (`quartz channel`):** Send tasks from Thunderbird / any email client, receive formatted replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), and kick off proactive cron-to-email threads that resume on reply.
-- **Biometric mobile sudo (`quartz sudo`):** Approve or deny privileged commands from your phone using FaceID/fingerprint (WebAuthn Passkey) over Tailscale HTTPS — zero root shell, zero password sharing, cryptographic command binding.
+- **Long-running sessions:** Background job tracking, enforced progress check-ins, and instant SQLite WAL + FTS5 session search (`search_history`, `read_session`).
+- **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py`.
+- **Async email channel (`quartz channel`):** Send tasks from Thunderbird, Apple Mail, or [Quartz Mail](https://github.com/danielwijaya93/quartz-mail), receive Markdown HTML replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), or forward a dedicated inbox directly to an external ACP agent (`agy acp` via `--acp-direct`).
+- **Biometric mobile sudo (`quartz sudo`):** Approve or deny privileged commands from your phone using FaceID/fingerprint (WebAuthn Passkey) over Tailscale HTTPS.
+
+## What a Turn Looks Like
+
+Instead of 6 sequential `grep` -> `read_file` -> `edit_file` -> `run_command` tool calls, Quartz batches them in a single Python cell:
+
+```text
+> Find where retry timeouts are capped and add a regression test.
+
+╭─ ipython ──────────────────────────────────────────────────────╮
+│ hits = rg("cancel_grace_s", "src/")                            │
+│ print(hits)                                                    │
+│ print(read("src/quartz/acp/config.py", 85, 110))               │
+╰────────────────────────────────────────────────────────────────╯
+✓ 12 lines matched
+
+╭─ ipython ──────────────────────────────────────────────────────╮
+│ edit("tests/acp/test_acp_config.py", old, new)                 │
+│ print(bash("uv run pytest tests/acp/test_acp_config.py -q"))   │
+╰────────────────────────────────────────────────────────────────╯
+✓ 11 passed in 0.4s
+
+Added the regression test in tests/acp/test_acp_config.py and verified
+the suite passes (11 passed).
+```
 
 ## Installation
 
-Requires **Python 3.14+**. The fastest way is via [`uv`](https://docs.astral.sh/uv/), which automatically downloads Python 3.14 if you don't have it yet:
+Requires **Python 3.14+**. Recommended: install via [`uv`](https://docs.astral.sh/uv/) (automatically downloads Python 3.14 if you don't have it):
 
 ```bash
 # Install uv if needed: https://docs.astral.sh/uv/getting-started/installation/
 uv tool install quartz-agent
 ```
 
-Or with `pipx` / `pip` (when Python 3.14+ is already installed):
+<details>
+<summary>Other installation methods (pipx / pip / from source)</summary>
+
+With `pipx` or `pip` (requires Python 3.14+ already installed):
 
 ```bash
 pipx install quartz-agent
@@ -35,8 +61,7 @@ pipx install quartz-agent
 pip install quartz-agent
 ```
 
-<details>
-<summary>Install from source (for development)</summary>
+From source (for development):
 
 ```bash
 git clone https://github.com/danielwijaya93/quartz.git
@@ -50,27 +75,70 @@ After pulling dependency changes in `pyproject.toml` or `uv.lock`, refresh with 
 
 ## Quick Start
 
-1. **Log in to a provider** (credentials are stored in `~/.quartz/auth.json` with `0600` permissions, never read from `.env`):
+Just run `quartz` in any project directory — on first run it launches an interactive ~30-second setup wizard (provider login, default model/effort, optional sandbox config & theme) and drops straight into the coding session:
 
-   ```bash
-   quartz auth login
-   ```
+```bash
+quartz
+```
 
-2. **Start coding (direct / unsandboxed):**
+Or run the setup wizard explicitly anytime (also configures **Direct ACP / `agy acp`** or generates `~/.srt-settings.json`):
 
-   ```bash
-   # Interactive inline terminal UI
-   quartz
+```bash
+quartz setup
+```
 
-   # Headless single-turn prompt
-   quartz -p "Summarize this repository."
-   ```
+**Supported providers:** `openrouter` *(Claude, Gemini, GPT, DeepSeek via one key)*, `openai`, `deepseek`, `opencode-go`, and `custom` *(Ollama, vLLM, LM Studio, LiteLLM, or any OpenAI-compatible endpoint)*.
 
-   Want OS-level filesystem and network isolation? See [Running in a Sandbox](#running-in-a-sandbox-optional).
+> **Credentials vs `.env`:** API keys are stored only in `~/.quartz/auth.json` (`0600`) via `quartz setup` / `quartz auth login` (never read from `.env`). Non-secret overrides like `PROVIDER`, `MODEL`, and `EFFORT` can still come from environment variables or `.env`.
+
+## Everyday Usage
+
+```bash
+# Interactive inline terminal UI (preserves native terminal scrollback)
+quartz
+
+# Headless single-turn prompt
+quartz -p "Summarize this repository."
+
+# Attach an image, PDF, audio, or video file to a headless prompt
+quartz -p "Explain this diagram." --attach architecture.png
+
+# Resume the most recent session, a specific session, or fork it
+quartz -c
+quartz -r <session-id-or-name>
+quartz -c --fork
+
+# Manage providers & MCP servers from the CLI
+quartz auth status
+quartz mcp add my-server -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+Run `quartz --help` to see all flags and subcommands (`setup`, `auth`, `mcp`, `channel`, `acp`, `sudo`).
+
+### Essential Controls
+
+| Input | Action |
+| --- | --- |
+| `Enter` | Submit prompt or steer a running turn |
+| `Ctrl+J` | Insert a newline (a trailing `\` + Enter also continues the line) |
+| `Up` / `Down` | Cycle `/command` and `@file` completions (otherwise walk history) |
+| `Tab` | Accept the highlighted `/command` or `@file` completion |
+| `Esc` | Abort the running turn |
+| `Ctrl+C` | Abort the turn, clear the draft, or exit |
+| `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
+| `Ctrl+Shift+P` | Search every slash command (command palette) |
+| `/login` | Authenticate or switch provider credentials |
+| `/model` / `/settings` | Change model, effort, or session settings |
+| `/theme` | Preview and switch themes (saved to `~/.quartz/config.json`) |
+| `/mcp` | Manage MCP servers interactively (hot-reloads `~/.quartz/mcp.json`) |
+| `/jobs` | Live background-job dashboard: bash jobs and subagent workers |
+| `/new` / `/resume` | Start a new session or resume an existing one |
+
+Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking.
 
 ## Running in a Sandbox (Optional)
 
-Quartz runs directly on your machine by default. For extra isolation during autonomous sessions, it works out of the box with lightweight OS sandboxes (SOCKS5/HTTP proxy env vars and seccomp subprocess fallbacks are handled automatically):
+Quartz runs directly on your machine by default. For extra isolation during autonomous sessions, it works out of the box with lightweight OS sandboxes (SOCKS5/HTTP proxy env vars and seccomp subprocess fallbacks are handled automatically). Running `quartz setup` detects installed sandboxes, prints the exact command for your install layout, and can write a minimal `~/.srt-settings.json` scoped to your provider.
 
 ### Option 1: [Nono](https://github.com/nolabs-ai/nono) (Linux Landlock / macOS Seatbelt — zero config)
 
@@ -98,7 +166,7 @@ srt -- quartz -p "Run tests and fix failures."
 ```
 
 <details>
-<summary>Minimal <code>~/.srt-settings.json</code> for Quartz</summary>
+<summary>Minimal <code>~/.srt-settings.json</code> for Quartz (or let <code>quartz setup</code> generate it)</summary>
 
 ```json
 {
@@ -124,36 +192,23 @@ Trim `allowedDomains` to the provider(s) you use, and add any extra hosts your t
 
 ### Option 3: Docker
 
-For container isolation, build from the included [`Dockerfile`](Dockerfile):
+Build from the included [`Dockerfile`](Dockerfile), log in once to populate `~/.quartz/auth.json`, then run:
 
 ```bash
 docker build -t quartz .
+
+# First time only (if ~/.quartz/auth.json is not already configured on the host):
+docker run --rm -it \
+  -v "$HOME/.quartz:/home/quartz/.quartz" \
+  quartz auth login
+
+# Run Quartz against the current repo:
 docker run --rm -it \
   --cap-drop=ALL --security-opt=no-new-privileges \
   -v "$PWD:/workspace" \
   -v "$HOME/.quartz:/home/quartz/.quartz" \
   quartz --cwd /workspace
 ```
-
-## Essential Controls
-
-| Input | Action |
-| --- | --- |
-| `Enter` | Submit prompt or steer a running turn |
-| `Ctrl+J` | Insert a newline (a trailing `\` + Enter also continues the line) |
-| `Up` / `Down` | Cycle `/command` and `@file` completions (otherwise walk history) |
-| `Tab` | Accept the highlighted `/command` or `@file` completion |
-| `Esc` | Abort the running turn |
-| `Ctrl+C` | Abort the turn, clear the draft, or exit |
-| `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
-| `Ctrl+Shift+P` | Search every slash command (command palette) |
-| `/login` | Authenticate or switch provider credentials |
-| `/model` / `/settings` | Change model, effort, or session settings |
-| `/theme` | Preview and switch themes (saved to `~/.quartz/config.json`) |
-| `/jobs` | Live background-job dashboard: bash jobs and subagent workers |
-| `/new` / `/resume` | Start a new session or resume an existing one |
-
-The interactive dock is a native ANSI inline dock that preserves your terminal's native scrollback. Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking for clicking completions and modals.
 
 ## Email Channel (`quartz channel` — Async Multi-Machine UX)
 
@@ -171,16 +226,6 @@ Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled,
 # 1. Guided setup wizard (supports Docker Compose or Linux native systemd)
 quartz channel setup
 
-#    Or non-interactive (example: Linux native with extra Mac Mini mailbox + optional webmail):
-quartz channel setup \
-  --mode stalwart-native \
-  --domain example.internal \
-  --user-email you@example.internal \
-  --inbox quartz@example.internal \
-  --extra-inbox macmini@example.internal \
-  --webmail \
-  --yes
-
 # 2. Apply the generated Stalwart bootstrap script (native: apply-stalwart.sh, Docker: bootstrap.sh)
 sudo ~/.quartz/channels/apply-stalwart.sh
 
@@ -191,6 +236,22 @@ quartz channel doctor --send-test
 ```
 
 Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card, optional Quartz Mail URL (`https://<host>.<tailnet>.ts.net/mail/`), and secondary-machine command.
+
+<details>
+<summary>Non-interactive setup, adding a second machine, & proactive outbound threads</summary>
+
+Non-interactive setup (Linux native with an extra Mac Mini mailbox + optional webmail):
+
+```bash
+quartz channel setup \
+  --mode stalwart-native \
+  --domain example.internal \
+  --user-email you@example.internal \
+  --inbox quartz@example.internal \
+  --extra-inbox macmini@example.internal \
+  --webmail \
+  --yes
+```
 
 **Adding a second machine (e.g. Mac Mini):**
 
@@ -208,6 +269,7 @@ Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-genera
    ```
 
 **Proactive outbound threads (cron / background jobs emailing you first):**
+
 ```bash
 quartz channel send \
   --transport jmap \
@@ -219,7 +281,10 @@ quartz channel send \
   --attach report.pdf \
   --bind-current-session
 ```
+
 Replying to that email in Thunderbird automatically resumes the exact bound Quartz session.
+
+</details>
 
 ### Option 2: Bring-Your-Own JMAP Provider (e.g. Fastmail)
 
@@ -230,6 +295,61 @@ quartz channel email \
   --inbox you@fastmail.com \
   --allow you@fastmail.com
 ```
+
+### Direct ACP Agent Mode (`--acp-direct` / `agy acp`)
+
+Prefer driving an external ACP coding agent (such as **`agy acp`**) through your email inbox instead of Quartz's own LLM + Python REPL? `--acp-direct` forwards turns verbatim over stdio JSON-RPC with resumable per-thread ACP sessions, non-interactive permission handling, and a lightweight session runtime (no Quartz LLM credentials or IPython kernels required):
+
+```bash
+# 1. Authenticate your ACP agent once in a terminal, then configure & probe it:
+agy acp --login
+quartz setup --acp          # interactive wizard: probes agy acp & writes ~/.quartz/acp.json
+# or probe directly without sending any prompt:
+quartz acp doctor
+
+# 2. Install a dedicated systemd unit (defaults to quartz-channel-agy.service & agy-state.db,
+#    so it runs cleanly alongside quartz-channel-email.service):
+quartz channel systemd \
+  --inbox agy@example.internal \
+  --allow you@example.internal \
+  --jmap-url https://<host>.<tailnet>.ts.net \
+  --password-file ~/.quartz/channels/agy-jmap.password \
+  --acp-direct \
+  --install
+
+systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-agy.service
+```
+
+<details>
+<summary>Optional <code>~/.quartz/acp.json</code> configuration (defaults work out of the box)</summary>
+
+```json
+{
+  "enabled": true,
+  "command": "agy",
+  "mode": "auto",
+  "model": null,
+  "thought_level": null,
+  "timeout_s": 1800,
+  "idle_process_timeout_s": 1800,
+  "permission_policy": {
+    "read": true,
+    "search": true,
+    "think": true,
+    "fetch": true,
+    "edit": true,
+    "delete": true,
+    "move": true,
+    "execute": true,
+    "other": true
+  }
+}
+```
+
+- `model` and `thought_level` stay pinned per email thread for prompt-cache stability.
+- `mode` (`auto`, `accept-edits`, or `plan`) follows live config on every turn.
+
+</details>
 
 ### Channel Documentation
 - [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference
@@ -265,7 +385,8 @@ sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo doctor
 sudo-req --reason "Test biometric approval" -- /usr/bin/id
 ```
 
-**Other commands:**
+<details>
+<summary>Other <code>quartz sudo</code> commands (backup passkey, async requests, webhooks, uninstall)</summary>
 
 ```bash
 # Enroll a backup phone/passkey
@@ -282,11 +403,13 @@ sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo setup --notify webhook --w
 sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo uninstall --purge
 ```
 
+</details>
+
 ## Customization & Extensibility
 
 - **Instructions:** Drop an `AGENTS.md` in your repo or `~/.quartz/` for project/global guidance.
 - **Skills:** Add `SKILL.md` directories for on-demand progressive loading.
-- **MCP Servers:** Configure MCP servers interactively with `/mcp`.
+- **MCP Servers:** Configure MCP servers interactively with `/mcp` or `quartz mcp add`.
 - **Custom Python helpers:** Add reusable functions to `~/.quartz/helpers.py` or `.quartz/helpers.py` to expose them directly inside the agent's REPL.
 
 ## Security & License

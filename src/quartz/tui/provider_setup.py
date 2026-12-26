@@ -18,21 +18,112 @@ from quartz.core.providers_service import (
     delete_provider_auth,
     discover_models,
     list_logged_in_providers,
+    load_model_config,
+    policy_efforts,
     provider_status_label,
+    resolve_effort,
+    save_model_config,
     save_provider_auth,
     saved_provider_base_url,
 )
-from quartz.tui.modals import _pick_option, _prompt_form, _prompt_input
+from quartz.tui.modals import _pick_model_and_effort, _pick_option, _prompt_form, _prompt_input
 from quartz.tui.native_modals import FormField
 from quartz.tui.render import console, console_print, dock_status
 
-__all__ = ["_login_provider", "_logout_provider", "show_auth_status"]
+__all__ = ["_login_provider", "_logout_provider", "_pick_and_save_default_model", "show_auth_status"]
+
+_PROVIDER_HINTS: dict[str, str] = {
+    "openrouter": "Claude, Gemini, GPT, DeepSeek via one key",
+    "openai": "GPT-4.1, o3, o4-mini",
+    "deepseek": "DeepSeek direct API",
+    "opencode-go": "OpenCode Go subscription",
+    "custom": "Ollama, vLLM, LM Studio, LiteLLM, etc.",
+}
 
 
-async def _login_provider(target_provider: str | None = None) -> str | None:
-    """Interactive login flow for API-key providers."""
+async def _pick_and_save_default_model(
+    provider: str,
+    *,
+    discovered: list[str] | None = None,
+) -> tuple[str, str] | None:
+    """Prompt the user to pick a default model & effort for *provider* and save it."""
+    spec = PROVIDERS[provider]
+    if discovered is None:
+        with dock_status(f"[dim]Discovering models from {provider}...[/dim]"):
+            models, _ = await asyncio.to_thread(discover_models, provider)
+        candidate_models = list(models)
+    else:
+        candidate_models = list(discovered)
+    if not candidate_models:
+        candidate_models = list(spec.models)
+
+    saved = load_model_config()
+    current_model = saved.get("model") if saved.get("provider") == provider else None
+    if current_model is None:
+        if spec.default_model and (not candidate_models or spec.default_model in candidate_models):
+            current_model = spec.default_model
+        elif candidate_models:
+            current_model = candidate_models[0]
+
+    def _efforts_for(model_name: str) -> list[str]:
+        return policy_efforts(provider, model_name) or list(spec.efforts)
+
+    def _default_effort_for(model_name: str) -> str:
+        if saved.get("provider") == provider and saved.get("model") == model_name and saved.get("effort"):
+            return str(saved["effort"])
+        return resolve_effort(provider, model_name)
+
+    picked = await _pick_model_and_effort(
+        f"Default Model ({spec.label})",
+        candidate_models,
+        efforts_for=_efforts_for,
+        default_effort_for=_default_effort_for,
+        current_model=current_model,
+        allow_custom=True,
+    )
+    if picked is not None:
+        picked_model, picked_effort = picked
+        save_model_config(provider, picked_model, picked_effort)
+        console_print(
+            f"[green]Default model set to [bold]{escape(provider)}[/bold] / "
+            f"[bold]{escape(picked_model)}[/bold] (effort: [bold]{escape(picked_effort)}[/bold]).[/green]"
+        )
+        return picked
+    if provider == "custom" and candidate_models and not saved.get("model"):
+        fallback_model = candidate_models[0]
+        fallback_effort = resolve_effort(provider, fallback_model)
+        save_model_config(provider, fallback_model, fallback_effort)
+        console_print(
+            f"[dim]Saved default model {escape(fallback_model)} (effort: {escape(fallback_effort)}). "
+            "Run /model anytime to change it.[/dim]"
+        )
+        return fallback_model, fallback_effort
+    return None
+
+
+async def _login_provider(
+    target_provider: str | None = None,
+    *,
+    prompt_model: bool | None = None,
+) -> str | None:
+    """Interactive login flow for API-key providers.
+
+    When ``prompt_model`` is ``True``, always follows login with the default
+    model/effort picker. When ``None`` (the default for `quartz auth login`),
+    prompts for a model on `custom` endpoints or when no default model is saved
+    yet so the first turn never crashes on an unknown default model.
+    """
     if target_provider is None:
-        opts = [(pname, pspec.label, provider_status_label(pname)) for pname, pspec in PROVIDERS.items()]
+        opts = [
+            (
+                pname,
+                pspec.label,
+                f"{provider_status_label(pname)} · {_PROVIDER_HINTS[pname]}"
+                if pname in _PROVIDER_HINTS
+                else provider_status_label(pname),
+            )
+            for pname, pspec in PROVIDERS.items()
+        ]
         target_provider = await _pick_option("Log in to Provider", opts)
         if not target_provider:
             console_print("[dim]Cancelled.[/dim]")
@@ -87,6 +178,13 @@ async def _login_provider(target_provider: str | None = None) -> str | None:
             f"[green]Logged in to [bold]{escape(target_provider)}[/bold] (API key)![/green] "
             f"Discovered [bold]{len(models)}[/bold] model(s) (saved to {saved_path})."
         )
+    should_pick_model = (
+        prompt_model
+        if prompt_model is not None
+        else (target_provider == "custom" or not load_model_config().get("model"))
+    )
+    if should_pick_model:
+        await _pick_and_save_default_model(target_provider, discovered=list(models))
     return target_provider
 
 

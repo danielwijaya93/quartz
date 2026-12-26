@@ -441,7 +441,7 @@ async def _terminal_mcp(rt: AgentRuntime, arg: str) -> None:
 
 async def _terminal_login(rt: AgentRuntime, arg: str) -> None:
     del rt
-    logged = await _login_provider(arg or None)
+    logged = await _login_provider(arg or None, prompt_model=False)
     if logged:
         console_print(f"[dim]Run /model to select a model from {escape(logged)}.[/dim]")
 
