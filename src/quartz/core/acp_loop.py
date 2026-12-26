@@ -197,33 +197,6 @@ def make_direct_loop(manager: AgyManager) -> Callable[..., Any]:
                 abort_event=abort_event,
                 on_update=_make_update_sink(observer),
             )
-            if (
-                not result.has_post_tool_text
-                and result.stop_reason == "end_turn"
-                and not (abort_event is not None and abort_event.is_set())
-            ):
-                # Agents sometimes end a turn right after tool calls with
-                # no user-visible text. One follow-up in the same session
-                # lets the agent answer from its own tool results instead
-                # of surfacing the manager's synthetic tool-call summary.
-                followup = await manager.prompt(
-                    handle,
-                    [
-                        {
-                            "type": "text",
-                            "text": (
-                                "Your previous turn ended after tool calls without a user-visible reply. "
-                                "Based on the tool results already in this conversation, reply now with the "
-                                "final answer to the original request. Do not rerun tools unless needed to "
-                                "produce the answer."
-                            ),
-                        }
-                    ],
-                    abort_event=abort_event,
-                    on_update=_make_update_sink(observer),
-                )
-                if followup.has_post_tool_text or followup.stop_reason == "cancelled":
-                    result = followup
         except asyncio.CancelledError:
             if abort_event is not None and abort_event.is_set():
                 messages.append({"role": "assistant", "content": "[aborted by user]"})

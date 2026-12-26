@@ -192,33 +192,12 @@ async def test_direct_loop_end_to_end_with_fake_agent(tmp_path: Path) -> None:
     assert updated[-1]["content"] == reply
 
 
-async def test_silent_first_turn_gets_followup_prompt(tmp_path: Path) -> None:
+
+async def test_silent_turn_returns_manager_fallback_without_followup(tmp_path: Path) -> None:
     manager = _StubManager(tmp_path, silent_first=True)
     loop = make_direct_loop(manager)  # type: ignore[arg-type]
     messages = [{"role": "user", "content": "list files and count them"}]
     reply, updated, _tokens = await loop(None, "m", "", messages, None, todo_sink=_SessionStub())
-    assert reply == "agent reply"
-    assert len(manager.prompt_calls) == 2
-    followup_text = str(manager.prompt_calls[1]["blocks"][0]["text"])
-    assert "without a user-visible reply" in followup_text
-    assert updated[-1] == {"role": "assistant", "content": "agent reply"}
-
-
-async def test_silent_followup_keeps_tool_fallback(tmp_path: Path) -> None:
-    class _AlwaysSilent(_StubManager):
-        async def prompt(self, handle, blocks, *, timeout=None, abort_event=None, on_update=None):
-            self.prompt_calls.append({"blocks": blocks, "session_id": handle.session_id})
-            return AgyResult(
-                text="Completed 1 tool call(s); last: list-files",
-                stop_reason="end_turn",
-                session_id=handle.session_id,
-                has_post_tool_text=False,
-            )
-
-    manager = _AlwaysSilent(tmp_path)
-    loop = make_direct_loop(manager)  # type: ignore[arg-type]
-    reply, _updated, _tokens = await loop(
-        None, "m", "", [{"role": "user", "content": "list files"}], None, todo_sink=_SessionStub()
-    )
     assert reply.startswith("Completed 1 tool call(s)")
-    assert len(manager.prompt_calls) == 2
+    assert len(manager.prompt_calls) == 1  # no follow-up prompt is sent
+    assert updated[-1] == {"role": "assistant", "content": reply}
