@@ -15,13 +15,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 from quartz.acp.manager import AgyManager
 from quartz.acp.types import SessionSettings
 from quartz.core.background import is_bash_notice_text
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.core.loop import TurnAborted, agent_loop
+from quartz.core.runtime import AgentRuntime, ModelConfig, RuntimeOptions, SessionState
+from quartz.core.session import Session
+from quartz.errors import SessionNotFoundError
 from quartz.kernel.base import CellResult
 
 logger = logging.getLogger(__name__)
@@ -65,7 +69,7 @@ def extract_prompt_blocks(content: Any) -> tuple[str, list[dict[str, Any]]]:
     return text, blocks
 
 
-def _settings_from_session(session: Any, manager: AgyManager) -> SessionSettings | None:
+def _settings_from_session(session: Any) -> SessionSettings | None:
     # Model/thought stay pinned per thread (prompt-cache stability); mode
     # is intentionally NOT restored from the binding -- it follows the
     # live config on every turn (see SessionSettings.mode).
@@ -178,22 +182,22 @@ def make_direct_loop(manager: AgyManager) -> Callable[..., Any]:
             )
         session = todo_sink
         session_key = str(getattr(session, "id", "") or "direct-default")
-        settings = _settings_from_session(session, manager)
+        settings = _settings_from_session(session)
         resume_session_id = getattr(session, "acp_session_id", None)
         resume_cwd = getattr(session, "acp_cwd", None)
-        handle = await manager.ensure_session(
-            session_key,
-            cwd=resume_cwd if isinstance(resume_cwd, str) and resume_cwd.strip() else None,
-            settings=settings,
-            resume_session_id=resume_session_id if isinstance(resume_session_id, str) and resume_session_id.strip() else None,
-        )
-        # Persist before prompting: an aborted turn must not desync meta.
-        _persist_binding(session, handle)
         observer.on_status("Thinking...")
         try:
-            result = await manager.prompt(
-                handle,
+            result = await manager.run_turn(
+                session_key,
                 blocks,
+                cwd=resume_cwd if isinstance(resume_cwd, str) and resume_cwd.strip() else None,
+                settings=settings,
+                resume_session_id=(
+                    resume_session_id if isinstance(resume_session_id, str) and resume_session_id.strip() else None
+                ),
+                # Persist under the prompt lock immediately before prompting
+                # so an aborted turn or eviction recovery never desyncs meta.
+                on_binding=lambda handle: _persist_binding(session, handle),
                 abort_event=abort_event,
                 on_update=_make_update_sink(observer),
             )
@@ -214,4 +218,61 @@ def make_direct_loop(manager: AgyManager) -> Callable[..., Any]:
     return acp_loop
 
 
-__all__ = ["extract_prompt_blocks", "make_direct_loop"]
+class _NullKernel:
+    """No-op kernel placeholder for direct ACP threads (no IPython worker)."""
+
+    def interrupt(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def running_cron_count(self) -> int:
+        return 0
+
+    def running_bash_count(self) -> int:
+        return 0
+
+
+def make_direct_runtime_factory(
+    cwd: Path,
+    *,
+    sessions_dir: Path | None = None,
+) -> Callable[..., AgentRuntime]:
+    """Build a lightweight `AgentRuntime` factory for `--acp-direct` threads.
+
+    Avoids spawning an IPython kernel, connecting host MCP pools, or
+    resolving Quartz LLM credentials when turns are forwarded directly to
+    an external ACP agent.
+    """
+    resolved_cwd = Path(cwd).expanduser().resolve()
+
+    def _factory(*, resume_id: str | None = None) -> AgentRuntime:
+        if resume_id:
+            target_id = Session.resolve_resume_target(resume_id, resolved_cwd, sessions_dir=sessions_dir)
+            if not target_id:
+                raise SessionNotFoundError(resolved_cwd)
+            session, messages = Session.load(target_id, sessions_dir=sessions_dir)
+        else:
+            session, messages = Session.create(resolved_cwd, sessions_dir=sessions_dir), []
+        return AgentRuntime.from_configs(
+            cwd=resolved_cwd,
+            kernel=cast(Any, _NullKernel()),
+            client=cast(Any, None),
+            model_config=ModelConfig(
+                provider_name="acp",
+                model="acp-direct",
+                effort="",
+                system_prompt="",
+                max_context_tokens=0,
+                compact_reserve_tokens=0,
+                keep_recent_tokens=0,
+            ),
+            session_state=SessionState(session=session, messages=messages),
+            options=RuntimeOptions(channel=True, meter=False),
+        )
+
+    return _factory
+
+
+__all__ = ["extract_prompt_blocks", "make_direct_loop", "make_direct_runtime_factory"]

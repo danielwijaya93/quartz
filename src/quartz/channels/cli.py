@@ -32,10 +32,16 @@ __all__ = [
 ]
 
 DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
+DEFAULT_ACP_STATE_DB = Path.home() / ".quartz" / "channels" / "agy-state.db"
 SUPPORTED_TRANSPORTS = ("jmap",)
 
 
-def _add_transport_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
+def _add_transport_options(
+    parser: argparse.ArgumentParser,
+    *,
+    for_systemd: bool = False,
+    default_state_db: bool = True,
+) -> None:
     default_transport = (os.getenv("QUARTZ_CHANNEL_TRANSPORT") or "jmap").strip().lower()
     parser.add_argument(
         "--transport",
@@ -73,8 +79,8 @@ def _add_transport_options(parser: argparse.ArgumentParser, *, for_systemd: bool
     parser.add_argument(
         "--state-db",
         type=Path,
-        default=None if for_systemd else DEFAULT_STATE_DB,
-        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}).",
+        default=DEFAULT_STATE_DB if (default_state_db and not for_systemd) else None,
+        help=f"SQLite state database path (default: {DEFAULT_STATE_DB}, or {DEFAULT_ACP_STATE_DB} with --acp-direct).",
     )
     if not for_systemd:
         parser.add_argument(
@@ -86,7 +92,7 @@ def _add_transport_options(parser: argparse.ArgumentParser, *, for_systemd: bool
 
 
 def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = False) -> None:
-    _add_transport_options(parser, for_systemd=for_systemd)
+    _add_transport_options(parser, for_systemd=for_systemd, default_state_db=False)
     parser.add_argument(
         "--allow",
         action="append",
@@ -748,8 +754,23 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         )
 
     transport = _resolve_transport(args, parser)
+    state_db = _resolve_state_db(args, for_systemd=False) or DEFAULT_STATE_DB
+    loop_fn = None
+    runtime_factory = None
+    acp_manager = None
+    if getattr(args, "acp_direct", False):
+        from quartz.acp.config import load_acp_config
+        from quartz.acp.manager import AgyManager
+        from quartz.core.acp_loop import make_direct_loop, make_direct_runtime_factory
+
+        acp_config = load_acp_config()
+        if not acp_config.enabled:
+            parser.error("--acp-direct requires ACP enabled in ~/.quartz/acp.json")
+        acp_manager = AgyManager(cwd=args.cwd, config=acp_config)
+        loop_fn = make_direct_loop(acp_manager)
+        runtime_factory = make_direct_runtime_factory(args.cwd)
     adapter = build_channel_adapter(parser, args, inbox=inbox)
-    store = ChannelStore(args.state_db)
+    store = ChannelStore(state_db)
     internal_domains = _resolve_internal_domains(args, inbox)
     if internal_domains and not args.allow_unauthenticated:
         print(
@@ -782,23 +803,18 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         server_info = f", server={_sanitize_url_for_display(args.jmap_url)}"
     print(
         f"quartz channel email listening on {inbox} "
-        f"(transport={transport}{server_info}, allow={', '.join(senders)}, state={args.state_db}) — Ctrl-C to stop",
+        f"(transport={transport}{server_info}, allow={', '.join(senders)}, state={state_db}) — Ctrl-C to stop",
         file=sys.stderr,
         flush=True,
     )
-    loop_fn = None
-    acp_manager = None
-    if getattr(args, "acp_direct", False):
-        from quartz.acp.config import load_acp_config
-        from quartz.acp.manager import AgyManager
-        from quartz.core.acp_loop import make_direct_loop
-
-        acp_config = load_acp_config()
-        if not acp_config.enabled:
-            parser.error("--acp-direct requires ACP enabled in ~/.quartz/acp.json")
-        acp_manager = AgyManager(cwd=args.cwd, config=acp_config)
-        loop_fn = make_direct_loop(acp_manager)
-    gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config, loop_fn=loop_fn)
+    gateway = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=config,
+        runtime_factory=runtime_factory,
+        loop_fn=loop_fn,
+    )
     try:
         asyncio.run(_run_gateway_with_signals(gateway, acp_manager=acp_manager))
     finally:
@@ -828,6 +844,16 @@ def _run_status_command(args: argparse.Namespace) -> None:
         subject = rec.subject or ""
         session_id = rec.session_id or "-"
         print(f"{rec.channel:<10} {rec.thread_id:<36} {session_id:<24} {rec.status:<10} {rec.updated_at:<25} {subject}")
+
+
+def _resolve_state_db(args: argparse.Namespace, *, for_systemd: bool = False) -> Path | None:
+    """Resolve the channel state DB path consistently across `email` and `systemd`."""
+    explicit = getattr(args, "state_db", None)
+    if explicit is not None:
+        return Path(explicit)
+    if getattr(args, "acp_direct", False):
+        return DEFAULT_ACP_STATE_DB
+    return None if for_systemd else DEFAULT_STATE_DB
 
 
 def _resolve_systemd_unit_name(args: argparse.Namespace) -> str:
@@ -861,8 +887,7 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         idle_minutes=args.idle_minutes,
         catchup_seconds=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
-        state_db=args.state_db
-        or (Path.home() / ".quartz" / "channels" / "agy-state.db" if getattr(args, "acp_direct", False) else None),
+        state_db=_resolve_state_db(args, for_systemd=True),
         executable=shutil.which("quartz") or "quartz",
         transport=transport,
         jmap_url=args.jmap_url,

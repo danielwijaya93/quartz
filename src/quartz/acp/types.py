@@ -19,6 +19,7 @@ __all__ = [
     "AgyResult",
     "DoctorReport",
     "PermissionDecision",
+    "PermissionOption",
     "PermissionPolicy",
     "PermissionRequest",
     "SessionSettings",
@@ -28,12 +29,12 @@ __all__ = [
 
 @dataclasses.dataclass(frozen=True)
 class PermissionPolicy:
-    """Master switches per tool-call kind for non-interactive permission replies.
+    """Master switches per ACP v1 tool-call kind for non-interactive replies.
 
     A kind must be enabled here *and* satisfy the session-mode rule in
-    the manager (edits need `accept-edits`/`auto`; executes need
-    `auto`) before Quartz answers `allow_once`. Unknown kinds are
-    always rejected.
+    the manager (edits/deletes/moves need `accept-edits`/`auto`;
+    executes and `other` need `auto`) before Quartz answers `allow_once`.
+    Unknown kinds are always rejected.
     """
 
     read: bool = True
@@ -41,7 +42,10 @@ class PermissionPolicy:
     think: bool = True
     fetch: bool = True
     edit: bool = True
+    delete: bool = True
+    move: bool = True
     execute: bool = True
+    other: bool = True
 
     def allows_kind(self, kind: str) -> bool:
         return bool(getattr(self, kind, False)) if kind in self.__dataclass_fields__ else False
@@ -118,6 +122,15 @@ class ToolCallSummary:
 
 
 @dataclasses.dataclass(frozen=True)
+class PermissionOption:
+    """One selectable option in a `session/request_permission` payload."""
+
+    option_id: str
+    kind: str = ""
+    name: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
 class PermissionRequest:
     """A `session/request_permission` reverse request from the agent."""
 
@@ -125,7 +138,7 @@ class PermissionRequest:
     tool_call_id: str
     title: str
     kind: str
-    options: tuple[str, ...] = ()
+    options: tuple[PermissionOption, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -168,10 +181,6 @@ class AgyResult:
     context_used: int | None = None
     context_size: int | None = None
     elapsed_s: float = 0.0
-    # True when the agent emitted user-visible text after its last tool
-    # call. False marks a silent turn (no post-tool reply), including the
-    # case where only pre-tool narration was emitted.
-    has_post_tool_text: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -192,8 +201,6 @@ class AgyResult:
                     )
                 )
         warnings_raw = raw.get("warnings") or []
-        raw_post = raw.get("has_post_tool_text")
-        has_post = raw_post if isinstance(raw_post, bool) else bool(str(raw.get("text") or "").strip())
         return cls(
             text=str(raw.get("text") or ""),
             tool_calls=tuple(calls),
@@ -203,7 +210,6 @@ class AgyResult:
             context_used=raw.get("context_used") if isinstance(raw.get("context_used"), int) else None,
             context_size=raw.get("context_size") if isinstance(raw.get("context_size"), int) else None,
             elapsed_s=_coerce_elapsed(raw.get("elapsed_s")),
-            has_post_tool_text=has_post,
         )
 
 

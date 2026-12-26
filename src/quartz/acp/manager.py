@@ -23,7 +23,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ from quartz.acp.types import (
     AgyResult,
     DoctorReport,
     PermissionDecision,
+    PermissionOption,
     PermissionRequest,
     SessionSettings,
     ToolCallSummary,
@@ -46,6 +47,8 @@ _TEXT_CAP_CHARS = 24_000
 _SUMMARY_CAP_CHARS = 300
 _THOUGHT_PREFERENCE = ("xhigh", "high", "medium", "low")
 _EDIT_MODES = ("accept-edits", "auto")
+_EDIT_KINDS = ("edit", "delete", "move")
+_AUTO_ONLY_KINDS = ("execute", "other")
 
 
 def _find_option(options: Sequence[dict[str, Any]], option_id: str) -> dict[str, Any] | None:
@@ -66,13 +69,17 @@ def _current_value(option: dict[str, Any] | None) -> str | None:
     return str(value) if value is not None else None
 
 
-def _pick_allow_option(options: Sequence[str]) -> str | None:
+def _pick_allow_option(options: Sequence[PermissionOption]) -> str | None:
+    for opt in options:
+        if opt.kind == "allow_once":
+            return opt.option_id
     for preferred in ("allow_once", "allow"):
-        if preferred in options:
-            return preferred
-    for oid in options:
-        if "allow" in oid and "always" not in oid:
-            return oid
+        for opt in options:
+            if opt.option_id == preferred and opt.kind != "allow_always":
+                return opt.option_id
+    for opt in options:
+        if "allow" in opt.option_id and "always" not in opt.option_id and opt.kind != "allow_always":
+            return opt.option_id
     return None
 
 
@@ -99,6 +106,7 @@ class AcpSessionHandle:
     last_used_s: float = 0.0
     warnings: tuple[str, ...] = ()
     config_options: tuple[dict[str, Any], ...] = ()
+    available_models: tuple[str, ...] = ()
     available_modes: tuple[str, ...] = ()
     client_ref: Any = None
 
@@ -168,7 +176,9 @@ class AgyManager:
         self._accumulators: dict[str, _TurnAccumulator] = {}
         self._spawn_lock = asyncio.Lock()
         self._prompt_lock = asyncio.Lock()
-        self._idle_task: asyncio.Task[None] | None = None
+        self._active_ops = 0
+        self._idle_handle: asyncio.TimerHandle | None = None
+        self._idle_close_task: asyncio.Task[None] | None = None
         self._last_activity_s = time.monotonic()
         self._closed = False
 
@@ -195,6 +205,8 @@ class AgyManager:
                 return self._client
             if self._closed:
                 raise AcpClientError("ACP manager is closed")
+            if self._client is not None:
+                await self._close_client(clear_sessions=True)
             client = AgyAcpClient(
                 self.argv(),
                 cwd=str(self._cwd),
@@ -217,7 +229,6 @@ class AgyManager:
                 raise AcpClientError(f"ACP agent failed to start: {exc} {hint}".strip()) from exc
             self._client = client
             self._touch()
-            self._start_idle_loop()
             return client
 
     @staticmethod
@@ -232,27 +243,52 @@ class AgyManager:
     def _touch(self) -> None:
         self._last_activity_s = time.monotonic()
 
-    def _start_idle_loop(self) -> None:
-        idle_s = self._config.idle_process_timeout_s
-        if idle_s <= 0 or (self._idle_task is not None and not self._idle_task.done()):
-            return
-        self._idle_task = asyncio.create_task(self._idle_loop(), name="acp-idle-evict")
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_handle is not None:
+            self._idle_handle.cancel()
+            self._idle_handle = None
 
-    async def _idle_loop(self) -> None:
+    def _schedule_idle_timer(self) -> None:
+        self._cancel_idle_timer()
         idle_s = self._config.idle_process_timeout_s
-        interval = min(60.0, max(5.0, idle_s / 4.0)) if idle_s > 0 else 60.0
+        if self._closed or self._active_ops > 0 or self._client is None or idle_s <= 0:
+            return
+        self._idle_handle = asyncio.get_running_loop().call_later(idle_s, self._on_idle_timeout)
+
+    def _on_idle_timeout(self) -> None:
+        self._idle_handle = None
+        if self._closed or self._active_ops > 0 or self._client is None:
+            return
+        task = asyncio.create_task(self._close_client(clear_sessions=True), name="acp-idle-evict")
+        self._idle_close_task = task
+
+        def _clear(done_task: asyncio.Task[None]) -> None:
+            if self._idle_close_task is done_task:
+                self._idle_close_task = None
+            if not done_task.cancelled():
+                with contextlib.suppress(Exception):
+                    done_task.exception()
+
+        task.add_done_callback(_clear)
+
+    @contextlib.asynccontextmanager
+    async def _client_lease(self) -> AsyncGenerator[None]:
+        """Mark a manager operation active so idle eviction cannot race it."""
+        self._active_ops += 1
+        self._cancel_idle_timer()
         try:
-            while not self._closed:
-                await asyncio.sleep(interval)
-                if self._prompt_lock.locked():
-                    continue
-                if time.monotonic() - self._last_activity_s >= idle_s:
-                    await self._close_client(clear_sessions=True)
-                    return
-        except asyncio.CancelledError:
-            raise
+            close_task = self._idle_close_task
+            if close_task is not None and not close_task.done():
+                await asyncio.shield(close_task)
+            yield
+        finally:
+            self._active_ops -= 1
+            self._touch()
+            if self._active_ops == 0:
+                self._schedule_idle_timer()
 
     async def _close_client(self, *, clear_sessions: bool) -> None:
+        self._cancel_idle_timer()
         client, self._client = self._client, None
         if clear_sessions:
             self._sessions.clear()
@@ -263,11 +299,12 @@ class AgyManager:
 
     async def aclose(self) -> None:
         self._closed = True
-        if self._idle_task is not None and not self._idle_task.done():
-            self._idle_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._idle_task
-        self._idle_task = None
+        self._cancel_idle_timer()
+        close_task = self._idle_close_task
+        self._idle_close_task = None
+        if close_task is not None and not close_task.done():
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await close_task
         await self._close_client(clear_sessions=True)
 
     # -- update routing / permissions ---------------------------------------
@@ -294,19 +331,40 @@ class AgyManager:
     def _decide_permission(self, request: PermissionRequest) -> PermissionDecision:
         handle = self._by_session_id.get(request.session_id)
         mode = handle.mode if handle is not None else self._config.mode
-        if not self._policy_allows(request.kind, mode):
+        reason = self._policy_denial_reason(request.kind, mode)
+        if reason is not None:
+            logger.warning(
+                "ACP permission cancelled (reason=%s, kind=%r, mode=%r, tool=%r, session=%s)",
+                reason,
+                request.kind,
+                mode,
+                request.title,
+                request.session_id,
+            )
             return PermissionDecision.cancelled()
         option = _pick_allow_option(request.options)
-        return PermissionDecision.selected(option) if option else PermissionDecision.cancelled()
+        if not option:
+            logger.warning(
+                "ACP permission cancelled (reason=no_allow_option, kind=%r, mode=%r, tool=%r, session=%s)",
+                request.kind,
+                mode,
+                request.title,
+                request.session_id,
+            )
+            return PermissionDecision.cancelled()
+        return PermissionDecision.selected(option)
+
+    def _policy_denial_reason(self, kind: str, mode: str) -> str | None:
+        if not self._config.permission_policy.allows_kind(kind):
+            return "policy_disabled"
+        if kind in _EDIT_KINDS and mode not in _EDIT_MODES:
+            return "mode_disallowed"
+        if kind in _AUTO_ONLY_KINDS and mode != "auto":
+            return "mode_disallowed"
+        return None
 
     def _policy_allows(self, kind: str, mode: str) -> bool:
-        if not self._config.permission_policy.allows_kind(kind):
-            return False
-        if kind == "edit":
-            return mode in _EDIT_MODES
-        if kind == "execute":
-            return mode == "auto"
-        return True
+        return self._policy_denial_reason(kind, mode) is None
 
     # -- sessions ------------------------------------------------------------
 
@@ -346,7 +404,7 @@ class AgyManager:
         current_mode = result.current_mode_id or _current_value(mode_opt) or target.mode or "auto"
         available_modes = result.modes or _option_values(mode_opt)
         desired_mode = target.mode or current_mode
-        if desired_mode not in available_modes:
+        if available_modes and desired_mode not in available_modes:
             warnings.append(f"mode {desired_mode!r} unavailable; keeping {current_mode!r}")
             desired_mode = current_mode
         elif desired_mode != current_mode:
@@ -354,6 +412,14 @@ class AgyManager:
             current_mode = desired_mode
         effective = SessionSettings(model=current_model, thought_level=chosen_thought, mode=current_mode)
         return effective, tuple(warnings), tuple(options)
+
+    @staticmethod
+    def _needs_settings_update(handle: AcpSessionHandle, target: SessionSettings) -> bool:
+        return (
+            (target.model is not None and target.model != handle.model)
+            or (target.thought_level is not None and target.thought_level != handle.thought_level)
+            or (target.mode is not None and target.mode != handle.mode)
+        )
 
     async def ensure_session(
         self,
@@ -364,6 +430,22 @@ class AgyManager:
         resume_session_id: str | None = None,
     ) -> AcpSessionHandle:
         """Return the live handle for `session_key`, creating/resuming as needed."""
+        async with self._client_lease():
+            return await self._ensure_session_locked(
+                session_key,
+                cwd=cwd,
+                settings=settings,
+                resume_session_id=resume_session_id,
+            )
+
+    async def _ensure_session_locked(
+        self,
+        session_key: str,
+        *,
+        cwd: Path | str | None = None,
+        settings: SessionSettings | None = None,
+        resume_session_id: str | None = None,
+    ) -> AcpSessionHandle:
         base = settings or SessionSettings()
         target = SessionSettings(
             model=base.model or self._config.model,
@@ -374,9 +456,11 @@ class AgyManager:
         client = await self._ensure_client()
         cached = self._sessions.get(session_key)
         if cached is not None and cached.cwd == cwd_str and client.is_alive and cached.client_ref is client:
-            if cached.settings() != target:
+            if self._needs_settings_update(cached, target):
                 probe = SessionResult(
                     session_id=cached.session_id,
+                    models=cached.available_models,
+                    current_model_id=cached.model,
                     modes=cached.available_modes or (cached.mode,),
                     current_mode_id=cached.mode,
                     config_options=cached.config_options,
@@ -412,6 +496,7 @@ class AgyManager:
             last_used_s=time.monotonic(),
             warnings=warnings,
             config_options=opts,
+            available_models=result.models,
             available_modes=result.modes or _option_values(_find_option(opts, "mode")),
             client_ref=client,
         )
@@ -474,6 +559,37 @@ class AgyManager:
             self._prompt_lock.release()
         raise asyncio.CancelledError()
 
+    async def run_turn(
+        self,
+        session_key: str,
+        blocks: Sequence[dict[str, Any]],
+        *,
+        cwd: Path | str | None = None,
+        settings: SessionSettings | None = None,
+        resume_session_id: str | None = None,
+        on_binding: Callable[[AcpSessionHandle], None] | None = None,
+        timeout: float | None = None,
+        abort_event: asyncio.Event | None = None,
+        on_update: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgyResult:
+        """Atomically ensure/recover a session, persist its binding, and prompt it."""
+        async with self._client_lease():
+            await self._acquire_prompt_lock(abort_event)
+            try:
+                handle = await self._ensure_session_locked(
+                    session_key,
+                    cwd=cwd,
+                    settings=settings,
+                    resume_session_id=resume_session_id,
+                )
+                if on_binding is not None:
+                    on_binding(handle)
+                return await self._execute_prompt_locked(
+                    handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
+                )
+            finally:
+                self._prompt_lock.release()
+
     async def prompt(
         self,
         handle: AcpSessionHandle,
@@ -484,13 +600,24 @@ class AgyManager:
         on_update: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgyResult:
         """Run one prompt turn on `handle` and return the bounded result."""
-        await self._acquire_prompt_lock(abort_event)
-        try:
-            return await self._prompt_locked(handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update)
-        finally:
-            self._prompt_lock.release()
+        async with self._client_lease():
+            await self._acquire_prompt_lock(abort_event)
+            try:
+                client = await self._ensure_client()
+                if handle.client_ref is not client or self._sessions.get(handle.key) is not handle:
+                    handle = await self._ensure_session_locked(
+                        handle.key,
+                        cwd=handle.cwd,
+                        settings=SessionSettings(model=handle.model, thought_level=handle.thought_level, mode=None),
+                        resume_session_id=handle.session_id,
+                    )
+                return await self._execute_prompt_locked(
+                    handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
+                )
+            finally:
+                self._prompt_lock.release()
 
-    async def _prompt_locked(
+    async def _execute_prompt_locked(
         self,
         handle: AcpSessionHandle,
         blocks: Sequence[dict[str, Any]],
@@ -500,17 +627,6 @@ class AgyManager:
         on_update: Callable[[dict[str, Any]], None] | None,
     ) -> AgyResult:
         client = await self._ensure_client()
-        # The process may have been idle-evicted (or replaced) between
-        # ensure_session() and lock acquisition: re-ensure so the prompt
-        # never goes to a session the current process does not know.
-        if handle.client_ref is not client or self._sessions.get(handle.key) is not handle:
-            handle = await self.ensure_session(
-                handle.key,
-                cwd=handle.cwd,
-                settings=handle.settings(),
-                resume_session_id=handle.session_id,
-            )
-            client = await self._ensure_client()
         if client.consume_cancel_timed_out(handle.session_id):
             await self._drop_handle(handle, close_remote=False)
             await self._close_client(clear_sessions=True)
@@ -519,29 +635,20 @@ class AgyManager:
         accumulator = _TurnAccumulator(extra_sink=on_update)
         self._accumulators[handle.session_id] = accumulator
         started = time.monotonic()
-        prompt_task = asyncio.create_task(
-            client.prompt(
+        try:
+            reason = await client.prompt(
                 handle.session_id,
                 send_blocks,
                 timeout=timeout if timeout is not None else self._config.timeout_s,
                 cancel_grace_s=self._config.cancel_grace_s,
+                abort_event=abort_event,
             )
-        )
-        abort_task: asyncio.Task[None] | None = None
-        if abort_event is not None:
-            abort_task = asyncio.create_task(self._watch_abort(client, handle.session_id, abort_event, prompt_task))
-        try:
-            reason = await prompt_task
         except BaseException:
             if client.consume_cancel_timed_out(handle.session_id):
                 await self._drop_handle(handle, close_remote=False)
                 await self._close_client(clear_sessions=True)
             raise
         finally:
-            if abort_task is not None:
-                abort_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await abort_task
             self._accumulators.pop(handle.session_id, None)
         elapsed = time.monotonic() - started
         handle.last_used_s = time.monotonic()
@@ -560,24 +667,6 @@ class AgyManager:
                 raise AcpClientError("prompt contained only image blocks, which this agent does not accept")
             return kept
         return blocks
-
-    async def _watch_abort(
-        self,
-        client: AgyAcpClient,
-        session_id: str,
-        abort_event: asyncio.Event,
-        prompt_task: asyncio.Task[str],
-    ) -> None:
-        await abort_event.wait()
-        await client.cancel(session_id)
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(prompt_task), timeout=self._config.cancel_grace_s
-            )
-        except TimeoutError:
-            prompt_task.cancel()
-        except AcpClientError:
-            pass
 
     def _build_result(
         self, accumulator: _TurnAccumulator, handle: AcpSessionHandle, reason: str, elapsed: float
@@ -611,39 +700,38 @@ class AgyManager:
             context_used=accumulator.context_used,
             context_size=accumulator.context_size,
             elapsed_s=elapsed,
-            has_post_tool_text=bool(post_text.strip()),
         )
 
     # -- doctor ----------------------------------------------------------------
 
     async def doctor(self) -> DoctorReport:
-
         argv = self.argv()
         binary = argv[0]
         found = Path(binary).is_file() or shutil.which(binary) is not None
         if not found:
             return DoctorReport(command=binary, found=False, error=f"agent binary not found: {binary}")
-        try:
-            client = await self._ensure_client()
-            assert self._client is not None
-            init = client.initialize_result or await client.initialize(
-                client_name="quartz", client_version=self._client_version()
-            )
-            probe = await client.new_session(str(self._cwd))
-            await client.close_session(probe.session_id)
-            thought_opt = _find_option(probe.config_options, "thought_level")
-            return DoctorReport(
-                command=binary,
-                found=True,
-                agent_name=init.agent_name,
-                agent_version=init.agent_version,
-                auth_method_ids=init.auth_method_ids,
-                models=probe.models,
-                modes=probe.modes,
-                thought_levels=_option_values(thought_opt),
-            )
-        except Exception as exc:
-            tail = ""
-            if self._client is not None:
-                tail = self._client.stderr_tail().strip()[-300:]
-            return DoctorReport(command=binary, found=found, error=f"{type(exc).__name__}: {exc} {tail}".strip())
+        async with self._client_lease():
+            try:
+                client = await self._ensure_client()
+                assert self._client is not None
+                init = client.initialize_result or await client.initialize(
+                    client_name="quartz", client_version=self._client_version()
+                )
+                probe = await client.new_session(str(self._cwd))
+                await client.close_session(probe.session_id)
+                thought_opt = _find_option(probe.config_options, "thought_level")
+                return DoctorReport(
+                    command=binary,
+                    found=True,
+                    agent_name=init.agent_name,
+                    agent_version=init.agent_version,
+                    auth_method_ids=init.auth_method_ids,
+                    models=probe.models,
+                    modes=probe.modes,
+                    thought_levels=_option_values(thought_opt),
+                )
+            except Exception as exc:
+                tail = ""
+                if self._client is not None:
+                    tail = self._client.stderr_tail().strip()[-300:]
+                return DoctorReport(command=binary, found=found, error=f"{type(exc).__name__}: {exc} {tail}".strip())

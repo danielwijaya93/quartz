@@ -26,7 +26,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from quartz.acp.types import PermissionDecision, PermissionRequest
+from quartz.acp.types import PermissionDecision, PermissionOption, PermissionRequest
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,12 @@ class AgyAcpClient:
 
     @property
     def is_alive(self) -> bool:
-        return self._proc is not None and self._proc.returncode is None
+        return (
+            self._proc is not None
+            and self._proc.returncode is None
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        )
 
     def stderr_tail(self) -> str:
         return b"".join(self._stderr_chunks).decode("utf-8", errors="replace")[-4000:]
@@ -300,7 +305,11 @@ class AgyAcpClient:
         session_id = str(params.get("sessionId") or "")
         tool_call = _as_dict(params.get("toolCall"))
         options = tuple(
-            str(o["optionId"])
+            PermissionOption(
+                option_id=str(o["optionId"]),
+                kind=str(o.get("kind") or ""),
+                name=str(o.get("name") or ""),
+            )
             for o in (params.get("options") or [])
             if isinstance(o, dict) and o.get("optionId") is not None
         )
@@ -408,6 +417,34 @@ class AgyAcpClient:
         await self._cancel_pending_permissions(session_id)
         await self.notify("session/cancel", {"sessionId": session_id})
 
+    async def _cancel_and_await_grace(
+        self,
+        session_id: str,
+        task: asyncio.Task[dict[str, Any]],
+        cancel_grace_s: float,
+    ) -> dict[str, Any] | None:
+        """Send `session/cancel` once and wait at most one grace window.
+
+        Returns the agent's response dict if it answered within the grace,
+        or ``None`` if the grace expired (marking the session
+        cancel-timed-out so the caller evicts the wedged subprocess).
+        Nested cancellation before the agent answers also marks the session.
+        """
+        responded = False
+        try:
+            await self.cancel(session_id)
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=max(cancel_grace_s, 0.1))
+            responded = True
+            return result
+        except TimeoutError:
+            return None
+        except AcpClientError:
+            responded = True
+            return None
+        finally:
+            if not responded and not task.done():
+                self._mark_cancel_timed_out(session_id, task)
+
     async def prompt(
         self,
         session_id: str,
@@ -415,44 +452,58 @@ class AgyAcpClient:
         *,
         timeout: float | None = None,
         cancel_grace_s: float = 3.0,
+        abort_event: asyncio.Event | None = None,
     ) -> str:
         """Run one prompt turn; returns the stop reason string.
 
-        The inner request is shielded: cancelling the caller (or a
-        `wait_for` timeout) must not cancel it locally, because the
-        agent still has to finish its own cancellation and answer the
-        original request with `stopReason: cancelled`. On cancel we
-        send `session/cancel`, answer pending permission requests as
-        cancelled, and await the real response within the grace; if
-        the grace expires the session is marked cancel-timed-out so
-        the caller can evict it instead of racing the agent.
+        Single owner of prompt cancellation: handles `abort_event`,
+        `timeout`, and external task cancellation with at most one
+        `session/cancel` and one `cancel_grace_s` wait. If the grace
+        expires (or cancellation interrupts the wait), the session is
+        marked cancel-timed-out so the caller evicts the wedged process.
         """
+        if abort_event is not None and abort_event.is_set():
+            raise asyncio.CancelledError()
         task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
             self.request("session/prompt", {"sessionId": session_id, "prompt": list(blocks)})
         )
+        abort_task: asyncio.Task[bool] | None = (
+            asyncio.create_task(abort_event.wait()) if abort_event is not None else None
+        )
+        wait_set: set[asyncio.Task[Any]] = {task}
+        if abort_task is not None:
+            wait_set.add(abort_task)
         try:
-            if timeout is not None:
-                result = await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-            else:
-                result = await asyncio.shield(task)
+            done, _pending = await asyncio.wait(
+                wait_set,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         except asyncio.CancelledError:
-            await self.cancel(session_id)
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=max(cancel_grace_s, 0.1))
-            except TimeoutError:
-                self._mark_cancel_timed_out(session_id, task)
-            except AcpClientError:
-                pass  # agent errored while cancelling; original CancelledError wins
+            if abort_task is not None:
+                abort_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await abort_task
+            if not task.done():
+                await self._cancel_and_await_grace(session_id, task, cancel_grace_s)
             raise
-        except TimeoutError:
-            await self.cancel(session_id)
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=max(cancel_grace_s, 0.1))
-            except TimeoutError:
-                self._mark_cancel_timed_out(session_id, task)
-            except AcpClientError:
-                pass
+        finally:
+            if abort_task is not None and not abort_task.done():
+                abort_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await abort_task
+
+        if task in done:
+            result = task.result()
+        elif abort_task is not None and abort_task in done:
+            res = await self._cancel_and_await_grace(session_id, task, cancel_grace_s)
+            if res is None:
+                raise asyncio.CancelledError()
+            result = res
+        else:
+            await self._cancel_and_await_grace(session_id, task, cancel_grace_s)
             raise AcpClientError(f"ACP prompt timed out after {timeout}s") from None
+
         for key in _STOP_REASON_KEYS:
             if isinstance(result.get(key), str):
                 return str(result[key])

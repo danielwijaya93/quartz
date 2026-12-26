@@ -210,7 +210,7 @@ class FakeAgent:
                     "availableCommands": [{"name": "big", "description": "x" * 200_000}],
                 },
             )
-        if self.behavior == "permission":
+        if self.behavior in ("permission", "permission-opaque"):
             await self.notify_update(
                 sid,
                 {
@@ -225,6 +225,17 @@ class FakeAgent:
             )
             fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
             self._reverse_pending["perm-1"] = fut
+            options = (
+                [
+                    {"optionId": "opt-42", "kind": "allow_once", "name": "Approve once"},
+                    {"optionId": "opt-99", "kind": "reject_once", "name": "Reject"},
+                ]
+                if self.behavior == "permission-opaque"
+                else [
+                    {"optionId": "allow", "name": "Allow"},
+                    {"optionId": "deny", "name": "Deny"},
+                ]
+            )
             await self.send(
                 {
                     "jsonrpc": "2.0",
@@ -233,10 +244,7 @@ class FakeAgent:
                     "params": {
                         "sessionId": sid,
                         "toolCall": {"toolCallId": "call-1", "title": "run fake tests", "kind": "execute"},
-                        "options": [
-                            {"optionId": "allow", "name": "Allow"},
-                            {"optionId": "deny", "name": "Deny"},
-                        ],
+                        "options": options,
                     },
                 }
             )

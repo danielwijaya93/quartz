@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from quartz.acp.client import AgyAcpClient
+from quartz.acp.client import AgyAcpClient, SessionResult
 from quartz.acp.config import acp_config_from_dict
-from quartz.acp.manager import AgyManager, _TurnAccumulator
-from quartz.acp.types import SessionSettings
+from quartz.acp.manager import AcpSessionHandle, AgyManager, _TurnAccumulator
+from quartz.acp.types import PermissionOption, PermissionRequest, SessionSettings
 from quartz.channels.gateway import ChannelTurnView
 from quartz.core.acp_loop import make_direct_loop
 from quartz.core.loop import TurnUsage
@@ -71,7 +71,9 @@ async def test_abort_enforces_grace_and_drops_wedged_client(tmp_path: Path) -> N
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(manager.prompt(handle, _blocks("hang please"), abort_event=abort), timeout=10)
         aborter.cancel()
-        assert time.monotonic() - started < 8
+        # Single cancel grace window (~0.3s) + abort delay (0.3s) + teardown,
+        # never 2x cancel_grace_s.
+        assert time.monotonic() - started < 3.0
         assert manager._client is None
         assert not manager._prompt_lock.locked()
         with pytest.raises(ProcessLookupError):
@@ -150,7 +152,6 @@ def test_result_truncation_and_tool_only_fallback(tmp_path: Path) -> None:
     acc.feed({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run things", "kind": "execute", "status": "in_progress"})
     result = manager._build_result(acc, handle, "end_turn", 0.1)  # type: ignore[arg-type]
     assert result.text.startswith("Completed 1 tool call(s)")
-    assert result.has_post_tool_text is False
 
     acc2 = _TurnAccumulator()
     acc2.feed({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x" * 30_000}})
@@ -249,3 +250,107 @@ async def test_run_interactive_turn_abort_persists_marker_and_binding(tmp_path: 
     loaded, loaded_messages = Session.load(session.id, sessions_dir=sessions_dir)
     assert loaded.acp_session_id is not None
     assert loaded_messages[-1]["content"] == "[aborted by user]"
+
+
+async def test_client_is_alive_false_when_reader_task_done(tmp_path: Path) -> None:
+    client = AgyAcpClient([sys.executable, str(FAKE), "--fake-behavior=echo"], cwd=str(tmp_path))
+    await client.start()
+    try:
+        assert client.is_alive is True
+        assert client._reader_task is not None
+        client._reader_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await client._reader_task
+        assert client._proc is not None and client._proc.returncode is None
+        assert client.is_alive is False
+    finally:
+        await client.close()
+
+
+async def test_cached_session_preserves_model_and_handles_empty_modes(tmp_path: Path) -> None:
+    async with _running(tmp_path, "echo", mode="auto") as manager:
+        client = await manager._ensure_client()
+        # Simulate an agent that reports current_model_id without config_options or available_modes.
+        fake_res = SessionResult(session_id="s-minimal", current_model_id="vendor-model", modes=(), config_options=())
+        effective, warnings, _opts = await manager._apply_settings(client, fake_res, SessionSettings(mode="auto"))
+        assert effective.model == "vendor-model"
+        assert effective.mode == "auto"
+        assert warnings == ()
+
+        handle = AcpSessionHandle(
+            key="minimal",
+            session_id="s-minimal",
+            cwd=str(tmp_path),
+            model="vendor-model",
+            mode="auto",
+            config_options=(),
+            available_modes=(),
+            client_ref=client,
+        )
+        manager._sessions["minimal"] = handle
+        manager._by_session_id["s-minimal"] = handle
+        # Re-ensuring with default config (model=None) must not wipe cached handle.model.
+        second = await manager.ensure_session("minimal")
+        assert second is handle
+        assert second.model == "vendor-model"
+
+
+async def test_atomic_run_turn_persists_recovered_session_id(tmp_path: Path) -> None:
+    rt, session, sessions_dir, manager = _runtime(tmp_path, "echo", "recover me")
+    session.set_acp_binding(session_id="missing-session", cwd=str(tmp_path), model="fake-base")
+    try:
+        view = ChannelTurnView()
+        outcome = await run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager))
+    finally:
+        await manager.aclose()
+    assert outcome.status is TurnStatus.OK
+    loaded, _ = Session.load(session.id, sessions_dir=sessions_dir)
+    assert loaded.acp_session_id is not None
+    assert loaded.acp_session_id != "missing-session"
+    assert loaded.acp_session_id.startswith("fake-session-")
+
+
+async def test_idle_eviction_waits_for_active_lease(tmp_path: Path) -> None:
+    async with _running(tmp_path, "echo", idle_process_timeout_s=0.15) as manager:
+        await manager.ensure_session("t1")
+        async with manager._client_lease():
+            await asyncio.sleep(0.3)
+            # Active lease must block idle eviction.
+            assert manager._client is not None and manager._client.is_alive
+        # Once lease ends, eviction fires promptly (~0.15s).
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and manager._client is not None:
+            await asyncio.sleep(0.05)
+        assert manager._client is None
+
+
+async def test_permission_selects_opaque_allow_once_kind_and_logs_denials(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with _running(tmp_path, "permission-opaque", mode="auto") as manager:
+        handle = await manager.ensure_session("t1")
+        result = await manager.prompt(handle, _blocks("run tests"))
+    assert result.tool_calls[0].status == "completed"
+
+    manager = _manager(tmp_path, "echo", mode="accept-edits")
+    req = PermissionRequest(
+        session_id="s-1",
+        tool_call_id="tc-1",
+        title="rm -rf /tmp/x",
+        kind="execute",
+        options=(PermissionOption(option_id="opt-1", kind="allow_once", name="Allow"),),
+    )
+    with caplog.at_level("WARNING", logger="quartz.acp.manager"):
+        decision = manager._decide_permission(req)
+    assert decision.outcome == "cancelled"
+    assert any("mode_disallowed" in rec.message and "execute" in rec.message for rec in caplog.records)
+
+
+def test_channel_turn_view_whitespace_post_tool_uses_show_final() -> None:
+    view = ChannelTurnView()
+    view.on_text_delta("Let me check...")
+    view.on_tool_call("t1", "read_file")
+    view.on_text_delta("\n   \n")
+    assert view.streamed_any[0] is False
+    view.show_final("Completed 1 tool call(s); last: read_file")
+    assert view.final_text == "Completed 1 tool call(s); last: read_file"

@@ -96,7 +96,12 @@ async def test_policy_matrix(tmp_path: Path) -> None:
     assert manager._policy_allows("search", "default") is True
     assert manager._policy_allows("edit", "plan") is False
     assert manager._policy_allows("edit", "accept-edits") is True
+    assert manager._policy_allows("delete", "accept-edits") is True
+    assert manager._policy_allows("move", "accept-edits") is True
+    assert manager._policy_allows("delete", "plan") is False
     assert manager._policy_allows("execute", "auto") is True
+    assert manager._policy_allows("other", "auto") is True
+    assert manager._policy_allows("other", "accept-edits") is False
     assert manager._policy_allows("unknown-kind", "auto") is False
     permissive = AgyManager(tmp_path, AcpConfig(permission_policy=PermissionPolicy(execute=True)))
     assert permissive._policy_allows("execute", "auto") is True
@@ -153,9 +158,9 @@ async def test_idle_process_eviction_and_respawn(tmp_path: Path) -> None:
         handle = await manager.ensure_session("thread-1")
         sid = handle.session_id
         await manager.prompt(handle, _blocks("first"))
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline and manager._client is not None:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
         assert manager._client is None
         resumed = await manager.ensure_session("thread-1", resume_session_id=sid)
         result = await manager.prompt(resumed, _blocks("second"))

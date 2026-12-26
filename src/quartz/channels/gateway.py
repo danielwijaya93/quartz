@@ -169,7 +169,8 @@ class ChannelTurnView(TurnView):
     def on_text_delta(self, text: str) -> None:
         if text:
             self._turn_text_parts.append(text)
-            self.streamed_any[0] = True
+            if text.strip():
+                self.streamed_any[0] = True
 
     def on_tool_call(self, tool_call_id: str, code: str) -> None:
         del tool_call_id, code
@@ -192,8 +193,8 @@ class ChannelTurnView(TurnView):
                 self._attached_paths.append(att)
 
     def show_final(self, answer: str) -> None:
-        if not self._turn_text_parts and answer:
-            self._turn_text_parts.append(answer)
+        if not self.final_text and answer:
+            self._turn_text_parts = [answer]
 
     @property
     def final_text(self) -> str:

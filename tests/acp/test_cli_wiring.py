@@ -9,7 +9,14 @@ from types import SimpleNamespace
 import pytest
 
 from quartz.acp.types import DoctorReport
-from quartz.channels.cli import _resolve_systemd_unit_name, build_parser, render_systemd_unit
+from quartz.channels.cli import (
+    DEFAULT_ACP_STATE_DB,
+    DEFAULT_STATE_DB,
+    _resolve_state_db,
+    _resolve_systemd_unit_name,
+    build_parser,
+    render_systemd_unit,
+)
 
 
 def test_channel_email_parser_accepts_acp_direct() -> None:
@@ -46,6 +53,45 @@ def test_resolve_systemd_unit_name_defaults() -> None:
 def test_resolve_systemd_unit_name_explicit() -> None:
     assert _resolve_systemd_unit_name(SimpleNamespace(acp_direct=True, unit_name="custom")) == "custom.service"
     assert _resolve_systemd_unit_name(SimpleNamespace(acp_direct=False, unit_name="custom.service")) == "custom.service"
+
+
+def test_resolve_state_db_matches_email_and_systemd(tmp_path: Path) -> None:
+    assert _resolve_state_db(SimpleNamespace(state_db=None, acp_direct=False), for_systemd=False) == DEFAULT_STATE_DB
+    assert _resolve_state_db(SimpleNamespace(state_db=None, acp_direct=True), for_systemd=False) == DEFAULT_ACP_STATE_DB
+    assert _resolve_state_db(SimpleNamespace(state_db=None, acp_direct=False), for_systemd=True) is None
+    assert _resolve_state_db(SimpleNamespace(state_db=None, acp_direct=True), for_systemd=True) == DEFAULT_ACP_STATE_DB
+    custom = tmp_path / "custom.db"
+    assert _resolve_state_db(SimpleNamespace(state_db=custom, acp_direct=True), for_systemd=False) == custom
+
+
+def test_email_command_rejects_disabled_acp_before_opening_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from quartz.acp.types import AcpConfig
+    from quartz.channels.cli import _run_email_command
+
+    db_path = tmp_path / "should-not-exist.db"
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "email",
+            "--inbox",
+            "agent@example.com",
+            "--allow",
+            "user@example.com",
+            "--jmap-url",
+            "https://example.invalid",
+            "--state-db",
+            str(db_path),
+            "--acp-direct",
+        ]
+    )
+    monkeypatch.setattr("quartz.acp.config.load_acp_config", lambda: AcpConfig(enabled=False))
+    with pytest.raises(SystemExit) as excinfo:
+        _run_email_command(parser, args)
+    assert excinfo.value.code == 2
+    assert not db_path.exists()
+    assert "listening on" not in capsys.readouterr().err
 
 
 def test_acp_doctor_parser() -> None:

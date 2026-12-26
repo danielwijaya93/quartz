@@ -12,9 +12,12 @@ import pytest
 from quartz.acp.config import acp_config_from_dict
 from quartz.acp.manager import AgyManager
 from quartz.acp.types import AgyResult
-from quartz.core.acp_loop import extract_prompt_blocks, make_direct_loop
+from quartz.channels.gateway import ChannelTurnView
+from quartz.core.acp_loop import extract_prompt_blocks, make_direct_loop, make_direct_runtime_factory
 from quartz.core.events import TurnObserver
 from quartz.core.loop import TurnAborted
+from quartz.core.session import Session
+from quartz.core.turn import TurnStatus, run_interactive_turn
 
 FAKE = Path(__file__).parent / "fake_agy.py"
 
@@ -71,13 +74,25 @@ class _StubManager:
         self.binding_seen_at_prompt: str | None = None
         self.session_ref: _SessionStub | None = None
 
-    async def ensure_session(self, key, *, cwd=None, settings=None, resume_session_id=None):
+    async def run_turn(
+        self,
+        key,
+        blocks,
+        *,
+        cwd=None,
+        settings=None,
+        resume_session_id=None,
+        on_binding=None,
+        timeout=None,
+        abort_event=None,
+        on_update=None,
+    ):
         self.last_ensure = {"key": key, "cwd": cwd, "settings": settings, "resume": resume_session_id}
-        return SimpleNamespace(
+        handle = SimpleNamespace(
             session_id="acp-sid-1", cwd=str(self._tmp), model="fake-model", thought_level="low", mode="plan"
         )
-
-    async def prompt(self, handle, blocks, *, timeout=None, abort_event=None, on_update=None):
+        if on_binding is not None:
+            on_binding(handle)
         self.prompt_calls.append({"blocks": blocks, "session_id": handle.session_id})
         if self.session_ref is not None:
             self.binding_seen_at_prompt = self.session_ref.acp_session_id
@@ -87,7 +102,6 @@ class _StubManager:
                 text="Completed 1 tool call(s); last: list-files",
                 stop_reason=self._stop_reason,
                 session_id=handle.session_id,
-                has_post_tool_text=False,
             )
         if on_update is not None:
             on_update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
@@ -191,8 +205,6 @@ async def test_direct_loop_end_to_end_with_fake_agent(tmp_path: Path) -> None:
     assert session.acp_session_id is not None and session.acp_session_id.startswith("fake-session-")
     assert updated[-1]["content"] == reply
 
-
-
 async def test_silent_turn_returns_manager_fallback_without_followup(tmp_path: Path) -> None:
     manager = _StubManager(tmp_path, silent_first=True)
     loop = make_direct_loop(manager)  # type: ignore[arg-type]
@@ -201,3 +213,32 @@ async def test_silent_turn_returns_manager_fallback_without_followup(tmp_path: P
     assert reply.startswith("Completed 1 tool call(s)")
     assert len(manager.prompt_calls) == 1  # no follow-up prompt is sent
     assert updated[-1] == {"role": "assistant", "content": reply}
+
+
+async def test_direct_runtime_factory_runs_without_llm_or_kernel(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    factory = make_direct_runtime_factory(tmp_path, sessions_dir=sessions_dir)
+    rt = factory()
+    assert rt.client is None
+    assert rt.provider_name == "acp"
+    rt.messages.append({"role": "user", "content": "hello direct"})
+
+    config = acp_config_from_dict({"mode": "plan", "thought_level": "low"})
+    manager = AgyManager(tmp_path, config, command_argv=(sys.executable, str(FAKE), "--fake-behavior=echo"))
+    try:
+        view = ChannelTurnView()
+        outcome = await run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager))
+    finally:
+        await manager.aclose()
+
+    assert outcome.status is TurnStatus.OK
+    assert "echo: hello direct" in view.final_text
+    loaded, msgs = Session.load(rt.active_session.id, sessions_dir=sessions_dir)
+    assert loaded.acp_session_id is not None and loaded.acp_session_id.startswith("fake-session-")
+    assert msgs[-1]["content"] == view.final_text
+
+    resumed_rt = factory(resume_id=rt.active_session.id)
+    assert resumed_rt.active_session.acp_session_id == loaded.acp_session_id
+    assert len(resumed_rt.messages) == 2
+    resumed_rt.kernel.interrupt()
+    resumed_rt.kernel.close()

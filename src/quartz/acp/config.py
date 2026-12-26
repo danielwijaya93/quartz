@@ -22,7 +22,7 @@ from quartz.acp.types import AcpConfig, PermissionPolicy
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
-_POLICY_FIELDS = ("read", "search", "think", "fetch", "edit", "execute")
+_POLICY_FIELDS = tuple(PermissionPolicy.__dataclass_fields__)
 
 
 def default_acp_config_path() -> Path:

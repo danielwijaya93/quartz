@@ -115,9 +115,9 @@ class Session:
         self.provider: str | None = None
         self.model: str | None = None
         self.effort: str | None = None
-        # Pinned ACP (direct-agent) binding for this session: the external
-        # agent session to resume on the next direct turn, plus the
-        # settings it was created with. All None on ordinary sessions.
+        # Direct-agent ACP binding for this session: the external agent
+        # session to resume on the next direct turn, pinned model/thought
+        # settings, and last observed mode. All None on ordinary sessions.
         self.acp_session_id: str | None = None
         self.acp_cwd: str | None = None
         self.acp_model: str | None = None
