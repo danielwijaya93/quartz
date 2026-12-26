@@ -14,6 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 20
+
+      - name: Check commit author emails
+        run: |
+          bad=$(git log -n 20 --format='%h %ae %ce' | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/')
+          if [ -n "$bad" ]; then
+            echo "Commits must use GitHub noreply email (@users.noreply.github.com):" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
 
       - name: Install uv and Python 3.14
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
