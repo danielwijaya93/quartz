@@ -160,3 +160,58 @@ def cmd_trace(rt: AgentRuntime, arg: str) -> CommandResult:
     lines = [_format_entry_line(entry) for entry in entries]
     lines.append(tip)
     return CommandResult.text("\n".join(lines), title=title)
+
+
+@COMMAND_REGISTRY.register(
+    "/verbose",
+    "Toggle verbose cell code/output panels without restarting (/verbose [on|off])",
+    usage="[on | off]",
+    immediate=True,
+    arg_completions=(
+        ("on", "Show full ipython code and output panels"),
+        ("off", "Return to compact turn summaries"),
+    ),
+)
+def cmd_verbose(rt: AgentRuntime, arg: str) -> CommandResult:
+    """Toggle or set `rt.verbose` at runtime."""
+    raw = arg.strip().lower()
+    if raw in ("on", "true", "1"):
+        rt.verbose = True
+    elif raw in ("off", "false", "0"):
+        rt.verbose = False
+    elif not raw:
+        rt.verbose = not bool(rt.verbose)
+    else:
+        return CommandResult.error("Usage: /verbose [on | off]")
+    state = "on (full cell panels)" if rt.verbose else "off (compact summaries)"
+    return CommandResult.text(f"Verbose output is now {state}. Tip: press Ctrl+O anytime to inspect recent cells.")
+
+
+@COMMAND_REGISTRY.register(
+    "/diff",
+    "Show git diff for the current workspace (/diff [--staged | <path>])",
+    usage="[--staged | <path>]",
+    immediate=True,
+    arg_completions=(("--staged", "Show staged changes"), ("--stat", "Show diffstat summary only")),
+)
+def cmd_diff(rt: AgentRuntime, arg: str) -> CommandResult:
+    """Inspect uncommitted git changes right inside the TUI."""
+    import shlex
+    import subprocess
+
+    extra = shlex.split(arg.strip()) if arg.strip() else []
+    cmd = ["git", "diff", "--no-color", *extra]
+    try:
+        proc = subprocess.run(cmd, cwd=rt.cwd, capture_output=True, text=True, timeout=5.0, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CommandResult.error(f"git diff failed: {exc}")
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"git diff exited with status {proc.returncode}"
+        return CommandResult.error(err)
+    out = proc.stdout.strip()
+    if not out:
+        return CommandResult.text("Working tree has no matching diff.", title="Git Diff")
+    max_chars = 16_000
+    if len(out) > max_chars:
+        out = f"{out[:max_chars]}\n... [truncated at {max_chars:,} chars; run /diff --stat or /diff <path>]"
+    return CommandResult.text(out, title="Git Diff")

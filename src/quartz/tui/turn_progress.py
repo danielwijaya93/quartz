@@ -78,6 +78,9 @@ class TurnProgressTracker:
         self._live_renderer = live_renderer
         self.thinking_intervals: list[float] = []
         self.active_thinking_start: float | None = None
+        self.active_status_label: str | None = None
+        self.active_status_start: float | None = None
+        self.streaming_preview: str = ""
         self.active_tool_code: str | None = None
         self.active_tool_start: float | None = None
         self._active_tool_intent: str | None = None
@@ -145,7 +148,13 @@ class TurnProgressTracker:
         if self.tool_entries:
             items.append(self._get_summary())
 
-        if self.active_thinking_start is not None:
+        if self.active_status_label:
+            elapsed_s = time.monotonic() - self.active_status_start if self.active_status_start is not None else 0.0
+            spinner = Text()
+            spinner.append(f"{_spinner_frame(elapsed_s)} ", style=active_palette().warning)
+            spinner.append(self.active_status_label, style="dim")
+            items.append(spinner)
+        elif self.active_thinking_start is not None:
             elapsed = time.monotonic() - self.active_thinking_start
             spinner = Text()
             spinner.append(f"{_spinner_frame(elapsed)} ", style=active_palette().accent)
@@ -158,6 +167,10 @@ class TurnProgressTracker:
             spinner.append(f"{_spinner_frame(elapsed_tool)} ", style=active_palette().accent)
             spinner.append(f"{action}... {_fmt_stopwatch(elapsed_tool)}", style="dim")
             items.append(spinner)
+
+        if self.streaming_preview:
+            preview_lines = self.streaming_preview.splitlines()[-12:]
+            items.append(Text("\n".join(preview_lines)))
 
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
@@ -181,8 +194,34 @@ class TurnProgressTracker:
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if self._committed or (self.active_thinking_start is None and self.active_tool_code is None):
+            if self._committed or (
+                self.active_thinking_start is None
+                and self.active_tool_code is None
+                and self.active_status_label is None
+            ):
                 return
+            self._render_current()
+
+    def set_status_label(self, label: str | None) -> None:
+        """Display a transient status string (e.g. 429 retry backoff) in the live dock."""
+        if self.plain_output or self.verbose:
+            return
+        with self.lock:
+            cleaned = label.strip() if isinstance(label, str) and label.strip() else None
+            if cleaned == self.active_status_label:
+                return
+            self.active_status_label = cleaned
+            self.active_status_start = time.monotonic() if cleaned is not None else None
+            self._render_current()
+
+    def set_streaming_preview(self, text: str) -> None:
+        """Show the currently incomplete Markdown block live until it commits to scrollback."""
+        if self.plain_output or self.verbose:
+            return
+        with self.lock:
+            if text == self.streaming_preview:
+                return
+            self.streaming_preview = text
             self._render_current()
 
     def add_steering_message(self, text: str) -> None:
@@ -204,6 +243,9 @@ class TurnProgressTracker:
         with self.lock:
             self.todos = []
             self._cached_todo_panel = None
+            self.active_status_label = None
+            self.active_status_start = None
+            self.streaming_preview = ""
             self.steering_messages.clear()
             if self._live_renderer is not None:
                 self._live_renderer(None)

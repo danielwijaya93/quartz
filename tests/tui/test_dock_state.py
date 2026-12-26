@@ -247,10 +247,11 @@ def test_completion_engine_skips_skills_for_non_slash_and_narrows_file_queries(
     assert engine._last_file_query[1] == "alph"
     assert [c.value for c in engine.complete("other @alph")] == ["@src/alpha.py"]
     assert engine.complete("other @alph")[0].start == len("other ")
+    # Basename-prefix matches (@src/alpha.py, @src/alpine.py) rank ahead of mid-basename (@readme.md).
     assert [c.value for c in engine.complete("see @a")] == [
-        "@readme.md",
         "@src/alpha.py",
         "@src/alpine.py",
+        "@readme.md",
     ]
 
     # Slash queries load skills once and reuse the TTL cache.

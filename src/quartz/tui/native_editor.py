@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import unicodedata
 from dataclasses import dataclass
 
@@ -47,11 +48,12 @@ def _expand_display_cluster(cluster: str, col_offset: int) -> str:
     return cluster
 
 
-def _wrap_line(line: str, width: int) -> list[tuple[int, int, str]]:
+@functools.lru_cache(maxsize=512)
+def _wrap_line(line: str, width: int) -> tuple[tuple[int, int, str], ...]:
     """Wrap one logical line into visual segments ``(start_col, end_col, display_text)``."""
     width = max(1, width)
     if not line:
-        return [(0, 0, "")]
+        return ((0, 0, ""),)
     segments: list[tuple[int, int, str]] = []
     seg_start = 0
     seg_parts: list[str] = []
@@ -70,7 +72,7 @@ def _wrap_line(line: str, width: int) -> list[tuple[int, int, str]]:
             seg_parts.append(disp)
             col_w += w
     segments.append((seg_start, len(line), "".join(seg_parts)))
-    return segments
+    return tuple(segments)
 
 
 def _display_width_slice(line: str, start: int, end: int, initial_col: int = 0) -> int:
@@ -137,9 +139,28 @@ class TextBuffer:
         self._row = 0
         self._col = 0
         self._scroll_top = 0
+        self._undo_stack: list[tuple[list[str], int, int]] = []
         self.document = _DocumentAdapter(self)
         if initial:
             self.load_text(initial)
+
+    def _push_undo(self) -> None:
+        snap = (list(self._lines), self._row, self._col)
+        if self._undo_stack and self._undo_stack[-1][0] == snap[0]:
+            return
+        self._undo_stack.append(snap)
+        if len(self._undo_stack) > 50:
+            del self._undo_stack[:-50]
+
+    def undo(self) -> bool:
+        """Restore the previous text snapshot (Ctrl+Z)."""
+        if not self._undo_stack:
+            return False
+        lines, row, col = self._undo_stack.pop()
+        self._lines = lines
+        self._row = min(row, len(self._lines) - 1)
+        self._col = min(col, len(self._lines[self._row]))
+        return True
 
     @property
     def text(self) -> str:
@@ -158,6 +179,8 @@ class TextBuffer:
         return (self._row, self._col)
 
     def clear(self) -> None:
+        if any(self._lines):
+            self._push_undo()
         self._lines = [""]
         self._row = 0
         self._col = 0
@@ -181,6 +204,7 @@ class TextBuffer:
     def insert(self, text: str) -> None:
         if not text:
             return
+        self._push_undo()
         cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
         if not self._multiline:
             cleaned = cleaned.replace("\n", " ")
@@ -213,11 +237,13 @@ class TextBuffer:
 
     def backspace(self) -> bool:
         if self._col > 0:
+            self._push_undo()
             line = self._lines[self._row]
             self._lines[self._row] = line[: self._col - 1] + line[self._col :]
             self._col -= 1
             return True
         if self._row > 0:
+            self._push_undo()
             prev = self._lines[self._row - 1]
             cur = self._lines.pop(self._row)
             self._row -= 1
@@ -229,9 +255,11 @@ class TextBuffer:
     def delete_forward(self) -> bool:
         line = self._lines[self._row]
         if self._col < len(line):
+            self._push_undo()
             self._lines[self._row] = line[: self._col] + line[self._col + 1 :]
             return True
         if self._row + 1 < len(self._lines):
+            self._push_undo()
             nxt = self._lines.pop(self._row + 1)
             self._lines[self._row] = line + nxt
             return True
@@ -241,6 +269,7 @@ class TextBuffer:
         line = self._lines[self._row]
         if self._col == 0:
             return self.backspace()
+        self._push_undo()
         i = self._col
         while i > 0 and line[i - 1].isspace():
             i -= 1
@@ -253,6 +282,7 @@ class TextBuffer:
     def kill_to_end(self) -> bool:
         line = self._lines[self._row]
         if self._col < len(line):
+            self._push_undo()
             self._lines[self._row] = line[: self._col]
             return True
         return self.delete_forward()
@@ -260,6 +290,7 @@ class TextBuffer:
     def kill_to_start(self) -> bool:
         if self._col == 0:
             return False
+        self._push_undo()
         line = self._lines[self._row]
         self._lines[self._row] = line[self._col :]
         self._col = 0
@@ -317,6 +348,45 @@ class TextBuffer:
             return True
         return False
 
+    def _visual_segment_index(self, width: int) -> tuple[tuple[tuple[int, int, str], ...], int, int]:
+        line = self._lines[self._row]
+        segs = _wrap_line(line, max(1, width))
+        for seg_idx, (s_col, e_col, _seg_text) in enumerate(segs):
+            is_last = seg_idx == len(segs) - 1
+            if s_col <= self._col < e_col or (is_last and self._col == e_col):
+                return segs, seg_idx, self._col - s_col
+        return segs, len(segs) - 1, 0
+
+    def move_up_visual(self, width: int) -> bool:
+        """Move up by one visual wrapped row; returns False only at visual row 0."""
+        segs, seg_idx, offset = self._visual_segment_index(width)
+        if seg_idx > 0:
+            prev_start, prev_end, _ = segs[seg_idx - 1]
+            self._col = min(prev_start + offset, max(prev_start, prev_end - 1))
+            return True
+        if self._row > 0:
+            self._row -= 1
+            prev_segs = _wrap_line(self._lines[self._row], max(1, width))
+            last_start, last_end, _ = prev_segs[-1]
+            self._col = min(last_start + offset, last_end)
+            return True
+        return False
+
+    def move_down_visual(self, width: int) -> bool:
+        """Move down by one visual wrapped row; returns False only on the final visual row."""
+        segs, seg_idx, offset = self._visual_segment_index(width)
+        if seg_idx + 1 < len(segs):
+            nxt_start, nxt_end, _ = segs[seg_idx + 1]
+            self._col = min(nxt_start + offset, nxt_end)
+            return True
+        if self._row + 1 < len(self._lines):
+            self._row += 1
+            nxt_segs = _wrap_line(self._lines[self._row], max(1, width))
+            first_start, first_end, _ = nxt_segs[0]
+            self._col = min(first_start + offset, first_end)
+            return True
+        return False
+
     def handle_edit_event(self, event: InputEvent) -> bool:
         """Apply standard editing/navigation keys; return True if consumed."""
         if isinstance(event, PasteEvent):
@@ -327,6 +397,7 @@ class TextBuffer:
             self.insert(event.text)
             return True
         actions = {
+            "ctrl+z": self.undo,
             "backspace": self.backspace,
             "delete": self.delete_forward,
             "ctrl+w": self.delete_word_backward,

@@ -4,12 +4,28 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-_IGNORE_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache"}
+_IGNORE_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    "coverage",
+    "vendor",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -22,7 +38,35 @@ class Completion:
     meta: str = ""
 
 
-def _iter_workspace_files(cwd: Path, limit: int = 500) -> list[str]:
+def _iter_git_files(cwd: Path, limit: int) -> list[str] | None:
+    """Use `git ls-files` inside git repos to respect `.gitignore` and skip build dirs."""
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if proc.returncode != 0:
+        return None
+    results: list[str] = []
+    for raw in proc.stdout.splitlines():
+        rel = raw.strip()
+        if rel:
+            results.append(rel)
+            if len(results) >= limit:
+                break
+    return sorted(results)
+
+
+def _iter_workspace_files(cwd: Path, limit: int = 2000) -> list[str]:
+    git_files = _iter_git_files(cwd, limit)
+    if git_files is not None:
+        return git_files
     results: list[str] = []
     for root, dirs, files in os.walk(cwd):
         dirs[:] = sorted(d for d in dirs if d not in _IGNORE_DIRS and not d.startswith("."))
@@ -33,6 +77,22 @@ def _iter_workspace_files(cwd: Path, limit: int = 500) -> list[str]:
             if len(results) >= limit:
                 return results
     return results
+
+
+def _fuzzy_score(needle: str, candidate_low: str) -> int | None:
+    """Return lower-is-better rank for *needle* in *candidate_low*, or None if no match."""
+    basename = candidate_low.rsplit("/", 1)[-1]
+    if basename.startswith(needle):
+        return 0
+    if needle in basename:
+        return 1
+    if needle in candidate_low:
+        return 2
+    # Subsequence match (e.g. "ndock" -> "native_dock.py")
+    it = iter(candidate_low)
+    if all(ch in it for ch in needle):
+        return 3
+    return None
 
 
 class CompletionEngine:
@@ -203,17 +263,19 @@ class CompletionEngine:
 
     def _filter_files(self, needle: str) -> list[tuple[str, str]]:
         gen, indexed = self._workspace_files_indexed()
+        if not needle:
+            return indexed
         last = self._last_file_query
-        if last is not None and last[0] == gen:
-            last_needle, last_matches = last[1], last[2]
-            if needle == last_needle:
-                return last_matches
-            if last_needle in needle:
-                # Every match for a longer substring must be in the previous matches.
-                narrowed = [(rel, low) for rel, low in last_matches if needle in low]
-                self._last_file_query = (gen, needle, narrowed)
-                return narrowed
-        matches = [(rel, low) for rel, low in indexed if needle in low] if needle else indexed
+        if last is not None and last[0] == gen and last[1] == needle:
+            return last[2]
+        pool = last[2] if (last is not None and last[0] == gen and last[1] and last[1] in needle) else indexed
+        ranked: list[tuple[int, int, str, str]] = []
+        for rel, low in pool:
+            score = _fuzzy_score(needle, low)
+            if score is not None:
+                ranked.append((score, len(rel), rel, low))
+        ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+        matches = [(rel, low) for _, _, rel, low in ranked]
         self._last_file_query = (gen, needle, matches)
         return matches
 

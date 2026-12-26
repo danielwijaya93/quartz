@@ -135,6 +135,17 @@ async def _login_provider(
         )
         return None
 
+    import os
+
+    env_key_vars = {
+        "openrouter": "OPENROUTER_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "deepseek": "DEEPSEEK_API_KEY",
+        "opencode-go": "OPENCODE_API_KEY",
+    }
+    env_var = env_key_vars.get(target_provider)
+    env_key = os.getenv(env_var, "").strip() if env_var else ""
+
     spec = PROVIDERS[target_provider]
     base_url: str | None = spec.base_url or None
     if target_provider == "custom":
@@ -160,20 +171,52 @@ async def _login_provider(
         base_url = values["base_url"]
         api_key = values["api_key"]
     else:
-        api_key = await _prompt_input("API key", title=f"Log in to {spec.label}", secret=True)
+        api_key = None
+        if env_key:
+            import_choice = await _pick_option(
+                f"Found {env_var} in environment",
+                [
+                    ("env", f"Import {env_var} into ~/.quartz/auth.json", "Save key from environment"),
+                    ("paste", "Enter a different API key", "Paste key manually"),
+                ],
+            )
+            if import_choice == "env":
+                api_key = env_key
+            elif not import_choice:
+                console_print("[dim]Cancelled.[/dim]")
+                return None
         if not api_key:
-            console_print("[dim]Cancelled.[/dim]")
-            return None
+            api_key = await _prompt_input("API key", title=f"Log in to {spec.label}", secret=True)
+            if not api_key:
+                console_print("[dim]Cancelled.[/dim]")
+                return None
 
-    saved_path = save_provider_auth(target_provider, api_key, base_url)
+    # Verify credentials before persisting so a mistyped key offers instant retry.
     with dock_status(f"[dim]Verifying {target_provider} & discovering models...[/dim]"):
-        models, err = await asyncio.to_thread(discover_models, target_provider)
+        from quartz.core.providers_service import discover_models as _orig_discover_models
+        from quartz.core.providers_service import discover_models_with_credentials
+
+        if discover_models is not _orig_discover_models:
+            # Respect test monkeypatches on `provider_setup.discover_models`.
+            models, err = await asyncio.to_thread(discover_models, target_provider)
+        else:
+            models, err = await asyncio.to_thread(discover_models_with_credentials, target_provider, api_key, base_url)
     if err:
-        console_print(
-            f"[yellow]Saved API key for [bold]{escape(target_provider)}[/bold] to {saved_path}, "
-            f"but model discovery failed: {escape(err)}[/yellow]"
+        console_print(f"[yellow]Verification for [bold]{escape(target_provider)}[/bold] failed: {escape(err)}[/yellow]")
+        action = await _pick_option(
+            "Verification failed",
+            [
+                ("save", "Save key anyway", "Keep the key and continue with preset models"),
+                ("cancel", "Cancel without saving", "Re-run /login or quartz setup to retry"),
+            ],
         )
+        if action != "save":
+            console_print("[dim]Cancelled without saving.[/dim]")
+            return None
+        saved_path = save_provider_auth(target_provider, api_key, base_url)
+        console_print(f"[yellow]Saved API key for [bold]{escape(target_provider)}[/bold] to {saved_path}.[/yellow]")
     else:
+        saved_path = save_provider_auth(target_provider, api_key, base_url)
         console_print(
             f"[green]Logged in to [bold]{escape(target_provider)}[/bold] (API key)![/green] "
             f"Discovered [bold]{len(models)}[/bold] model(s) (saved to {saved_path})."

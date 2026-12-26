@@ -69,22 +69,29 @@ class TuiTurnView(TurnView):
         if self._rt.plain_output:
             return
         if label == "Thinking...":
+            self._tracker.set_status_label(None)
             self._tracker.start_thinking()
         elif label is None:
+            self._tracker.set_status_label(None)
             self._tracker.stop_thinking()
+        else:
+            self._tracker.stop_thinking()
+            self._tracker.set_status_label(label)
 
     def on_thinking_delta(self, text: str) -> None:
         self.turn_reasoning.append(text)
 
     def on_text_delta(self, text: str) -> None:
-        # Narration is permanent scrollback; the 10 Hz dock tick drives live
-        # progress/spinner refreshes without rebuilding the frame per token.
+        # Narration is permanent scrollback; show the in-progress block live
+        # in the dock until MarkdownBlockStreamer emits it to scrollback.
         self.streamed_any[0] = True
         if self._rt.plain_output:
             sys.stdout.write(text)
             sys.stdout.flush()
         else:
+            self._tracker.set_status_label(None)
             self._md_streamer.feed(text)
+            self._tracker.set_streaming_preview(self._md_streamer.preview())
 
     def on_tool_call(self, tool_call_id: str, code: str) -> None:
         rt, tracker = self._rt, self._tracker
@@ -94,6 +101,7 @@ class TuiTurnView(TurnView):
                 sys.stdout.flush()
             else:
                 self._md_streamer.flush()
+                tracker.set_streaming_preview("")
             self.streamed_any[0] = False
         self.pending_cells[tool_call_id] = (code, time.monotonic())
         if rt.verbose:
@@ -148,6 +156,8 @@ class TuiTurnView(TurnView):
             # turn's single progress block so multi-paragraph streamed
             # answers are never split in half.
             self._md_streamer.flush()
+            self._tracker.set_streaming_preview("")
+            self._tracker.set_status_label(None)
         if self._owns_tracker:
             self._tracker.close()
         else:

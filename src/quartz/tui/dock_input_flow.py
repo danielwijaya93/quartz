@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -221,6 +222,9 @@ class DockInputFlowMixin:
             window = frame.command_output_window if frame is not None else None
             if window is None:
                 window = CommandOutputWindow(total_lines=0, content_budget=0, scroll_offset=current)
+            # Only intercept navigation keys when the command-output pane actually overflows.
+            if window.max_offset <= 0:
+                return False
             next_offset = window.scrolled(key)
             if next_offset is not None and next_offset != current:
                 self._command_output_scroll_offset = next_offset
@@ -270,6 +274,13 @@ class DockInputFlowMixin:
             self._history.reset()
             self._invalidate()
         elif not self._cancel_shell_command():
+            now = time.monotonic()
+            last_end = float(getattr(self, "_last_turn_end_ts", 0.0) or 0.0)
+            last_ctrl_c = float(getattr(self, "_last_idle_ctrl_c_ts", 0.0) or 0.0)
+            if last_end > 0.0 and (now - last_end) < 1.5 and (now - last_ctrl_c) > 1.5:
+                self._last_idle_ctrl_c_ts = now
+                self.set_command_output([Text("Turn just finished — press Ctrl+C again to exit.", style="dim")])
+                return
             self.exit()
 
     def handle_ctrl_d(self) -> None:

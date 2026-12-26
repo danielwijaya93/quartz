@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 _BRACKETED_PASTE_ON = "\x1b[?2004h"
 _BRACKETED_PASTE_OFF = "\x1b[?2004l"
+_KITTY_KEYS_ON = "\x1b[>1u"
+_KITTY_KEYS_OFF = "\x1b[<u"
 _STD_OUTPUT_HANDLE = -11
 _ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
@@ -148,7 +150,7 @@ class TerminalSession:
             raw[6][termios.VMIN] = 0
             raw[6][termios.VTIME] = 0
             termios.tcsetattr(fd, termios.TCSADRAIN, raw)
-            self._write_raw(_BRACKETED_PASTE_ON)
+            self._write_raw(_BRACKETED_PASTE_ON + _KITTY_KEYS_ON)
             self._bracketed_paste_enabled = True
 
             def _read_posix() -> None:
@@ -165,7 +167,7 @@ class TerminalSession:
                 loop.add_reader(fd, _read_posix)
             except BaseException:
                 if self._bracketed_paste_enabled:
-                    self._write_raw(_BRACKETED_PASTE_OFF)
+                    self._write_raw(_KITTY_KEYS_OFF + _BRACKETED_PASTE_OFF)
                     self._bracketed_paste_enabled = False
                 with contextlib.suppress(Exception):
                     termios.tcsetattr(fd, termios.TCSADRAIN, self._old_termios)
@@ -228,7 +230,7 @@ class TerminalSession:
             self._win_thread.join(timeout=0.2)
             self._win_thread = None
         if self._bracketed_paste_enabled:
-            self._write_raw(_BRACKETED_PASTE_OFF)
+            self._write_raw(_KITTY_KEYS_OFF + _BRACKETED_PASTE_OFF if sys.platform != "win32" else _BRACKETED_PASTE_OFF)
             self._bracketed_paste_enabled = False
         if self._win_vt_saved is not None:
             _restore_windows_vt(self._win_vt_saved)

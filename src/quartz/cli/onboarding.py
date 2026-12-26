@@ -218,8 +218,8 @@ async def _pick_and_save_theme() -> str | None:
 
 def _print_next_steps() -> None:
     console_print(
-        "[dim]Tips: /help for commands · /model to switch models · quartz mcp add <name> for MCP · "
-        "quartz channel setup (email) · quartz acp doctor (agy acp) · quartz sudo setup (mobile sudo)[/dim]"
+        "[dim]Tips: /help for commands · /model to switch models · Ctrl+O to inspect cell outputs · "
+        "Ctrl+Shift+P command palette[/dim]"
     )
 
 

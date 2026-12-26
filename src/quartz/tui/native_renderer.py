@@ -39,33 +39,40 @@ class _RawEntry:
 type _ScrollbackEntry = _RenderableEntry | _RawEntry
 
 
-_ANSI_CONSOLE_CACHE_LOCK = threading.Lock()
-_ANSI_CONSOLE_CACHE: tuple[int, Any, io.StringIO, Console] | None = None
+_OFFSCREEN_CONSOLE_LOCK = threading.Lock()
+_OFFSCREEN_CONSOLE_CACHE: dict[int, tuple[Any, io.StringIO, Console]] = {}
+
+
+def _get_offscreen_console(width: int, palette: Any) -> tuple[io.StringIO, Console]:
+    """Return a reusable offscreen Rich Console for `(width, palette)` under `_OFFSCREEN_CONSOLE_LOCK`."""
+    cached = _OFFSCREEN_CONSOLE_CACHE.get(width)
+    if cached is not None and cached[0] == palette:
+        buf, offscreen = cached[1], cached[2]
+        buf.seek(0)
+        buf.truncate(0)
+        return buf, offscreen
+    if len(_OFFSCREEN_CONSOLE_CACHE) >= 8:
+        _OFFSCREEN_CONSOLE_CACHE.clear()
+    buf = io.StringIO()
+    offscreen = Console(
+        file=buf,
+        width=width,
+        height=25,
+        force_terminal=True,
+        color_system="truecolor",
+        legacy_windows=False,
+        theme=rich_theme(palette),
+    )
+    _OFFSCREEN_CONSOLE_CACHE[width] = (palette, buf, offscreen)
+    return buf, offscreen
 
 
 def render_to_ansi(*objects: Any, width: int, leading_newline: bool = False, **kwargs: Any) -> str:
     """Render Rich object(s) to an ANSI string at ``width`` columns."""
-    global _ANSI_CONSOLE_CACHE
     w = max(20, width)
     palette = active_palette()
-    with _ANSI_CONSOLE_CACHE_LOCK:
-        cached = _ANSI_CONSOLE_CACHE
-        if cached is not None and cached[0] == w and cached[1] == palette:
-            buf, offscreen = cached[2], cached[3]
-            buf.seek(0)
-            buf.truncate(0)
-        else:
-            buf = io.StringIO()
-            offscreen = Console(
-                file=buf,
-                width=w,
-                height=25,
-                force_terminal=True,
-                color_system="truecolor",
-                legacy_windows=False,
-                theme=rich_theme(palette),
-            )
-            _ANSI_CONSOLE_CACHE = (w, palette, buf, offscreen)
+    with _OFFSCREEN_CONSOLE_LOCK:
+        buf, offscreen = _get_offscreen_console(w, palette)
         offscreen.print(*objects, **kwargs)
         raw = buf.getvalue()
     if leading_newline:
@@ -90,35 +97,14 @@ def _clip_cells(text: str, max_cells: int) -> str:
     return "".join(out)
 
 
-_RICH_LINE_CACHE_LOCK = threading.Lock()
-_RICH_LINE_CACHE: tuple[int, Any, io.StringIO, Console] | None = None
-
-
 def render_rich_lines(renderable: Any, width: int) -> list[str]:
     """Render a Rich renderable into ANSI lines without trailing newlines."""
-    global _RICH_LINE_CACHE
     if renderable is None:
         return []
     w = max(1, width)
     palette = active_palette()
-    with _RICH_LINE_CACHE_LOCK:
-        cached = _RICH_LINE_CACHE
-        if cached is not None and cached[0] == w and cached[1] == palette:
-            buf, offscreen = cached[2], cached[3]
-            buf.seek(0)
-            buf.truncate(0)
-        else:
-            buf = io.StringIO()
-            offscreen = Console(
-                file=buf,
-                width=w,
-                height=25,
-                force_terminal=True,
-                color_system="truecolor",
-                legacy_windows=False,
-                theme=rich_theme(palette),
-            )
-            _RICH_LINE_CACHE = (w, palette, buf, offscreen)
+    with _OFFSCREEN_CONSOLE_LOCK:
+        buf, offscreen = _get_offscreen_console(w, palette)
         offscreen.print(renderable, end="")
         raw = buf.getvalue()
     return raw.split("\n") if raw else []
@@ -169,14 +155,22 @@ def format_divider_text(
     width: int,
     aborting: bool = False,
     queued_count: int = 0,
+    submit_mode: str = "steer",
+    turn_running: bool = False,
+    attachments: int = 0,
 ) -> Text:
-    """Horizontal rule, with transient state (`Aborting...`, queued count) only."""
+    """Horizontal rule with transient state (abort, queued count, submit mode, attachments)."""
+    parts: list[str] = []
+    if attachments > 0:
+        noun = "attachment" if attachments == 1 else "attachments"
+        parts.append(f"{attachments} {noun} (/attach clear)")
     if aborting:
-        hint = " Aborting..."
+        parts.append("Aborting...")
     elif queued_count > 0:
-        hint = f" {queued_count} queued"
-    else:
-        hint = ""
+        parts.append(f"{queued_count} queued")
+    if turn_running or submit_mode == "queue":
+        parts.append(f"Enter: {submit_mode} (Ctrl+Q)")
+    hint = f" {' · '.join(parts)}" if parts else ""
     text = Text()
     if len(hint) >= width:
         text.append(hint[:width], style="dim")
@@ -193,7 +187,7 @@ def build_progress_renderable(
     replay_queued: int,
     live: Any | None,
     status: Any | None,
-    jobs: list[dict[str, Any]],
+    jobs: list[dict[str, Any]] | None = None,
 ) -> Any | None:
     """Build the progress pane renderable for NativeDock."""
     if aborting:
@@ -210,31 +204,14 @@ def build_progress_renderable(
 
         from quartz.core.background import job_kind_tag
         from quartz.core.cell_summary import describe_job_label
-        from quartz.tui.render import _fmt_stopwatch, _spinner_frame
 
-        rows: list[Text] = []
-        for job in jobs[:3]:
-            elapsed_s = float(job.get("elapsed_s", 0.0) or 0.0)
-            if job.get("kind") == "cron":
-                import datetime
-
-                desc = str(job.get("description") or job.get("schedule") or "cron")
-                next_ts = job.get("next_run_at")
-                next_part = ""
-                if isinstance(next_ts, (int, float)) and not isinstance(next_ts, bool):
-                    next_str = datetime.datetime.fromtimestamp(next_ts).astimezone().strftime("%H:%M")
-                    next_part = f" · next {next_str}"
-                spin = (
-                    f"{_spinner_frame(elapsed_s)} {job_kind_tag('cron')} ({desc}) running"
-                    f"{next_part} ({job.get('pid', '?')})"
-                )
-            else:
-                label = describe_job_label(str(job.get("command", "")))
-                spin = (
-                    f"{_spinner_frame(elapsed_s)} {job_kind_tag(job.get('kind'))} {label}... "
-                    f"{_fmt_stopwatch(elapsed_s)} (pid {job.get('pid', '?')})"
-                )
-            rows.append(Text(spin, style="dim"))
+        rows = [
+            Text(
+                f"● {job_kind_tag(j.get('kind'))} {describe_job_label(str(j.get('command', '')))} ({j.get('pid', '?')})",
+                style="dim",
+            )
+            for j in jobs[:3]
+        ]
         return Group(*rows)
     return None
 

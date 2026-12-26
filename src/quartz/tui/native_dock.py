@@ -104,8 +104,15 @@ class NativeDock(DockInputFlowMixin):
         self._active_tracker: Any | None = None
         self._turn_task: asyncio.Task[None] | None = None
         self._shell_task: asyncio.Task[Any] | None = None
+        self._last_submitted_draft: tuple[str, list[Any], int] | None = None
+        self._last_turn_end_ts: float = 0.0
+        self._last_idle_ctrl_c_ts: float = 0.0
 
-        self._editor = TextBuffer("", multiline=True)
+        self._editor = TextBuffer(
+            "",
+            multiline=True,
+            placeholder="Ask anything · /help · @file · !cmd · Ctrl+Shift+P",
+        )
         self._completions = CompletionPopup()
         self._completion_debouncer = CompletionDebouncer()
         self._engine = CompletionEngine(self.rt.cwd)
@@ -190,6 +197,10 @@ class NativeDock(DockInputFlowMixin):
                 self._spawn(self._replay_and_drain())
 
             self._engine.prewarm()
+            astart_fn = getattr(self.rt.kernel, "astart", None)
+            if callable(astart_fn):
+                with contextlib.suppress(Exception):
+                    await astart_fn()
             bg_task = self._spawn(self._bg_watcher_loop())
             tick_task = self._spawn(self._tick_loop())
             await self._stop_event.wait()
@@ -318,6 +329,9 @@ class NativeDock(DockInputFlowMixin):
         if key == "ctrl+shift+p":
             self._launch_immediate(self._open_command_palette)
             return
+        if key == "ctrl+o":
+            self._launch_immediate(self._open_turn_inspector)
+            return
         if key in ("ctrl+v", "alt+v"):
             if self._loop is not None:
                 self._launch_immediate(self._handle_clipboard_image_paste)
@@ -363,23 +377,29 @@ class NativeDock(DockInputFlowMixin):
         if self.completions_visible():
             self.cycle_completion(-1)
             return
-        row, _col = self._editor.cursor_location
-        if row == 0 and self.history_prev():
-            return
-        if self._editor.move_up():
+        editor_width = max(1, self.terminal_width - 2)
+        if self._editor.move_up_visual(editor_width):
             self._refresh_completions()
+            return
+        if self.history_prev():
+            return
 
     def _cursor_down_or_history(self) -> None:
         self._flush_completions()
         if self.completions_visible():
             self.cycle_completion(1)
             return
-        row, _col = self._editor.cursor_location
-        last_row = self._editor.document.line_count - 1
-        if row == last_row and self.history_next():
-            return
-        if self._editor.move_down():
+        editor_width = max(1, self.terminal_width - 2)
+        if self._editor.move_down_visual(editor_width):
             self._refresh_completions()
+            return
+        if self.history_next():
+            return
+
+    async def _open_turn_inspector(self) -> None:
+        from quartz.tui.native_screens import NativeTurnInspectorModal
+
+        await self.ask(NativeTurnInspectorModal(self.rt))
 
     async def _open_command_palette(self) -> None:
         chosen = await self.ask(NativeCommandPalette(cwd=self.rt.cwd))
@@ -514,7 +534,18 @@ class NativeDock(DockInputFlowMixin):
         with self._lock:
             aborting = self._aborting
             queued_count = len(self._queued_prompts)
-        return format_divider_text(width=width, aborting=aborting, queued_count=queued_count)
+            submit_mode = self._submit_mode
+            turn_running = self._turn_running
+        pending = getattr(self.rt, "pending_images", None)
+        attachments = len(pending) if isinstance(pending, list) else 0
+        return format_divider_text(
+            width=width,
+            aborting=aborting,
+            queued_count=queued_count,
+            submit_mode=submit_mode,
+            turn_running=turn_running,
+            attachments=attachments,
+        )
 
     def _invalidate(self) -> None:
         self._schedule_paint()

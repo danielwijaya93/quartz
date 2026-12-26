@@ -149,7 +149,13 @@ class NativeModelPicker(NativeModal):
             if event.key == "enter":
                 self._accept()
                 return
-            if event.key in ("left", "right") and self._efforts:
+            if event.key == "tab" and self._efforts:
+                self._cycle_effort(1)
+                return
+            if event.key == "shift+tab" and self._efforts:
+                self._cycle_effort(-1)
+                return
+            if event.key in ("left", "right") and self._efforts and not self._filter.text:
                 self._cycle_effort(-1 if event.key == "left" else 1)
                 return
             if self._matches and self._move_cursor(event.key):

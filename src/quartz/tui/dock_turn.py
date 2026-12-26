@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -125,14 +126,44 @@ async def handle_submitted_idle(dock: DockHost, text: str, *, active_printer: An
         return
 
     attached_images = [*dock.rt.pending_images, *inline_images]
+    pending_before = list(dock.rt.pending_images)
     dock.rt.pending_images.clear()
     from quartz.core.prompt import expand_skill_prompt
     from quartz.core.session_naming import emit_session_title
 
     expanded_text, _ = expand_skill_prompt(text, cwd=dock.rt.cwd)
+    msgs_before = len(dock.rt.messages)
     dock.rt.messages.append({"role": "user", "content": build_user_content(expanded_text, attached_images)})
     emit_session_title(dock.rt.active_session, dock.rt.messages)
+    dock_any: Any = dock
+    dock_any._last_submitted_draft = (text, pending_before, msgs_before)
     await dock._execute_dock_turn()
+
+
+def _restore_failed_draft(dock: DockHost) -> None:
+    """Pop an unanswered user message and restore the draft + attachments after an early turn error."""
+    last_draft = getattr(dock, "_last_submitted_draft", None)
+    if not (isinstance(last_draft, tuple) and len(last_draft) == 3):
+        return
+    raw_text, saved_pending, msgs_before = last_draft
+    if len(dock.rt.messages) != msgs_before + 1 or dock.rt.messages[-1].get("role") != "user":
+        return
+    dock.rt.messages.pop()
+    if saved_pending and not dock.rt.pending_images:
+        dock.rt.pending_images.extend(saved_pending)
+    editor = getattr(dock, "input", None)
+    if editor is not None and not str(getattr(editor, "text", "")).strip():
+        editor.load_text(raw_text)
+        editor.move_cursor(editor.document.end)
+
+
+def _error_recovery_hint(err_msg: str) -> str:
+    err_low = err_msg.lower()
+    if "auth" in err_low or "401" in err_low or "credential" in err_low or "api key" in err_low:
+        return "\nHint: check credentials with /login."
+    if "context" in err_low and ("overflow" in err_low or "length" in err_low or "limit" in err_low):
+        return "\nHint: run /compact to free context."
+    return ""
 
 
 async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
@@ -184,7 +215,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
             active_printer.block(Text("Interrupted.", style=active_palette().warning))
         elif outcome.status is TurnStatus.ERROR:
             err_msg = str(outcome.error or "An error occurred")
-            active_printer.block(Text(f"Error: {outcome.error}", style=active_palette().error))
+            hint = _error_recovery_hint(err_msg)
+            active_printer.block(Text(f"Error: {outcome.error}{hint}", style=active_palette().error))
+            _restore_failed_draft(dock)
             dock._notify("Quartz: Turn failed", err_msg)
             final_state = ("error", err_msg)
         else:
@@ -205,6 +238,9 @@ async def execute_dock_turn(dock: DockHost, *, active_printer: Any) -> None:
     except asyncio.CancelledError:
         active_printer.block(Text("Aborted (Esc).", style=active_palette().warning))
     finally:
+        dock_any: Any = dock
+        dock_any._last_submitted_draft = None
+        dock_any._last_turn_end_ts = time.monotonic()
         tracker.close()
         with dock._lock:
             dock._turn_running = False
@@ -277,8 +313,9 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
                         dock._notify(title, _bash_notice_summary(notice))
                         await dock._execute_dock_turn()
                 continue
+        wait_s = 0.25 if bg > 0 else 1.0
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(stop_event.wait(), timeout=0.25)
+            await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
 
 
 def refresh_tick(dock: DockHost) -> None:

@@ -213,7 +213,8 @@ def test_real_runtime_cmd_continue(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert rt.messages[0]["content"] == "old task"
     assert rt.messages[-1]["content"] == "done"
     assert rt.usage_stats.prompt_tokens == 420
-    assert rt._restarted_log == [True]  # type: ignore[attr-defined]
+    # Stateless cells mean /continue rebinds session/scratch without killing running jobs.
+    assert rt._restarted_log == []  # type: ignore[attr-defined]
 
 
 def test_real_runtime_cmd_model_handles_credential_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

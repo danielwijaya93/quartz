@@ -177,7 +177,7 @@ class NativeSettingsScreen(NativeModal):
         res = cmd_settings(self._rt, arg)
         self._invalidate_caches()
         if isinstance(res, CommandResult):
-            self._status = res.message
+            self._status = res.message or res.body
             self._status_error = res.kind == "error"
 
     def _step_item(self, item: _SettingItem, delta: int) -> None:
@@ -227,7 +227,10 @@ class NativeSettingsScreen(NativeModal):
             if self._visible and event.key in ("down", "ctrl+n"):
                 self._cursor = (self._cursor + 1) % len(self._visible)
                 return
-            if self._visible and event.key in ("left", "right"):
+            if self._visible and event.key in ("tab", "shift+tab"):
+                self._step_item(self._visible[self._cursor], -1 if event.key == "shift+tab" else 1)
+                return
+            if self._visible and event.key in ("left", "right") and not self._search.text:
                 self._step_item(self._visible[self._cursor], -1 if event.key == "left" else 1)
                 return
             if self._visible and event.key == "enter":
@@ -626,7 +629,6 @@ class NativeActivityScreen(NativeModal):
             job.get("exit_code"),
             job.get("timed_out"),
             job.get("started_at"),
-            int(float(job.get("elapsed_s", job.get("duration", 0.0)) or 0.0)),
             job.get("cwd"),
         )
         cache_key = (self._detail_pid, job_sig, self._detail_output, content_width)
@@ -746,7 +748,7 @@ class NativeMcpScreen(NativeModal):
             raw = cmd_mcp(self._rt, arg)
             res = await raw if inspect.isawaitable(raw) else raw
             if isinstance(res, CommandResult):
-                self._status = res.message
+                self._status = res.message or res.body
             self._reload_list()
             if self._host is not None and hasattr(self._host, "_schedule_paint"):
                 self._host._schedule_paint()
@@ -787,10 +789,10 @@ class NativeMcpScreen(NativeModal):
             self._start_add()
             return
         if key == "e":
-            self._run_mcp_cmd("enable-all")
+            self._run_mcp_cmd("enable --all")
             return
         if key == "x":
-            self._run_mcp_cmd("disable-all")
+            self._run_mcp_cmd("disable --all")
             return
         if not self._servers:
             return
@@ -870,6 +872,23 @@ class NativeMcpScreen(NativeModal):
         self._adding = False
         self._status = f"Added MCP server '{name}'."
         self._reload_list()
+        self._reload_runtime_mcp_async()
+
+    def _reload_runtime_mcp_async(self) -> None:
+        from quartz.core.commands.mcp_cmds import areload_runtime_mcp
+
+        async def _reload() -> None:
+            await areload_runtime_mcp(self._rt)
+            if self._host is not None and hasattr(self._host, "_schedule_paint"):
+                self._host._schedule_paint()
+
+        loop = getattr(self._host, "_loop", None)
+        if isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
+            task = loop.create_task(_reload())
+            tasks = getattr(self._host, "_tasks", None)
+            if isinstance(tasks, set):
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
 
     def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
         if self._adding:
@@ -916,4 +935,93 @@ class NativeMcpScreen(NativeModal):
             "Keyboard: ↑/↓/tab Field  ←/→ Transport  enter Save  esc Cancel",
             width,
             cursor_in_body=cursor_pos,
+        )
+
+
+class NativeTurnInspectorModal(NativeModal):
+    """Scrollable inspector for executed ipython cells (Ctrl+O) without restarting in --verbose."""
+
+    def __init__(self, rt: Any) -> None:
+        super().__init__()
+        self._rt = rt
+        self._scroll = 0
+        self._last_total = 0
+
+    def _viewport_height(self) -> int:
+        from quartz.tui.native_terminal import terminal_size
+
+        _, rows = terminal_size()
+        return max(8, rows - 8)
+
+    def handle_event(self, event: InputEvent) -> None:
+        if not isinstance(event, KeyEvent):
+            return
+        key = event.key
+        if key in ("escape", "ctrl+c", "ctrl+o", "q"):
+            self.dismiss(None)
+            return
+        vh = self._viewport_height()
+        max_scroll = max(0, self._last_total - vh)
+        if key in ("up", "k", "ctrl+p"):
+            self._scroll = max(0, self._scroll - 1)
+        elif key in ("down", "j", "ctrl+n"):
+            self._scroll = min(max_scroll, self._scroll + 1)
+        elif key == "pageup":
+            self._scroll = max(0, self._scroll - vh)
+        elif key == "pagedown":
+            self._scroll = min(max_scroll, self._scroll + vh)
+        elif key in ("home", "g"):
+            self._scroll = 0
+        elif key in ("end", "G"):
+            self._scroll = max_scroll
+
+    def _build_lines(self, content_width: int) -> list[Text]:
+        history = list(getattr(self._rt, "cell_history", None) or ())
+        if not history:
+            return [Text("No executed cells in this session yet.", style="dim")]
+        lines: list[Text] = []
+        recent = history[-10:]
+        start_idx = len(history) - len(recent) + 1
+        for offset, (code, cell, duration) in enumerate(recent):
+            idx = start_idx + offset
+            ok = getattr(cell, "ok", True)
+            badge = "ok" if ok else "err"
+            header = Text()
+            header.append(f"── Cell #{idx} ", style="bold cyan")
+            header.append(f"[{badge} · {duration:.2f}s]", style="green" if ok else "red")
+            lines.append(header)
+            for code_line in _wrap_text_lines(str(code).strip() or "(empty)", content_width):
+                lines.append(Text(f"  {code_line}"))
+            stdout = str(getattr(cell, "stdout", "") or "").strip()
+            stderr = str(getattr(cell, "stderr", "") or "").strip()
+            result = getattr(cell, "result", None)
+            if stdout:
+                lines.append(Text("  stdout:", style="dim"))
+                for out_line in _wrap_text_lines(stdout[:2000], max(10, content_width - 4)):
+                    lines.append(Text(f"    {out_line}", style="dim"))
+            if stderr:
+                lines.append(Text("  stderr:", style="red"))
+                for err_line in _wrap_text_lines(stderr[:2000], max(10, content_width - 4)):
+                    lines.append(Text(f"    {err_line}", style="red"))
+            if result is not None:
+                lines.append(Text(f"  result: {str(result)[:400]}", style="dim"))
+            lines.append(Text(""))
+        return lines
+
+    def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:
+        content_width = max(20, width - 4)
+        all_lines = self._build_lines(content_width)
+        self._last_total = len(all_lines)
+        vh = self._viewport_height()
+        max_scroll = max(0, self._last_total - vh)
+        self._scroll = max(0, min(self._scroll, max_scroll))
+        end = min(self._last_total, self._scroll + vh)
+        visible = list(all_lines[self._scroll : end])
+        pos = f"({self._scroll + 1 if self._last_total else 0}-{end} of {self._last_total} lines)"
+        visible.append(Text(pos, style="dim"))
+        return _modal_frame(
+            "Recent Cell Output (Ctrl+O)",
+            visible,
+            "Keyboard: ↑/↓/PgUp/PgDn Scroll  g/G Top/Bottom  esc/Ctrl+O Close",
+            width,
         )

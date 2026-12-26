@@ -172,6 +172,10 @@ async def _run_headless_async(
     except (OSError, ValueError) as exc:
         _print_error(str(exc))
         return 1
+    astart_fn = getattr(rt.kernel, "astart", None)
+    if callable(astart_fn):
+        with contextlib.suppress(Exception):
+            await astart_fn()
     from quartz.core.prompt import expand_skill_prompt
 
     expanded_prompt, _ = expand_skill_prompt(prompt, cwd=rt.cwd)
@@ -545,6 +549,9 @@ def main() -> None:
             )
             _close_runtime_resources(rt)
             sys.exit(1)
+        attach_lock = getattr(rt, "attach_session_lock", None)
+        if callable(attach_lock):
+            attach_lock(session_lock)
     herdr.start(getattr(rt.active_session, "id", None))
     _get_attr("emit_session_title")(rt.active_session, rt.messages)
     herdr.idle()
@@ -571,6 +578,9 @@ def main() -> None:
             _run_interactive(rt, resumed)
     finally:
         herdr.stop(clear_resume=not received_sigterm)
+        release_lock = getattr(rt, "release_session_lock", None)
+        if callable(release_lock):
+            release_lock()
         if session_lock is not None:
             with contextlib.suppress(Exception):
                 session_lock.release()

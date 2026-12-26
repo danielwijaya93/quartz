@@ -191,6 +191,12 @@ class MarkdownBlockStreamer:
                 if block:
                     self._emit(block)
 
+    def preview(self) -> str:
+        """Return the currently buffered (not yet emitted) Markdown text."""
+        if not self._block_lines and not self._tail_chunks:
+            return ""
+        return ("".join(self._block_lines) + "".join(self._tail_chunks)).rstrip()
+
     def flush(self) -> None:
         block = ("".join(self._block_lines) + "".join(self._tail_chunks)).strip()
         self._block_lines.clear()
