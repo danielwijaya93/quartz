@@ -160,3 +160,12 @@ async def test_idle_process_eviction_and_respawn(tmp_path: Path) -> None:
         resumed = await manager.ensure_session("thread-1", resume_session_id=sid)
         result = await manager.prompt(resumed, _blocks("second"))
     assert "echo: second" in result.text
+
+
+async def test_config_mode_applies_to_cached_session(tmp_path: Path) -> None:
+    async with _running(tmp_path, "echo", mode="auto") as manager:
+        first = await manager.ensure_session("t1", settings=SessionSettings(mode="accept-edits"))
+        assert first.mode == "accept-edits"
+        second = await manager.ensure_session("t1")
+    assert second.session_id == first.session_id
+    assert second.mode == "auto"

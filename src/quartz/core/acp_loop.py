@@ -66,18 +66,18 @@ def extract_prompt_blocks(content: Any) -> tuple[str, list[dict[str, Any]]]:
 
 
 def _settings_from_session(session: Any, manager: AgyManager) -> SessionSettings | None:
+    # Model/thought stay pinned per thread (prompt-cache stability); mode
+    # is intentionally NOT restored from the binding -- it follows the
+    # live config on every turn (see SessionSettings.mode).
     model = getattr(session, "acp_model", None)
     thought = getattr(session, "acp_thought_level", None)
-    mode = getattr(session, "acp_mode", None)
     if not (isinstance(model, str) and model.strip()):
         model = None
     if not (isinstance(thought, str) and thought.strip()):
         thought = None
-    if not (isinstance(mode, str) and mode.strip()):
-        mode = None
-    if model is None and thought is None and mode is None:
+    if model is None and thought is None:
         return None
-    return SessionSettings(model=model, thought_level=thought, mode=mode or manager.config.mode)
+    return SessionSettings(model=model, thought_level=thought, mode=None)
 
 
 def _make_update_sink(observer: TurnObserver) -> Callable[[dict[str, Any]], None]:

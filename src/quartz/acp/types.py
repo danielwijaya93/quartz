@@ -93,11 +93,17 @@ class AcpConfig:
 
 @dataclasses.dataclass(frozen=True)
 class SessionSettings:
-    """Pinned per-session agent settings (model / thought level / mode)."""
+    """Per-session agent settings (model / thought level / mode).
+
+    Model and thought level are pinned per thread for prompt-cache
+    stability. Mode is deliberately not pinned: ``None`` means "use the
+    live config mode", filled in by the manager, so config changes apply
+    to existing threads on their next turn.
+    """
 
     model: str | None = None
     thought_level: str | None = None
-    mode: str = "auto"
+    mode: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)

@@ -343,7 +343,7 @@ class AgyManager:
             if chosen_thought and chosen_thought != current_thought:
                 options = list(await client.set_config_option(sid, "thought_level", chosen_thought))
         mode_opt = _find_option(options, "mode")
-        current_mode = result.current_mode_id or _current_value(mode_opt) or target.mode
+        current_mode = result.current_mode_id or _current_value(mode_opt) or target.mode or "auto"
         available_modes = result.modes or _option_values(mode_opt)
         desired_mode = target.mode or current_mode
         if desired_mode not in available_modes:
@@ -364,8 +364,11 @@ class AgyManager:
         resume_session_id: str | None = None,
     ) -> AcpSessionHandle:
         """Return the live handle for `session_key`, creating/resuming as needed."""
-        target = settings or SessionSettings(
-            model=self._config.model, thought_level=self._config.thought_level, mode=self._config.mode
+        base = settings or SessionSettings()
+        target = SessionSettings(
+            model=base.model or self._config.model,
+            thought_level=base.thought_level or self._config.thought_level,
+            mode=base.mode or self._config.mode,
         )
         cwd_str = str(Path(cwd).expanduser().resolve()) if cwd is not None else str(self._cwd)
         client = await self._ensure_client()
@@ -405,7 +408,7 @@ class AgyManager:
             cwd=cwd_str,
             model=effective.model,
             thought_level=effective.thought_level,
-            mode=effective.mode,
+            mode=effective.mode or "auto",
             last_used_s=time.monotonic(),
             warnings=warnings,
             config_options=opts,
@@ -421,7 +424,7 @@ class AgyManager:
     def _store_handle(self, handle: AcpSessionHandle, effective: SessionSettings, warnings: tuple[str, ...]) -> None:
         handle.model = effective.model
         handle.thought_level = effective.thought_level
-        handle.mode = effective.mode
+        handle.mode = effective.mode or handle.mode
         handle.warnings = warnings
 
     async def _drop_handle(self, handle: AcpSessionHandle, *, close_remote: bool) -> None:

@@ -131,7 +131,7 @@ async def test_direct_loop_resumes_with_persisted_binding(tmp_path: Path) -> Non
     await loop(None, "ignored", "", [{"role": "user", "content": "hi"}], None, todo_sink=session)
     assert manager.last_ensure["resume"] == "acp-old"
     assert manager.last_ensure["settings"].model == "pinned-model"
-    assert manager.last_ensure["settings"].mode == "plan"
+    assert manager.last_ensure["settings"].mode is None  # mode follows live config, not the binding
 
 
 async def test_bash_notice_turn_falls_back_to_agent_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
