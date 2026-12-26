@@ -103,6 +103,20 @@ def _is_auto_message(sender: str, headers: dict[str, str]) -> str | None:
     return None
 
 
+DEFAULT_RATE_LIMIT_REPLIES = 10
+DEFAULT_RATE_LIMIT_WINDOW_S = 300.0  # 5 minutes
+
+
+def format_rate_limit_window(window_s: float) -> str:
+    """Format a rate-limit window duration concisely (e.g. '5m', '1h', '90s')."""
+    secs = max(1, round(window_s))
+    if secs % 3600 == 0:
+        return f"{secs // 3600}h"
+    if secs % 60 == 0:
+        return f"{secs // 60}m"
+    return f"{secs}s"
+
+
 class InboundGuard:
     """Policy engine enforcing sender allowlists, auth checks, loop protection, and rate limits."""
 
@@ -112,13 +126,23 @@ class InboundGuard:
         self_address: str,
         allowlist: Iterable[str],
         require_auth: bool = True,
-        max_replies_per_hour: int = 30,
+        max_replies_per_window: int | None = None,
+        rate_limit_window_s: float = DEFAULT_RATE_LIMIT_WINDOW_S,
+        max_replies_per_hour: int | None = None,
         internal_domains: Iterable[str] = (),
     ) -> None:
         self.self_address = extract_email_address(self_address)
         self.allowlist = frozenset(extract_email_address(addr) for addr in allowlist if str(addr).strip())
         self.require_auth = require_auth
-        self.max_replies_per_hour = max_replies_per_hour
+        limit = (
+            max_replies_per_window
+            if max_replies_per_window is not None
+            else (max_replies_per_hour if max_replies_per_hour is not None else DEFAULT_RATE_LIMIT_REPLIES)
+        )
+        self.max_replies_per_window = int(limit)
+        self.rate_limit_window_s = max(1.0, float(rate_limit_window_s))
+        # Backward-compatible alias for callers still referencing `max_replies_per_hour`.
+        self.max_replies_per_hour = self.max_replies_per_window
         # Domains whose locally submitted mail legitimately carries no
         # Authentication-Results header at all. This is an *explicit*
         # operator-trusted exception, not a default: it only waives the
@@ -166,11 +190,12 @@ class InboundGuard:
         return GuardDecision(GuardAction.ALLOW, "allowed")
 
     def check_outbound_rate(self, recent_count: int) -> GuardDecision:
-        """Evaluate whether sending another reply stays within the hourly thread limit."""
-        if recent_count >= self.max_replies_per_hour:
+        """Evaluate whether sending another reply stays within the rolling burst limit."""
+        if recent_count >= self.max_replies_per_window:
+            win = format_rate_limit_window(self.rate_limit_window_s)
             return GuardDecision(
                 GuardAction.RATE_LIMITED,
-                f"outbound limit reached ({recent_count}/{self.max_replies_per_hour} per hour)",
+                f"outbound limit reached ({recent_count}/{self.max_replies_per_window} per {win})",
             )
         return GuardDecision(GuardAction.ALLOW, "within rate limit")
 

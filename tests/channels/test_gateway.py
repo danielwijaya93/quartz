@@ -1953,13 +1953,23 @@ async def test_rate_limit_skips_llm_and_sends_one_notice(tmp_path: Path) -> None
         await gw.handle_message(_msg("m2", "Second"))
         await _wait_until(lambda: len(adapter.sent) == 2)
         assert llm_calls == 1
-        assert "Hourly reply limit reached (1/hr)" in adapter.sent[1].text
+        assert "Reply circuit breaker tripped (1 replies in 5m)" in adapter.sent[1].text
 
         # Third message still rate limited -> neither LLM nor a second notice sent
         await gw.handle_message(_msg("m3", "Third"))
         await _wait_until(lambda: _inbound_status(store, "m3") == "rate_limited")
         assert llm_calls == 1
         assert len(adapter.sent) == 2
+
+        # Once replies age outside the 5m rolling window, normal replies resume automatically
+        import time as _time
+
+        old_ts = _time.time() - 360.0
+        store._conn.execute("UPDATE outbox SET sent_at = ?", (old_ts,))
+        store._conn.commit()
+        await gw.handle_message(_msg("m4", "After 5m"))
+        await _wait_until(lambda: len(adapter.sent) == 3)
+        assert llm_calls == 2
     finally:
         await gw.shutdown()
 

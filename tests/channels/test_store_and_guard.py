@@ -268,9 +268,14 @@ class TestInboundGuard:
         assert guard.classify_mid_turn("stop\nplease also check logs") is ControlIntent.NORMAL
         assert guard.classify_mid_turn("any update?") is ControlIntent.NORMAL
 
-    def test_default_max_replies_per_hour_is_30(self) -> None:
+    def test_default_circuit_breaker_is_10_per_5m(self) -> None:
         guard = InboundGuard(self_address="bot@example.com", allowlist=["owner@example.com"])
-        assert guard.max_replies_per_hour == 30
+        assert guard.max_replies_per_window == 10
+        assert guard.max_replies_per_hour == 10
+        assert guard.rate_limit_window_s == 300.0
+        decision = guard.check_outbound_rate(10)
+        assert decision.action is GuardAction.RATE_LIMITED
+        assert "10/10 per 5m" in decision.reason
 
 
 class TestFormatHelpers:

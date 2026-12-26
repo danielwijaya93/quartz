@@ -20,7 +20,13 @@ from quartz.channels.format import (
     normalize_session_title,
     render_markdown_html,
 )
-from quartz.channels.guard import ControlIntent, InboundGuard
+from quartz.channels.guard import (
+    DEFAULT_RATE_LIMIT_REPLIES,
+    DEFAULT_RATE_LIMIT_WINDOW_S,
+    ControlIntent,
+    InboundGuard,
+    format_rate_limit_window,
+)
 from quartz.channels.store import ChannelStore
 from quartz.channels.types import (
     ChannelAdapter,
@@ -74,7 +80,8 @@ class GatewayConfig:
     effort: str | None = None
     idle_timeout_s: float = 1800.0
     catchup_interval_s: float = 300.0
-    max_replies_per_hour: int = 30
+    max_replies_per_hour: int = DEFAULT_RATE_LIMIT_REPLIES
+    rate_limit_window_s: float = DEFAULT_RATE_LIMIT_WINDOW_S
     ack_after_seconds: float = 45.0
     process_backlog: bool = False
 
@@ -656,6 +663,7 @@ class ThreadActor:
             self.store.count_recent_outbound,
             self.channel,
             self.thread_id,
+            window_s=self.guard.rate_limit_window_s,
         )
         decision = self.guard.check_outbound_rate(recent)
         if decision.allowed:
@@ -679,10 +687,11 @@ class ThreadActor:
         if self._rate_limit_notice_sent:
             return
         self._rate_limit_notice_sent = True
-        limit = self.guard.max_replies_per_hour
+        limit = self.guard.max_replies_per_window
+        win = format_rate_limit_window(self.guard.rate_limit_window_s)
         notice_text = (
-            f"Hourly reply limit reached ({limit}/hr) — pausing replies until the window resets. "
-            "Pass --max-replies-per-hour to adjust."
+            f"Reply circuit breaker tripped ({limit} replies in {win}) — pausing replies on this thread "
+            "until the window resets. Pass --max-replies / --rate-limit-window-seconds to adjust."
         )
         reply = OutboundReply(
             thread_id=self.thread_id,
@@ -1063,6 +1072,7 @@ class ThreadActor:
             self.store.count_recent_outbound,
             self.channel,
             self.thread_id,
+            window_s=self.guard.rate_limit_window_s,
         )
         decision = self.guard.check_outbound_rate(recent)
         if not decision.allowed:

@@ -134,10 +134,18 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
         help="Periodic catch-up poll interval in seconds (default: 300).",
     )
     parser.add_argument(
+        "--max-replies",
         "--max-replies-per-hour",
+        dest="max_replies_per_hour",
         type=int,
-        default=None if for_systemd else 30,
-        help="Maximum outbound replies allowed per hour per thread (default: 30).",
+        default=None if for_systemd else 10,
+        help="Maximum outbound replies allowed per rolling burst window per thread (default: 10).",
+    )
+    parser.add_argument(
+        "--rate-limit-window-seconds",
+        type=float,
+        default=None if for_systemd else 300.0,
+        help="Rolling circuit-breaker window in seconds for --max-replies (default: 300 = 5m).",
     )
     parser.add_argument(
         "--ack-after-seconds",
@@ -576,6 +584,7 @@ def render_systemd_unit(
     idle_minutes: float | None = None,
     catchup_seconds: float | None = None,
     max_replies_per_hour: int | None = None,
+    rate_limit_window_seconds: float | None = None,
     ack_after_seconds: float | None = None,
     state_db: Path | None = None,
     executable: str = "quartz",
@@ -665,6 +674,8 @@ def render_systemd_unit(
         cmd.extend(["--catchup-seconds", str(catchup_seconds)])
     if max_replies_per_hour is not None:
         cmd.extend(["--max-replies-per-hour", str(max_replies_per_hour)])
+    if rate_limit_window_seconds is not None:
+        cmd.extend(["--rate-limit-window-seconds", str(rate_limit_window_seconds)])
     if ack_after_seconds is not None:
         cmd.extend(["--ack-after-seconds", str(ack_after_seconds)])
     if state_db is not None:
@@ -803,11 +814,13 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             "--internal-domain with an explicit empty value to disable.",
             file=sys.stderr,
         )
+    window_s = float(getattr(args, "rate_limit_window_seconds", 300.0) or 300.0)
     guard = InboundGuard(
         self_address=inbox,
         allowlist=senders,
         require_auth=not args.allow_unauthenticated,
-        max_replies_per_hour=args.max_replies_per_hour,
+        max_replies_per_window=args.max_replies_per_hour,
+        rate_limit_window_s=window_s,
         internal_domains=internal_domains,
     )
     config = GatewayConfig(
@@ -818,6 +831,7 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         idle_timeout_s=args.idle_minutes * 60.0,
         catchup_interval_s=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
+        rate_limit_window_s=window_s,
         ack_after_seconds=float(getattr(args, "ack_after_seconds", 45.0)),
         process_backlog=args.process_backlog,
     )
@@ -926,6 +940,7 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         idle_minutes=args.idle_minutes,
         catchup_seconds=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
+        rate_limit_window_seconds=getattr(args, "rate_limit_window_seconds", None),
         ack_after_seconds=getattr(args, "ack_after_seconds", None),
         state_db=resolved_state_db,
         executable=shutil.which("quartz") or "quartz",
