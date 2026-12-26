@@ -14,7 +14,7 @@ import signal
 import sys
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from quartz.channels._common import SYSTEMD_UNIT_NAME, reject_newlines, sanitize_url
@@ -108,6 +108,12 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
     parser.add_argument("--provider", default=None, help="LLM provider override.")
     parser.add_argument("--model", default=None, help="Model override.")
     parser.add_argument("--effort", default=None, help="Reasoning effort override.")
+    parser.add_argument(
+        "--acp-direct",
+        action="store_true",
+        default=False,
+        help="Forward email turns directly to the configured ACP agent instead of the Quartz LLM loop.",
+    )
     parser.add_argument(
         "--idle-minutes",
         type=float,
@@ -211,10 +217,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_email_options(systemd_parser, for_systemd=True)
     systemd_parser.add_argument(
+        "--unit-name",
+        default=None,
+        help="Systemd unit file name (defaults to the email unit, or an ACP-specific unit with --acp-direct).",
+    )
+    systemd_parser.add_argument(
         "--install",
         action="store_true",
         default=False,
-        help=f"Write ~/.config/systemd/user/{SYSTEMD_UNIT_NAME} and print enable instructions.",
+        help="Write the systemd user unit and print enable instructions.",
     )
 
     doctor_parser = sub.add_parser(
@@ -549,6 +560,7 @@ def render_systemd_unit(
     password_file: Path = DEFAULT_PASSWORD_FILE,
     max_attachment_mb: float | None = None,
     internal_domains: list[str] | None = None,
+    acp_direct: bool = False,
 ) -> str:
     """Render a systemd user service unit for `quartz channel email` without embedding secrets."""
     work_dir = cwd if cwd is not None else Path.home()
@@ -602,6 +614,8 @@ def render_systemd_unit(
             "--cwd",
             str(work_dir),
         ]
+        if acp_direct:
+            cmd.append("--acp-direct")
         username = (jmap_username or "").strip()
         if username and username != inbox:
             cmd.extend(["--jmap-username", username])
@@ -658,7 +672,7 @@ def render_systemd_unit(
     )
 
 
-async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
+async def _run_gateway_with_signals(gateway: ChannelGateway, acp_manager: Any = None) -> None:
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
 
@@ -683,6 +697,9 @@ async def _run_gateway_with_signals(gateway: ChannelGateway) -> None:
         from quartz.mcp.pool import aclose_shared_host_mcp_pool
         from quartz.providers.http_pool import close_shared_async_http_clients
 
+        if acp_manager is not None:
+            with suppress(Exception):
+                await acp_manager.aclose()
         with suppress(Exception):
             await aclose_shared_host_mcp_pool()
         with suppress(Exception):
@@ -705,6 +722,11 @@ def _attach_channel_stderr_logging() -> None:
     if ch_logger.level == logging.NOTSET or ch_logger.level > logging.INFO:
         ch_logger.setLevel(logging.INFO)
     ch_logger.addHandler(handler)
+    acp_logger = logging.getLogger("quartz.acp")
+    acp_logger.propagate = False
+    if acp_logger.level == logging.NOTSET or acp_logger.level > logging.INFO:
+        acp_logger.setLevel(logging.INFO)
+    acp_logger.addHandler(handler)
 
 
 def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -764,10 +786,25 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         file=sys.stderr,
         flush=True,
     )
-    gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config)
+    loop_fn = None
+    acp_manager = None
+    if getattr(args, "acp_direct", False):
+        from quartz.acp.config import load_acp_config
+        from quartz.acp.manager import AgyManager
+        from quartz.core.acp_loop import make_direct_loop
+
+        acp_config = load_acp_config()
+        if not acp_config.enabled:
+            parser.error("--acp-direct requires ACP enabled in ~/.quartz/acp.json")
+        acp_manager = AgyManager(cwd=args.cwd, config=acp_config)
+        loop_fn = make_direct_loop(acp_manager)
+    gateway = ChannelGateway(adapter=adapter, store=store, guard=guard, config=config, loop_fn=loop_fn)
     try:
-        asyncio.run(_run_gateway_with_signals(gateway))
+        asyncio.run(_run_gateway_with_signals(gateway, acp_manager=acp_manager))
     finally:
+        if acp_manager is not None:
+            with suppress(Exception):
+                acp_manager.kill_sync()
         with suppress(Exception):
             close_shared_host_mcp_pool()
 
@@ -793,6 +830,18 @@ def _run_status_command(args: argparse.Namespace) -> None:
         print(f"{rec.channel:<10} {rec.thread_id:<36} {session_id:<24} {rec.status:<10} {rec.updated_at:<25} {subject}")
 
 
+def _resolve_systemd_unit_name(args: argparse.Namespace) -> str:
+    """Pick the unit file name so an --acp-direct install cannot clobber the email gateway unit."""
+    explicit = (getattr(args, "unit_name", None) or "").strip()
+    if explicit:
+        if "/" in explicit or chr(92) in explicit or ".." in explicit or chr(10) in explicit:
+            raise ValueError(f"Invalid systemd unit name: {explicit!r}")
+        return explicit if explicit.endswith(".service") else f"{explicit}.service"
+    if getattr(args, "acp_direct", False):
+        return "quartz-channel-agy.service"
+    return SYSTEMD_UNIT_NAME
+
+
 def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     inbox, senders = _require_inbox_and_allow(parser, args)
     transport = _resolve_transport(args, parser)
@@ -812,7 +861,8 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         idle_minutes=args.idle_minutes,
         catchup_seconds=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
-        state_db=args.state_db,
+        state_db=args.state_db
+        or (Path.home() / ".quartz" / "channels" / "agy-state.db" if getattr(args, "acp_direct", False) else None),
         executable=shutil.which("quartz") or "quartz",
         transport=transport,
         jmap_url=args.jmap_url,
@@ -820,18 +870,23 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         password_file=args.password_file,
         max_attachment_mb=args.max_attachment_mb,
         internal_domains=_resolve_internal_domains(args, inbox),
+        acp_direct=bool(getattr(args, "acp_direct", False)),
     )
     if not args.install:
         print(unit, end="")
         return
 
-    unit_path = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
+    try:
+        unit_name = _resolve_systemd_unit_name(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    unit_path = Path.home() / ".config" / "systemd" / "user" / unit_name
     unit_path.parent.mkdir(parents=True, exist_ok=True)
     unit_path.write_text(unit, encoding="utf-8")
     print(f"Wrote {unit_path}")
     print("Run the following commands to enable and start it:")
     print("  systemctl --user daemon-reload")
-    print(f"  systemctl --user enable --now {SYSTEMD_UNIT_NAME}")
+    print(f"  systemctl --user enable --now {unit_name}")
 
 
 def _resolve_send_recipient(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:

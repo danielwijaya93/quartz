@@ -17,6 +17,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/herdr.py` | Background subagent worker orchestration and OSC 7501 / `herdr-core` integration |
 | `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
 | `src/quartz/mcp/` | MCP client and connection pool |
+| `src/quartz/acp/` | ACP (Agent Client Protocol) client for external coding agents, session manager, and direct-loop bridge config |
 | `src/quartz/storage/` | Embedded SQLite WAL database engine and schema migrations |
 | `src/quartz/auth/` | Thread-safe atomic `auth.json` credential storage |
 | `tests/` | Pytest suite mirroring `src/quartz/` (`auth/`, `channels/`, `core/`, `tui/`, `kernel/`, etc.) |
@@ -32,6 +33,7 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
 | Email channels (JMAP / Stalwart / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `setup.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
+| Direct-agent email mode (ACP forwarding, session binding) | `src/quartz/core/acp_loop.py`, `src/quartz/acp/client.py`, `src/quartz/acp/manager.py`, `src/quartz/acp/config.py`, `src/quartz/channels/cli.py` (`--acp-direct`) |
 | Mobile biometric sudo (`quartz sudo` / `sudo-req`) | `src/quartz/sudo/broker.py`, `web.py`, `webauthn.py`, `protocol.py`, `notifier.py`, `setup.py`, `cli.py` |
 
 ## Architecture Rules

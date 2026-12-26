@@ -98,7 +98,7 @@ def test_core_never_imports_a_front_end() -> None:
     assert offenders == []
 
 
-_SUBPACKAGES = ("storage", "auth", "mcp", "providers", "kernel", "core", "tui", "channels", "cli")
+_SUBPACKAGES = ("storage", "auth", "mcp", "acp", "providers", "kernel", "core", "tui", "channels", "cli")
 
 
 def _subpackage_of(module: str) -> str | None:
@@ -166,26 +166,30 @@ def test_storage_layer_boundaries() -> None:
     assert (
         _forbidden_edges(
             "storage",
-            ("auth", "mcp", "providers", "kernel", "core", "tui", "channels", "cli", "fastapi", "rich"),
+            ("auth", "mcp", "acp", "providers", "kernel", "core", "tui", "channels", "cli", "fastapi", "rich"),
         )
         == []
     )
 
 
 def test_auth_layer_boundaries() -> None:
-    assert _forbidden_edges("auth", ("providers", "kernel", "core", "tui", "channels", "cli")) == []
+    assert _forbidden_edges("auth", ("acp", "providers", "kernel", "core", "tui", "channels", "cli")) == []
 
 
 def test_providers_layer_boundaries() -> None:
-    assert _forbidden_edges("providers", ("core", "kernel", "tui", "channels", "cli")) == []
+    assert _forbidden_edges("providers", ("acp", "core", "kernel", "tui", "channels", "cli")) == []
 
 
 def test_kernel_layer_boundaries() -> None:
-    assert _forbidden_edges("kernel", ("core", "providers", "auth", "tui", "channels", "cli")) == []
+    assert _forbidden_edges("kernel", ("acp", "core", "providers", "auth", "tui", "channels", "cli")) == []
 
 
 def test_mcp_layer_boundaries() -> None:
-    assert _forbidden_edges("mcp", ("core", "kernel", "providers", "auth", "tui", "channels", "cli")) == []
+    assert _forbidden_edges("mcp", ("acp", "core", "kernel", "providers", "auth", "tui", "channels", "cli")) == []
+
+
+def test_acp_layer_boundaries() -> None:
+    assert _forbidden_edges("acp", ("core", "kernel", "providers", "auth", "tui", "channels", "cli", "mcp", "rich", "fastapi")) == []
 
 
 def test_core_layer_boundaries() -> None:
@@ -193,7 +197,7 @@ def test_core_layer_boundaries() -> None:
 
 
 def test_tui_layer_boundaries() -> None:
-    assert _forbidden_edges("tui", ("channels", "cli", "fastapi", "auth", "mcp", "providers", "kernel")) == []
+    assert _forbidden_edges("tui", ("channels", "cli", "fastapi", "auth", "mcp", "acp", "providers", "kernel")) == []
 
 
 def test_channels_layer_boundaries() -> None:

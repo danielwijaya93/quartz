@@ -1,0 +1,182 @@
+"""Direct-loop tests: forwarding, binding persistence timing, fallback, abort."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from quartz.acp.config import acp_config_from_dict
+from quartz.acp.manager import AgyManager
+from quartz.acp.types import AgyResult
+from quartz.core.acp_loop import extract_prompt_blocks, make_direct_loop
+from quartz.core.events import TurnObserver
+from quartz.core.loop import TurnAborted
+
+FAKE = Path(__file__).parent / "fake_agy.py"
+
+
+class _Observer(TurnObserver):
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.tools: list[str] = []
+        self.thinking: list[str] = []
+
+    def on_text_delta(self, text: str) -> None:
+        self.text.append(text)
+
+    def on_thinking_delta(self, text: str) -> None:
+        self.thinking.append(text)
+
+    def on_tool_call(self, tool_call_id: str, code: str) -> None:
+        self.tools.append(code)
+
+
+class _SessionStub:
+    def __init__(self) -> None:
+        self.id = "q-session-1"
+        self.acp_session_id: str | None = None
+        self.acp_cwd: str | None = None
+        self.acp_model: str | None = None
+        self.acp_thought_level: str | None = None
+        self.acp_mode: str | None = None
+        self.binding_calls: list[dict[str, object]] = []
+
+    def set_acp_binding(self, *, session_id, cwd, model=None, thought_level=None, mode=None) -> None:
+        self.binding_calls.append(
+            {"session_id": session_id, "cwd": cwd, "model": model, "thought_level": thought_level, "mode": mode}
+        )
+        self.acp_session_id = session_id
+        self.acp_cwd = cwd
+        self.acp_model = model
+        self.acp_thought_level = thought_level
+        self.acp_mode = mode
+
+    def set_todos(self, todos):
+        return todos
+
+
+class _StubManager:
+    def __init__(self, tmp_path: Path, *, stop_reason: str = "end_turn", abort_event: asyncio.Event | None = None) -> None:
+        self.config = acp_config_from_dict({})
+        self._tmp = tmp_path
+        self._stop_reason = stop_reason
+        self._abort_event = abort_event
+        self.prompt_calls: list[dict[str, object]] = []
+        self.binding_seen_at_prompt: str | None = None
+        self.session_ref: _SessionStub | None = None
+
+    async def ensure_session(self, key, *, cwd=None, settings=None, resume_session_id=None):
+        self.last_ensure = {"key": key, "cwd": cwd, "settings": settings, "resume": resume_session_id}
+        return SimpleNamespace(
+            session_id="acp-sid-1", cwd=str(self._tmp), model="fake-model", thought_level="low", mode="plan"
+        )
+
+    async def prompt(self, handle, blocks, *, timeout=None, abort_event=None, on_update=None):
+        self.prompt_calls.append({"blocks": blocks, "session_id": handle.session_id})
+        if self.session_ref is not None:
+            self.binding_seen_at_prompt = self.session_ref.acp_session_id
+        if on_update is not None:
+            on_update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
+            on_update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read file", "kind": "read"})
+            on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "agent reply"}})
+        if self._abort_event is not None:
+            self._abort_event.set()
+        return AgyResult(text="agent reply", stop_reason=self._stop_reason, session_id=handle.session_id)
+
+
+async def test_direct_loop_forwards_and_persists_binding_first(tmp_path: Path) -> None:
+    manager = _StubManager(tmp_path)
+    session = _SessionStub()
+    manager.session_ref = session
+    observer = _Observer()
+    messages = [{"role": "user", "content": "fix the tests"}]
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    reply, updated, tokens = await loop(
+        None, "ignored", "", messages, None, observer=observer, todo_sink=session,
+    )
+    assert reply == "agent reply"
+    assert tokens == 0
+    assert updated[-1] == {"role": "assistant", "content": "agent reply"}
+    assert manager.binding_seen_at_prompt == "acp-sid-1"
+    assert session.binding_calls[0]["session_id"] == "acp-sid-1"
+    assert observer.text == ["agent reply"]
+    assert observer.thinking == ["thinking"]
+    assert observer.tools == ["Read file"]
+    assert manager.prompt_calls[0]["blocks"] == [{"type": "text", "text": "fix the tests"}]
+
+
+async def test_direct_loop_resumes_with_persisted_binding(tmp_path: Path) -> None:
+    manager = _StubManager(tmp_path)
+    session = _SessionStub()
+    session.acp_session_id = "acp-old"
+    session.acp_cwd = str(tmp_path)
+    session.acp_model = "pinned-model"
+    session.acp_thought_level = "low"
+    session.acp_mode = "plan"
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    await loop(None, "ignored", "", [{"role": "user", "content": "hi"}], None, todo_sink=session)
+    assert manager.last_ensure["resume"] == "acp-old"
+    assert manager.last_ensure["settings"].model == "pinned-model"
+    assert manager.last_ensure["settings"].mode == "plan"
+
+
+async def test_bash_notice_turn_falls_back_to_agent_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _StubManager(tmp_path)
+    called: dict[str, object] = {}
+
+    async def _fake_agent_loop(*args, **kwargs):
+        called["args"] = args
+        called["kwargs"] = kwargs
+        return ("fallback reply", args[3], 7)
+
+    monkeypatch.setattr("quartz.core.acp_loop.agent_loop", _fake_agent_loop)
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    messages = [{"role": "user", "content": "[bash-done pid=1] finished"}]
+    reply, _updated, tokens = await loop(None, "m", "s", messages, None, todo_sink=_SessionStub())
+    assert reply == "fallback reply"
+    assert tokens == 7
+    assert manager.prompt_calls == []
+
+
+async def test_abort_appends_marker_and_raises(tmp_path: Path) -> None:
+    abort = asyncio.Event()
+    manager = _StubManager(tmp_path, stop_reason="cancelled", abort_event=abort)
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    messages = [{"role": "user", "content": "long task"}]
+    with pytest.raises(TurnAborted):
+        await loop(None, "m", "", messages, None, todo_sink=_SessionStub(), abort_event=abort)
+    assert messages[-1] == {"role": "assistant", "content": "[aborted by user]"}
+
+
+def test_extract_blocks_image_data_url() -> None:
+    text, blocks = extract_prompt_blocks(
+        [
+            {"type": "text", "text": "look at this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+        ]
+    )
+    assert text == "look at this"
+    assert blocks[0] == {"type": "text", "text": "look at this"}
+    assert blocks[1] == {"type": "image", "mimeType": "image/png", "data": "QUJD"}
+
+
+async def test_direct_loop_end_to_end_with_fake_agent(tmp_path: Path) -> None:
+    config = acp_config_from_dict({"mode": "plan", "thought_level": "low"})
+    manager = AgyManager(
+        tmp_path, config, command_argv=(sys.executable, str(FAKE), "--fake-behavior=echo")
+    )
+    try:
+        loop = make_direct_loop(manager)
+        session = _SessionStub()
+        reply, updated, _tokens = await loop(
+            None, "ignored", "", [{"role": "user", "content": "hello there"}], None, todo_sink=session,
+        )
+    finally:
+        await manager.aclose()
+    assert "echo: hello there" in reply
+    assert session.acp_session_id is not None and session.acp_session_id.startswith("fake-session-")
+    assert updated[-1]["content"] == reply

@@ -8,12 +8,15 @@ parses its flags here; the flows it runs are interactive and live in
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from quartz.providers.catalog import PROVIDERS
 
-__all__ = ["_handle_auth_cli", "_handle_mcp_cli"]
+__all__ = ["_handle_acp_cli", "_handle_auth_cli", "_handle_mcp_cli"]
 
 
 def _console() -> Any:
@@ -249,3 +252,55 @@ def _handle_mcp_cli(argv: list[str]) -> None:
                 console.print(f"[green]Logged out of MCP server '{escape(args.name)}'[/green]")
             else:
                 console.print(f"[dim]No stored OAuth credentials for '{escape(args.name)}'[/dim]")
+
+
+def _build_acp_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quartz acp",
+        description="Drive an external ACP agent (no prompt is sent by `doctor`)",
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+    doctor = sub.add_parser(
+        "doctor",
+        help="Check the ACP agent binary, initialize it, and probe a session (sends no prompt)",
+    )
+    doctor.add_argument("--cwd", type=Path, default=Path.cwd(), help="Workspace directory for the probe session.")
+    doctor.add_argument("--json", action="store_true", help="Print the report as JSON.")
+    return parser
+
+
+async def _acp_doctor(cwd: Path) -> Any:
+    from quartz.acp.config import load_acp_config
+    from quartz.acp.manager import AgyManager
+
+    manager = AgyManager(cwd, load_acp_config())
+    try:
+        return await manager.doctor()
+    finally:
+        await manager.aclose()
+
+
+def _handle_acp_cli(argv: list[str]) -> None:
+    args = _build_acp_parser().parse_args(argv)
+    if args.action != "doctor":
+        return
+    report = asyncio.run(_acp_doctor(args.cwd))
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        console = _console()
+        escape = _escape
+        if report.found and report.error is None:
+            console.print(
+                f"[green]ACP agent found:[/green] {escape(str(report.command))} "
+                f"({escape(str(report.agent_name or 'unknown'))} {escape(str(report.agent_version or ''))})"
+            )
+            console.print(f"Models: {escape(', '.join(report.models) or '(none reported)')}")
+            console.print(f"Modes: {escape(', '.join(report.modes) or '(none reported)')}")
+            console.print(f"Thought levels: {escape(', '.join(report.thought_levels) or '(none reported)')}")
+            console.print(f"Auth methods: {escape(', '.join(report.auth_method_ids) or '(none reported)')}")
+        else:
+            console.print(f"[red]ACP doctor failed for {escape(str(report.command))}:[/red] {escape(str(report.error or 'not found'))}")
+            console.print("Install the agent CLI (or fix `command` in ~/.quartz/acp.json), then run `agy acp --login` once in a terminal.")
+    if not report.found or report.error is not None:
+        sys.exit(1)

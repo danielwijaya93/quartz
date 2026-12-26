@@ -39,7 +39,7 @@ def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:
             session.todos = normalize_todos(rec.get("todos"))
         except ValueError:
             session.todos = []
-    for _field in ("provider", "model", "effort"):
+    for _field in ("provider", "model", "effort", "acp_session_id", "acp_cwd", "acp_model", "acp_thought_level", "acp_mode"):
         if _field in rec:
             _raw = rec.get(_field)
             setattr(

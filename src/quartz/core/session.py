@@ -115,6 +115,14 @@ class Session:
         self.provider: str | None = None
         self.model: str | None = None
         self.effort: str | None = None
+        # Pinned ACP (direct-agent) binding for this session: the external
+        # agent session to resume on the next direct turn, plus the
+        # settings it was created with. All None on ordinary sessions.
+        self.acp_session_id: str | None = None
+        self.acp_cwd: str | None = None
+        self.acp_model: str | None = None
+        self.acp_thought_level: str | None = None
+        self.acp_mode: str | None = None
         self.todos: list[dict[str, str]] = []
         self._seen_todo_meta: bool = False
         self._persisted_count = 0
@@ -212,6 +220,37 @@ class Session:
     def set_effort(self, effort: str) -> None:
         """Persist this session's reasoning effort (see `set_model_config`)."""
         self.set_model_config(effort=effort)
+
+    def set_acp_binding(
+        self,
+        *,
+        session_id: str,
+        cwd: str,
+        model: str | None = None,
+        thought_level: str | None = None,
+        mode: str | None = None,
+    ) -> None:
+        """Persist (or replace) this session's direct-agent ACP binding in meta.
+
+        Called by the direct ACP loop immediately after an agent session
+        is created or recovered, before any prompt runs, so an aborted
+        turn can never desync the persisted binding from the live one.
+        ``None`` model/thought/mode clear those fields.
+        """
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("acp session_id must be a non-empty string.")
+        if not isinstance(cwd, str) or not cwd.strip():
+            raise ValueError("acp cwd must be a non-empty string.")
+        values = {
+            "acp_session_id": session_id.strip(),
+            "acp_cwd": cwd.strip(),
+            "acp_model": model.strip() if isinstance(model, str) and model.strip() else None,
+            "acp_thought_level": thought_level.strip() if isinstance(thought_level, str) and thought_level.strip() else None,
+            "acp_mode": mode.strip() if isinstance(mode, str) and mode.strip() else None,
+        }
+        for field, value in values.items():
+            setattr(self, field, value)
+        self._update_meta_fields(values)
 
     def set_todos(self, todos: list[dict[str, str]]) -> list[dict[str, str]]:
         """Store the todo list and persist it in meta.
