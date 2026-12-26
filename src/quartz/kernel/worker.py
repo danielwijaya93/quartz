@@ -212,6 +212,31 @@ class KernelWorker:
         return str(msg) if msg else "Todo list updated."
 
     async def _exec_cell(self, cell_id: str, code: str) -> dict[str, Any]:
+        # Stream bounded stdout chunks so timed-out cells still return partial output.
+        chunk_buf: list[str] = []
+        chunk_chars = 0
+        last_flush = 0.0
+
+        def _flush_chunk(force: bool = False) -> None:
+            nonlocal chunk_chars, last_flush
+            if not chunk_buf:
+                return
+            now = time.monotonic()
+            if not force and chunk_chars < 512 and (now - last_flush) < 0.15:
+                return
+            text = "".join(chunk_buf)
+            chunk_buf.clear()
+            chunk_chars = 0
+            last_flush = now
+            self._channel.send({"type": "stdout_chunk", "id": cell_id, "text": text[-8192:]})
+
+        def _on_stdout(text: str) -> None:
+            nonlocal chunk_chars
+            chunk_buf.append(text)
+            chunk_chars += len(text)
+            if "\n" in text or chunk_chars >= 512:
+                _flush_chunk()
+
         try:
             async with self._exec_lock:
                 namespace = self._build_namespace()
@@ -222,8 +247,10 @@ class KernelWorker:
                     base_cwd=self._base_cwd,
                     on_enter=self._active_cell_ids.add,
                     on_exit=self._active_cell_ids.discard,
+                    on_stdout=_on_stdout,
                 )
         except asyncio.CancelledError:
+            _flush_chunk(force=True)
             return self._cell_result(cell_id, False, "", "KeyboardInterrupt: cell execution cancelled\n", None, [])
 
     def _cell_result(

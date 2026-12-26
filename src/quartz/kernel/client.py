@@ -162,12 +162,42 @@ class KernelClient(BaseKernel):
         except Exception:
             logger.debug("One-shot cell stderr reader ended", exc_info=True)
 
+    def _dispatch_cell_frame(
+        self,
+        msg: KernelRpcFrame,
+        write_fn: Any,
+        result_fut: asyncio.Future[KernelRpcFrame],
+        rpc_tasks: set[asyncio.Task[None]],
+        stdout_tail: deque[str] | None,
+    ) -> bool:
+        """Handle one JSON frame from a one-shot cell worker; return True when exec_result arrives."""
+        msg_type = msg.get("type")
+        if msg_type == "host_request":
+            task = asyncio.create_task(self._host_rpc.handle_request(msg, write_fn))
+            rpc_tasks.add(task)
+            task.add_done_callback(rpc_tasks.discard)
+            return False
+        if msg_type == "host_cancel":
+            self._host_rpc.cancel_request(str(msg.get("id") or ""))
+            return False
+        if msg_type == "stdout_chunk":
+            if stdout_tail is not None and (chunk_text := str(msg.get("text") or "")):
+                stdout_tail.append(chunk_text)
+            return False
+        if msg_type == "exec_result":
+            if not result_fut.done():
+                result_fut.set_result(msg)
+            return True
+        self._handle_common_proto_message(dict(msg))
+        return False
+
     async def _read_cell_stdout(
         self,
         proc: asyncio.subprocess.Process,
         stream: asyncio.StreamReader,
         result_fut: asyncio.Future[KernelRpcFrame],
         rpc_tasks: set[asyncio.Task[None]],
+        stdout_tail: deque[str] | None = None,
     ) -> None:
         def _write(frame: dict[str, Any]) -> None:
             self._write_stdin_frame(proc, frame)
@@ -181,19 +211,8 @@ class KernelClient(BaseKernel):
                     msg: KernelRpcFrame = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                msg_type = msg.get("type")
-                if msg_type == "host_request":
-                    task = asyncio.create_task(self._host_rpc.handle_request(msg, _write))
-                    rpc_tasks.add(task)
-                    task.add_done_callback(rpc_tasks.discard)
-                elif msg_type == "host_cancel":
-                    self._host_rpc.cancel_request(str(msg.get("id") or ""))
-                elif msg_type == "exec_result":
-                    if not result_fut.done():
-                        result_fut.set_result(msg)
+                if self._dispatch_cell_frame(msg, _write, result_fut, rpc_tasks, stdout_tail):
                     return
-                else:
-                    self._handle_common_proto_message(dict(msg))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -256,13 +275,15 @@ class KernelClient(BaseKernel):
         proc: asyncio.subprocess.Process,
         timeout: float | None,
         stderr_tail: deque[str],
+        stdout_tail: deque[str] | None = None,
     ) -> KernelRpcFrame:
+        partial_stdout = "".join(stdout_tail)[-8192:] if stdout_tail else ""
         if cell_id in self._interrupted_cells:
             return {
                 "type": "exec_result",
                 "id": cell_id,
                 "ok": False,
-                "stdout": "",
+                "stdout": partial_stdout,
                 "stderr": "KeyboardInterrupt: cell execution interrupted\n",
                 "result": None,
             }
@@ -273,14 +294,14 @@ class KernelClient(BaseKernel):
             hint = (
                 f"[hint] Cell timed out after {secs}s and was killed. Decide: re-call with a larger "
                 f"timeout (timeout={nxt:g}) if the work just needs longer, split it into smaller cells, "
-                "or run long work via bash(..., timeout=...) and poll with wait_job(pid). "
+                "or run long commands via bash(..., timeout=...) (use wait_job(pid) only if blocking; never poll). "
                 "Set timeout upfront for known long builds/tests/installs.\n"
             )
             return {
                 "type": "exec_result",
                 "id": cell_id,
                 "ok": False,
-                "stdout": "",
+                "stdout": partial_stdout,
                 "stderr": f"TimeoutError: cell execution timed out after {secs}s\n{hint}",
                 "result": None,
             }
@@ -329,10 +350,11 @@ class KernelClient(BaseKernel):
         io_loop = asyncio.get_running_loop()
         self._active_procs[cell_id] = proc
         stderr_tail: deque[str] = deque(maxlen=40)
+        stdout_tail: deque[str] = deque(maxlen=64)
         self._stderr_tail = stderr_tail
         result_fut: asyncio.Future[KernelRpcFrame] = io_loop.create_future()
         rpc_tasks: set[asyncio.Task[None]] = set()
-        stdout_task = asyncio.create_task(self._read_cell_stdout(proc, proc.stdout, result_fut, rpc_tasks))
+        stdout_task = asyncio.create_task(self._read_cell_stdout(proc, proc.stdout, result_fut, rpc_tasks, stdout_tail))
         stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr, stderr_tail))
         try:
             mcp_servers = self._host_rpc.list_allowed_mcp_servers() if self._host_mcp_enabled() else None
@@ -351,7 +373,7 @@ class KernelClient(BaseKernel):
             resp = await self._wait_for_result(result_fut, proc, timeout)
             if resp is not None:
                 return resp
-            return self._format_incomplete_cell(cell_id, proc, timeout, stderr_tail)
+            return self._format_incomplete_cell(cell_id, proc, timeout, stderr_tail, stdout_tail)
         finally:
             await self._cleanup_oneshot_proc(cell_id, proc, rpc_tasks, stdout_task, stderr_task)
 

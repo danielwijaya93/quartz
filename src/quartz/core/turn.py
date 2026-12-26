@@ -221,11 +221,18 @@ async def run_interactive_turn(
         await asyncio.to_thread(rt.kernel.interrupt)
         return TurnOutcome(TurnStatus.INTERRUPTED, elapsed_s=time.monotonic() - started)
     except Exception as exc:
-        rt.messages[:] = before_messages
-        rt.usage_stats.prompt_tokens = before_prompt_tokens
-        session = rt.active_session
-        if hasattr(session, "set_todos") and getattr(session, "todos", None) != before_todos:
-            session.set_todos(before_todos)
+        # Preserve completed tool steps on mid-turn errors so the model does not
+        # lose memory of file edits already applied to disk; roll back cleanly
+        # when the error occurred before any tool call completed.
+        completed_tools = any(m.get("role") == "tool" for m in rt.messages[len(before_messages) :])
+        if completed_tools:
+            await asyncio.to_thread(rt.persist)
+        else:
+            rt.messages[:] = before_messages
+            rt.usage_stats.prompt_tokens = before_prompt_tokens
+            session = rt.active_session
+            if hasattr(session, "set_todos") and getattr(session, "todos", None) != before_todos:
+                session.set_todos(before_todos)
         return TurnOutcome(TurnStatus.ERROR, elapsed_s=time.monotonic() - started, error=exc)
     elapsed = time.monotonic() - started
     completion_tokens = max(0, rt.usage_stats.total_completion_tokens - start_completion_tokens)

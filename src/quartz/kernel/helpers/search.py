@@ -6,6 +6,7 @@ import contextlib
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -68,22 +69,38 @@ def _rg_external(
     deadline = time.monotonic() + _RG_TIMEOUT
     lines: list[str] = []
     truncated = False
+    timed_out = threading.Event()
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as exc:
         return f"rg failed to start: {exc}"
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+    watchdog = threading.Timer(_RG_TIMEOUT, _on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
-            if time.monotonic() > deadline:
+            if timed_out.is_set() or time.monotonic() > deadline:
+                timed_out.set()
                 proc.kill()
-                proc.wait(timeout=1.0)
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=1.0)
                 return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
             lines.append(raw_line.rstrip("\r\n"))
             if len(lines) >= line_cap:
                 truncated = True
                 proc.terminate()
                 break
+        if timed_out.is_set() and not truncated:
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                proc.wait(timeout=1.0)
+            return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
         remaining = max(0.1, deadline - time.monotonic())
         try:
             stderr_text = proc.stderr.read() if proc.stderr is not None and not truncated else ""
@@ -96,6 +113,7 @@ def _rg_external(
                 return f"rg timed out after {_RG_TIMEOUT}s; narrow the pattern or path"
             rc = 0
     finally:
+        watchdog.cancel()
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 with contextlib.suppress(OSError):

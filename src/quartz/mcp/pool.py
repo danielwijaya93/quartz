@@ -28,6 +28,7 @@ from typing import Any
 
 from quartz.asyncbridge import AsyncBridge
 from quartz.mcp.config import default_mcp_config_path, project_mcp_config_path
+from quartz.mcp.oauth import default_mcp_auth_path
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ __all__ = [
 ]
 
 type _FileSig = tuple[str, bool, int, int, int]
-type _ConfigSig = tuple[_FileSig, _FileSig | None]
+type _ConfigSig = tuple[_FileSig, _FileSig | None, _FileSig]
 
 
 def _file_signature(path: Path) -> _FileSig:
@@ -90,7 +91,7 @@ def _configs_valid(effective_cwd: Path | None) -> bool:
 
 
 def _config_signature(effective_cwd: Path | None) -> _ConfigSig:
-    """Return the signature covering global MCP config and optional project override."""
+    """Return the signature covering global MCP config, optional project override, and OAuth token store."""
     global_path = default_mcp_config_path()
     global_sig = _file_signature(global_path)
     proj_sig: _FileSig | None = None
@@ -98,7 +99,8 @@ def _config_signature(effective_cwd: Path | None) -> _ConfigSig:
         proj_path = project_mcp_config_path(effective_cwd)
         if proj_path != global_path:
             proj_sig = _file_signature(proj_path)
-    return (global_sig, proj_sig)
+    auth_sig = _file_signature(default_mcp_auth_path())
+    return (global_sig, proj_sig, auth_sig)
 
 
 def _scope_key(cwd: Path | None) -> tuple[str, Path | None]:

@@ -475,7 +475,7 @@ class Session:
         except Exception:
             logger.debug("Session index write-through failed for %s", self.id, exc_info=True)
 
-    def save_messages(self, messages: list[dict[str, Any]], compacted: bool = False) -> None:
+    def save_messages(self, messages: list[dict[str, Any]], compacted: bool = False, *, sync: bool = True) -> None:
         with self._io_lock:
             if not messages and self._persisted_count == 0:
                 return
@@ -487,7 +487,7 @@ class Session:
                 id(messages[i]) != self._persisted_ids[i] for i in range(self._persisted_count)
             )
             if compacted or prefix_changed:
-                self._append_record({"type": "compaction", "messages": messages})
+                self._append_record({"type": "compaction", "messages": messages}, sync=sync)
                 self._persisted_count = len(messages)
                 self._persisted_ids = [id(m) for m in messages]
                 return
@@ -499,7 +499,8 @@ class Session:
                 ]
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
                     f.write("".join(lines_list))
-                self._sync_index()
+                if sync:
+                    self._sync_index()
                 self._persisted_ids.extend(id(m) for m in new_msgs)
             self._persisted_count = len(messages)
 

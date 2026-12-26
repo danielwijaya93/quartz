@@ -51,21 +51,22 @@ def _quartz_user_agent() -> str:
     return f"quartz/{get_version()}"
 
 
-def provider_request_headers(provider: str) -> dict[str, str]:
+def provider_request_headers(provider: str, *, session_id: str | None = None) -> dict[str, str]:
     """Extra request headers a provider asks clients to send.
 
     OpenCode Go monitors traffic for abuse that degrades shared capacity, so it
     wants a real client User-Agent ("not a generic SDK") and a stable
-    ``x-opencode-session`` per conversation for routing and prompt caching. One
-    id per client keeps it stable for a whole conversation, since a client is
-    rebuilt only when the model changes.
+    ``x-opencode-session`` per conversation for routing and prompt caching.
+    Binding it to the Quartz ``session_id`` keeps cache routing stable across
+    resumes too.
     """
     spec = PROVIDERS.get(provider)
     if spec is None or not spec.identify_client:
         return {}
     headers = {"User-Agent": _quartz_user_agent()}
     if spec.session_header:
-        headers[spec.session_header] = f"quartz-{uuid.uuid4().hex}"
+        sid = session_id.strip() if isinstance(session_id, str) and session_id.strip() else uuid.uuid4().hex
+        headers[spec.session_header] = f"quartz-{sid}"
     return headers
 
 

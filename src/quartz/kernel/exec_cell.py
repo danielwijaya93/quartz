@@ -139,6 +139,21 @@ def result_frame(
     }
 
 
+class _StreamingStringIO(io.StringIO):
+    """StringIO that also forwards written chunks to a lightweight callback."""
+
+    def __init__(self, on_chunk: Any = None) -> None:
+        super().__init__()
+        self._on_chunk = on_chunk
+
+    def write(self, s: str) -> int:
+        n = super().write(s)
+        if s and callable(self._on_chunk):
+            with contextlib.suppress(Exception):
+                self._on_chunk(s)
+        return n
+
+
 async def eval_cell(
     *,
     cell_id: str,
@@ -147,10 +162,12 @@ async def eval_cell(
     base_cwd: Path,
     on_enter: Any = None,
     on_exit: Any = None,
+    on_stdout: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one cell in *namespace*; returns the `exec_result` frame."""
     os.chdir(base_cwd)
-    stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+    stdout_buf: io.StringIO = _StreamingStringIO(on_stdout) if on_stdout is not None else io.StringIO()
+    stderr_buf = io.StringIO()
     cell_images: list[dict[str, str]] = []
     cell_files: list[dict[str, Any]] = []
     result_repr: str | None = None

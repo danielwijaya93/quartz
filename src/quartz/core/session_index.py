@@ -63,10 +63,11 @@ class SessionIndex:
     def __init__(self, db: QuartzDB) -> None:
         self._db = db
         self._sync_lock = threading.Lock()
-        # Set once a full directory sync has completed in this process. Reads
-        # sync at most once; after that, Session writes fold appends in via
-        # sync_file, so per-read rescans are unnecessary.
+        # Track the directory mtime_ns observed on the last sync_dir so new
+        # sessions created by other terminals / channels become visible without
+        # rescanning on every read when the directory is unchanged.
         self._initial_sync_done = False
+        self._synced_dir_sig: dict[Path, tuple[int, int]] = {}
 
     def invalidate_cache(self) -> None:
         """No-op kept for API compatibility; metadata is always read fresh from SQLite."""
@@ -121,9 +122,12 @@ class SessionIndex:
         if update_fts:
             conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
             if has_msgs_flag:
+                fts_title = (
+                    f"{item.name} {item.title}".strip() if item.name and item.name not in item.title else item.title
+                )
                 conn.execute(
                     "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
-                    (idx_rowid, item.session_id, item.title, item.content),
+                    (idx_rowid, item.session_id, fts_title, item.content),
                 )
         elif not has_msgs_flag:
             conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
@@ -153,7 +157,8 @@ class SessionIndex:
         idx_rowid = int(row["rowid"])
         cwd: str | None = str(row["cwd"]) or None
         origin = str(row["origin"])
-        name = str(row["name"] or "")
+        prev_name = str(row["name"] or "")
+        name = prev_name
         if delta.meta_patches:
             cwd, origin, name = _normalize_meta(delta.meta_patches, cwd=cwd, origin=origin, name=name)
 
@@ -168,7 +173,7 @@ class SessionIndex:
         added_text = "\n".join(delta.added_chunks)
         need_fts_update = (
             (new_has_msgs != prev_has_msgs)
-            or (new_has_msgs == 1 and new_title != prev_title)
+            or (new_has_msgs == 1 and (new_title != prev_title or name != prev_name))
             or (new_has_msgs == 1 and bool(added_text) and prev_chars < _MAX_FTS_CONTENT_CHARS)
         )
 
@@ -194,10 +199,11 @@ class SessionIndex:
                 else:
                     merged_content = prev_content
                 new_content_chars = len(merged_content)
+                fts_title = f"{name} {new_title}".strip() if name and name not in new_title else new_title
                 conn.execute("DELETE FROM sessions_fts WHERE rowid = ?", (idx_rowid,))
                 conn.execute(
                     "INSERT INTO sessions_fts (rowid, session_id, title, content) VALUES (?, ?, ?, ?)",
-                    (idx_rowid, delta.session_id, new_title, merged_content),
+                    (idx_rowid, delta.session_id, fts_title, merged_content),
                 )
             else:
                 new_content_chars = 0
@@ -306,10 +312,15 @@ class SessionIndex:
                 )
 
     def _sync_once(self, root: Path) -> None:
-        """Full directory sync, at most once per process (first read)."""
-        if self._initial_sync_done:
+        """Sync ``root`` on first read and whenever ``root``'s mtime or entry count changes."""
+        try:
+            sig = (root.stat().st_mtime_ns, len(os.listdir(root)))
+        except OSError:
+            sig = (-1, -1)
+        if self._initial_sync_done and self._synced_dir_sig.get(root) == sig:
             return
         self.sync_dir(root)
+        self._synced_dir_sig[root] = sig
 
     def sync_file(self, jsonl_path: Path) -> None:
         """Fold one file's latest append into the metadata index (the write-through path).

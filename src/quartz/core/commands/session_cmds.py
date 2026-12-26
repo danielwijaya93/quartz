@@ -38,7 +38,11 @@ __all__ = ["cmd_compact", "cmd_jobs", "cmd_schedule", "switch_session"]
 
 
 async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
-    """Load *session_id*, reset runtime counters, restart the kernel, and restore usage.
+    """Load *session_id*, swap session lock, rebind kernel scratch/session, and restore usage.
+
+    Because cells are stateless, switching sessions rebinds the session ID and
+    scratch directory without restarting the kernel (preserving running
+    background bash jobs, crons, and MCP servers).
 
     If the target session persisted its own provider/model/effort, the runtime
     switches to it (without touching the global default); a session with no
@@ -48,6 +52,9 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     old_session = rt.active_session
     sessions_dir = getattr(old_session, "sessions_dir", None)
     new_session, new_messages = Session.load(session_id, sessions_dir=sessions_dir)
+    swap_lock = getattr(rt, "swap_session_lock", None)
+    if callable(swap_lock):
+        swap_lock(new_session)
     if getattr(old_session, "id", None) and old_session.id != new_session.id:
         cancel_pending_auto_name(old_session.id)
     rt.active_session = new_session
@@ -58,7 +65,6 @@ async def switch_session(rt: AgentRuntime, session_id: str) -> Session:
     rt.pending_images.clear()
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
-    await asyncio.to_thread(rt.kernel.restart)
     sync_fn = getattr(rt, "sync_session_scratch", None)
     if callable(sync_fn):
         sync_fn()
@@ -406,7 +412,7 @@ async def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
     rt.total_elapsed_s = 0.0
     rt.turn_count = 0
     await asyncio.to_thread(rt.kernel.restart)
-    rt.active_session = Session.create(
+    new_session = Session.create(
         rt.cwd,
         sessions_dir=rt.active_session.sessions_dir,
         origin=rt.active_session.origin,
@@ -414,6 +420,10 @@ async def _cmd_reset(rt: AgentRuntime, arg: str) -> CommandResult | None:
         model=rt.model,
         effort=rt.effort,
     )
+    swap_lock = getattr(rt, "swap_session_lock", None)
+    if callable(swap_lock):
+        swap_lock(new_session)
+    rt.active_session = new_session
     herdr.session_changed(rt.active_session.id)
     sync_fn = getattr(rt, "sync_session_scratch", None)
     if callable(sync_fn):
@@ -456,12 +466,45 @@ def _cmd_scratch(rt: AgentRuntime, arg: str) -> CommandResult | None:
 
 @COMMAND_REGISTRY.register(
     "/jobs",
-    "List running background jobs (bash and cron) with status and output",
+    "List, tail, or kill background jobs (/jobs [tail <pid> [lines] | kill <pid>])",
+    usage="[tail <pid> [lines] | kill <pid>]",
     immediate=True,
+    arg_completions=(
+        ("tail", "Show recent output lines of a background job"),
+        ("kill", "Terminate a running background job or cron"),
+    ),
 )
 def cmd_jobs(rt: AgentRuntime, arg: str) -> CommandResult | None:
-    """List running background bash and cron jobs from the active kernel."""
-    del arg
+    """List, inspect, or kill running background bash and cron jobs from the active kernel."""
+    parts = arg.strip().split()
+    if parts:
+        sub = parts[0].lower()
+        if sub == "tail" and len(parts) >= 2:
+            raw_pid = parts[1]
+            pid: int | str = int(raw_pid) if raw_pid.isdigit() else raw_pid
+            lines = 50
+            if len(parts) >= 3:
+                try:
+                    lines = max(1, min(500, int(parts[2])))
+                except ValueError:
+                    return CommandResult.error(f"Invalid line count: {parts[2]!r}")
+            tail_fn = getattr(rt.kernel, "bash_tail", None)
+            if not callable(tail_fn):
+                return CommandResult.error("Kernel does not support job tailing.")
+            text = tail_fn(pid, lines)
+            return CommandResult.text(str(text) if text else f"(no output yet for job {raw_pid})")
+        if sub == "kill" and len(parts) == 2:
+            raw_pid = parts[1]
+            pid = int(raw_pid) if raw_pid.isdigit() else raw_pid
+            kill_fn = getattr(rt.kernel, "kill_bash", None)
+            if not callable(kill_fn):
+                return CommandResult.error("Kernel does not support killing jobs.")
+            res = kill_fn(pid)
+            if isinstance(res, dict) and res.get("ok") is False:
+                return CommandResult.error(str(res.get("error") or f"Could not kill job {raw_pid}"))
+            return CommandResult.text(f"Stopped job {raw_pid}.")
+        return CommandResult.error("Usage: /jobs | /jobs tail <pid> [lines] | /jobs kill <pid>")
+
     jobs = running_bash_jobs(rt)
     if not jobs:
         return CommandResult.text("No background jobs running.")

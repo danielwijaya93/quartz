@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import copy
 import json
@@ -21,6 +20,7 @@ from quartz.core.compact import (
     CompactionResult,
     compact_messages,
     estimate_context_tokens,
+    strip_reasoning,
 )
 from quartz.core.events import NO_OBSERVER, TurnObserver
 from quartz.core.images import MediaAttachment, prune_old_media
@@ -31,7 +31,6 @@ from quartz.core.session import repair_dangling_tool_calls
 from quartz.core.todo import (
     TodoItem,
     TodoStore,
-    apply_todo_update,
     normalize_todos,
     todo_items_from_messages,
 )
@@ -899,38 +898,39 @@ def _bind_todo_handler(
         return lambda: None
     caller_loop = asyncio.get_running_loop()
 
-    def _apply_on_caller(raw_todos: Any) -> dict[str, Any]:
+    async def _apply_async(raw_todos: Any) -> dict[str, Any]:
+        from quartz.core.todo import format_todo_progress_line, merge_todos
+
         sink_todos = getattr(todo_sink, "todos", None)
         if isinstance(sink_todos, list) and not sink_todos and current_todos:
             current_todos.clear()
-        stored, message = apply_todo_update(
-            raw_todos,
-            current_todos=current_todos,
-            observer=observer,
-            todo_sink=todo_sink,
-            progress=progress,
-        )
+        items = normalize_todos(raw_todos)
+        stored = merge_todos(current_todos, items)
+        if todo_sink is not None:
+            try:
+                payload = [dict(item) for item in stored]
+                if isinstance(todo_sink, TodoStore):
+                    await asyncio.to_thread(todo_sink.set_todos, payload)
+                else:
+                    await asyncio.to_thread(todo_sink, payload)  # type: ignore[arg-type]
+            except Exception as exc:
+                raise RuntimeError(f"Error persisting todo list: {exc}") from exc
+        current_todos[:] = stored
+        try:
+            observer.on_todo([dict(item) for item in stored])
+        except Exception:
+            logger.debug("TurnObserver.on_todo raised", exc_info=True)
+        progress.note_todo_update()
         step_todo_applied[0] = True
+        message = (
+            f"Todo list updated: {format_todo_progress_line(stored)} completed." if stored else "Todo list cleared."
+        )
         return {"todos": stored, "message": message}
 
     async def _handle_todo_rpc(raw_todos: Any) -> dict[str, Any]:
         if asyncio.get_running_loop() is caller_loop:
-            return _apply_on_caller(raw_todos)
-        cfut: concurrent.futures.Future[dict[str, Any]] = concurrent.futures.Future()
-
-        def _run() -> None:
-            if cfut.cancelled() or cfut.done():
-                return
-            try:
-                result = _apply_on_caller(raw_todos)
-            except BaseException as exc:
-                if not cfut.done():
-                    cfut.set_exception(exc)
-            else:
-                if not cfut.done():
-                    cfut.set_result(result)
-
-        caller_loop.call_soon_threadsafe(_run)
+            return await _apply_async(raw_todos)
+        cfut = asyncio.run_coroutine_threadsafe(_apply_async(raw_todos), caller_loop)
         return await asyncio.wrap_future(cfut)
 
     setter(_handle_todo_rpc)
@@ -1034,6 +1034,7 @@ async def agent_loop(
     compact_threshold = max(4096, max_context_tokens - compact_reserve_tokens)
     overflow_recoveries = 0
     loop_step = 0
+    pending_meter: Mapping[str, Any] | None = None
     active_usage = usage_stats if usage_stats is not None else TurnUsage()
     known_cost = lookup_pricing(model) is not None
     raw_sid = getattr(todo_sink, "id", None) or getattr(observer, "session_id", None)
@@ -1068,7 +1069,13 @@ async def agent_loop(
             if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
                 messages.append(update_request)
 
-            full_messages = [{"role": "system", "content": system_prompt}, *prune_old_media(messages)]
+            wire_messages = strip_reasoning(prune_old_media(messages))
+            full_messages: list[Mapping[str, Any]] = [{"role": "system", "content": system_prompt}, *wire_messages]
+            if pending_meter is not None:
+                if update_request is not None and len(full_messages) >= 2:
+                    full_messages.insert(-1, pending_meter)
+                else:
+                    full_messages.append(pending_meter)
             try:
                 assistant_dict, usage = await _call_model(
                     client,
@@ -1148,16 +1155,14 @@ async def agent_loop(
                     if last_prompt_tokens > 0
                     else system_tokens + estimate_context_tokens(messages)
                 )
-                messages.append(
-                    meter_message(
-                        step=loop_step,
-                        context_tokens=current_ctx,
-                        max_context_tokens=max_context_tokens,
-                        total_input_tokens=active_usage.total_prompt_tokens,
-                        total_cached_tokens=active_usage.total_cached_tokens,
-                        total_output_tokens=active_usage.total_completion_tokens,
-                        total_cost_usd=active_usage.total_cost_usd if known_cost else None,
-                    )
+                pending_meter = meter_message(
+                    step=loop_step,
+                    context_tokens=current_ctx,
+                    max_context_tokens=max_context_tokens,
+                    total_input_tokens=active_usage.total_prompt_tokens,
+                    total_cached_tokens=active_usage.total_cached_tokens,
+                    total_output_tokens=active_usage.total_completion_tokens,
+                    total_cost_usd=active_usage.total_cost_usd if known_cost else None,
                 )
     finally:
         unbind_todo()

@@ -103,6 +103,7 @@ class AgentRuntime:
     session_state: SessionState
     view_config: ViewConfig
     pending_images: list[ImageAttachment]
+    session_lock: Any
 
     provider_name: _Delegate[str] = _Delegate("model_config", "provider_name")
     model: _Delegate[str] = _Delegate("model_config", "model")
@@ -213,6 +214,7 @@ class AgentRuntime:
         self.view_config = view_config
         self.options = options
         self.pending_images = pending_images
+        self.session_lock = None
 
     @classmethod
     def from_configs(
@@ -263,22 +265,65 @@ class AgentRuntime:
         self.system_prompt = prompt
         return prompt
 
+    def attach_session_lock(self, lock: Any) -> None:
+        """Register the currently held `SessionLock` so session switches can hand it off cleanly."""
+        self.session_lock = lock
+
+    def release_session_lock(self) -> None:
+        """Release and clear the currently held `SessionLock`, if any."""
+        lock = getattr(self, "session_lock", None)
+        self.session_lock = None
+        if lock is not None:
+            with contextlib.suppress(Exception):
+                lock.release()
+
+    def swap_session_lock(self, new_session: Session) -> None:
+        """Acquire a lock on *new_session* and release the previous lock when lock tracking is active."""
+        old_lock = getattr(self, "session_lock", None)
+        if old_lock is None:
+            return
+        if getattr(old_lock, "session_id", None) == getattr(new_session, "id", None):
+            return
+        new_lock = new_session.acquire_lock()
+        self.session_lock = new_lock
+        with contextlib.suppress(Exception):
+            old_lock.release()
+
     def sync_session_scratch(self) -> Path | None:
-        """Bind the active session's scratch directory into the kernel and system prompt."""
+        """Bind the active session's scratch directory and session ID into the kernel and system prompt."""
         sdir = self.scratch_dir
-        if sdir is not None and self.kernel is not None:
+        session = getattr(self, "active_session", None)
+        sid = getattr(session, "id", None)
+        if self.kernel is not None:
             configure_fn = getattr(self.kernel, "configure", None)
             if callable(configure_fn):
-                with contextlib.suppress(TypeError):
-                    configure_fn(scratch_dir=sdir)
+                cfg_kwargs: dict[str, Any] = {}
+                if sdir is not None:
+                    cfg_kwargs["scratch_dir"] = sdir
+                if isinstance(sid, str) and sid.strip():
+                    if self.channel:
+                        cfg_kwargs["session_id"] = sid
+                    else:
+                        cfg_kwargs["env_session_id"] = sid
+                if cfg_kwargs:
+                    try:
+                        configure_fn(**cfg_kwargs)
+                    except TypeError:
+                        if sdir is not None:
+                            with contextlib.suppress(TypeError):
+                                configure_fn(scratch_dir=sdir)
         self.rebuild_system_prompt()
         return sdir
 
     def persist(self, *, compacted: bool = False) -> None:
-        """Persist conversation messages and usage statistics."""
-        self.active_session.save_messages(self.messages, compacted=compacted)
-        if self.usage_stats.prompt_tokens > 0 or self.usage_stats.total_prompt_tokens > 0:
-            self.active_session.save_usage(self.usage_stats.to_dict())
+        """Persist conversation messages and usage statistics with a single index sync."""
+        has_usage = self.usage_stats.prompt_tokens > 0 or self.usage_stats.total_prompt_tokens > 0
+        try:
+            self.active_session.save_messages(self.messages, compacted=compacted, sync=not has_usage)
+        except TypeError:
+            self.active_session.save_messages(self.messages, compacted=compacted)
+        if has_usage:
+            self.active_session.save_usage(self.usage_stats.to_dict(), sync=True)
 
     async def compact(self, focus: str | None = None) -> CompactionResult:
         """Compact older messages while keeping the kernel alive."""

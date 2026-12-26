@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import dataclasses
 import json
@@ -370,9 +371,22 @@ class OpenAIProvider:
             or getattr(client, "is_closed", False)
             or (self._async_loop is not None and self._async_loop is not loop)
         ):
+            old_client = client
+            old_loop = self._async_loop
+            old_owned = self._owns_async_http
             client = build_async_http_client(self._timeout)
             self._async_client = client
             self._owns_async_http = True
+            if (
+                old_client is not None
+                and old_owned
+                and not getattr(old_client, "is_closed", False)
+                and old_loop is not None
+                and old_loop.is_running()
+                and not old_loop.is_closed()
+            ):
+                with contextlib.suppress(RuntimeError):
+                    old_loop.call_soon_threadsafe(old_loop.create_task, old_client.aclose())
         self._async_loop = loop
         return client
 
@@ -384,24 +398,29 @@ class OpenAIProvider:
         }
 
     def _prepare_messages(self, messages: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
-        if not self.capabilities.video_as_file:
-            return messages
         rewritten: list[Mapping[str, Any]] | None = None
+        rewrite_video = self.capabilities.video_as_file
         for idx, msg in enumerate(messages):
+            has_display_reasoning = "reasoning" in msg
             content = msg.get("content")
-            if not isinstance(content, list) or not any(
-                isinstance(p, Mapping) and p.get("type") == "video_url" for p in content
-            ):
+            has_video = (
+                rewrite_video
+                and isinstance(content, list)
+                and any(isinstance(p, Mapping) and p.get("type") == "video_url" for p in content)
+            )
+            if not has_display_reasoning and not has_video:
                 if rewritten is not None:
                     rewritten.append(msg)
                 continue
             if rewritten is None:
                 rewritten = list(messages[:idx])
-            new_parts = [
-                video_part_to_file_part(p) if isinstance(p, Mapping) and p.get("type") == "video_url" else p
-                for p in content
-            ]
-            rewritten.append({**msg, "content": new_parts})
+            cleaned: dict[str, Any] = {k: v for k, v in msg.items() if k != "reasoning"}
+            if has_video and isinstance(content, list):
+                cleaned["content"] = [
+                    video_part_to_file_part(p) if isinstance(p, Mapping) and p.get("type") == "video_url" else p
+                    for p in content
+                ]
+            rewritten.append(cleaned)
         return rewritten if rewritten is not None else messages
 
     def _build_body(

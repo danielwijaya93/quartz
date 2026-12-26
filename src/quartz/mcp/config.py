@@ -115,6 +115,7 @@ def add_mcp_server(name: str, spec: dict[str, Any], config_path: Path | None = N
         mcp_servers[name] = spec
 
     atomic_update_json(path, _add, mode=0o600)
+    invalidate_mcp_tool_cache(name)
     return path
 
 
@@ -133,7 +134,10 @@ def remove_mcp_server(name: str, config_path: Path | None = None) -> bool:
         del mcp_servers[name]
         return True
 
-    return atomic_update_json(path, _remove, mode=0o600, write_if=bool)
+    removed = atomic_update_json(path, _remove, mode=0o600, write_if=bool)
+    if removed:
+        invalidate_mcp_tool_cache(name)
+    return removed
 
 
 def set_mcp_server_enabled(name: str, enabled: bool, config_path: Path | None = None) -> bool:

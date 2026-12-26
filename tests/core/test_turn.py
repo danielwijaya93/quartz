@@ -351,12 +351,10 @@ async def test_default_observer_is_a_no_op_and_the_turn_is_unchanged() -> None:
     assert usage_bare.to_dict() == usage_default.to_dict()
 
     # Pinned so "unchanged" is measured against a transcript, not just itself.
+    # Transient [harness] meter is injected on the wire only, never persisted.
     assert answer_default == "The answer is 42."
     assert tokens_default == 120
-    assert len(messages_default) == 5
-    assert messages_default[3]["role"] == "user"
-    assert str(messages_default[3]["content"]).startswith("[harness] step 1 | ")
-    assert [m for i, m in enumerate(messages_default) if i != 3] == [
+    assert messages_default == [
         {"role": "user", "content": "6 * 7?"},
         {
             "role": "assistant",

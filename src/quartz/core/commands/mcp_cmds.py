@@ -242,7 +242,12 @@ async def cmd_mcp(rt: AgentRuntime, arg: str) -> CommandResult | None:
         if "url" not in spec:
             return CommandResult.error(f"MCP server '{name}' is not an HTTP server.")
         try:
-            await login_mcp_server(name, spec)
+            import sys
+
+            def _print_auth_url(url: str) -> None:
+                print(f"\nOpen this URL in your browser to log in to '{name}':\n  {url}\n", file=sys.stderr, flush=True)
+
+            await login_mcp_server(name, spec, on_auth_url=_print_auth_url)
         except Exception as exc:
             return CommandResult.error(f"OAuth login failed for '{name}': {exc}")
         await areload_runtime_mcp(rt)

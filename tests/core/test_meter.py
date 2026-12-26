@@ -153,19 +153,21 @@ async def test_agent_loop_appends_meter_by_default_and_omits_unknown_cost() -> N
         stream=False,
     )
     assert answer == "done"
-    meter_msgs = [
+    # Transient meter is sent to the provider without bloating persisted messages.
+    persisted_meters = [
         m["content"]
         for m in updated
         if m.get("role") == "user" and isinstance(m.get("content"), str) and is_meter_text(m["content"])
     ]
-    assert len(meter_msgs) == 2
-    assert meter_msgs[0].startswith("[harness] step 1 | context ")
-    assert "/ 128,000 tokens | total in 1,000 (cached 400) out 100 | $" in meter_msgs[0]
-    assert meter_msgs[1].startswith("[harness] step 2 | context ")
-    assert "/ 128,000 tokens | total in 2,500 (cached 1,300) out 250 | $" in meter_msgs[1]
-    # Model saw turn 1 meter before call 2, and turn 2 meter before call 3
-    assert provider.seen_messages[1][-1]["content"] == meter_msgs[0]
-    assert provider.seen_messages[2][-1]["content"] == meter_msgs[1]
+    assert persisted_meters == []
+    meter_1 = str(provider.seen_messages[1][-1]["content"])
+    meter_2 = str(provider.seen_messages[2][-1]["content"])
+    assert meter_1.startswith("[harness] step 1 | context ")
+    assert "/ 128,000 tokens | total in 1,000 (cached 400) out 100 | $" in meter_1
+    assert meter_2.startswith("[harness] step 2 | context ")
+    assert "/ 128,000 tokens | total in 2,500 (cached 1,300) out 250 | $" in meter_2
+    # Step 1 meter is not carried forward into step 3's prompt
+    assert not any(m.get("content") == meter_1 for m in provider.seen_messages[2])
 
 
 @pytest.mark.asyncio
@@ -221,13 +223,12 @@ async def test_agent_loop_meter_omits_cost_for_unknown_model() -> None:
         stream=False,
         meter=True,
     )
-    meter_msgs = [
-        m["content"]
-        for m in messages
-        if m.get("role") == "user" and isinstance(m.get("content"), str) and is_meter_text(m["content"])
-    ]
-    assert len(meter_msgs) == 1
-    assert "$" not in meter_msgs[0]
+    meter_1 = str(provider.seen_messages[1][-1]["content"])
+    assert is_meter_text(meter_1)
+    assert "$" not in meter_1
+    assert not any(
+        m.get("role") == "user" and isinstance(m.get("content"), str) and is_meter_text(m["content"]) for m in messages
+    )
 
 
 def test_bootstrap_propagates_meter_flag(tmp_path: Path) -> None:

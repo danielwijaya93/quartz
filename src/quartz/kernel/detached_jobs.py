@@ -40,6 +40,9 @@ class DetachedJobRegistry:
 
     def __init__(self, spawn_spec: _SpawnSpec) -> None:
         self._spawn_spec = spawn_spec
+        self._metas_cache_key: tuple[Path, int, int] | None = None
+        self._metas_cache_ts: float = 0.0
+        self._metas_cache: list[_Detached] = []
 
     def _root(self) -> Path:
         override = os.environ.get("QUARTZ_BG_JOBS_DIR", "").strip()
@@ -67,18 +70,41 @@ class DetachedJobRegistry:
                     continue
 
     def _metas(self) -> list[_Detached]:
+        root = self._root()
+        try:
+            dir_mtime_ns = root.stat().st_mtime_ns
+            children = sorted(root.iterdir())
+        except OSError:
+            return []
+        now = time.monotonic()
+        cache_key = (root, dir_mtime_ns, len(children))
+        if self._metas_cache_key == cache_key and (now - self._metas_cache_ts) < 0.5:
+            return list(self._metas_cache)
         out: list[_Detached] = []
-        for child in sorted(self._root().iterdir()):
+        incomplete = False
+        for child in children:
+            if not child.is_dir():
+                continue
             meta_path = child / "meta.json"
-            if not child.is_dir() or not meta_path.is_file():
+            if not meta_path.is_file():
+                incomplete = True
                 continue
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except OSError, ValueError:
+                incomplete = True
                 continue
             if isinstance(meta, dict) and meta.get("pid"):
                 out.append((child, meta))
-        return out
+            else:
+                incomplete = True
+        if not incomplete:
+            self._metas_cache_key = cache_key
+            self._metas_cache_ts = now
+            self._metas_cache = out
+        else:
+            self._metas_cache_key = None
+        return list(out)
 
     def find(self, pid: int, *, session_id: str | None = None) -> _Detached | None:
         matches = [

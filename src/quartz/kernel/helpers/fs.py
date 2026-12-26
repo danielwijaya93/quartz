@@ -82,8 +82,6 @@ def _read_single(
             if idx < s:
                 continue
             if end is not None and idx > end:
-                if not raw:
-                    break
                 continue
             clean = raw_line.rstrip("\n").rstrip("\r")
             formatted = clean if raw else f"{idx}: {clean}"
@@ -135,10 +133,11 @@ def read(*paths: str | Path | int | None, start: int = 1, end: int | None = 200,
                 f"continue with read({path_str!r}, start={truncated_at}, end={end}{raw_arg})]"
             )
         remaining = total_lines - last_read
-        if raw and remaining > 0:
+        if remaining > 0:
+            raw_arg = ", raw=True" if raw else ""
             return (
                 f"{body}\n\n--- [{remaining} more lines; "
-                f"continue with read({path_str!r}, start={last_read + 1}, raw=True)] ---"
+                f"continue with read({path_str!r}, start={last_read + 1}{raw_arg})] ---"
             )
         return body
 

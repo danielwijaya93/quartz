@@ -21,6 +21,7 @@ supply configuration another way) before calling `build_runtime`.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import logging
 import threading
 from collections.abc import Callable
@@ -41,7 +42,7 @@ from quartz.core.scratch import session_scratch_dir
 from quartz.core.session import Session
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.client import KernelClient
-from quartz.providers.registry import resolve_context_tokens
+from quartz.providers.registry import resolve_context_tokens, resolve_effort
 from quartz.providers.selection import build_provider
 from quartz.settings import load_settings
 
@@ -110,6 +111,7 @@ def _build_kernel(options: BootstrapOptions, cwd: Path) -> Any:
 def _resolve_provider_client(
     options: BootstrapOptions,
     *,
+    session_id: str | None = None,
     session_provider: str | None = None,
     session_model: str | None = None,
     session_effort: str | None = None,
@@ -137,6 +139,14 @@ def _resolve_provider_client(
     }
     if options.channel:
         build_kwargs["shared_http"] = True
+    # Startup never blocks on /models (efforts and context tokens refresh in the background).
+    # Inspect signature so monkeypatched test doubles without the newer kwargs still work.
+    sig_params = inspect.signature(build_provider).parameters
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    if has_var_kw or "allow_network" in sig_params:
+        build_kwargs["allow_network"] = False
+    if session_id and (has_var_kw or "session_id" in sig_params):
+        build_kwargs["session_id"] = session_id
     client, provider_name, model, effort = build_provider(**build_kwargs)
     # Resolve from the offline table immediately so startup never blocks on /models;
     # refreshed in the background once the runtime is built.
@@ -162,18 +172,28 @@ def _maybe_refresh_context_tokens(
     if (
         options.headless
         or options.client_factory is not None
-        or options.max_context_tokens is not None
         or not (callable(getattr(client, "list_model_details", None)) or callable(getattr(client, "list_models", None)))
     ):
         return
 
     def _refresh() -> None:
         try:
-            discovered = resolve_context_tokens(provider_name, model, client)
-            if discovered > 0 and runtime.client is client and runtime.model == model:
-                runtime.max_context_tokens = discovered
+            if options.max_context_tokens is None:
+                discovered = resolve_context_tokens(provider_name, model, client)
+                if discovered > 0 and runtime.client is client and runtime.model == model:
+                    runtime.max_context_tokens = discovered
+            if runtime.client is client and runtime.model == model:
+                resolved_effort = resolve_effort(
+                    provider_name,
+                    model,
+                    override=runtime.effort,
+                    override_source="startup-refresh",
+                    allow_network=True,
+                )
+                if resolved_effort and resolved_effort != runtime.effort and runtime.model == model:
+                    runtime.effort = resolved_effort
         except Exception:
-            logger.debug("Background context token refresh failed", exc_info=True)
+            logger.debug("Background model metadata refresh failed", exc_info=True)
 
     threading.Thread(target=_refresh, daemon=True).start()
 
@@ -223,6 +243,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
             scratch_dir = session_scratch_dir(active_session.id, create=False)
             client, provider_name, model, effort, max_context_tokens = _resolve_provider_client(
                 options,
+                session_id=active_session.id,
                 session_provider=active_session.provider,
                 session_model=active_session.model,
                 session_effort=active_session.effort,

@@ -16,6 +16,7 @@ from quartz.providers.registry import (
     list_logged_in_providers,
     load_model_config,
     policy_efforts,
+    provider_request_headers,
     resolve_effort,
     save_model_config,
     save_provider_auth,
@@ -28,6 +29,7 @@ __all__ = [
     "check_media_support",
     "delete_provider_auth",
     "discover_models",
+    "discover_models_with_credentials",
     "discovered_input_modalities",
     "is_provider_ready",
     "list_logged_in_providers",
@@ -55,3 +57,24 @@ def saved_provider_base_url(provider: str) -> str:
     """Return the stored custom base_url for *provider*, or empty string."""
     stored = load_provider_auth(provider)
     return (stored.base_url or "") if stored is not None else ""
+
+
+def discover_models_with_credentials(
+    provider: str,
+    api_key: str,
+    base_url: str | None = None,
+    *,
+    timeout_s: float = 8.0,
+) -> tuple[list[str], str | None]:
+    """Verify credentials and discover models without persisting to `auth.json` first."""
+    from quartz.providers.openai import OpenAIProvider
+
+    spec = PROVIDERS.get(provider)
+    resolved_url = base_url or (spec.base_url if spec else None)
+    temp_client = OpenAIProvider(
+        api_key=api_key,
+        base_url=resolved_url,
+        timeout=timeout_s,
+        extra_headers=provider_request_headers(provider),
+    )
+    return discover_models(provider, client=temp_client, timeout_s=timeout_s, use_cache=False)

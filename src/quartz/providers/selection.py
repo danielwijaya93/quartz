@@ -122,6 +122,8 @@ def build_provider(
     effort_override: str | None = None,
     *,
     shared_http: bool = False,
+    allow_network: bool = True,
+    session_id: str | None = None,
     session_provider: str | None = None,
     session_model: str | None = None,
     session_effort: str | None = None,
@@ -135,7 +137,7 @@ def build_provider(
         provider=provider,
         model_override=model_override,
         effort_override=effort_override,
-        allow_network=True,
+        allow_network=allow_network,
         session_provider=session_provider,
         session_model=session_model,
         session_effort=session_effort,
@@ -164,6 +166,6 @@ def build_provider(
         base_url=base_url,
         capabilities=caps,
         shared_http=shared_http,
-        extra_headers=provider_request_headers(chosen_provider),
+        extra_headers=provider_request_headers(chosen_provider, session_id=session_id),
     )
     return client, chosen_provider, model, effort

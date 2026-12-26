@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from quartz.kernel.records import COMPACTION, MESSAGE, iter_file_records, meta_fields, type_of
-from quartz.storage.db import QuartzDB, default_db_path
+from quartz.storage.db import QuartzDB, default_db_path, get_shared_db
 
 _MAX_SEARCH_LIMIT = 50
 _MAX_READ_LIMIT = 100
@@ -101,24 +101,21 @@ def list_sessions(
         params.append(str(Path(str(cwd)).expanduser().resolve()))
     params.extend([capped_limit, safe_offset])
 
-    db = QuartzDB(target_db)
-    try:
-        rows = (
-            db.read_connection()
-            .execute(
-                f"""
-            SELECT session_id, cwd, origin, title, updated_at
-            FROM sessions_index
-            WHERE has_messages = 1 AND cwd != '' {cwd_clause}
-            ORDER BY updated_at DESC
-            LIMIT ? OFFSET ?
-            """,
-                params,
-            )
-            .fetchall()
+    db = get_shared_db(target_db)
+    rows = (
+        db.read_connection()
+        .execute(
+            f"""
+        SELECT session_id, cwd, origin, title, updated_at
+        FROM sessions_index
+        WHERE has_messages = 1 AND cwd != '' {cwd_clause}
+        ORDER BY updated_at DESC
+        LIMIT ? OFFSET ?
+        """,
+            params,
         )
-    finally:
-        db.close()
+        .fetchall()
+    )
 
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -188,7 +185,7 @@ def _refresh_dirty_fts(db: QuartzDB, sessions_dir: Path) -> None:
     rows = (
         db.read_connection()
         .execute(
-            "SELECT rowid, session_id, title FROM sessions_index WHERE content_chars = ? AND has_messages = 1",
+            "SELECT rowid, session_id, name, title FROM sessions_index WHERE content_chars = ? AND has_messages = 1",
             (_FTS_DIRTY,),
         )
         .fetchall()
@@ -202,7 +199,10 @@ def _refresh_dirty_fts(db: QuartzDB, sessions_dir: Path) -> None:
         if not path.is_file():
             continue
         content = _collect_fts_content(path)
-        updates.append((int(row["rowid"]), sid, str(row["title"] or ""), content))
+        name = str(row["name"] or "").strip()
+        title = str(row["title"] or "").strip()
+        fts_title = f"{name} {title}".strip() if name and name not in title else title
+        updates.append((int(row["rowid"]), sid, fts_title, content))
     if not updates:
         return
     with db.write_transaction() as conn:
@@ -233,34 +233,31 @@ def search_history(
     if not target_db.is_file():
         return []
     capped = max(1, min(int(limit), _MAX_SEARCH_LIMIT))
-    db = QuartzDB(target_db)
-    try:
-        refresh_dir = sessions_dir or (_default_sessions_dir() if db_path is None else None)
-        if refresh_dir is not None and refresh_dir.is_dir():
-            _refresh_dirty_fts(db, refresh_dir)
-        rows = (
-            db.read_connection()
-            .execute(
-                """
-            SELECT
-                i.session_id,
-                i.cwd,
-                i.origin,
-                i.title,
-                i.updated_at,
-                snippet(sessions_fts, 2, '', '', '...', 18) AS snippet_text
-            FROM sessions_fts
-            JOIN sessions_index i ON i.rowid = sessions_fts.rowid
-            WHERE sessions_fts MATCH ? AND i.has_messages = 1 AND i.cwd != ''
-            ORDER BY bm25(sessions_fts), i.updated_at DESC
-            LIMIT ?
-            """,
-                (fts_expr, capped),
-            )
-            .fetchall()
+    db = get_shared_db(target_db)
+    refresh_dir = sessions_dir or (_default_sessions_dir() if db_path is None else None)
+    if refresh_dir is not None and refresh_dir.is_dir():
+        _refresh_dirty_fts(db, refresh_dir)
+    rows = (
+        db.read_connection()
+        .execute(
+            """
+        SELECT
+            i.session_id,
+            i.cwd,
+            i.origin,
+            i.title,
+            i.updated_at,
+            snippet(sessions_fts, 2, '', '', '...', 18) AS snippet_text
+        FROM sessions_fts
+        JOIN sessions_index i ON i.rowid = sessions_fts.rowid
+        WHERE sessions_fts MATCH ? AND i.has_messages = 1 AND i.cwd != ''
+        ORDER BY bm25(sessions_fts), i.updated_at DESC
+        LIMIT ?
+        """,
+            (fts_expr, capped),
         )
-    finally:
-        db.close()
+        .fetchall()
+    )
 
     out: list[dict[str, Any]] = []
     for row in rows:
