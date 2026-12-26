@@ -85,14 +85,18 @@ def test_env_expansion_in_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_resolve_command_uses_which(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("quartz.acp.config.os.path.expandvars", lambda p: p)
     cfg = acp_config_from_dict({"command": "example-agent"})
-    monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/example-agent" if name == "example-agent" else None)
+    monkeypatch.setattr(
+        "shutil.which", lambda name, path=None: "/usr/bin/example-agent" if name == "example-agent" else None
+    )
     assert cfg.resolve_command() == "/usr/bin/example-agent"
 
 
 def test_result_roundtrip_nested() -> None:
     result = AgyResult(
         text="done",
-        tool_calls=(ToolCallSummary(tool_call_id="t1", title="Run tests", kind="execute", status="completed", summary="ok"),),
+        tool_calls=(
+            ToolCallSummary(tool_call_id="t1", title="Run tests", kind="execute", status="completed", summary="ok"),
+        ),
         stop_reason="end_turn",
         session_id="s-1",
         warnings=("thought level downgraded",),

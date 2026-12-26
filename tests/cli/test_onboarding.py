@@ -150,9 +150,7 @@ async def test_onboarding_first_run_skips_safety_prompt_when_already_sandboxed(
     assert should_launch is True
 
 
-async def test_onboarding_acp_mode_probes_and_writes_acp_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_onboarding_acp_mode_probes_and_writes_acp_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     picks = iter(["acp", "auto", "fake-model-1", "high"])
 
     async def _fake_pick(title: str, options: Any, current: str | None = None) -> str:

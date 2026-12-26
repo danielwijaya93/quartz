@@ -299,7 +299,9 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
     if report.thought_levels:
         thought_opts: list[tuple[str, str, str]] = [("", "(Agent default)", "Use the agent's default thinking level")]
         thought_opts.extend((t, t, "") for t in report.thought_levels)
-        picked_thought = await _pick_option("Default ACP thought level", thought_opts, current=current.thought_level or "")
+        picked_thought = await _pick_option(
+            "Default ACP thought level", thought_opts, current=current.thought_level or ""
+        )
         if picked_thought is None:
             console_print("[dim]Cancelled.[/dim]")
             return
@@ -354,7 +356,11 @@ async def run_onboarding_wizard(
             "What would you like to configure?",
             [
                 ("quartz", "Quartz coding agent", "Provider API key, default model, sandbox & theme"),
-                ("acp", "Direct ACP email agent (agy acp)", "Probe agy acp, write ~/.quartz/acp.json & gateway command"),
+                (
+                    "acp",
+                    "Direct ACP email agent (agy acp)",
+                    "Probe agy acp, write ~/.quartz/acp.json & gateway command",
+                ),
             ],
         )
         if not mode_choice:
@@ -385,7 +391,11 @@ async def run_onboarding_wizard(
     if allow_mode_choice:
         next_opts: list[tuple[str, str, str]] = [
             ("done", "Finish setup", "Run `quartz` anytime to start coding"),
-            ("sandbox", "Configure / show sandbox (nono / srt / Docker)", "Print commands & optionally write ~/.srt-settings.json"),
+            (
+                "sandbox",
+                "Configure / show sandbox (nono / srt / Docker)",
+                "Print commands & optionally write ~/.srt-settings.json",
+            ),
             ("theme", "Pick a terminal theme", "Live preview & save to ~/.quartz/config.json"),
             ("acp", "Also configure Direct ACP email agent (agy acp)", "Probe agy acp & write ~/.quartz/acp.json"),
         ]

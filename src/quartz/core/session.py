@@ -245,7 +245,9 @@ class Session:
             "acp_session_id": session_id.strip(),
             "acp_cwd": cwd.strip(),
             "acp_model": model.strip() if isinstance(model, str) and model.strip() else None,
-            "acp_thought_level": thought_level.strip() if isinstance(thought_level, str) and thought_level.strip() else None,
+            "acp_thought_level": thought_level.strip()
+            if isinstance(thought_level, str) and thought_level.strip()
+            else None,
             "acp_mode": mode.strip() if isinstance(mode, str) and mode.strip() else None,
         }
         for field, value in values.items():

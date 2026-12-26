@@ -149,7 +149,15 @@ def test_result_truncation_and_tool_only_fallback(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     handle = SimpleNamespace(warnings=(), session_id="s-1")
     acc = _TurnAccumulator()
-    acc.feed({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run things", "kind": "execute", "status": "in_progress"})
+    acc.feed(
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "Run things",
+            "kind": "execute",
+            "status": "in_progress",
+        }
+    )
     result = manager._build_result(acc, handle, "end_turn", 0.1)  # type: ignore[arg-type]
     assert result.text.startswith("Completed 1 tool call(s)")
 
@@ -238,9 +246,7 @@ async def test_run_interactive_turn_abort_persists_marker_and_binding(tmp_path: 
     abort = asyncio.Event()
     try:
         view = ChannelTurnView()
-        task = asyncio.create_task(
-            run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager), abort_event=abort)
-        )
+        task = asyncio.create_task(run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager), abort_event=abort))
         await asyncio.sleep(0.6)
         abort.set()
         outcome = await asyncio.wait_for(task, timeout=15)

@@ -169,9 +169,7 @@ class FakeAgent:
                 )
                 return
             self._sessions[sid][config_id] = value
-            await self.send(
-                {"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._options(sid)}}
-            )
+            await self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._options(sid)}})
         elif method == "session/set_mode":
             sid = str(params.get("sessionId") or "")
             self._sessions.setdefault(sid, {})["mode"] = str(params.get("modeId") or "default")
@@ -252,7 +250,7 @@ class FakeAgent:
             with contextlib.suppress(TimeoutError):
                 decision = await asyncio.wait_for(fut, timeout=10)
             outcome = decision.get("outcome") if isinstance(decision, dict) else None
-            allowed = isinstance(outcome, dict) and outcome.get("outcome") == "selected" 
+            allowed = isinstance(outcome, dict) and outcome.get("outcome") == "selected"
             await self.notify_update(
                 sid,
                 {

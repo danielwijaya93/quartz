@@ -39,7 +39,7 @@ def _image_block_from_part(part: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(url, str) or not url.startswith("data:") or ";base64," not in url:
         return None
     header, data = url.split(",", 1)
-    mime = header[len("data:"):-len(";base64")] or "image/png"
+    mime = header[len("data:") : -len(";base64")] or "image/png"
     if len(data) > _MAX_IMAGE_DATA_CHARS:
         return None
     return {"type": "image", "mimeType": mime, "data": data}
@@ -103,7 +103,16 @@ def _make_update_sink(observer: TurnObserver) -> Callable[[dict[str, Any]], None
             observer.on_tool_call(tool_id, label)
         elif kind == "tool_call_update":
             status = str(update.get("status") or "")
-            if status not in ("completed", "complete", "succeeded", "success", "failed", "error", "cancelled", "canceled"):
+            if status not in (
+                "completed",
+                "complete",
+                "succeeded",
+                "success",
+                "failed",
+                "error",
+                "cancelled",
+                "canceled",
+            ):
                 return
             tool_id = str(update.get("toolCallId") or "")
             ok = status in ("completed", "complete", "succeeded", "success")

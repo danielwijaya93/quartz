@@ -208,7 +208,9 @@ class AgyAcpClient:
                 proc.stdin.write(line)
                 await proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError, OSError) as exc:
-                raise AcpClientError(f"ACP agent pipe broken while sending {obj.get('method', 'response')}: {exc}") from exc
+                raise AcpClientError(
+                    f"ACP agent pipe broken while sending {obj.get('method', 'response')}: {exc}"
+                ) from exc
 
     async def _stderr_loop(self) -> None:
         proc = self._proc
@@ -533,4 +535,3 @@ class AgyAcpClient:
     async def close_session(self, session_id: str) -> None:
         with contextlib.suppress(Exception):
             await self.request("session/close", {"sessionId": session_id}, timeout=5.0)
-

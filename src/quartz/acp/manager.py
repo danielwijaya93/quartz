@@ -61,7 +61,9 @@ def _find_option(options: Sequence[dict[str, Any]], option_id: str) -> dict[str,
 def _option_values(option: dict[str, Any] | None) -> tuple[str, ...]:
     if not option:
         return ()
-    return tuple(str(o["value"]) for o in (option.get("options") or []) if isinstance(o, dict) and o.get("value") is not None)
+    return tuple(
+        str(o["value"]) for o in (option.get("options") or []) if isinstance(o, dict) and o.get("value") is not None
+    )
 
 
 def _current_value(option: dict[str, Any] | None) -> str | None:
@@ -397,7 +399,9 @@ class AgyManager:
                     (v for v in _THOUGHT_PREFERENCE if v in valid_t),
                     valid_t[0] if valid_t else current_thought,
                 )
-                warnings.append(f"thought level {desired_thought!r} unavailable for this model; using {chosen_thought!r}")
+                warnings.append(
+                    f"thought level {desired_thought!r} unavailable for this model; using {chosen_thought!r}"
+                )
             if chosen_thought and chosen_thought != current_thought:
                 options = list(await client.set_config_option(sid, "thought_level", chosen_thought))
         mode_opt = _find_option(options, "mode")

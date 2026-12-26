@@ -520,12 +520,7 @@ def main() -> None:
     from quartz.logging_config import configure_logging
 
     configure_logging()
-    if (
-        args.prompt is None
-        and args.provider == "auto"
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-    ):
+    if args.prompt is None and args.provider == "auto" and sys.stdin.isatty() and sys.stdout.isatty():
         from quartz.core.providers_service import list_logged_in_providers
 
         if not list_logged_in_providers():

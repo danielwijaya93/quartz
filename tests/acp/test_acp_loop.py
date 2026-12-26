@@ -63,7 +63,14 @@ class _SessionStub:
 
 
 class _StubManager:
-    def __init__(self, tmp_path: Path, *, stop_reason: str = "end_turn", abort_event: asyncio.Event | None = None, silent_first: bool = False) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        stop_reason: str = "end_turn",
+        abort_event: asyncio.Event | None = None,
+        silent_first: bool = False,
+    ) -> None:
         self._silent_first = silent_first
         self._prompt_number = 0
         self.config = acp_config_from_dict({})
@@ -120,7 +127,13 @@ async def test_direct_loop_forwards_and_persists_binding_first(tmp_path: Path) -
     messages = [{"role": "user", "content": "fix the tests"}]
     loop = make_direct_loop(manager)  # type: ignore[arg-type]
     reply, updated, tokens = await loop(
-        None, "ignored", "", messages, None, observer=observer, todo_sink=session,
+        None,
+        "ignored",
+        "",
+        messages,
+        None,
+        observer=observer,
+        todo_sink=session,
     )
     assert reply == "agent reply"
     assert tokens == 0
@@ -190,20 +203,24 @@ def test_extract_blocks_image_data_url() -> None:
 
 async def test_direct_loop_end_to_end_with_fake_agent(tmp_path: Path) -> None:
     config = acp_config_from_dict({"mode": "plan", "thought_level": "low"})
-    manager = AgyManager(
-        tmp_path, config, command_argv=(sys.executable, str(FAKE), "--fake-behavior=echo")
-    )
+    manager = AgyManager(tmp_path, config, command_argv=(sys.executable, str(FAKE), "--fake-behavior=echo"))
     try:
         loop = make_direct_loop(manager)
         session = _SessionStub()
         reply, updated, _tokens = await loop(
-            None, "ignored", "", [{"role": "user", "content": "hello there"}], None, todo_sink=session,
+            None,
+            "ignored",
+            "",
+            [{"role": "user", "content": "hello there"}],
+            None,
+            todo_sink=session,
         )
     finally:
         await manager.aclose()
     assert "echo: hello there" in reply
     assert session.acp_session_id is not None and session.acp_session_id.startswith("fake-session-")
     assert updated[-1]["content"] == reply
+
 
 async def test_silent_turn_returns_manager_fallback_without_followup(tmp_path: Path) -> None:
     manager = _StubManager(tmp_path, silent_first=True)

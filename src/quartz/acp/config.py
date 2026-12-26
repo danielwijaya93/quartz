@@ -74,9 +74,7 @@ def _coerce_policy(raw: Any) -> PermissionPolicy:
     defaults = PermissionPolicy()
     if not isinstance(raw, dict):
         return defaults
-    values = {
-        name: _coerce_bool(raw.get(name), bool(getattr(defaults, name))) for name in _POLICY_FIELDS
-    }
+    values = {name: _coerce_bool(raw.get(name), bool(getattr(defaults, name))) for name in _POLICY_FIELDS}
     return PermissionPolicy(**values)
 
 

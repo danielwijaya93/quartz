@@ -300,7 +300,11 @@ def _handle_acp_cli(argv: list[str]) -> None:
             console.print(f"Thought levels: {escape(', '.join(report.thought_levels) or '(none reported)')}")
             console.print(f"Auth methods: {escape(', '.join(report.auth_method_ids) or '(none reported)')}")
         else:
-            console.print(f"[red]ACP doctor failed for {escape(str(report.command))}:[/red] {escape(str(report.error or 'not found'))}")
-            console.print("Install the agent CLI (or fix `command` in ~/.quartz/acp.json), then run `agy acp --login` once in a terminal.")
+            console.print(
+                f"[red]ACP doctor failed for {escape(str(report.command))}:[/red] {escape(str(report.error or 'not found'))}"
+            )
+            console.print(
+                "Install the agent CLI (or fix `command` in ~/.quartz/acp.json), then run `agy acp --login` once in a terminal."
+            )
     if not report.found or report.error is not None:
         sys.exit(1)

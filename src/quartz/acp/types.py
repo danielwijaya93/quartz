@@ -165,7 +165,7 @@ class PermissionDecision:
 def _coerce_elapsed(value: Any) -> float:
     try:
         return float(value or 0.0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
 
 

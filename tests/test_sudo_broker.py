@@ -757,7 +757,7 @@ def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) 
             {
                 "Label": "com.quartz.channel.email",
                 "ProgramArguments": [
-                    "/Users/daniel/.local/bin/quartz",
+                    "/Users/me/.local/bin/quartz",
                     "channel",
                     "email",
                     "--transport",

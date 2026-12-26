@@ -46,7 +46,9 @@ def test_render_systemd_unit_includes_acp_direct_only_when_set() -> None:
 
 
 def test_resolve_systemd_unit_name_defaults() -> None:
-    assert _resolve_systemd_unit_name(SimpleNamespace(acp_direct=False, unit_name=None)) == "quartz-channel-email.service"
+    assert (
+        _resolve_systemd_unit_name(SimpleNamespace(acp_direct=False, unit_name=None)) == "quartz-channel-email.service"
+    )
     assert _resolve_systemd_unit_name(SimpleNamespace(acp_direct=True, unit_name=None)) == "quartz-channel-agy.service"
 
 

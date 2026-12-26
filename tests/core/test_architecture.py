@@ -189,7 +189,12 @@ def test_mcp_layer_boundaries() -> None:
 
 
 def test_acp_layer_boundaries() -> None:
-    assert _forbidden_edges("acp", ("core", "kernel", "providers", "auth", "tui", "channels", "cli", "mcp", "rich", "fastapi")) == []
+    assert (
+        _forbidden_edges(
+            "acp", ("core", "kernel", "providers", "auth", "tui", "channels", "cli", "mcp", "rich", "fastapi")
+        )
+        == []
+    )
 
 
 def test_core_layer_boundaries() -> None:
