@@ -87,6 +87,7 @@ class _StubManager:
                 text="Completed 1 tool call(s); last: list-files",
                 stop_reason=self._stop_reason,
                 session_id=handle.session_id,
+                has_post_tool_text=False,
             )
         if on_update is not None:
             on_update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
@@ -211,6 +212,7 @@ async def test_silent_followup_keeps_tool_fallback(tmp_path: Path) -> None:
                 text="Completed 1 tool call(s); last: list-files",
                 stop_reason="end_turn",
                 session_id=handle.session_id,
+                has_post_tool_text=False,
             )
 
     manager = _AlwaysSilent(tmp_path)

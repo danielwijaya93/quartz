@@ -95,7 +95,7 @@ class AcpSessionHandle:
     cwd: str
     model: str | None = None
     thought_level: str | None = None
-    mode: str = "accept-edits"
+    mode: str = "auto"
     last_used_s: float = 0.0
     warnings: tuple[str, ...] = ()
     config_options: tuple[dict[str, Any], ...] = ()
@@ -608,6 +608,7 @@ class AgyManager:
             context_used=accumulator.context_used,
             context_size=accumulator.context_size,
             elapsed_s=elapsed,
+            has_post_tool_text=bool(post_text.strip()),
         )
 
     # -- doctor ----------------------------------------------------------------

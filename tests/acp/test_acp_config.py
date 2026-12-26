@@ -22,8 +22,8 @@ def test_missing_file_yields_defaults(tmp_path: Path) -> None:
     cfg = load_acp_config(tmp_path / "missing.json")
     assert cfg.enabled is True
     assert cfg.command == "agy"
-    assert cfg.mode == "accept-edits"
-    assert cfg.permission_policy.execute is False
+    assert cfg.mode == "auto"
+    assert cfg.permission_policy.execute is True
     assert cfg.permission_policy.edit is True
     assert cfg.cancel_grace_s == 3.0
 
@@ -67,7 +67,7 @@ def test_invalid_field_types_fall_back(tmp_path: Path) -> None:
     cfg = load_acp_config(path)
     assert cfg.enabled is True
     assert cfg.timeout_s == 1800.0
-    assert cfg.mode == "accept-edits"
+    assert cfg.mode == "auto"
     assert cfg.args == ()
 
 

@@ -41,7 +41,7 @@ class PermissionPolicy:
     think: bool = True
     fetch: bool = True
     edit: bool = True
-    execute: bool = False
+    execute: bool = True
 
     def allows_kind(self, kind: str) -> bool:
         return bool(getattr(self, kind, False)) if kind in self.__dataclass_fields__ else False
@@ -60,7 +60,7 @@ class AcpConfig:
     agent: str | None = None
     model: str | None = None
     thought_level: str | None = None
-    mode: str = "accept-edits"
+    mode: str = "auto"
     timeout_s: float = 1800.0
     cancel_grace_s: float = 3.0
     idle_process_timeout_s: float = 1800.0
@@ -97,7 +97,7 @@ class SessionSettings:
 
     model: str | None = None
     thought_level: str | None = None
-    mode: str = "accept-edits"
+    mode: str = "auto"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -162,6 +162,10 @@ class AgyResult:
     context_used: int | None = None
     context_size: int | None = None
     elapsed_s: float = 0.0
+    # True when the agent emitted user-visible text after its last tool
+    # call. False marks a silent turn (no post-tool reply), including the
+    # case where only pre-tool narration was emitted.
+    has_post_tool_text: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -182,6 +186,8 @@ class AgyResult:
                     )
                 )
         warnings_raw = raw.get("warnings") or []
+        raw_post = raw.get("has_post_tool_text")
+        has_post = raw_post if isinstance(raw_post, bool) else bool(str(raw.get("text") or "").strip())
         return cls(
             text=str(raw.get("text") or ""),
             tool_calls=tuple(calls),
@@ -191,6 +197,7 @@ class AgyResult:
             context_used=raw.get("context_used") if isinstance(raw.get("context_used"), int) else None,
             context_size=raw.get("context_size") if isinstance(raw.get("context_size"), int) else None,
             elapsed_s=_coerce_elapsed(raw.get("elapsed_s")),
+            has_post_tool_text=has_post,
         )
 
 

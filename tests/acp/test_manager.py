@@ -96,7 +96,7 @@ async def test_policy_matrix(tmp_path: Path) -> None:
     assert manager._policy_allows("search", "default") is True
     assert manager._policy_allows("edit", "plan") is False
     assert manager._policy_allows("edit", "accept-edits") is True
-    assert manager._policy_allows("execute", "auto") is False  # master switch off by default
+    assert manager._policy_allows("execute", "auto") is True
     assert manager._policy_allows("unknown-kind", "auto") is False
     permissive = AgyManager(tmp_path, AcpConfig(permission_policy=PermissionPolicy(execute=True)))
     assert permissive._policy_allows("execute", "auto") is True

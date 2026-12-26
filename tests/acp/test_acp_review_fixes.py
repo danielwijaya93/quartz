@@ -150,6 +150,7 @@ def test_result_truncation_and_tool_only_fallback(tmp_path: Path) -> None:
     acc.feed({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run things", "kind": "execute", "status": "in_progress"})
     result = manager._build_result(acc, handle, "end_turn", 0.1)  # type: ignore[arg-type]
     assert result.text.startswith("Completed 1 tool call(s)")
+    assert result.has_post_tool_text is False
 
     acc2 = _TurnAccumulator()
     acc2.feed({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x" * 30_000}})
