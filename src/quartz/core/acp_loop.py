@@ -190,13 +190,51 @@ def make_direct_loop(manager: AgyManager) -> Callable[..., Any]:
         # Persist before prompting: an aborted turn must not desync meta.
         _persist_binding(session, handle)
         observer.on_status("Thinking...")
+        base_sink = _make_update_sink(observer)
+        saw_message = False
+
+        def _sink(update: dict[str, Any]) -> None:
+            nonlocal saw_message
+            if str(update.get("sessionUpdate") or "") == "agent_message_chunk":
+                content = update.get("content")
+                if isinstance(content, dict) and isinstance(content.get("text"), str) and content["text"]:
+                    saw_message = True
+            base_sink(update)
+
         try:
             result = await manager.prompt(
                 handle,
                 blocks,
                 abort_event=abort_event,
-                on_update=_make_update_sink(observer),
+                on_update=_sink,
             )
+            if (
+                not saw_message
+                and result.stop_reason != "cancelled"
+                and not (abort_event is not None and abort_event.is_set())
+            ):
+                # Agents sometimes end a turn right after tool calls with
+                # no user-visible text. One follow-up in the same session
+                # lets the agent answer from its own tool results instead
+                # of surfacing the manager's synthetic tool-call summary.
+                followup = await manager.prompt(
+                    handle,
+                    [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Your previous turn ended after tool calls without a user-visible reply. "
+                                "Based on the tool results already in this conversation, reply now with the "
+                                "final answer to the original request. Do not rerun tools unless needed to "
+                                "produce the answer."
+                            ),
+                        }
+                    ],
+                    abort_event=abort_event,
+                    on_update=_sink,
+                )
+                if saw_message or followup.stop_reason == "cancelled":
+                    result = followup
         except asyncio.CancelledError:
             if abort_event is not None and abort_event.is_set():
                 messages.append({"role": "assistant", "content": "[aborted by user]"})
