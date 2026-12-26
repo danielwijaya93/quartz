@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import email.utils
+import html as _html_mod
 import re
+from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -250,17 +252,104 @@ _HTML_STYLE = (
     "font-size:14px;line-height:1.55;color:#1f2328;"
 )
 
+_PRE_INLINE_STYLE = (
+    "background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px 12px;"
+    "overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;"
+)
+_CODE_INLINE_STYLE = (
+    "background:#f6f8fa;border-radius:4px;padding:1px 4px;"
+    "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.92em;"
+)
+_PRE_CODE_INLINE_STYLE = (
+    "background:transparent;padding:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+)
+_BLOCKQUOTE_INLINE_STYLE = "margin:8px 0;padding:4px 12px;border-left:3px solid #d0d7de;color:#57606a;"
+_TABLE_INLINE_STYLE = "border-collapse:collapse;margin:10px 0;"
+_TH_INLINE_STYLE = "border:1px solid #d0d7de;padding:6px 10px;text-align:left;background:#f6f8fa;font-weight:600;"
+_TD_INLINE_STYLE = "border:1px solid #d0d7de;padding:6px 10px;text-align:left;"
+_FOOTER_INLINE_STYLE = (
+    "margin-top:16px;padding-top:8px;border-top:1px solid #d0d7de;"
+    "font-size:12px;color:#57606a;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+)
+
 _BLOCK_CSS = (
-    "pre{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px 12px;"
-    "overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;}"
-    "code{background:#f6f8fa;border-radius:4px;padding:1px 4px;"
-    "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.92em;}"
+    ":root{color-scheme:light dark;}"
+    f"pre{{{_PRE_INLINE_STYLE}}}"
+    f"code{{{_CODE_INLINE_STYLE}}}"
     "pre code{background:transparent;padding:0;}"
-    "blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid #d0d7de;color:#57606a;}"
-    "table{border-collapse:collapse;margin:10px 0;}"
+    f"blockquote{{{_BLOCKQUOTE_INLINE_STYLE}}}"
+    f"table{{{_TABLE_INLINE_STYLE}}}"
     "th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left;}"
     "th{background:#f6f8fa;font-weight:600;}"
+    ".diff-add{color:#1a7f37;background:rgba(46,160,67,0.12);}"
+    ".diff-del{color:#cf222e;background:rgba(248,81,73,0.12);}"
+    ".diff-hunk{color:#0969da;}"
+    "@media (prefers-color-scheme: dark){"
+    "body,.quartz-body{background:#0d1117;color:#e6edf3 !important;}"
+    "pre,code,th{background:#161b22 !important;border-color:#30363d !important;color:#e6edf3 !important;}"
+    "pre code{background:transparent !important;}"
+    "td{border-color:#30363d !important;}"
+    "blockquote,.quartz-footer{border-color:#30363d !important;color:#8b949e !important;}"
+    ".diff-add{color:#3fb950 !important;background:rgba(46,160,67,0.18) !important;}"
+    ".diff-del{color:#f85149 !important;background:rgba(248,81,73,0.18) !important;}"
+    ".diff-hunk{color:#58a6ff !important;}"
+    "}"
 )
+
+_DIFF_CODE_RE = re.compile(
+    r'(<pre\b[^>]*><code\b[^>]*class="[^"]*\blanguage-diff\b[^"]*"[^>]*>)(.*?)(</code></pre>)',
+    re.DOTALL,
+)
+_PRE_CODE_OPEN_RE = re.compile(r"(<pre\b[^>]*><code)(\b[^>]*)?>")
+_TABLE_BLOCK_RE = re.compile(r"(<table\b[^>]*>.*?</table>)", re.DOTALL)
+
+
+def _colorize_diff_code(match: re.Match[str]) -> str:
+    prefix, content, suffix = match.group(1), match.group(2), match.group(3)
+    colored: list[str] = []
+    for line in content.splitlines(keepends=True):
+        if line.startswith("+") and not line.startswith("+++"):
+            colored.append(
+                f'<span class="diff-add" style="color:#1a7f37;background:rgba(46,160,67,0.12);">{line}</span>'
+            )
+        elif line.startswith("-") and not line.startswith("---"):
+            colored.append(
+                f'<span class="diff-del" style="color:#cf222e;background:rgba(248,81,73,0.12);">{line}</span>'
+            )
+        elif line.startswith("@@"):
+            colored.append(f'<span class="diff-hunk" style="color:#0969da;">{line}</span>')
+        else:
+            colored.append(line)
+    return prefix + "".join(colored) + suffix
+
+
+def _add_inline_email_styles(body_html: str) -> str:
+    styled = body_html
+    styled = styled.replace("<pre>", f'<pre style="{_PRE_INLINE_STYLE}">')
+    styled = styled.replace("<code>", f'<code style="{_CODE_INLINE_STYLE}">')
+    # Reset code tags immediately inside <pre> so they don't inherit inline badge padding/background.
+    styled = re.sub(
+        r'(<pre\b[^>]*>)<code style="[^"]*">',
+        rf'\1<code style="{_PRE_CODE_INLINE_STYLE}">',
+        styled,
+    )
+    styled = _PRE_CODE_OPEN_RE.sub(
+        lambda m: (
+            m.group(0)
+            if "style=" in (m.group(2) or "")
+            else f'{m.group(1)}{m.group(2) or ""} style="{_PRE_CODE_INLINE_STYLE}">'
+        ),
+        styled,
+    )
+    styled = styled.replace("<blockquote>", f'<blockquote style="{_BLOCKQUOTE_INLINE_STYLE}">')
+    styled = styled.replace("<table>", f'<table style="{_TABLE_INLINE_STYLE}">')
+    styled = styled.replace("<th>", f'<th style="{_TH_INLINE_STYLE}">')
+    styled = styled.replace("<td>", f'<td style="{_TD_INLINE_STYLE}">')
+    styled = re.sub(r"<th\s+", f'<th style="{_TH_INLINE_STYLE}" ', styled)
+    styled = re.sub(r"<td\s+", f'<td style="{_TD_INLINE_STYLE}" ', styled)
+    styled = _DIFF_CODE_RE.sub(_colorize_diff_code, styled)
+    styled = _TABLE_BLOCK_RE.sub(r'<div style="overflow-x:auto">\1</div>', styled)
+    return styled
 
 
 def is_no_reply(text: str | None) -> bool:
@@ -291,16 +380,26 @@ def normalize_session_title(subject: str, max_chars: int = 60) -> str:
     return cleaned[: max(1, max_chars - 1)].rstrip() + "…"
 
 
-def render_markdown_html(markdown_text: str) -> str:
-    """Render Markdown to clean, safe HTML with minimal inline styling for email clients."""
-    body_html = _MD.render(markdown_text or "")
-    return f'<html><head><style>{_BLOCK_CSS}</style></head><body><div style="{_HTML_STYLE}">{body_html}</div></body></html>'
+def render_markdown_html(markdown_text: str, *, footer: str | None = None) -> str:
+    """Render Markdown to clean, safe HTML with inline + dark-mode styling for email clients."""
+    body_html = _add_inline_email_styles(_MD.render(markdown_text or ""))
+    footer_html = ""
+    if footer and footer.strip():
+        footer_html = (
+            f'<div class="quartz-footer" style="{_FOOTER_INLINE_STYLE}">{_html_mod.escape(footer.strip())}</div>'
+        )
+    return (
+        f'<html><head><meta name="color-scheme" content="light dark">'
+        f"<style>{_BLOCK_CSS}</style></head>"
+        f'<body><div class="quartz-body" style="{_HTML_STYLE}">{body_html}{footer_html}</div></body></html>'
+    )
 
 
 def format_inbound_prompt(
     msg: InboundMessage,
     *,
     downloaded_files: list[Path] | None = None,
+    skipped_attachments: Sequence[str] | None = None,
     is_first_turn: bool = False,
 ) -> str:
     """Build the user prompt injected into a Quartz session for an inbound message."""
@@ -318,4 +417,8 @@ def format_inbound_prompt(
     if downloaded_files:
         file_lines = "\n".join(f"- {path}" for path in downloaded_files)
         sections.append(f"[attachments saved]\n{file_lines}")
+    if skipped_attachments:
+        skipped_text = "; ".join(str(item) for item in skipped_attachments if str(item).strip())
+        if skipped_text:
+            sections.append(f"[Note: Attachment(s) skipped: {skipped_text}]")
     return "\n\n".join(sections)

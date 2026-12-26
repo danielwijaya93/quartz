@@ -8,7 +8,8 @@ Quartz loop and `AgyAcpClient`:
 - one pinned ACP session per caller key (model / thought / mode are
   applied at creation and re-applied after resume when the agent
   reports different current values);
-- a global prompt lock (one agent turn at a time) that races abort;
+- per-session prompt locks (one turn per session at a time, allowing
+  unrelated sessions to run concurrently) that race abort;
 - non-interactive permission decisions by tool kind x session mode;
 - bounded turn results (transcript caps) so a verbose agent turn
   cannot blow the calling model's context.
@@ -177,7 +178,8 @@ class AgyManager:
         self._by_session_id: dict[str, AcpSessionHandle] = {}
         self._accumulators: dict[str, _TurnAccumulator] = {}
         self._spawn_lock = asyncio.Lock()
-        self._prompt_lock = asyncio.Lock()
+        self._state_lock = asyncio.Lock()
+        self._session_locks: dict[str, asyncio.Lock] = {}
         self._active_ops = 0
         self._idle_handle: asyncio.TimerHandle | None = None
         self._idle_close_task: asyncio.Task[None] | None = None
@@ -425,6 +427,14 @@ class AgyManager:
             or (target.mode is not None and target.mode != handle.mode)
         )
 
+    def session_lock(self, session_key: str) -> asyncio.Lock:
+        """Return the per-session prompt lock for *session_key*."""
+        lock = self._session_locks.get(session_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[session_key] = lock
+        return lock
+
     async def ensure_session(
         self,
         session_key: str,
@@ -434,7 +444,7 @@ class AgyManager:
         resume_session_id: str | None = None,
     ) -> AcpSessionHandle:
         """Return the live handle for `session_key`, creating/resuming as needed."""
-        async with self._client_lease():
+        async with self._client_lease(), self._state_lock:
             return await self._ensure_session_locked(
                 session_key,
                 cwd=cwd,
@@ -519,13 +529,22 @@ class AgyManager:
     async def _drop_handle(self, handle: AcpSessionHandle, *, close_remote: bool) -> None:
         self._sessions.pop(handle.key, None)
         self._by_session_id.pop(handle.session_id, None)
+        lock = self._session_locks.get(handle.key)
+        if lock is not None and not lock.locked():
+            self._session_locks.pop(handle.key, None)
         if close_remote and self._client is not None and self._client.is_alive:
             await self._client.close_session(handle.session_id)
 
     async def _evict_over_capacity(self, *, keep: AcpSessionHandle) -> None:
         while len(self._sessions) > _MAX_SESSIONS:
             stale = min(
-                (h for h in self._sessions.values() if h is not keep),
+                (
+                    h
+                    for h in self._sessions.values()
+                    if h is not keep
+                    and h.session_id not in self._accumulators
+                    and not (self._session_locks.get(h.key) and self._session_locks[h.key].locked())
+                ),
                 key=lambda h: h.last_used_s,
                 default=None,
             )
@@ -535,20 +554,23 @@ class AgyManager:
 
     # -- prompts -------------------------------------------------------------
 
-    async def _acquire_prompt_lock(self, abort_event: asyncio.Event | None) -> None:
+    async def _acquire_prompt_lock(
+        self, abort_event: asyncio.Event | None, session_key: str = "__default__"
+    ) -> asyncio.Lock:
+        lock = self.session_lock(session_key)
         if abort_event is not None and abort_event.is_set():
             raise asyncio.CancelledError()
-        if abort_event is None or not self._prompt_lock.locked():
-            await self._prompt_lock.acquire()
-            return
-        acquire_task = asyncio.create_task(self._prompt_lock.acquire())
+        if abort_event is None or not lock.locked():
+            await lock.acquire()
+            return lock
+        acquire_task = asyncio.create_task(lock.acquire())
         abort_task = asyncio.create_task(abort_event.wait())
         done, _pending = await asyncio.wait({acquire_task, abort_task}, return_when=asyncio.FIRST_COMPLETED)
         if acquire_task in done:
             abort_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await abort_task
-            return
+            return lock
         # Abort won the race. Cancel the acquisition, but if it still
         # completed (lock freed concurrently) release what we took so
         # the lock can never leak into a permanently locked state.
@@ -560,7 +582,7 @@ class AgyManager:
         with contextlib.suppress(asyncio.CancelledError):
             await abort_task
         if acquired:
-            self._prompt_lock.release()
+            lock.release()
         raise asyncio.CancelledError()
 
     async def run_turn(
@@ -578,21 +600,22 @@ class AgyManager:
     ) -> AgyResult:
         """Atomically ensure/recover a session, persist its binding, and prompt it."""
         async with self._client_lease():
-            await self._acquire_prompt_lock(abort_event)
+            lock = await self._acquire_prompt_lock(abort_event, session_key)
             try:
-                handle = await self._ensure_session_locked(
-                    session_key,
-                    cwd=cwd,
-                    settings=settings,
-                    resume_session_id=resume_session_id,
-                )
+                async with self._state_lock:
+                    handle = await self._ensure_session_locked(
+                        session_key,
+                        cwd=cwd,
+                        settings=settings,
+                        resume_session_id=resume_session_id,
+                    )
                 if on_binding is not None:
                     on_binding(handle)
                 return await self._execute_prompt_locked(
                     handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
                 )
             finally:
-                self._prompt_lock.release()
+                lock.release()
 
     async def prompt(
         self,
@@ -605,21 +628,22 @@ class AgyManager:
     ) -> AgyResult:
         """Run one prompt turn on `handle` and return the bounded result."""
         async with self._client_lease():
-            await self._acquire_prompt_lock(abort_event)
+            lock = await self._acquire_prompt_lock(abort_event, handle.key)
             try:
-                client = await self._ensure_client()
-                if handle.client_ref is not client or self._sessions.get(handle.key) is not handle:
-                    handle = await self._ensure_session_locked(
-                        handle.key,
-                        cwd=handle.cwd,
-                        settings=SessionSettings(model=handle.model, thought_level=handle.thought_level, mode=None),
-                        resume_session_id=handle.session_id,
-                    )
+                async with self._state_lock:
+                    client = await self._ensure_client()
+                    if handle.client_ref is not client or self._sessions.get(handle.key) is not handle:
+                        handle = await self._ensure_session_locked(
+                            handle.key,
+                            cwd=handle.cwd,
+                            settings=SessionSettings(model=handle.model, thought_level=handle.thought_level, mode=None),
+                            resume_session_id=handle.session_id,
+                        )
                 return await self._execute_prompt_locked(
                     handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
                 )
             finally:
-                self._prompt_lock.release()
+                lock.release()
 
     async def _execute_prompt_locked(
         self,
@@ -632,8 +656,9 @@ class AgyManager:
     ) -> AgyResult:
         client = await self._ensure_client()
         if client.consume_cancel_timed_out(handle.session_id):
-            await self._drop_handle(handle, close_remote=False)
-            await self._close_client(clear_sessions=True)
+            async with self._state_lock:
+                await self._drop_handle(handle, close_remote=False)
+                await self._close_client(clear_sessions=True)
             raise AcpClientError("previous prompt cancellation timed out; session evicted — retry to resume")
         send_blocks = self._filter_blocks_for_capabilities(client, list(blocks))
         accumulator = _TurnAccumulator(extra_sink=on_update)
@@ -649,8 +674,9 @@ class AgyManager:
             )
         except BaseException:
             if client.consume_cancel_timed_out(handle.session_id):
-                await self._drop_handle(handle, close_remote=False)
-                await self._close_client(clear_sessions=True)
+                async with self._state_lock:
+                    await self._drop_handle(handle, close_remote=False)
+                    await self._close_client(clear_sessions=True)
             raise
         finally:
             self._accumulators.pop(handle.session_id, None)

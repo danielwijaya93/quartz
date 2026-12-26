@@ -7,11 +7,15 @@ import datetime
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 __all__ = ["DEFAULT_STORE_PATH", "ChannelStore", "ThreadRecord"]
 
 DEFAULT_STORE_PATH = Path.home() / ".quartz" / "channels" / "state.db"
+_OUTBOX_RETENTION_S = 7.0 * 86400.0
+_OUTBOX_PRUNE_INTERVAL_S = 3600.0
+_IN_CLAUSE_BATCH = 500
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -54,6 +58,12 @@ CREATE TABLE IF NOT EXISTS outbox (
 
 CREATE INDEX IF NOT EXISTS idx_outbox_window
     ON outbox (channel, thread_id, sent_at);
+
+CREATE INDEX IF NOT EXISTS idx_threads_channel_session
+    ON threads (channel, session_id);
+
+CREATE INDEX IF NOT EXISTS idx_inbound_channel_status
+    ON inbound_messages (channel, status);
 """
 
 
@@ -97,6 +107,7 @@ class ChannelStore:
         self.path = (db_path or DEFAULT_STORE_PATH).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._last_outbox_prune_mono = 0.0
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -315,6 +326,22 @@ class ChannelStore:
             ).fetchone()
         return row is not None
 
+    def filter_unknown_inbound(self, channel: str, message_ids: Sequence[str]) -> list[str]:
+        """Return the subset of *message_ids* not yet recorded for *channel* using batched IN queries."""
+        if not message_ids:
+            return []
+        known: set[str] = set()
+        with self._lock:
+            for start in range(0, len(message_ids), _IN_CLAUSE_BATCH):
+                batch = list(message_ids[start : start + _IN_CLAUSE_BATCH])
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._conn.execute(
+                    f"SELECT message_id FROM inbound_messages WHERE channel = ? AND message_id IN ({placeholders})",
+                    (channel, *batch),
+                ).fetchall()
+                known.update(str(r["message_id"]) for r in rows)
+        return [mid for mid in message_ids if mid not in known]
+
     def update_inbound_status(self, channel: str, message_id: str, status: str) -> None:
         """Update the processing status of a claimed inbound message."""
         processed_at = _utc_now_iso() if status in ("processed", "error") else None
@@ -329,6 +356,22 @@ class ChannelStore:
                 (status, processed_at, channel, message_id),
             )
             self._conn.commit()
+
+    def prune_old_outbox(self, *, max_age_s: float = _OUTBOX_RETENTION_S, now: float | None = None) -> int:
+        """Delete ``outbox`` rows older than *max_age_s* seconds and return deleted row count."""
+        cutoff = (time.time() if now is None else now) - max_age_s
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM outbox WHERE sent_at < ?", (cutoff,))
+            self._conn.commit()
+            self._last_outbox_prune_mono = time.monotonic()
+            return cur.rowcount
+
+    def _maybe_prune_outbox_locked(self, now_wall: float) -> None:
+        now_mono = time.monotonic()
+        if (now_mono - self._last_outbox_prune_mono) < _OUTBOX_PRUNE_INTERVAL_S:
+            return
+        self._conn.execute("DELETE FROM outbox WHERE sent_at < ?", (now_wall - _OUTBOX_RETENTION_S,))
+        self._last_outbox_prune_mono = now_mono
 
     def record_outbound(
         self,
@@ -349,6 +392,8 @@ class ChannelStore:
                 """,
                 (channel, thread_id, in_reply_to, provider_message_id, ts),
             )
+            if sent_at is None:
+                self._maybe_prune_outbox_locked(ts)
             self._conn.commit()
 
     def bind_outbound_thread(

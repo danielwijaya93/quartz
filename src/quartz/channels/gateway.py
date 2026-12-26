@@ -5,13 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import inspect
 import logging
 import mimetypes
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.channels.format import (
@@ -23,12 +22,20 @@ from quartz.channels.format import (
 )
 from quartz.channels.guard import ControlIntent, InboundGuard
 from quartz.channels.store import ChannelStore
-from quartz.channels.types import ChannelAdapter, InboundMessage, MessageHandler, OutboundAttachment, OutboundReply
+from quartz.channels.types import (
+    ChannelAdapter,
+    InboundAttachment,
+    InboundMessage,
+    MessageHandler,
+    OutboundAttachment,
+    OutboundReply,
+)
 from quartz.core.background import drain_runtime_bash_events, running_bash_count
 from quartz.core.images import build_user_content
 from quartz.core.loop import AbortSignal, SteeringQueue
 from quartz.core.providers_service import discovered_input_modalities
 from quartz.core.runtime import AgentRuntime
+from quartz.core.session import Session
 from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
 from quartz.errors import SessionLockedError, SessionNotFoundError
 from quartz.kernel.base import CellResult
@@ -67,7 +74,8 @@ class GatewayConfig:
     effort: str | None = None
     idle_timeout_s: float = 1800.0
     catchup_interval_s: float = 300.0
-    max_replies_per_hour: int = 10
+    max_replies_per_hour: int = 30
+    ack_after_seconds: float = 45.0
     process_backlog: bool = False
 
 
@@ -233,6 +241,39 @@ def _load_media_if_supported(
         return None
 
 
+def _session_file_mtime_ns(rt: AgentRuntime) -> int | None:
+    session_path = getattr(rt.active_session, "jsonl_path", None)
+    if not isinstance(session_path, Path):
+        return None
+    try:
+        return session_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _reload_session_messages_from_disk(rt: AgentRuntime) -> bool:
+    session_path = getattr(rt.active_session, "jsonl_path", None)
+    sessions_dir = getattr(rt.active_session, "sessions_dir", None)
+    session_id = getattr(rt.active_session, "id", None)
+    if not isinstance(session_path, Path) or not session_id or not session_path.is_file():
+        return False
+    target_dir = sessions_dir if isinstance(sessions_dir, Path) else session_path.parent
+    try:
+        _loaded, reloaded_messages = Session.load(str(session_id), sessions_dir=target_dir)
+    except Exception:
+        logger.debug("Could not reload modified session %s from disk", session_id, exc_info=True)
+        return False
+    rt.messages[:] = reloaded_messages
+    return True
+
+
+def _format_turn_footer(session_id: str | None, elapsed_s: float) -> str | None:
+    if not session_id:
+        return None
+    dur = f"{elapsed_s:.1f}s" if elapsed_s < 10.0 else f"{round(elapsed_s)}s"
+    return f"session: {session_id} · {dur} · quartz -r {session_id}"
+
+
 def _ensure_inbound_dir(scratch_dir: Path | None, cwd: Path) -> Path:
     dest = (scratch_dir / "inbound") if scratch_dir is not None else (cwd / ".quartz_inbound")
     dest.mkdir(parents=True, exist_ok=True)
@@ -271,8 +312,8 @@ class ThreadActor:
         self._release_session_owner = release_session_owner
 
         self.runtime: AgentRuntime | None = None
-        self._lock_handle: Any = None
         self._active_session_id: str | None = None
+        self._last_session_mtime_ns: int | None = None
         self._park_lock = asyncio.Lock()
         self._handling_message = False
         self._inbox: asyncio.Queue[InboundMessage] = asyncio.Queue()
@@ -287,24 +328,63 @@ class ThreadActor:
         self._last_activity = time.monotonic()
         self._steered_records: list[tuple[str, InboundMessage]] = []
         self._pending_abort_messages: list[InboundMessage] = []
+        self._steer_download_tasks: set[asyncio.Task[None]] = set()
+        self._pending_steer_msgs: dict[str, InboundMessage] = {}
+        self._pre_downloaded: dict[str, tuple[list[Path], list[str]]] = {}
+        self._rate_limit_notice_sent = False
 
-    async def _enqueue_mid_turn(self, msg: InboundMessage) -> bool:
+    async def _download_and_push_steer(
+        self,
+        msg: InboundMessage,
+        steering: SteeringQueue,
+    ) -> None:
+        rt = self.runtime
+        try:
+            saved_files: list[Path] = []
+            skipped: list[str] = []
+            if msg.attachments and rt is not None:
+                saved_files, skipped = await self._download_attachments_raw(rt, msg)
+                self._pre_downloaded[msg.message_id] = (saved_files, skipped)
+            if not self._turn_in_progress or self._steering is not steering:
+                self._inbox.put_nowait(msg)
+                return
+            steered_text = format_inbound_prompt(
+                msg,
+                downloaded_files=saved_files or None,
+                skipped_attachments=skipped or None,
+            )
+            self._steered_records.append((steered_text, msg))
+            steering.put_nowait(steered_text)
+        except asyncio.CancelledError:
+            self._inbox.put_nowait(msg)
+            raise
+        except Exception:
+            logger.warning("Failed preparing steered message %s; queueing for next turn", msg.message_id, exc_info=True)
+            self._inbox.put_nowait(msg)
+        finally:
+            self._pending_steer_msgs.pop(msg.message_id, None)
+
+    def _enqueue_mid_turn(self, msg: InboundMessage) -> bool:
         if self.guard.classify_mid_turn(msg.text) is ControlIntent.ABORT and self._abort is not None:
             self._pending_abort_messages.append(msg)
             self._abort.trigger("user cancelled via channel")
             return True
         steering = self._steering
-        if steering is not None:
-            saved_files: list[Path] = []
-            if msg.attachments and self.runtime is not None:
-                saved_files = await self._download_attachments_raw(self.runtime, msg)
-            if not self._turn_in_progress or self._steering is not steering:
-                return False
-            steered_text = format_inbound_prompt(msg, downloaded_files=saved_files or None)
-            self._steered_records.append((steered_text, msg))
-            steering.put_nowait(steered_text)
+        if steering is None:
+            return False
+        if msg.attachments and self.runtime is not None:
+            self._pending_steer_msgs[msg.message_id] = msg
+            task = asyncio.create_task(
+                self._download_and_push_steer(msg, steering),
+                name=f"channel-steer-dl-{self.thread_id}-{msg.message_id}",
+            )
+            self._steer_download_tasks.add(task)
+            task.add_done_callback(self._steer_download_tasks.discard)
             return True
-        return False
+        steered_text = format_inbound_prompt(msg)
+        self._steered_records.append((steered_text, msg))
+        steering.put_nowait(steered_text)
+        return True
 
     async def enqueue(self, msg: InboundMessage) -> None:
         """Accept an inbound message, steering/aborting mid-turn or queueing for the worker."""
@@ -314,7 +394,7 @@ class ThreadActor:
             self._subject = msg.subject.strip()
         self._last_activity = time.monotonic()
 
-        if self._turn_in_progress and await self._enqueue_mid_turn(msg):
+        if self._turn_in_progress and self._enqueue_mid_turn(msg):
             return
 
         self._inbox.put_nowait(msg)
@@ -345,7 +425,7 @@ class ThreadActor:
             if self._can_evict():
                 return False, None
             checked_busy = True
-            wait_timeout = min(1.0, max(0.05, self.config.idle_timeout_s))
+            wait_timeout = min(10.0, max(0.05, self.config.idle_timeout_s))
         else:
             wait_timeout = remaining
         inbox_task: asyncio.Task[InboundMessage] = asyncio.create_task(self._inbox.get())
@@ -460,13 +540,8 @@ class ThreadActor:
                 last_sender=self._last_sender,
                 status="idle",
             )
-        try:
-            self._lock_handle = await self._acquire_lock_with_handoff(rt)
-        except Exception:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(rt.kernel.close)
-            raise
         self._active_session_id = rt.active_session.id
+        self._last_session_mtime_ns = await asyncio.to_thread(_session_file_mtime_ns, rt)
         self.runtime = rt
         return rt, is_first_turn
 
@@ -482,9 +557,8 @@ class ThreadActor:
     async def _park_runtime(self) -> None:
         async with self._park_lock:
             rt = self.runtime
-            lock_handle = self._lock_handle
             self.runtime = None
-            self._lock_handle = None
+            self._last_session_mtime_ns = None
             try:
                 if rt is not None:
                     with contextlib.suppress(Exception):
@@ -492,37 +566,58 @@ class ThreadActor:
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(rt.kernel.close)
                     await self._close_runtime_client(rt)
-                if lock_handle is not None:
-                    await asyncio.to_thread(_release_session_lock, lock_handle)
             finally:
-                if self.runtime is None and self._lock_handle is None:
+                if self.runtime is None:
                     self._active_session_id = None
             if rt is not None:
                 logger.info("Parked idle thread %s (session %s)", self.thread_id, rt.active_session.id)
 
-    async def _download_attachments_raw(self, rt: AgentRuntime, msg: InboundMessage) -> list[Path]:
+    async def _download_one_attachment(
+        self,
+        msg: InboundMessage,
+        att: InboundAttachment,
+        dest_dir: Path,
+    ) -> tuple[Path | None, str | None]:
+        adapter_cfg = getattr(self.adapter, "_config", None)
+        max_bytes = getattr(adapter_cfg, "max_inbound_attachment_bytes", None)
+        if isinstance(max_bytes, int) and att.size is not None and att.size > max_bytes:
+            limit_mb = max_bytes / (1024 * 1024)
+            return None, f"{att.filename} (exceeds {limit_mb:.0f} MB limit)"
+        try:
+            saved = await self.adapter.download_attachment(msg, att, dest_dir)
+        except Exception as exc:
+            logger.warning("Failed downloading attachment %s", att.filename, exc_info=True)
+            return None, f"{att.filename} (download failed: {exc})"
+        if saved is None:
+            return None, f"{att.filename} (skipped or exceeds size limit)"
+        return saved, None
+
+    async def _download_attachments_raw(self, rt: AgentRuntime, msg: InboundMessage) -> tuple[list[Path], list[str]]:
         if not msg.attachments:
-            return []
+            return [], []
         dest_dir = await asyncio.to_thread(_ensure_inbound_dir, rt.scratch_dir, self.config.cwd)
+        results = await asyncio.gather(*(self._download_one_attachment(msg, att, dest_dir) for att in msg.attachments))
         saved_paths: list[Path] = []
-        for att in msg.attachments:
-            try:
-                saved = await self.adapter.download_attachment(msg, att, dest_dir)
-            except Exception:
-                logger.warning("Failed downloading attachment %s", att.filename, exc_info=True)
-                continue
+        skipped: list[str] = []
+        for saved, reason in results:
             if saved is not None:
                 saved_paths.append(saved)
-        return saved_paths
+            elif reason is not None:
+                skipped.append(reason)
+        return saved_paths, skipped
 
     async def _download_attachments(
         self,
         rt: AgentRuntime,
         msg: InboundMessage,
-    ) -> tuple[list[MediaAttachment], list[Path]]:
-        saved_paths = await self._download_attachments_raw(rt, msg)
+    ) -> tuple[list[MediaAttachment], list[Path], list[str]]:
+        pre = self._pre_downloaded.pop(msg.message_id, None)
+        if pre is not None:
+            saved_paths, skipped = pre
+        else:
+            saved_paths, skipped = await self._download_attachments_raw(rt, msg)
         if not saved_paths:
-            return [], []
+            return [], [], skipped
         allowed_mods = _get_allowed_modalities(rt)
         media_atts: list[MediaAttachment] = []
         file_paths: list[Path] = []
@@ -532,7 +627,86 @@ class ThreadActor:
                 media_atts.append(media)
             else:
                 file_paths.append(saved)
-        return media_atts, file_paths
+        return media_atts, file_paths, skipped
+
+    async def _set_message_keywords(
+        self,
+        message_id: str | None,
+        keywords: dict[str, bool | None],
+    ) -> None:
+        if not message_id:
+            return
+        fn = getattr(self.adapter, "set_keywords", None)
+        if not callable(fn):
+            return
+        with contextlib.suppress(Exception):
+            result = fn(message_id, keywords)
+            if asyncio.iscoroutine(result) or hasattr(result, "__await__"):
+                await result
+
+    async def _check_pre_turn_rate_limit(
+        self,
+        *,
+        in_reply_to: str | None,
+        recipient: str | None,
+        subject: str,
+    ) -> bool:
+        """Return True if outbound replies are currently rate-limited (sending one notice if needed)."""
+        recent = await asyncio.to_thread(
+            self.store.count_recent_outbound,
+            self.channel,
+            self.thread_id,
+        )
+        decision = self.guard.check_outbound_rate(recent)
+        if decision.allowed:
+            self._rate_limit_notice_sent = False
+            return False
+        logger.warning("Skipping turn for rate-limited thread %s: %s", self.thread_id, decision.reason)
+        await self._send_rate_limit_notice_once(
+            in_reply_to=in_reply_to,
+            recipient=recipient,
+            subject=subject,
+        )
+        return True
+
+    async def _send_rate_limit_notice_once(
+        self,
+        *,
+        in_reply_to: str | None,
+        recipient: str | None,
+        subject: str,
+    ) -> None:
+        if self._rate_limit_notice_sent:
+            return
+        self._rate_limit_notice_sent = True
+        limit = self.guard.max_replies_per_hour
+        notice_text = (
+            f"Hourly reply limit reached ({limit}/hr) — pausing replies until the window resets. "
+            "Pass --max-replies-per-hour to adjust."
+        )
+        reply = OutboundReply(
+            thread_id=self.thread_id,
+            in_reply_to=in_reply_to,
+            text=notice_text,
+            html=render_markdown_html(notice_text),
+            subject=subject or None,
+            recipient=recipient,
+        )
+        with contextlib.suppress(Exception):
+            await self.adapter.send_reply(reply)
+
+    async def _sync_session_if_modified_on_disk(self, rt: AgentRuntime) -> None:
+        current_mtime = await asyncio.to_thread(_session_file_mtime_ns, rt)
+        if (
+            current_mtime is not None
+            and self._last_session_mtime_ns is not None
+            and current_mtime != self._last_session_mtime_ns
+        ):
+            reloaded = await asyncio.to_thread(_reload_session_messages_from_disk, rt)
+            if reloaded:
+                logger.info("Reloaded externally modified session %s from disk", rt.active_session.id)
+        if current_mtime is not None:
+            self._last_session_mtime_ns = current_mtime
 
     async def _safe_send_error(
         self,
@@ -559,12 +733,35 @@ class ThreadActor:
 
     async def _handle_inbound_message(self, msg: InboundMessage) -> None:
         self._handling_message = True
+        turn_lock: Any = None
+        working_marked = False
         try:
+            if await self._check_pre_turn_rate_limit(
+                in_reply_to=msg.message_id,
+                recipient=msg.sender,
+                subject=msg.subject or self._subject,
+            ):
+                await asyncio.to_thread(self.store.update_inbound_status, self.channel, msg.message_id, "rate_limited")
+                return
+
+            await self._set_message_keywords(msg.message_id, {"$seen": True, "$quartz_working": True})
+            working_marked = True
+
             rt, is_first_turn = await self._ensure_runtime(msg.subject)
-            media_atts, extra_files = await self._download_attachments(rt, msg)
+            try:
+                turn_lock = await self._acquire_lock_with_handoff(rt)
+            except SessionLockedError:
+                await self._park_runtime()
+                raise
+
+            if not is_first_turn:
+                await self._sync_session_if_modified_on_disk(rt)
+
+            media_atts, extra_files, skipped_atts = await self._download_attachments(rt, msg)
             prompt_text = format_inbound_prompt(
                 msg,
                 downloaded_files=extra_files or None,
+                skipped_attachments=skipped_atts or None,
                 is_first_turn=is_first_turn,
             )
             rt.messages.append({"role": "user", "content": build_user_content(prompt_text, media_atts)})
@@ -574,6 +771,7 @@ class ThreadActor:
                 recipient=msg.sender,
                 subject=msg.subject or self._subject,
             )
+            self._last_session_mtime_ns = await asyncio.to_thread(_session_file_mtime_ns, rt)
             if status in (TurnStatus.OK, TurnStatus.ABORTED):
                 await self._mark_inbound_processed(msg)
             else:
@@ -617,6 +815,10 @@ class ThreadActor:
                 ),
             )
         finally:
+            if turn_lock is not None:
+                await asyncio.to_thread(_release_session_lock, turn_lock)
+            if working_marked:
+                await self._set_message_keywords(msg.message_id, {"$quartz_working": None})
             self._handling_message = False
 
     async def _handle_kernel_events(self) -> None:
@@ -624,7 +826,10 @@ class ThreadActor:
         if rt is None:
             return
         self._handling_message = True
+        turn_lock: Any = None
         try:
+            turn_lock = await self._acquire_lock_with_handoff(rt)
+            await self._sync_session_if_modified_on_disk(rt)
             notice = drain_runtime_bash_events(rt)
             if not notice:
                 return
@@ -634,9 +839,12 @@ class ThreadActor:
                 recipient=self._last_sender,
                 subject=self._subject,
             )
+            self._last_session_mtime_ns = await asyncio.to_thread(_session_file_mtime_ns, rt)
         except Exception:
             logger.exception("Error handling kernel events for thread %s", self.thread_id)
         finally:
+            if turn_lock is not None:
+                await asyncio.to_thread(_release_session_lock, turn_lock)
             self._handling_message = False
 
     async def _finalize_mid_turn_messages(
@@ -667,6 +875,38 @@ class ThreadActor:
         for msg in aborts:
             await self._mark_inbound_processed(msg)
 
+    async def _delayed_ack_worker(
+        self,
+        *,
+        session_id: str,
+        in_reply_to: str | None,
+        recipient: str | None,
+        subject: str,
+    ) -> None:
+        await asyncio.sleep(self.config.ack_after_seconds)
+        if not self._turn_in_progress or self._shutting_down:
+            return
+        ack_text = f"Still working on this (session {session_id}) — reply /stop to cancel."
+        reply = OutboundReply(
+            thread_id=self.thread_id,
+            in_reply_to=in_reply_to,
+            text=ack_text,
+            html=render_markdown_html(ack_text),
+            subject=subject or None,
+            recipient=recipient,
+        )
+        with contextlib.suppress(Exception):
+            await self.adapter.send_reply(reply)
+
+    async def _cancel_steer_downloads(self) -> None:
+        tasks = list(self._steer_download_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
     async def _execute_turn(
         self,
         rt: AgentRuntime,
@@ -681,6 +921,18 @@ class ThreadActor:
         self._abort = abort
         self._steering = steering
         self._turn_in_progress = True
+        turn_started = time.monotonic()
+        ack_task: asyncio.Task[None] | None = None
+        if self.config.ack_after_seconds > 0 and (in_reply_to or recipient):
+            ack_task = asyncio.create_task(
+                self._delayed_ack_worker(
+                    session_id=rt.active_session.id,
+                    in_reply_to=in_reply_to,
+                    recipient=recipient,
+                    subject=subject,
+                ),
+                name=f"channel-ack-{self.thread_id}",
+            )
         await asyncio.to_thread(
             self.store.set_thread_status,
             self.channel,
@@ -699,6 +951,12 @@ class ThreadActor:
             )
         finally:
             self._turn_in_progress = False
+            if ack_task is not None and not ack_task.done():
+                ack_task.cancel()
+            if ack_task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await ack_task
+            await self._cancel_steer_downloads()
             self._abort = None
             self._steering = None
             records = list(self._steered_records)
@@ -718,6 +976,7 @@ class ThreadActor:
                 last_sender=self._last_sender,
             )
 
+        elapsed_s = time.monotonic() - turn_started
         await self._deliver_outcome(
             outcome.status,
             outcome.error,
@@ -726,6 +985,8 @@ class ThreadActor:
             recipient=recipient,
             subject=subject,
             abort_reason=abort.reason,
+            session_id=rt.active_session.id,
+            elapsed_s=elapsed_s,
         )
         return outcome.status
 
@@ -739,6 +1000,8 @@ class ThreadActor:
         recipient: str | None,
         subject: str,
         abort_reason: str | None = None,
+        session_id: str | None = None,
+        elapsed_s: float = 0.0,
     ) -> None:
         try:
             if status is TurnStatus.OK:
@@ -747,12 +1010,13 @@ class ThreadActor:
                 if is_no_reply(final_text) and not attachments:
                     return
                 reply_text = "" if is_no_reply(final_text) else final_text
+                footer = _format_turn_footer(session_id, elapsed_s)
                 await self._send_rate_limited(
                     in_reply_to=in_reply_to,
                     recipient=recipient,
                     subject=subject,
                     text=reply_text,
-                    html=render_markdown_html(reply_text) if reply_text else None,
+                    html=render_markdown_html(reply_text, footer=footer) if reply_text else None,
                     attachments=attachments,
                 )
                 return
@@ -803,7 +1067,13 @@ class ThreadActor:
         decision = self.guard.check_outbound_rate(recent)
         if not decision.allowed:
             logger.warning("Skipping outbound reply for thread %s: %s", self.thread_id, decision.reason)
+            await self._send_rate_limit_notice_once(
+                in_reply_to=in_reply_to,
+                recipient=recipient,
+                subject=subject,
+            )
             return
+        self._rate_limit_notice_sent = False
         reply = OutboundReply(
             thread_id=self.thread_id,
             in_reply_to=in_reply_to,
@@ -1027,18 +1297,11 @@ class ChannelGateway:
                 logger.warning("Failed rehydrating thread %s for detached job %s", rec.thread_id, sid, exc_info=True)
                 self._actors.pop(rec.thread_id, None)
 
-    async def _retry_catchup(self, handler: MessageHandler, *, hydrate: bool = True) -> bool:
+    async def _retry_catchup(self, handler: MessageHandler) -> bool:
         backoffs = (0.2, 0.5)
-        accepts_hydrate = False
-        if not hydrate:
-            with contextlib.suppress(TypeError, ValueError):
-                accepts_hydrate = "hydrate" in inspect.signature(self.adapter.catch_up).parameters
         for attempt in range(3):
             try:
-                if not hydrate and accepts_hydrate:
-                    await cast(Any, self.adapter).catch_up(handler, hydrate=False)
-                else:
-                    await self.adapter.catch_up(handler)
+                await self.adapter.catch_up(handler)
                 return True
             except Exception:
                 if attempt < len(backoffs):
@@ -1057,7 +1320,7 @@ class ChannelGateway:
         init_key = self._init_key()
         if not await asyncio.to_thread(self.store.is_channel_initialized, init_key):
             if not self.config.process_backlog:
-                if await self._retry_catchup(self._seed_history_message, hydrate=False):
+                if await self._retry_catchup(self._seed_history_message):
                     await asyncio.to_thread(self.store.mark_channel_initialized, init_key)
             else:
                 await asyncio.to_thread(self.store.mark_channel_initialized, init_key)
@@ -1083,6 +1346,9 @@ class ChannelGateway:
         channel = self.adapter.name
         await asyncio.to_thread(self.store.reset_stale_working_threads, channel)
         await asyncio.to_thread(self.store.reset_queued_inbound, channel)
+        set_unknown = getattr(self.adapter, "set_unknown_filter", None)
+        if callable(set_unknown):
+            set_unknown(lambda ids: self.store.filter_unknown_inbound(channel, ids))
         set_known = getattr(self.adapter, "set_known_check", None)
         if callable(set_known):
             set_known(lambda mid: self.store.is_inbound_known(channel, mid))

@@ -142,6 +142,30 @@ class TestChannelStore:
         finally:
             store.close()
 
+    def test_filter_unknown_inbound_indexes_and_outbox_pruning(self, tmp_path: Path) -> None:
+        store = ChannelStore(tmp_path / "state.db")
+        try:
+            store.claim_inbound("email", "m1", "t1", "owner@example.com")
+            store.claim_inbound("email", "m3", "t1", "owner@example.com")
+            assert store.filter_unknown_inbound("email", ["m1", "m2", "m3", "m4"]) == ["m2", "m4"]
+            assert store.filter_unknown_inbound("email", []) == []
+
+            indexes = {
+                str(r[0]) for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+            }
+            assert "idx_threads_channel_session" in indexes
+            assert "idx_inbound_channel_status" in indexes
+
+            # Outbox pruning deletes rows older than 7 days while preserving recent ones
+            now = 1_000_000.0
+            store.record_outbound("email", "t1", "m1", "p1", sent_at=now - (8 * 86400.0))
+            store.record_outbound("email", "t1", "m2", "p2", sent_at=now - 100.0)
+            deleted = store.prune_old_outbox(now=now)
+            assert deleted == 1
+            assert store.count_recent_outbound("email", "t1", window_s=3600.0, now=now) == 1
+        finally:
+            store.close()
+
 
 class TestInboundGuard:
     def _guard(self, *, require_auth: bool = True, max_replies_per_hour: int = 3) -> InboundGuard:
@@ -233,12 +257,20 @@ class TestInboundGuard:
         assert guard.classify_mid_turn("stop") is ControlIntent.ABORT
         assert guard.classify_mid_turn("Cancel!") is ControlIntent.ABORT
         assert guard.classify_mid_turn("/stop") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("/abort") is ControlIntent.ABORT
         assert guard.classify_mid_turn("stop\n\n--\nSent from my iPhone") is ControlIntent.ABORT
         assert guard.classify_mid_turn("cancel\nGet Outlook for iOS") is ControlIntent.ABORT
         assert guard.classify_mid_turn("stop\n\n___\nMobile sig") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("/stop\n\n> unstripped quoted reply") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("stop\n\nOn Tue, Apr 1 Alice wrote:\n> old msg") is ControlIntent.ABORT
+        assert guard.classify_mid_turn("abort\n\n-----Original Message-----\nFrom: a@b.com") is ControlIntent.ABORT
         assert guard.classify_mid_turn("stop the server and restart it") is ControlIntent.NORMAL
         assert guard.classify_mid_turn("stop\nplease also check logs") is ControlIntent.NORMAL
         assert guard.classify_mid_turn("any update?") is ControlIntent.NORMAL
+
+    def test_default_max_replies_per_hour_is_30(self) -> None:
+        guard = InboundGuard(self_address="bot@example.com", allowlist=["owner@example.com"])
+        assert guard.max_replies_per_hour == 30
 
 
 class TestFormatHelpers:
@@ -260,16 +292,40 @@ class TestFormatHelpers:
         assert len(normalize_session_title("A" * 100, max_chars=20)) <= 20
 
     def test_render_markdown_html_safe_and_rich(self) -> None:
-        md = "# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```py\nprint(1)\n```\n\n<script>alert(1)</script>"
-        html = render_markdown_html(md)
-        assert "<table>" in html
-        assert "<pre>" in html
+        md = (
+            "# Title\n\n"
+            "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+            "```diff\n+added line\n-removed line\n@@ -1 +1 @@\n```\n\n"
+            "> quote\n\n"
+            "<script>alert(1)</script>"
+        )
+        html = render_markdown_html(md, footer="session: s1 · 4s · quartz -r s1")
+        assert '<div style="overflow-x:auto"><table style="' in html
+        assert '<pre style="' in html
+        assert '<blockquote style="' in html
+        assert "prefers-color-scheme: dark" in html
+        assert 'class="diff-add"' in html
+        assert 'class="diff-del"' in html
+        assert "session: s1 · 4s · quartz -r s1" in html
         assert "<script>" not in html
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
     def test_format_inbound_prompt(self, tmp_path: Path) -> None:
         msg = _msg(subject="Build report", text="Check logs")
-        prompt = format_inbound_prompt(msg, downloaded_files=[tmp_path / "a.csv"], is_first_turn=True)
+        prompt = format_inbound_prompt(
+            msg,
+            downloaded_files=[tmp_path / "a.csv"],
+            skipped_attachments=["huge.bin (exceeds 50 MB limit)"],
+            is_first_turn=True,
+        )
         assert '[channel:email from:owner@example.com subject:"Build report"]' in prompt
         assert "Check logs" in prompt
         assert str(tmp_path / "a.csv") in prompt
+        assert "[Note: Attachment(s) skipped: huge.bin (exceeds 50 MB limit)]" in prompt
+
+
+def test_channels_package_lazy_exports() -> None:
+    import quartz.channels as ch
+
+    for name in ch.__all__:
+        assert getattr(ch, name) is not None

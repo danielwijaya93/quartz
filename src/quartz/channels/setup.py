@@ -29,7 +29,8 @@ from quartz.channels._common import (
     reject_newlines,
     write_private_file,
 )
-from quartz.channels.cli import render_systemd_unit
+from quartz.channels.cli import DEFAULT_ACP_STATE_DB, render_systemd_unit
+from quartz.channels.config import save_channel_entry
 from quartz.channels.stalwart_provision import (
     StalwartAccountSpec,
     StalwartProvisionSpec,
@@ -68,6 +69,9 @@ __all__ = [
 SetupMode = Literal["stalwart-native", "stalwart-docker", "remote-node"]
 _VALID_MODES: tuple[SetupMode, ...] = ("stalwart-native", "stalwart-docker", "remote-node")
 _STALWART_BIN_DEFAULT = Path("/usr/local/bin/stalwart")
+ACP_SYSTEMD_UNIT_NAME = "quartz-channel-agy.service"
+ACP_LAUNCHD_LABEL = "com.quartz.channel.agy"
+ACP_LAUNCHD_PLIST_NAME = f"{ACP_LAUNCHD_LABEL}.plist"
 QUARTZ_MAIL_REPO = "danielwijaya93/quartz-mail"
 WEBMAIL_SYSTEMD_UNIT_NAME = "quartz-mail.service"
 WEBMAIL_LAUNCHD_LABEL = "com.quartz.mail"
@@ -759,9 +763,9 @@ def generate_native_apply_script(
             'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
             "",
             'echo "==> Configuring Stalwart memory drop-in and starting ${SERVICE_NAME}..."',
-            'mkdir -p "/etc/systemd/system/${SERVICE_NAME}.service.d"',
-            'printf "[Service]\\nEnvironment=MALLOC_ARENA_MAX=2\\n" > "/etc/systemd/system/${SERVICE_NAME}.service.d/memory.conf"',
-            'chmod 0644 "/etc/systemd/system/${SERVICE_NAME}.service.d/memory.conf"',
+            'mkdir -p "/etc/systemd/system/${SERVICE_NAME%.service}.service.d"',
+            'printf "[Service]\\nEnvironment=MALLOC_ARENA_MAX=2\\n" > "/etc/systemd/system/${SERVICE_NAME%.service}.service.d/memory.conf"',
+            'chmod 0644 "/etc/systemd/system/${SERVICE_NAME%.service}.service.d/memory.conf"',
             "systemctl daemon-reload >/dev/null 2>&1 || true",
             'systemctl enable --now "${SERVICE_NAME}"',
             "",
@@ -1132,49 +1136,61 @@ def render_launchd_plist(
     transport: str = "jmap",
     cwd: Path | None = None,
     executable: str = "quartz",
-    label: str = LAUNCHD_LABEL,
+    label: str | None = None,
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
     env_path: str | None = None,
+    acp_direct: bool = False,
+    state_db: Path | None = None,
 ) -> str:
     """Render a macOS ``launchd`` plist for `quartz channel email` with PATH and no embedded secrets."""
     home = Path.home()
     work_dir = cwd if cwd is not None else home
-    out_log = stdout_path if stdout_path is not None else home / ".quartz" / "channels" / "email.out.log"
-    err_log = stderr_path if stderr_path is not None else home / ".quartz" / "channels" / "email.err.log"
+    eff_label = label if label is not None else (ACP_LAUNCHD_LABEL if acp_direct else LAUNCHD_LABEL)
+    default_log_prefix = "agy" if acp_direct else "email"
+    out_log = (
+        stdout_path if stdout_path is not None else home / ".quartz" / "channels" / f"{default_log_prefix}.out.log"
+    )
+    err_log = (
+        stderr_path if stderr_path is not None else home / ".quartz" / "channels" / f"{default_log_prefix}.err.log"
+    )
     effective_path = env_path if env_path is not None else _default_launchd_path(executable, home)
 
     reject_newlines("inbox", inbox)
     reject_newlines("executable", executable)
-    reject_newlines("label", label)
+    reject_newlines("label", eff_label)
     reject_newlines("env_path", effective_path)
     for sender in allowed_senders:
         reject_newlines("allowed_senders", sender)
 
-    norm_transport = transport.strip().lower()
-    if norm_transport == "jmap":
-        url = (jmap_url or "").strip()
-        if not url:
-            raise ValueError("jmap_url is required when transport='jmap'")
-        reject_newlines("jmap_url", url)
-        pw_path = password_file if password_file is not None else home / ".quartz" / "channels" / "jmap.password"
-        args = [
-            executable,
-            "channel",
-            "email",
-            "--transport",
-            "jmap",
-            "--inbox",
-            inbox,
-            "--jmap-url",
-            url,
-            "--password-file",
-            str(pw_path),
-            "--cwd",
-            str(work_dir),
-        ]
-    else:
+    if transport.strip().lower() != "jmap":
         raise ValueError(f"Unsupported transport: {transport!r}")
+    url = (jmap_url or "").strip()
+    if not url:
+        raise ValueError("jmap_url is required when transport='jmap'")
+    reject_newlines("jmap_url", url)
+    pw_path = password_file if password_file is not None else home / ".quartz" / "channels" / "jmap.password"
+    args = [
+        executable,
+        "channel",
+        "email",
+        "--transport",
+        "jmap",
+        "--inbox",
+        inbox,
+        "--jmap-url",
+        url,
+        "--password-file",
+        str(pw_path),
+        "--cwd",
+        str(work_dir),
+    ]
+    if acp_direct:
+        args.append("--acp-direct")
+    eff_state_db = state_db if state_db is not None else (DEFAULT_ACP_STATE_DB if acp_direct else None)
+    if eff_state_db is not None:
+        reject_newlines("state_db", str(eff_state_db))
+        args.extend(["--state-db", str(eff_state_db)])
 
     for sender in allowed_senders:
         args.extend(["--allow", sender])
@@ -1188,7 +1204,7 @@ def render_launchd_plist(
             '<plist version="1.0">',
             "<dict>",
             "  <key>Label</key>",
-            f"  <string>{xml_escape(label)}</string>",
+            f"  <string>{xml_escape(eff_label)}</string>",
             "  <key>ProgramArguments</key>",
             "  <array>",
             arg_lines,
@@ -1365,8 +1381,12 @@ def _install_service_files(
     quartz_bin: str,
     systemd_unit_dir: Path,
     launchd_agents_dir: Path,
+    acp_direct: bool = False,
 ) -> tuple[Path | None, Path | None]:
+    state_db = (out_dir / "agy-state.db") if acp_direct else None
     if is_macos:
+        plist_name = ACP_LAUNCHD_PLIST_NAME if acp_direct else LAUNCHD_PLIST_NAME
+        log_prefix = "agy" if acp_direct else "email"
         plist = render_launchd_plist(
             inbox=inbox,
             allowed_senders=allowed_senders,
@@ -1374,14 +1394,17 @@ def _install_service_files(
             password_file=password_file,
             transport=transport,
             executable=quartz_bin,
-            stdout_path=out_dir / "email.out.log",
-            stderr_path=out_dir / "email.err.log",
+            stdout_path=out_dir / f"{log_prefix}.out.log",
+            stderr_path=out_dir / f"{log_prefix}.err.log",
+            acp_direct=acp_direct,
+            state_db=state_db,
         )
-        target = launchd_agents_dir / LAUNCHD_PLIST_NAME
+        target = launchd_agents_dir / plist_name
         if install_service:
             write_private_file(target, plist, mode=0o644)
         return None, target
 
+    unit_name = ACP_SYSTEMD_UNIT_NAME if acp_direct else SYSTEMD_UNIT_NAME
     unit = render_systemd_unit(
         inbox=inbox,
         allowed_senders=allowed_senders,
@@ -1389,17 +1412,26 @@ def _install_service_files(
         transport=transport,
         jmap_url=jmap_url,
         password_file=password_file,
+        acp_direct=acp_direct,
+        state_db=state_db,
     )
-    target = systemd_unit_dir / SYSTEMD_UNIT_NAME
+    target = systemd_unit_dir / unit_name
     if install_service:
         write_private_file(target, unit, mode=0o644)
     return target, None
 
 
-def _service_start_step(*, is_macos: bool, plist_path: Path | None, launchd_agents_dir: Path) -> str:
+def _service_start_step(
+    *,
+    is_macos: bool,
+    plist_path: Path | None,
+    launchd_agents_dir: Path,
+    unit_name: str = SYSTEMD_UNIT_NAME,
+    plist_name: str = LAUNCHD_PLIST_NAME,
+) -> str:
     if is_macos:
-        return f"launchctl load -w {plist_path or (launchd_agents_dir / LAUNCHD_PLIST_NAME)}"
-    return f"systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT_NAME}"
+        return f"launchctl bootstrap gui/$(id -u) {plist_path or (launchd_agents_dir / plist_name)}"
+    return f"systemctl --user daemon-reload && systemctl --user enable --now {unit_name}"
 
 
 def _setup_stalwart_server(
@@ -1421,6 +1453,7 @@ def _setup_stalwart_server(
     configure_tailscale_serve: bool | None,
     webmail: bool,
     webmail_port: int,
+    acp_direct: bool = False,
     output_fn: Callable[[str], None],
 ) -> SetupResult:
     clean_host = _normalize_fqdn(hostname)
@@ -1514,6 +1547,8 @@ def _setup_stalwart_server(
         first_step = str(apply_script)
 
     jmap_url = f"https://{clean_host}"
+    unit_name = ACP_SYSTEMD_UNIT_NAME if acp_direct else SYSTEMD_UNIT_NAME
+    plist_name = ACP_LAUNCHD_PLIST_NAME if acp_direct else LAUNCHD_PLIST_NAME
     unit_path, plist_path = _install_service_files(
         is_macos=is_macos,
         install_service=install_service,
@@ -1526,11 +1561,44 @@ def _setup_stalwart_server(
         quartz_bin=quartz_bin,
         systemd_unit_dir=systemd_unit_dir,
         launchd_agents_dir=launchd_agents_dir,
+        acp_direct=acp_direct,
     )
     if unit_path is not None and install_service:
         files.append(unit_path)
     if plist_path is not None and install_service:
         files.append(plist_path)
+
+    reg_path = save_channel_entry(
+        "agy" if acp_direct else "email",
+        {
+            "kind": "acp_direct" if acp_direct else "email",
+            "transport": "jmap",
+            "inbox": norm_inbox,
+            "jmap_url": jmap_url,
+            "jmap_username": norm_inbox,
+            "password_file": str(pw_file),
+            "state_db": str((out_dir / "agy-state.db") if acp_direct else (out_dir / "state.db")),
+            "allow_senders": [norm_user_email.lower()],
+            "acp_direct": acp_direct,
+            "unit_name": unit_name,
+            "plist_name": plist_name,
+        },
+        path=out_dir / "config.json",
+        set_default=not acp_direct,
+    )
+    files.append(reg_path)
+    if webmail and webmail_pw_file is not None and webmail_url is not None:
+        save_channel_entry(
+            "webmail",
+            {
+                "kind": "webmail",
+                "url": webmail_url,
+                "port": webmail_port,
+                "username": norm_user_email,
+                "password_file": str(webmail_pw_file),
+            },
+            path=out_dir / "config.json",
+        )
 
     webmail_service_path: Path | None = None
     detected_tailnet_user = detect_tailscale_user_login()
@@ -1569,7 +1637,13 @@ def _setup_stalwart_server(
 
     steps_list = [
         first_step,
-        _service_start_step(is_macos=is_macos, plist_path=plist_path, launchd_agents_dir=launchd_agents_dir),
+        _service_start_step(
+            is_macos=is_macos,
+            plist_path=plist_path,
+            launchd_agents_dir=launchd_agents_dir,
+            unit_name=unit_name,
+            plist_name=plist_name,
+        ),
     ]
     if webmail:
         if is_macos:
@@ -1622,6 +1696,7 @@ def _setup_remote_node(
     is_macos: bool,
     systemd_unit_dir: Path,
     launchd_agents_dir: Path,
+    acp_direct: bool = False,
     output_fn: Callable[[str], None],
 ) -> SetupResult:
     _, norm_inbox = _split_account_name(inbox, domain)
@@ -1640,9 +1715,12 @@ def _setup_remote_node(
         )
 
     files: list[Path] = []
-    pw_file = write_private_file(out_dir / "jmap.password", f"{secret}\n", mode=0o600)
+    pw_name = "agy-jmap.password" if acp_direct else "jmap.password"
+    pw_file = write_private_file(out_dir / pw_name, f"{secret}\n", mode=0o600)
     files.append(pw_file)
 
+    unit_name = ACP_SYSTEMD_UNIT_NAME if acp_direct else SYSTEMD_UNIT_NAME
+    plist_name = ACP_LAUNCHD_PLIST_NAME if acp_direct else LAUNCHD_PLIST_NAME
     unit_path, plist_path = _install_service_files(
         is_macos=is_macos,
         install_service=install_service,
@@ -1655,21 +1733,54 @@ def _setup_remote_node(
         quartz_bin=quartz_bin,
         systemd_unit_dir=systemd_unit_dir,
         launchd_agents_dir=launchd_agents_dir,
+        acp_direct=acp_direct,
     )
+    reg_path = save_channel_entry(
+        "agy" if acp_direct else "email",
+        {
+            "kind": "acp_direct" if acp_direct else "email",
+            "transport": "jmap",
+            "inbox": norm_inbox,
+            "jmap_url": jmap_url,
+            "jmap_username": norm_inbox,
+            "password_file": str(pw_file),
+            "state_db": str((out_dir / "agy-state.db") if acp_direct else (out_dir / "state.db")),
+            "allow_senders": [norm_user.lower()],
+            "acp_direct": acp_direct,
+            "unit_name": unit_name,
+            "plist_name": plist_name,
+        },
+        path=out_dir / "config.json",
+        set_default=not acp_direct,
+    )
+    files.append(reg_path)
+    log_prefix = "agy" if acp_direct else "email"
     if is_macos:
         if plist_path is not None and install_service:
             files.append(plist_path)
         next_steps = (
-            _service_start_step(is_macos=True, plist_path=plist_path, launchd_agents_dir=launchd_agents_dir),
-            f"tail -n 20 {out_dir / 'email.err.log'}",
+            _service_start_step(
+                is_macos=True,
+                plist_path=plist_path,
+                launchd_agents_dir=launchd_agents_dir,
+                unit_name=unit_name,
+                plist_name=plist_name,
+            ),
+            f"tail -n 20 {out_dir / f'{log_prefix}.err.log'}",
             "quartz channel doctor --send-test",
         )
     else:
         if unit_path is not None and install_service:
             files.append(unit_path)
         next_steps = (
-            _service_start_step(is_macos=False, plist_path=None, launchd_agents_dir=launchd_agents_dir),
-            f"journalctl --user -u {SYSTEMD_UNIT_NAME} -n 20 --no-pager",
+            _service_start_step(
+                is_macos=False,
+                plist_path=None,
+                launchd_agents_dir=launchd_agents_dir,
+                unit_name=unit_name,
+                plist_name=plist_name,
+            ),
+            f"journalctl --user -u {unit_name} -n 20 --no-pager",
             "quartz channel doctor --send-test",
         )
 
@@ -1903,6 +2014,7 @@ def run_channel_setup(
     configure_tailscale_serve: bool | None = None,
     webmail: bool | None = None,
     webmail_port: int = _WEBMAIL_DEFAULT_PORT,
+    acp_direct: bool = False,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> SetupResult:
@@ -1986,6 +2098,7 @@ def run_channel_setup(
             is_macos=is_macos,
             systemd_unit_dir=eff_systemd_dir,
             launchd_agents_dir=eff_launchd_dir,
+            acp_direct=acp_direct,
             output_fn=output_fn,
         )
 
@@ -2045,5 +2158,6 @@ def run_channel_setup(
         configure_tailscale_serve=configure_tailscale_serve,
         webmail=eff_webmail,
         webmail_port=webmail_port,
+        acp_direct=acp_direct,
         output_fn=output_fn,
     )

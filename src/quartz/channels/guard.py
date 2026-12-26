@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import re
 from collections.abc import Iterable
 from email.utils import getaddresses
 
@@ -22,9 +23,12 @@ _AUTO_SENDER_PREFIXES = (
     "donotreply@",
     "do-not-reply@",
 )
-_ABORT_COMMANDS = frozenset({"stop", "cancel", "abort", "/stop", "/cancel"})
+_ABORT_COMMANDS = frozenset({"stop", "cancel", "abort", "/stop", "/cancel", "/abort"})
 _SIGNATURE_DELIMITERS = frozenset({"--", "—", "___"})
-_MOBILE_FOOTER_PREFIXES = ("sent from my ", "get outlook for ")
+_MOBILE_FOOTER_PREFIXES = ("sent from my ", "get outlook for ", "sent using ", "sent with ")
+_QUOTE_ATTR_RE = re.compile(r"^on\b.+\bwrote:$", re.IGNORECASE)
+_QUOTE_SEP_RE = re.compile(r"^(?:-{2,}\s*original message\s*-{2,}|_{10,})$", re.IGNORECASE)
+_QUOTE_HEADER_RE = re.compile(r"^(?:from|sent|date|subject|to):\s+\S", re.IGNORECASE)
 
 
 class GuardAction(enum.Enum):
@@ -108,7 +112,7 @@ class InboundGuard:
         self_address: str,
         allowlist: Iterable[str],
         require_auth: bool = True,
-        max_replies_per_hour: int = 10,
+        max_replies_per_hour: int = 30,
         internal_domains: Iterable[str] = (),
     ) -> None:
         self.self_address = extract_email_address(self_address)
@@ -173,13 +177,24 @@ class InboundGuard:
     def classify_mid_turn(self, text: str) -> ControlIntent:
         """Classify a mid-turn follow-up message as an abort command or normal steering."""
         body_lines: list[str] = []
+        saw_blank_after_body = False
         for raw_line in text.splitlines():
             stripped = raw_line.strip()
             lowered = stripped.lower()
             if stripped in _SIGNATURE_DELIMITERS or lowered.startswith(_MOBILE_FOOTER_PREFIXES):
                 break
-            if stripped:
-                body_lines.append(stripped)
+            if not stripped:
+                if body_lines:
+                    saw_blank_after_body = True
+                continue
+            if body_lines and (
+                stripped.startswith(">")
+                or _QUOTE_ATTR_RE.match(stripped)
+                or _QUOTE_SEP_RE.match(stripped)
+                or (saw_blank_after_body and _QUOTE_HEADER_RE.match(stripped))
+            ):
+                break
+            body_lines.append(stripped)
         if len(body_lines) == 1:
             normalized = body_lines[0].lower().rstrip(".!")
             if normalized in _ABORT_COMMANDS:

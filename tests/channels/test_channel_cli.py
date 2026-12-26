@@ -551,3 +551,65 @@ def test_cli_doctor_and_setup_and_provision_subcommands(
     prov_out = capsys.readouterr().out
     assert "admin@example.internal" in prov_out
     assert "never-print-me" not in prov_out
+
+
+def test_cli_defaults_ack_after_and_send_config_registry_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quartz.channels import cli as cli_mod
+    from quartz.channels.config import save_channel_entry
+
+    parser = build_parser()
+    email_args = parser.parse_args(["email", "--inbox", "bot@example.internal", "--jmap-url", "https://mail.ts.net"])
+    assert email_args.max_replies_per_hour == 30
+    assert email_args.ack_after_seconds == 45.0
+
+    setup_args = parser.parse_args(["setup", "--acp-direct", "--yes"])
+    assert setup_args.acp_direct is True
+
+    unit = render_systemd_unit(
+        inbox="bot@example.internal",
+        allowed_senders=["owner@example.internal"],
+        jmap_url="https://mail.ts.net",
+        ack_after_seconds=0,
+    )
+    assert "--ack-after-seconds 0" in unit
+
+    # send reads config.json when --inbox / --jmap-url / --to are omitted
+    pw_file = tmp_path / "jmap.password"
+    pw_file.write_text("pw-123\n", encoding="utf-8")
+    cfg_path = save_channel_entry(
+        "email",
+        {
+            "kind": "email",
+            "transport": "jmap",
+            "inbox": "reg@example.internal",
+            "jmap_url": "https://mail.ts.net",
+            "password_file": str(pw_file),
+            "state_db": str(tmp_path / "state.db"),
+            "allow_senders": ["owner@example.internal"],
+        },
+        path=tmp_path / "config.json",
+        set_default=True,
+    )
+    monkeypatch.setattr(
+        cli_mod,
+        "get_channel_entry",
+        lambda: __import__("quartz.channels.config", fromlist=["get_channel_entry"]).get_channel_entry(path=cfg_path),
+    )
+    monkeypatch.delenv("QUARTZ_CHANNEL_INBOX", raising=False)
+    monkeypatch.delenv("QUARTZ_JMAP_URL", raising=False)
+    monkeypatch.delenv("QUARTZ_CHANNEL_TO", raising=False)
+    monkeypatch.delenv("QUARTZ_CHANNEL_ALLOW", raising=False)
+
+    sent_calls: list[dict[str, object]] = []
+
+    async def _fake_execute_send(**kwargs: object) -> None:
+        sent_calls.append(dict(kwargs))
+
+    monkeypatch.setattr(cli_mod, "_execute_send", _fake_execute_send)
+    cli_mod._handle_channel_cli(["send", "--subject", "Hi", "--body", "Hello"])
+    assert len(sent_calls) == 1
+    assert sent_calls[0]["recipient"] == "owner@example.internal"
+    assert sent_calls[0]["state_db"] == tmp_path / "state.db"

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from quartz.channels._common import SYSTEMD_UNIT_NAME, reject_newlines, sanitize_url
+from quartz.channels.config import get_channel_entry, list_channel_entries, save_channel_entry
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
 
 if TYPE_CHECKING:
@@ -135,8 +136,14 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
     parser.add_argument(
         "--max-replies-per-hour",
         type=int,
-        default=None if for_systemd else 10,
-        help="Maximum outbound replies allowed per hour per thread (default: 10).",
+        default=None if for_systemd else 30,
+        help="Maximum outbound replies allowed per hour per thread (default: 30).",
+    )
+    parser.add_argument(
+        "--ack-after-seconds",
+        type=float,
+        default=None if for_systemd else 45.0,
+        help="Send a short 'still working' reply if a turn runs longer than N seconds (0 disables; default: 45).",
     )
     if not for_systemd:
         parser.add_argument(
@@ -355,6 +362,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=8505,
         help="Local port for quartz-mail webmail when --webmail is enabled (default: 8505).",
     )
+    setup_parser.add_argument(
+        "--acp-direct",
+        action="store_true",
+        default=False,
+        help="Configure a dedicated --acp-direct gateway service (separate unit/plist and state DB).",
+    )
 
     add_acct_parser = sub.add_parser(
         "add-account",
@@ -494,6 +507,14 @@ def _validate_positive_finite(parser: argparse.ArgumentParser, flag: str, value:
     return value
 
 
+def _validate_non_negative_finite(parser: argparse.ArgumentParser, flag: str, value: float | None) -> float | None:
+    if value is None:
+        return None
+    if not math.isfinite(value) or value < 0:
+        parser.error(f"{flag} must be a finite number >= 0.")
+    return value
+
+
 def _validate_max_attachment_mb(parser: argparse.ArgumentParser, value: float | None) -> int | None:
     validated = _validate_positive_finite(parser, "--max-attachment-mb", value)
     if validated is None:
@@ -516,35 +537,32 @@ def build_channel_adapter(
     inbox: str,
 ) -> ChannelAdapter:
     """Construct the configured :class:`ChannelAdapter` for `quartz channel` commands."""
-    transport = _resolve_transport(args, parser)
-    if transport == "jmap":
-        from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
+    _resolve_transport(args, parser)
+    from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
 
-        jmap_url = (getattr(args, "jmap_url", None) or "").strip()
-        if not jmap_url:
-            parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
-        max_bytes = _validate_max_attachment_mb(parser, getattr(args, "max_attachment_mb", None))
-        effective_max = max_bytes if max_bytes is not None else DEFAULT_MAX_ATTACHMENT_BYTES
-        username = (getattr(args, "jmap_username", None) or "").strip() or inbox
-        password = load_password(password_file=getattr(args, "password_file", None))
-        insecure_tls = bool(getattr(args, "insecure_tls", False))
-        if insecure_tls:
-            print(
-                "WARNING: --insecure-tls is enabled. TLS certificate verification is DISABLED for JMAP!",
-                file=sys.stderr,
-            )
-        config = JmapConfig(
-            server_url=jmap_url,
-            username=username,
-            password=password,
-            self_address=inbox,
-            max_attachment_bytes=effective_max,
-            max_inbound_attachment_bytes=effective_max,
-            verify_tls=not insecure_tls,
+    jmap_url = (getattr(args, "jmap_url", None) or "").strip()
+    if not jmap_url:
+        parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
+    max_bytes = _validate_max_attachment_mb(parser, getattr(args, "max_attachment_mb", None))
+    effective_max = max_bytes if max_bytes is not None else DEFAULT_MAX_ATTACHMENT_BYTES
+    username = (getattr(args, "jmap_username", None) or "").strip() or inbox
+    password = load_password(password_file=getattr(args, "password_file", None))
+    insecure_tls = bool(getattr(args, "insecure_tls", False))
+    if insecure_tls:
+        print(
+            "WARNING: --insecure-tls is enabled. TLS certificate verification is DISABLED for JMAP!",
+            file=sys.stderr,
         )
-        return JmapAdapter(config)
-
-    parser.error(f"Unsupported transport {transport!r}. Choose one of: {', '.join(SUPPORTED_TRANSPORTS)}.")
+    config = JmapConfig(
+        server_url=jmap_url,
+        username=username,
+        password=password,
+        self_address=inbox,
+        max_attachment_bytes=effective_max,
+        max_inbound_attachment_bytes=effective_max,
+        verify_tls=not insecure_tls,
+    )
+    return JmapAdapter(config)
 
 
 def render_systemd_unit(
@@ -558,6 +576,7 @@ def render_systemd_unit(
     idle_minutes: float | None = None,
     catchup_seconds: float | None = None,
     max_replies_per_hour: int | None = None,
+    ack_after_seconds: float | None = None,
     state_db: Path | None = None,
     executable: str = "quartz",
     transport: str = "jmap",
@@ -594,41 +613,41 @@ def render_systemd_unit(
         raise ValueError("idle_minutes must be greater than 0")
     if catchup_seconds is not None and (not math.isfinite(catchup_seconds) or catchup_seconds <= 0):
         raise ValueError("catchup_seconds must be greater than 0")
+    if ack_after_seconds is not None and (not math.isfinite(ack_after_seconds) or ack_after_seconds < 0):
+        raise ValueError("ack_after_seconds must be >= 0")
 
-    norm_transport = transport.strip().lower()
-    if norm_transport == "jmap":
-        url = (jmap_url or "").strip()
-        if not url:
-            raise ValueError("jmap_url is required when transport='jmap'")
-        parsed_url = urlsplit(url)
-        if parsed_url.username is not None or parsed_url.password is not None:
-            raise ValueError("jmap_url must not contain embedded credentials; use --jmap-username and --password-file")
-        if max_attachment_mb is not None and (not math.isfinite(max_attachment_mb) or max_attachment_mb <= 0):
-            raise ValueError("max_attachment_mb must be greater than 0")
-        cmd = [
-            executable,
-            "channel",
-            "email",
-            "--transport",
-            "jmap",
-            "--inbox",
-            inbox,
-            "--jmap-url",
-            url,
-            "--password-file",
-            str(password_file),
-            "--cwd",
-            str(work_dir),
-        ]
-        if acp_direct:
-            cmd.append("--acp-direct")
-        username = (jmap_username or "").strip()
-        if username and username != inbox:
-            cmd.extend(["--jmap-username", username])
-        if max_attachment_mb is not None:
-            cmd.extend(["--max-attachment-mb", str(max_attachment_mb)])
-    else:
+    if transport.strip().lower() != "jmap":
         raise ValueError(f"Unsupported transport: {transport!r}")
+    url = (jmap_url or "").strip()
+    if not url:
+        raise ValueError("jmap_url is required when transport='jmap'")
+    parsed_url = urlsplit(url)
+    if parsed_url.username is not None or parsed_url.password is not None:
+        raise ValueError("jmap_url must not contain embedded credentials; use --jmap-username and --password-file")
+    if max_attachment_mb is not None and (not math.isfinite(max_attachment_mb) or max_attachment_mb <= 0):
+        raise ValueError("max_attachment_mb must be greater than 0")
+    cmd = [
+        executable,
+        "channel",
+        "email",
+        "--transport",
+        "jmap",
+        "--inbox",
+        inbox,
+        "--jmap-url",
+        url,
+        "--password-file",
+        str(password_file),
+        "--cwd",
+        str(work_dir),
+    ]
+    if acp_direct:
+        cmd.append("--acp-direct")
+    username = (jmap_username or "").strip()
+    if username and username != inbox:
+        cmd.extend(["--jmap-username", username])
+    if max_attachment_mb is not None:
+        cmd.extend(["--max-attachment-mb", str(max_attachment_mb)])
 
     for sender in allowed_senders:
         cmd.extend(["--allow", sender])
@@ -646,6 +665,8 @@ def render_systemd_unit(
         cmd.extend(["--catchup-seconds", str(catchup_seconds)])
     if max_replies_per_hour is not None:
         cmd.extend(["--max-replies-per-hour", str(max_replies_per_hour)])
+    if ack_after_seconds is not None:
+        cmd.extend(["--ack-after-seconds", str(ack_after_seconds)])
     if state_db is not None:
         cmd.extend(["--state-db", str(state_db)])
 
@@ -747,6 +768,7 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     inbox, senders = _require_inbox_and_allow(parser, args)
     _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
     _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
+    _validate_non_negative_finite(parser, "--ack-after-seconds", getattr(args, "ack_after_seconds", 45.0))
     if args.allow_unauthenticated:
         print(
             "WARNING: --allow-unauthenticated is enabled. Unauthenticated emails may spoof allowed senders!",
@@ -796,11 +818,10 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         idle_timeout_s=args.idle_minutes * 60.0,
         catchup_interval_s=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
+        ack_after_seconds=float(getattr(args, "ack_after_seconds", 45.0)),
         process_backlog=args.process_backlog,
     )
-    server_info = ""
-    if transport == "jmap" and args.jmap_url:
-        server_info = f", server={_sanitize_url_for_display(args.jmap_url)}"
+    server_info = f", server={_sanitize_url_for_display(args.jmap_url)}" if args.jmap_url else ""
     print(
         f"quartz channel email listening on {inbox} "
         f"(transport={transport}{server_info}, allow={', '.join(senders)}, state={state_db}) — Ctrl-C to stop",
@@ -828,11 +849,27 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
 def _run_status_command(args: argparse.Namespace) -> None:
     from quartz.channels.store import ChannelStore
 
-    store = ChannelStore(args.state_db)
-    try:
-        threads = store.list_threads()
-    finally:
-        store.close()
+    db_paths: list[Path] = []
+    if args.state_db != DEFAULT_STATE_DB:
+        db_paths.append(Path(args.state_db))
+    else:
+        for entry in list_channel_entries().values():
+            raw_db = entry.get("state_db")
+            if isinstance(raw_db, str) and raw_db.strip():
+                p = Path(raw_db).expanduser()
+                if p.is_file() and p not in db_paths:
+                    db_paths.append(p)
+        if not db_paths:
+            db_paths.append(DEFAULT_STATE_DB)
+
+    threads = []
+    for db_path in db_paths:
+        store = ChannelStore(db_path)
+        try:
+            threads.extend(store.list_threads())
+        finally:
+            store.close()
+    threads.sort(key=lambda r: r.updated_at, reverse=True)
 
     if not threads:
         print("No channel threads recorded.")
@@ -873,10 +910,12 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
     transport = _resolve_transport(args, parser)
     _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
     _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
-    if transport == "jmap":
-        if not (args.jmap_url or "").strip():
-            parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
-        _validate_max_attachment_mb(parser, args.max_attachment_mb)
+    _validate_non_negative_finite(parser, "--ack-after-seconds", getattr(args, "ack_after_seconds", None))
+    if not (args.jmap_url or "").strip():
+        parser.error("--jmap-url is required when --transport jmap (or set QUARTZ_JMAP_URL).")
+    _validate_max_attachment_mb(parser, args.max_attachment_mb)
+    acp_direct = bool(getattr(args, "acp_direct", False))
+    resolved_state_db = _resolve_state_db(args, for_systemd=True)
     unit = render_systemd_unit(
         inbox=inbox,
         allowed_senders=senders,
@@ -887,7 +926,8 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         idle_minutes=args.idle_minutes,
         catchup_seconds=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
-        state_db=_resolve_state_db(args, for_systemd=True),
+        ack_after_seconds=getattr(args, "ack_after_seconds", None),
+        state_db=resolved_state_db,
         executable=shutil.which("quartz") or "quartz",
         transport=transport,
         jmap_url=args.jmap_url,
@@ -895,7 +935,7 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
         password_file=args.password_file,
         max_attachment_mb=args.max_attachment_mb,
         internal_domains=_resolve_internal_domains(args, inbox),
-        acp_direct=bool(getattr(args, "acp_direct", False)),
+        acp_direct=acp_direct,
     )
     if not args.install:
         print(unit, end="")
@@ -908,13 +948,36 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
     unit_path = Path.home() / ".config" / "systemd" / "user" / unit_name
     unit_path.parent.mkdir(parents=True, exist_ok=True)
     unit_path.write_text(unit, encoding="utf-8")
+    eff_db = resolved_state_db or (DEFAULT_ACP_STATE_DB if acp_direct else DEFAULT_STATE_DB)
+    with suppress(OSError):
+        save_channel_entry(
+            "agy" if acp_direct else "email",
+            {
+                "kind": "acp_direct" if acp_direct else "email",
+                "transport": transport,
+                "inbox": inbox,
+                "jmap_url": (args.jmap_url or "").strip(),
+                "jmap_username": (args.jmap_username or "").strip() or inbox,
+                "password_file": str(args.password_file),
+                "state_db": str(eff_db),
+                "allow_senders": senders,
+                "acp_direct": acp_direct,
+                "unit_name": unit_name,
+            },
+            set_default=not acp_direct,
+        )
     print(f"Wrote {unit_path}")
     print("Run the following commands to enable and start it:")
     print("  systemctl --user daemon-reload")
     print(f"  systemctl --user enable --now {unit_name}")
 
 
-def _resolve_send_recipient(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:
+def _resolve_send_recipient(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    *,
+    registry_entry: dict[str, Any] | None = None,
+) -> str:
     explicit = (getattr(args, "to", None) or "").strip()
     if explicit:
         return explicit
@@ -924,6 +987,10 @@ def _resolve_send_recipient(parser: argparse.ArgumentParser, args: argparse.Name
     allow_env = [s.strip() for s in os.getenv("QUARTZ_CHANNEL_ALLOW", "").split(",") if s.strip()]
     if allow_env:
         return allow_env[0]
+    if registry_entry:
+        reg_allows = registry_entry.get("allow_senders")
+        if isinstance(reg_allows, list) and reg_allows and str(reg_allows[0]).strip():
+            return str(reg_allows[0]).strip()
     parser.error("--to is required (or set QUARTZ_CHANNEL_TO or QUARTZ_CHANNEL_ALLOW).")
 
 
@@ -972,12 +1039,29 @@ async def _execute_send(
     print(f"Sent thread={sent.thread_id} message={sent.message_id or '-'} to={recipient}{bound}")
 
 
+def _apply_registry_defaults_to_send_args(args: argparse.Namespace, entry: dict[str, Any] | None) -> None:
+    if not entry:
+        return
+    if not (args.inbox or "").strip() and isinstance(entry.get("inbox"), str):
+        args.inbox = entry["inbox"].strip()
+    if not (args.jmap_url or "").strip() and isinstance(entry.get("jmap_url"), str):
+        args.jmap_url = entry["jmap_url"].strip()
+    if not (args.jmap_username or "").strip() and isinstance(entry.get("jmap_username"), str):
+        args.jmap_username = entry["jmap_username"].strip()
+    if args.password_file == DEFAULT_PASSWORD_FILE and isinstance(entry.get("password_file"), str):
+        args.password_file = Path(entry["password_file"]).expanduser()
+    if args.state_db == DEFAULT_STATE_DB and isinstance(entry.get("state_db"), str):
+        args.state_db = Path(entry["state_db"]).expanduser()
+
+
 def _run_send_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    reg_entry = get_channel_entry()
+    _apply_registry_defaults_to_send_args(args, reg_entry)
     inbox = (args.inbox or "").strip()
     if not inbox:
         parser.error("--inbox is required (or set QUARTZ_CHANNEL_INBOX).")
     _resolve_transport(args, parser)
-    recipient = _resolve_send_recipient(parser, args)
+    recipient = _resolve_send_recipient(parser, args, registry_entry=reg_entry)
     session_id = _resolve_send_session_id(parser, args)
     if args.body == "-":
         body = sys.stdin.read()
@@ -1056,6 +1140,7 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             install_service=not args.no_install_service,
             webmail=args.webmail,
             webmail_port=args.webmail_port,
+            acp_direct=bool(getattr(args, "acp_direct", False)),
         )
     except ValueError as exc:
         parser.error(str(exc))

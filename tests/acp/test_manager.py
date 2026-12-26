@@ -140,7 +140,7 @@ async def test_external_cancel_releases_prompt_lock(tmp_path: Path) -> None:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=10)
-        assert not manager._prompt_lock.locked()
+        assert not manager.session_lock("thread-1").locked()
 
 
 async def test_doctor_report(tmp_path: Path) -> None:
@@ -174,3 +174,34 @@ async def test_config_mode_applies_to_cached_session(tmp_path: Path) -> None:
         second = await manager.ensure_session("t1")
     assert second.session_id == first.session_id
     assert second.mode == "auto"
+
+
+async def test_concurrent_prompts_on_different_sessions_run_in_parallel(tmp_path: Path) -> None:
+    async with _running(tmp_path, "echo") as manager:
+        h1 = await manager.ensure_session("thread-a")
+        h2 = await manager.ensure_session("thread-b")
+        client = await manager._ensure_client()
+
+        active = 0
+        max_active = 0
+
+        orig_prompt = client.prompt
+
+        async def _slow_prompt(session_id, blocks, **kwargs):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0.15)
+                return await orig_prompt(session_id, blocks, **kwargs)
+            finally:
+                active -= 1
+
+        client.prompt = _slow_prompt  # type: ignore[method-assign]
+        res1, res2 = await asyncio.gather(
+            manager.prompt(h1, _blocks("from a")),
+            manager.prompt(h2, _blocks("from b")),
+        )
+    assert max_active == 2
+    assert "echo: from a" in res1.text
+    assert "echo: from b" in res2.text

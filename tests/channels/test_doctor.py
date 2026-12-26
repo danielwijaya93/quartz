@@ -636,3 +636,133 @@ def test_doctor_tailscale_serve_substring_bug_and_send_test_remediation(tmp_path
     assert checks["send_test"].status == "fail"
     assert "--to <email>" in (checks["send_test"].remediation or "")
     assert "--send-test-to" not in (checks["send_test"].remediation or "")
+
+
+def test_doctor_checks_custom_unit_and_plist_names(tmp_path: Path) -> None:
+    pw_file = _write_secret(tmp_path / "agy.pw", _SECRET_PW, mode=0o600)
+    custom_unit = tmp_path / "quartz-channel-agy.service"
+    custom_unit.write_text(
+        "[Service]\n"
+        f"ExecStart=quartz channel email --transport jmap --inbox agy@example.internal "
+        f"--jmap-url https://mail.ts.net --password-file {pw_file} --acp-direct\n",
+        encoding="utf-8",
+    )
+
+    seen_cmds: list[list[str]] = []
+
+    def run_cmd_linux(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+        seen_cmds.append(list(cmd))
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return 0, "active\n", ""
+        if cmd[:2] == ["tailscale", "status"]:
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "other.ts.net."}}), ""
+        return 1, "", "unsupported"
+
+    async def _run_linux() -> Any:
+        async with httpx2.AsyncClient(transport=_make_jmap_transport(api_url="https://mail.ts.net/jmap/api")) as client:
+            return await run_channel_doctor(
+                DoctorOptions(systemd_unit_path=custom_unit, state_db=tmp_path / "missing.db"),
+                http_client=client,
+                probes=DoctorProbes(
+                    run_command=run_cmd_linux,
+                    inspect_tls_cert=lambda _h, _p, _t: {"common_name": "mail.ts.net", "days_remaining": 60.0},
+                    tcp_connect=lambda _h, _p, _t: True,
+                    local_hostnames=lambda: {"localhost"},
+                    now_fn=lambda: _FIXED_NOW,
+                ),
+            )
+
+    report = asyncio.run(_run_linux())
+    checks = _checks_by_name(report)
+    assert checks["service"].status == "pass"
+    assert "quartz-channel-agy.service" in checks["service"].summary
+    assert ["systemctl", "--user", "is-active", "quartz-channel-agy.service"] in seen_cmds
+
+    # macOS custom launchd plist label
+    import plistlib
+
+    custom_plist = tmp_path / "com.quartz.channel.agy.plist"
+    custom_plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "com.quartz.channel.agy",
+                "ProgramArguments": [
+                    "/usr/local/bin/quartz",
+                    "channel",
+                    "email",
+                    "--transport",
+                    "jmap",
+                    "--inbox",
+                    "agy@example.internal",
+                    "--jmap-url",
+                    "https://mail.ts.net",
+                    "--password-file",
+                    str(pw_file),
+                    "--acp-direct",
+                ],
+            }
+        )
+    )
+    seen_mac_cmds: list[list[str]] = []
+
+    def run_cmd_mac(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+        seen_mac_cmds.append(list(cmd))
+        if cmd[:2] == ["launchctl", "list"]:
+            return 0, '{\n\t"PID" = 4242;\n};\n', ""
+        if cmd[:2] == ["tailscale", "status"]:
+            return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "other.ts.net."}}), ""
+        return 1, "", "unsupported"
+
+    async def _run_mac() -> Any:
+        async with httpx2.AsyncClient(transport=_make_jmap_transport(api_url="https://mail.ts.net/jmap/api")) as client:
+            return await run_channel_doctor(
+                DoctorOptions(launchd_plist_path=custom_plist, state_db=tmp_path / "missing.db"),
+                http_client=client,
+                probes=DoctorProbes(
+                    run_command=run_cmd_mac,
+                    inspect_tls_cert=lambda _h, _p, _t: {"common_name": "mail.ts.net", "days_remaining": 60.0},
+                    tcp_connect=lambda _h, _p, _t: True,
+                    local_hostnames=lambda: {"localhost"},
+                    now_fn=lambda: _FIXED_NOW,
+                ),
+            )
+
+    mac_report = asyncio.run(_run_mac())
+    mac_checks = _checks_by_name(mac_report)
+    assert mac_checks["service"].status == "pass"
+    assert "com.quartz.channel.agy" in mac_checks["service"].summary
+    assert ["launchctl", "list", "com.quartz.channel.agy"] in seen_mac_cmds
+
+
+def test_doctor_reads_channel_config_registry_first(tmp_path: Path) -> None:
+    from quartz.channels.config import save_channel_entry
+
+    pw_file = _write_secret(tmp_path / "jmap.pw", _SECRET_PW, mode=0o600)
+    cfg_path = save_channel_entry(
+        "email",
+        {
+            "kind": "email",
+            "transport": "jmap",
+            "inbox": "reg@example.internal",
+            "jmap_url": "https://mail.ts.net",
+            "password_file": str(pw_file),
+            "state_db": str(tmp_path / "missing.db"),
+            "allow_senders": ["owner@example.internal"],
+        },
+        path=tmp_path / "config.json",
+        set_default=True,
+    )
+
+    async def _run() -> Any:
+        async with httpx2.AsyncClient(transport=_make_jmap_transport(api_url="https://mail.ts.net/jmap/api")) as client:
+            return await run_channel_doctor(
+                DoctorOptions(config_path=cfg_path),
+                http_client=client,
+                probes=_make_probes(),
+            )
+
+    report = asyncio.run(_run())
+    assert report.inbox == "reg@example.internal"
+    checks = _checks_by_name(report)
+    assert checks["config"].status == "pass"
+    assert checks["config"].details["sources"]["inbox"] == "config"

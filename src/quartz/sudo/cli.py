@@ -4,9 +4,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 
 from quartz.sudo.protocol import DEFAULT_PORT, REQ_SOCK, ipc_call
+
+_ROOT_ACTIONS = frozenset({"setup", "enroll", "doctor", "uninstall"})
+
+
+def _maybe_reexec_with_sudo(action: str, argv: list[str]) -> None:
+    """Re-exec privileged ``quartz sudo`` subcommands via ``sudo`` when invoked non-root interactively."""
+    if action not in _ROOT_ACTIONS:
+        return
+    if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return
+    if os.environ.get("QUARTZ_SUDO_NO_REEXEC") == "1" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    if shutil.which("sudo") is None:
+        return
+    os.execvp(
+        "sudo",
+        ["sudo", "PYTHONDONTWRITEBYTECODE=1", sys.executable, "-B", "-m", "quartz", "sudo", *argv],
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -52,6 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _handle_sudo_cli(argv: list[str]) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    _maybe_reexec_with_sudo(str(args.action), argv)
 
     if args.action == "req":
         cmd = list(args.cmd)

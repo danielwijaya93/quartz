@@ -10,8 +10,9 @@ import os
 import random
 import re
 import stat
+import tempfile
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,7 @@ _EMAIL_GET_CHUNK_SIZE = 50
 _MAX_REFERENCES_LENGTH = 20
 _MAX_REDIRECTS = 5
 _MAX_THREAD_META_CACHE = 500
+_MAX_RECENT_SENT_IDS = 200
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _SESSION_INVALIDATE_STATUS_CODES = frozenset({401, 404})
@@ -100,6 +102,14 @@ _PARENT_GET_PROPERTIES = (
     "subject",
     "from",
     "replyTo",
+)
+
+_LIGHTWEIGHT_HEADER_PROPERTIES = (
+    "id",
+    "mailboxIds",
+    "keywords",
+    "threadId",
+    "from",
 )
 
 
@@ -577,51 +587,45 @@ def _choose_identity(
     return fallback
 
 
-def _try_write_exclusive(
+def _publish_temp_file_unique(
+    tmp_path: Path,
     dest_dir: Path,
-    resolved_dir: Path,
-    candidate_name: str,
     safe_name: str,
-    data: bytes,
-) -> Path | None:
-    candidate = dest_dir / candidate_name
-    if resolved_dir not in candidate.resolve().parents:
-        raise ValueError(f"Refusing to write attachment outside {dest_dir}: {safe_name!r}")
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        fd = os.open(candidate, flags, 0o600)
-    except FileExistsError:
-        return None
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-    except Exception:
-        with suppress(OSError):
-            candidate.unlink()
-        raise
-    return candidate
-
-
-def _write_unique_bytes(dest_dir: Path, safe_name: str, attachment_id: str, data: bytes) -> Path:
+    attachment_id: str,
+) -> Path:
+    """Atomically publish *tmp_path* to a collision-free filename inside *dest_dir*."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     resolved_dir = dest_dir.resolve()
     p = Path(safe_name)
     stem, suffix = p.stem, p.suffix
     short_id = re.sub(r"[^A-Za-z0-9_-]", "", attachment_id)[:12]
-    initial = [safe_name]
+    candidates = [safe_name]
     if short_id:
-        initial.append(f"{stem}_{short_id}{suffix}")
-    for name in initial:
-        written = _try_write_exclusive(dest_dir, resolved_dir, name, safe_name, data)
-        if written is not None:
-            return written
+        candidates.append(f"{stem}_{short_id}{suffix}")
+
+    def _try_link(name: str) -> Path | None:
+        candidate = dest_dir / name
+        if resolved_dir not in candidate.resolve().parents:
+            raise ValueError(f"Refusing to write attachment outside {dest_dir}: {safe_name!r}")
+        try:
+            os.link(tmp_path, candidate)
+            return candidate
+        except FileExistsError:
+            return None
+
+    for name in candidates:
+        published = _try_link(name)
+        if published is not None:
+            with suppress(OSError):
+                tmp_path.unlink()
+            return published
     n = 1
     while True:
-        written = _try_write_exclusive(dest_dir, resolved_dir, f"{stem}_{n}{suffix}", safe_name, data)
-        if written is not None:
-            return written
+        published = _try_link(f"{stem}_{n}{suffix}")
+        if published is not None:
+            with suppress(OSError):
+                tmp_path.unlink()
+            return published
         n += 1
 
 
@@ -714,14 +718,17 @@ class JmapAdapter:
         *,
         http_client: httpx2.AsyncClient | None = None,
         is_known: Callable[[str], bool] | None = None,
+        filter_unknown: Callable[[Sequence[str]], list[str]] | None = None,
     ) -> None:
         self._config = config
         self._owns_client = http_client is None
         self._client = http_client or httpx2.AsyncClient(timeout=30.0, verify=config.verify_tls)
         self._is_known = is_known
+        self._filter_unknown = filter_unknown
         self._session: JmapSession | None = None
         self._last_email_state: str | None = None
         self._thread_meta: OrderedDict[str, _ThreadMeta] = OrderedDict()
+        self._recent_sent_ids: OrderedDict[str, None] = OrderedDict()
         self._closed = False
         self._close_event = asyncio.Event()
         self._sse_connected_once = False
@@ -731,6 +738,18 @@ class JmapAdapter:
     def set_known_check(self, fn: Callable[[str], bool] | None) -> None:
         """Register a fast predicate returning True for already-processed message IDs."""
         self._is_known = fn
+
+    def set_unknown_filter(self, fn: Callable[[Sequence[str]], list[str]] | None) -> None:
+        """Register a batched filter returning the subset of IDs not yet known locally."""
+        self._filter_unknown = fn
+
+    def _record_sent_id(self, email_id: str | None) -> None:
+        if not email_id:
+            return
+        self._recent_sent_ids[email_id] = None
+        self._recent_sent_ids.move_to_end(email_id)
+        while len(self._recent_sent_ids) > _MAX_RECENT_SENT_IDS:
+            self._recent_sent_ids.popitem(last=False)
 
     @property
     def name(self) -> str:
@@ -763,6 +782,23 @@ class JmapAdapter:
         if status_code in _SESSION_INVALIDATE_STATUS_CODES:
             self._session = None
 
+    def _advance_redirect_hop(
+        self,
+        origin_url: str,
+        current_url: str,
+        resp: httpx2.Response,
+        strip_auth: bool,
+    ) -> tuple[str, bool] | None:
+        """Return ``(next_url, next_strip_auth)`` if *resp* is a redirect with Location, else ``None``."""
+        if resp.status_code not in _REDIRECT_STATUS_CODES:
+            return None
+        location = resp.headers.get("location", "").strip()
+        if not location:
+            return None
+        next_url = _resolve_redirect_url(current_url, location)
+        next_strip = strip_auth or (not _is_same_origin(origin_url, next_url))
+        return next_url, next_strip
+
     async def _request_once_following_redirects(
         self,
         method: str,
@@ -790,15 +826,10 @@ class JmapAdapter:
                 auth=hop_auth,
                 follow_redirects=False,
             )
-            if resp.status_code not in _REDIRECT_STATUS_CODES:
+            hop = self._advance_redirect_hop(origin_url, current_url, resp, strip_auth)
+            if hop is None:
                 return resp, current_url
-            location = resp.headers.get("location", "").strip()
-            if not location:
-                return resp, current_url
-            next_url = _resolve_redirect_url(current_url, location)
-            if not _is_same_origin(origin_url, next_url):
-                strip_auth = True
-            current_url = next_url
+            current_url, strip_auth = hop
         raise RuntimeError(f"Too many redirects ({_MAX_REDIRECTS}) requesting {url}")
 
     async def _request_with_retry(
@@ -998,14 +1029,36 @@ class JmapAdapter:
             self._thread_meta.popitem(last=False)
 
     async def _filter_unknown_ids(self, email_ids: list[str]) -> list[str]:
-        if not email_ids or self._is_known is None:
-            return email_ids
+        if not email_ids:
+            return []
+        candidates = [mid for mid in email_ids if mid not in self._recent_sent_ids]
+        if not candidates:
+            return []
+        if self._filter_unknown is not None:
+            return await asyncio.to_thread(self._filter_unknown, candidates)
+        if self._is_known is None:
+            return candidates
         is_known = self._is_known
         known = await asyncio.to_thread(
             lambda ids, check=is_known: {mid for mid in ids if check(mid)},
-            email_ids,
+            candidates,
         )
-        return [mid for mid in email_ids if mid not in known]
+        return [mid for mid in candidates if mid not in known]
+
+    async def _capture_email_state_if_unset(self, session: JmapSession) -> None:
+        """Capture the account's current ``Email`` state even when inbox catch-up returns 0 IDs."""
+        if self._last_email_state is not None:
+            return
+        try:
+            resp = await self._jmap_call(
+                session,
+                [["Email/get", {"accountId": session.account_id, "ids": [], "properties": ["id"]}, "st"]],
+            )
+            name, body = _find_method_response(resp, "st")
+            if name != "error" and body.get("state"):
+                self._last_email_state = str(body["state"])
+        except httpx2.HTTPError, RuntimeError, ValueError:
+            logger.debug("Optional Email/get([]) state capture skipped", exc_info=True)
 
     async def _fetch_emails_by_ids(self, session: JmapSession, email_ids: list[str]) -> list[dict[str, Any]]:
         if not email_ids:
@@ -1133,6 +1186,9 @@ class JmapAdapter:
             return 0
 
         candidate_ids = await self._query_all_unknown_unseen_inbox_ids(session, inbox_id)
+        if not candidate_ids:
+            await self._capture_email_state_if_unset(session)
+            return 0
         raw_emails = await self._fetch_emails_by_ids(session, candidate_ids)
         return await self._dispatch_emails(session, raw_emails, on_message)
 
@@ -1143,6 +1199,40 @@ class JmapAdapter:
         keywords = raw.get("keywords")
         return not (isinstance(keywords, Mapping) and keywords.get("$seen"))
 
+    def _is_self_sent_header(self, raw: Mapping[str, Any]) -> bool:
+        sender, _ = _extract_first_address(raw.get("from"))
+        self_addr = self.self_address
+        return bool(self_addr and sender and sender == self_addr)
+
+    @staticmethod
+    def _find_optional_method_response(
+        payload: Mapping[str, Any],
+        call_id: str,
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        responses = payload.get("methodResponses")
+        if not isinstance(responses, list):
+            return None
+        for entry in responses:
+            if isinstance(entry, list) and len(entry) >= 3 and entry[2] == call_id and isinstance(entry[1], Mapping):
+                return str(entry[0]), entry[1]
+        return None
+
+    def _collect_pipelined_headers(
+        self,
+        resp: Mapping[str, Any],
+        target: dict[str, dict[str, Any]],
+    ) -> None:
+        for hdr_cid in ("hdr_c", "hdr_u"):
+            hdr_resp = self._find_optional_method_response(resp, hdr_cid)
+            if hdr_resp is None or hdr_resp[0] == "error":
+                continue
+            raw_list = hdr_resp[1].get("list")
+            if not isinstance(raw_list, list):
+                continue
+            for item in raw_list:
+                if isinstance(item, dict) and item.get("id"):
+                    target[str(item["id"])] = item
+
     async def _fetch_changes_since(
         self,
         session: JmapSession,
@@ -1151,6 +1241,7 @@ class JmapAdapter:
     ) -> tuple[list[dict[str, Any]] | None, str | None]:
         cursor = since_state
         collected_ids: list[str] = []
+        pipelined_headers: dict[str, dict[str, Any]] = {}
         latest_state: str | None = None
 
         for _ in range(_MAX_CHANGES_PAGES):
@@ -1161,7 +1252,25 @@ class JmapAdapter:
                         "Email/changes",
                         {"accountId": session.account_id, "sinceState": cursor, "maxChanges": 50},
                         "ch",
-                    ]
+                    ],
+                    [
+                        "Email/get",
+                        {
+                            "accountId": session.account_id,
+                            "#ids": {"resultOf": "ch", "name": "Email/changes", "path": "/created"},
+                            "properties": list(_LIGHTWEIGHT_HEADER_PROPERTIES),
+                        },
+                        "hdr_c",
+                    ],
+                    [
+                        "Email/get",
+                        {
+                            "accountId": session.account_id,
+                            "#ids": {"resultOf": "ch", "name": "Email/changes", "path": "/updated"},
+                            "properties": list(_LIGHTWEIGHT_HEADER_PROPERTIES),
+                        },
+                        "hdr_u",
+                    ],
                 ],
             )
             name, body = _find_method_response(resp, "ch")
@@ -1177,6 +1286,7 @@ class JmapAdapter:
                 collected_ids.extend(str(x) for x in raw_created if x)
             if isinstance(raw_updated, list):
                 collected_ids.extend(str(x) for x in raw_updated if x)
+            self._collect_pipelined_headers(resp, pipelined_headers)
             if not body.get("hasMoreChanges") or not new_state or new_state == cursor:
                 break
             cursor = new_state
@@ -1184,6 +1294,18 @@ class JmapAdapter:
         unknown_ids = await self._filter_unknown_ids(_dedupe_strings(collected_ids))
         if not unknown_ids:
             return [], latest_state
+        if pipelined_headers:
+            unknown_ids = [
+                mid
+                for mid in unknown_ids
+                if mid not in pipelined_headers
+                or (
+                    self._is_unseen_inbox_email(pipelined_headers[mid], inbox_id)
+                    and not self._is_self_sent_header(pipelined_headers[mid])
+                )
+            ]
+            if not unknown_ids:
+                return [], latest_state
         emails = await self._fetch_emails_by_ids(session, unknown_ids)
         filtered = [item for item in emails if self._is_unseen_inbox_email(item, inbox_id)]
         return filtered, latest_state
@@ -1371,10 +1493,12 @@ class JmapAdapter:
         session: JmapSession,
         attachments: tuple[OutboundAttachment, ...],
     ) -> tuple[list[dict[str, str]], list[str]]:
+        if not attachments:
+            return [], []
+        results = await asyncio.gather(*(self._upload_attachment(session, att) for att in attachments))
         uploaded: list[dict[str, str]] = []
         skipped_notes: list[str] = []
-        for att in attachments:
-            blob_ref, note = await self._upload_attachment(session, att)
+        for blob_ref, note in results:
             if note is not None:
                 skipped_notes.append(note)
             if blob_ref is not None:
@@ -1514,6 +1638,7 @@ class JmapAdapter:
                 await self._destroy_orphan_draft(session, created_id)
             raise RuntimeError(f"JMAP EmailSubmission/set failed: {sub_res}")
 
+        self._record_sent_id(created_id)
         return created_id, created_tid
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
@@ -1557,8 +1682,11 @@ class JmapAdapter:
             raise RuntimeError("JMAP Email/set did not return a created email id or threadId")
         return OutboundSent(thread_id=thread_id, message_id=created_id)
 
-    async def mark_processed(self, message: InboundMessage) -> None:
-        """Best-effort set ``$seen`` keyword on the remote JMAP message."""
+    async def set_keywords(self, message_id: str, keywords: Mapping[str, bool | None]) -> None:
+        """Best-effort patch JMAP keywords on *message_id* (``True`` to add, ``None`` to remove)."""
+        if not message_id or not keywords:
+            return
+        patch = {f"keywords/{kw}": val for kw, val in keywords.items()}
         try:
             session = await self._ensure_session()
             await self._jmap_call(
@@ -1568,16 +1696,25 @@ class JmapAdapter:
                         "Email/set",
                         {
                             "accountId": session.account_id,
-                            "update": {message.message_id: {"keywords/$seen": True}},
+                            "update": {message_id: patch},
                         },
-                        "seen",
+                        "kw",
                     ]
                 ],
             )
         except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
-            logger.debug("Failed to mark JMAP message %s as seen: %s", message.message_id, exc)
+            logger.debug("Failed to patch JMAP keywords on %s: %s", message_id, exc)
 
-    async def _read_bounded_bytes(self, resp: httpx2.Response, label: str) -> bytes | None:
+    async def mark_processed(self, message: InboundMessage) -> None:
+        """Best-effort set ``$seen`` keyword on the remote JMAP message."""
+        await self.set_keywords(message.message_id, {"$seen": True})
+
+    async def _stream_bounded_to_tempfile(
+        self,
+        resp: httpx2.Response,
+        dest_dir: Path,
+        label: str,
+    ) -> Path | None:
         raw_cl = resp.headers.get("content-length", "").strip()
         if raw_cl.isdigit() and int(raw_cl) > self._config.max_inbound_attachment_bytes:
             logger.warning(
@@ -1587,21 +1724,31 @@ class JmapAdapter:
                 self._config.max_inbound_attachment_bytes,
             )
             return None
-        chunks: list[bytes] = []
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".jmap_dl_", dir=str(dest_dir))
+        tmp_path = Path(tmp_name)
         total = 0
-        async for chunk in resp.aiter_bytes():
-            total += len(chunk)
-            if total > self._config.max_inbound_attachment_bytes:
-                logger.warning(
-                    "Skipping oversized inbound attachment %s (exceeds %d bytes)",
-                    label,
-                    self._config.max_inbound_attachment_bytes,
-                )
-                return None
-            chunks.append(chunk)
-        return b"".join(chunks)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > self._config.max_inbound_attachment_bytes:
+                        logger.warning(
+                            "Skipping oversized inbound attachment %s (exceeds %d bytes)",
+                            label,
+                            self._config.max_inbound_attachment_bytes,
+                        )
+                        fh.close()
+                        tmp_path.unlink(missing_ok=True)
+                        return None
+                    await asyncio.to_thread(fh.write, chunk)
+            return tmp_path
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
-    async def _download_with_safe_redirects(self, url: str, safe_name: str) -> bytes | None:
+    async def _download_with_safe_redirects(self, url: str, dest_dir: Path, safe_name: str) -> Path | None:
         auth, auth_headers = self._request_auth()
         origin_url = url
         current_url = url
@@ -1617,17 +1764,13 @@ class JmapAdapter:
                 auth=hop_auth,
                 follow_redirects=False,
             ) as resp:
-                if resp.status_code in _REDIRECT_STATUS_CODES:
-                    location = resp.headers.get("location", "").strip()
-                    if location:
-                        next_url = _resolve_redirect_url(current_url, location)
-                        if not _is_same_origin(origin_url, next_url):
-                            strip_auth = True
-                        current_url = next_url
-                        continue
+                hop = self._advance_redirect_hop(origin_url, current_url, resp, strip_auth)
+                if hop is not None:
+                    current_url, strip_auth = hop
+                    continue
                 self._invalidate_session_if_needed(resp.status_code)
                 resp.raise_for_status()
-                return await self._read_bounded_bytes(resp, safe_name)
+                return await self._stream_bounded_to_tempfile(resp, dest_dir, safe_name)
         raise RuntimeError(f"Too many redirects ({_MAX_REDIRECTS}) downloading {safe_name!r}")
 
     async def download_attachment(
@@ -1638,6 +1781,15 @@ class JmapAdapter:
     ) -> Path | None:
         """Download a JMAP blob attachment into *dest_dir* with size and path safety checks."""
         safe_name = sanitize_filename(attachment.filename)
+        if attachment.size is not None and attachment.size > self._config.max_inbound_attachment_bytes:
+            logger.warning(
+                "Skipping oversized inbound attachment %s (%d bytes exceeds %d bytes)",
+                safe_name,
+                attachment.size,
+                self._config.max_inbound_attachment_bytes,
+            )
+            return None
+        tmp_path: Path | None = None
         try:
             session = await self._ensure_session()
             if not session.download_url:
@@ -1651,13 +1803,19 @@ class JmapAdapter:
                     "type": quote(attachment.content_type, safe=""),
                 },
             )
-            data = await self._download_with_safe_redirects(url, safe_name)
+            tmp_path = await self._download_with_safe_redirects(url, dest_dir, safe_name)
         except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
             logger.warning("Failed to download JMAP attachment %s: %s", safe_name, exc)
             return None
-        if data is None:
+        if tmp_path is None:
             return None
-        return await asyncio.to_thread(_write_unique_bytes, dest_dir, safe_name, attachment.attachment_id, data)
+        try:
+            return await asyncio.to_thread(
+                _publish_temp_file_unique, tmp_path, dest_dir, safe_name, attachment.attachment_id
+            )
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     async def close(self) -> None:
         """Stop SSE listening and release HTTP client resources."""

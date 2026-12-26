@@ -49,6 +49,8 @@ from quartz.sudo.protocol import (
     DEFAULT_OUTPUT_TAIL_BYTES,
     DEFAULT_PORT,
     DEFAULT_TIMEOUT_SECONDS,
+    DENY_COOLDOWN_SECONDS,
+    MAX_PENDING_REQUESTS,
     REQ_SOCK,
     TRUSTED_BIN_DIRS,
     ValidationError,
@@ -96,6 +98,8 @@ class BrokerConfig:
     request_timeout_s: int = DEFAULT_TIMEOUT_SECONDS
     cmd_timeout_s: int = DEFAULT_CMD_TIMEOUT_SECONDS
     cooldown_s: int = DEFAULT_COOLDOWN_SECONDS
+    deny_cooldown_s: int = DENY_COOLDOWN_SECONDS
+    max_pending: int = MAX_PENDING_REQUESTS
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     max_requests_per_hour: int = DEFAULT_MAX_REQUESTS_PER_HOUR
     output_tail_bytes: int = DEFAULT_OUTPUT_TAIL_BYTES
@@ -122,6 +126,8 @@ class BrokerConfig:
             request_timeout_s=int(data.get("request_timeout_s", DEFAULT_TIMEOUT_SECONDS)),
             cmd_timeout_s=int(data.get("cmd_timeout_s", DEFAULT_CMD_TIMEOUT_SECONDS)),
             cooldown_s=int(data.get("cooldown_s", DEFAULT_COOLDOWN_SECONDS)),
+            deny_cooldown_s=int(data.get("deny_cooldown_s", DENY_COOLDOWN_SECONDS)),
+            max_pending=int(data.get("max_pending", MAX_PENDING_REQUESTS)),
             max_attempts=int(data.get("max_attempts", DEFAULT_MAX_ATTEMPTS)),
             max_requests_per_hour=int(data.get("max_requests_per_hour", DEFAULT_MAX_REQUESTS_PER_HOUR)),
             output_tail_bytes=int(data.get("output_tail_bytes", DEFAULT_OUTPUT_TAIL_BYTES)),
@@ -236,13 +242,26 @@ def _apply_child_rlimits(cmd_timeout_s: int) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 2048))
 
 
+_MAX_PENDING = MAX_PENDING_REQUESTS
+_STATUS_TAIL_CHARS = 16_384
+
+
+def _bound_tail(text: Any, limit: int = _STATUS_TAIL_CHARS) -> str:
+    if not text:
+        return ""
+    raw = str(text)
+    if len(raw) <= limit:
+        return raw
+    return "[...truncated...]\n" + raw[-limit:]
+
+
 class SudoBroker:
     """Core state machine and executor for the privileged sudo broker."""
 
     def __init__(self, cfg: BrokerConfig) -> None:
         self.cfg = cfg
         self._lock = threading.Lock()
-        self._pending: PendingRequest | None = None
+        self._pending: collections.OrderedDict[str, PendingRequest] = collections.OrderedDict()
         self._history: collections.OrderedDict[str, dict[str, Any]] = collections.OrderedDict()
         self._cooldown_until_mono: float = 0.0
         self._request_timestamps: collections.deque[float] = collections.deque()
@@ -273,14 +292,14 @@ class SudoBroker:
 
     def _expire_if_needed_locked(self) -> None:
         now = time.monotonic()
-        if self._pending is not None and self._pending.status == "pending" and now >= self._pending.expires_mono:
-            req = self._pending
+        expired_ids = [rid for rid, req in self._pending.items() if req.status == "pending" and now >= req.expires_mono]
+        for rid in expired_ids:
+            req = self._pending.pop(rid)
             req.status = "expired"
             req.result = {"ok": False, "status": "expired", "error": "Approval request timed out"}
             self._record_history_locked(req)
             self._audit("request_expired", request_id=req.request_id, caller_uid=req.caller_uid)
             req.done_event.set()
-            self._pending = None
 
         if self._enrollment is not None and now >= self._enrollment.expires_mono:
             enr = self._enrollment
@@ -354,11 +373,14 @@ class SudoBroker:
                 self._audit("request_rejected_rate_limit", caller_uid=caller_uid)
                 return {"ok": False, "error": "Hourly request limit reached"}
 
-            if self._pending is not None:
+            max_pending = max(1, int(self.cfg.max_pending))
+            if len(self._pending) >= max_pending:
+                pending_ids = list(self._pending.keys())
                 return {
                     "ok": False,
-                    "error": f"Another request is already pending ({self._pending.request_id})",
-                    "pending_request_id": self._pending.request_id,
+                    "error": f"Too many pending requests (max {max_pending})",
+                    "pending_request_id": pending_ids[0],
+                    "pending_request_ids": pending_ids,
                 }
 
             request_id = secrets.token_urlsafe(12)
@@ -382,7 +404,7 @@ class SudoBroker:
                 expires_mono=now + self.cfg.request_timeout_s,
                 cwd=self.cfg.exec_cwd,
             )
-            self._pending = req
+            self._pending[request_id] = req
             self._request_timestamps.append(now)
             self._notify_queue.append(
                 {
@@ -426,8 +448,9 @@ class SudoBroker:
     def get_status(self, request_id: str) -> dict[str, Any]:
         with self._lock:
             self._expire_if_needed_locked()
-            if self._pending is not None and self._pending.request_id == request_id:
-                return {"ok": True, **self._pending.public_view()}
+            req = self._pending.get(request_id)
+            if req is not None:
+                return {"ok": True, **req.public_view()}
             if request_id in self._history:
                 hist = self._history[request_id]
                 return {"ok": True, **hist}
@@ -437,15 +460,59 @@ class SudoBroker:
     # Control RPCs (from quartz-sudo-web over ctrl.sock)
     # ------------------------------------------------------------------
 
+    def ctrl_list_pending(self) -> dict[str, Any]:
+        with self._lock:
+            self._expire_if_needed_locked()
+            items = [req.public_view() for req in self._pending.values()]
+        return {"ok": True, "requests": items}
+
     def ctrl_get_request(self, request_id: str) -> dict[str, Any]:
         with self._lock:
             self._expire_if_needed_locked()
-            if self._pending is not None and self._pending.request_id == request_id:
-                view = self._pending.public_view()
+            req = self._pending.get(request_id)
+            if req is not None:
+                view = req.public_view()
                 view["cwd"] = self.cfg.exec_cwd
                 return {"ok": True, "request": view}
             if request_id in self._history:
                 return {"ok": True, "request": self._history[request_id]}
+        return {"ok": False, "error": "Request not found or expired"}
+
+    def ctrl_get_status(self, request_id: str) -> dict[str, Any]:
+        with self._lock:
+            self._expire_if_needed_locked()
+            req = self._pending.get(request_id)
+            if req is not None:
+                remaining = max(0, int(req.expires_mono - time.monotonic()))
+                res = req.result or {}
+                return {
+                    "ok": True,
+                    "request_id": req.request_id,
+                    "status": req.status,
+                    "exit_code": res.get("exit_code"),
+                    "duration_ms": res.get("duration_ms"),
+                    "stdout_tail": _bound_tail(res.get("stdout")),
+                    "stderr_tail": _bound_tail(res.get("stderr")),
+                    "error": res.get("error"),
+                    "expires_in": remaining,
+                }
+            hist = self._history.get(request_id)
+            if hist is not None:
+                res = hist.get("result") or {}
+                dur_ms = res.get("duration_ms")
+                if dur_ms is None and res.get("duration_s") is not None:
+                    dur_ms = round(float(res["duration_s"]) * 1000)
+                return {
+                    "ok": True,
+                    "request_id": request_id,
+                    "status": hist.get("status", "finished"),
+                    "exit_code": res.get("exit_code"),
+                    "duration_ms": dur_ms,
+                    "stdout_tail": _bound_tail(res.get("stdout")),
+                    "stderr_tail": _bound_tail(res.get("stderr")),
+                    "error": res.get("error"),
+                    "expires_in": 0,
+                }
         return {"ok": False, "error": "Request not found or expired"}
 
     def ctrl_get_auth_options(self, request_id: str) -> dict[str, Any]:
@@ -458,8 +525,8 @@ class SudoBroker:
 
         with self._lock:
             self._expire_if_needed_locked()
-            req = self._pending
-            if req is None or req.request_id != request_id or req.status != "pending":
+            req = self._pending.get(request_id)
+            if req is None or req.status != "pending":
                 return {"ok": False, "error": "Request is no longer pending"}
             options = {
                 "challenge": req.challenge_b64,
@@ -472,6 +539,15 @@ class SudoBroker:
             }
             return {"ok": True, "options": options, "command_hash": req.command_hash}
 
+    def _run_approved_request(self, req: PendingRequest) -> None:
+        exec_res = self._execute_command(req)
+        with self._lock:
+            req.status = "completed" if exec_res.get("ok") else "failed"
+            req.result = exec_res
+            self._record_history_locked(req)
+            self._pending.pop(req.request_id, None)
+            req.done_event.set()
+
     def ctrl_submit_assertion(
         self,
         request_id: str,
@@ -480,8 +556,8 @@ class SudoBroker:
     ) -> dict[str, Any]:
         with self._lock:
             self._expire_if_needed_locked()
-            req = self._pending
-            if req is None or req.request_id != request_id or req.status != "pending":
+            req = self._pending.get(request_id)
+            if req is None or req.status != "pending":
                 return {"ok": False, "error": "Request is no longer pending"}
 
             if command_hash is not None and command_hash != req.command_hash:
@@ -516,7 +592,7 @@ class SudoBroker:
                     self._record_history_locked(req)
                     self._audit("request_locked_out", request_id=request_id)
                     req.done_event.set()
-                    self._pending = None
+                    self._pending.pop(request_id, None)
                     return {"ok": False, "status": 429, "error": "Too many failed attempts; request cancelled"}
                 status_code = 404 if "Unknown credential" in str(exc) else 401
                 return {"ok": False, "status": status_code, "error": str(exc)}
@@ -537,39 +613,29 @@ class SudoBroker:
                 sign_count=matched.sign_count,
             )
 
-        # Execute outside the lock so status queries remain responsive.
-        exec_res = self._execute_command(req)
-        with self._lock:
-            req.status = "completed" if exec_res.get("ok") else "failed"
-            req.result = exec_res
-            self._record_history_locked(req)
-            if self._pending is req:
-                self._pending = None
-            req.done_event.set()
-
+        threading.Thread(target=self._run_approved_request, args=(req,), daemon=True).start()
         return {
-            "ok": bool(exec_res.get("ok")),
+            "ok": True,
             "auth_ok": True,
-            "status": req.status,
-            "exit_code": exec_res.get("exit_code"),
-            "duration_s": exec_res.get("duration_s", 0.0),
-            "error": exec_res.get("error"),
+            "status": "running",
+            "request_id": request_id,
         }
 
-    def ctrl_deny_request(self, request_id: str) -> dict[str, Any]:
+    def ctrl_deny_request(self, request_id: str, *, pause: bool = False) -> dict[str, Any]:
         with self._lock:
             self._expire_if_needed_locked()
-            req = self._pending
-            if req is None or req.request_id != request_id or req.status != "pending":
+            req = self._pending.get(request_id)
+            if req is None or req.status != "pending":
                 return {"ok": False, "error": "Request is no longer pending"}
+            cooldown = self.cfg.cooldown_s if pause else self.cfg.deny_cooldown_s
             req.status = "denied"
             req.result = {"ok": False, "status": "denied", "error": "Request denied by user"}
-            self._cooldown_until_mono = time.monotonic() + self.cfg.cooldown_s
+            self._cooldown_until_mono = time.monotonic() + cooldown
             self._record_history_locked(req)
-            self._audit("request_denied", request_id=request_id, cooldown_s=self.cfg.cooldown_s)
+            self._audit("request_denied", request_id=request_id, cooldown_s=cooldown, pause=pause)
             req.done_event.set()
-            self._pending = None
-        return {"ok": True, "status": "denied"}
+            self._pending.pop(request_id, None)
+        return {"ok": True, "status": "denied", "cooldown_s": cooldown}
 
     # ------------------------------------------------------------------
     # One-time Passkey enrollment
@@ -698,13 +764,15 @@ class SudoBroker:
             )
             verify_file_snapshots(req.file_snapshots)
         except ValidationError as exc:
+            elapsed = time.monotonic() - started
             self._audit("exec_blocked_toctou", request_id=req.request_id, error=str(exc))
             return {
                 "ok": False,
                 "status": "blocked_toctou",
                 "error": str(exc),
                 "exit_code": 126,
-                "duration_s": round(time.monotonic() - started, 3),
+                "duration_s": round(elapsed, 3),
+                "duration_ms": round(elapsed * 1000),
             }
 
         argv_exec = [req.resolved_binary, *req.argv[1:]]
@@ -748,13 +816,15 @@ class SudoBroker:
             t_out.join(timeout=5.0)
             t_err.join(timeout=5.0)
         except Exception as exc:
+            elapsed = time.monotonic() - started
             self._audit("exec_error", request_id=req.request_id, error=str(exc))
             return {
                 "ok": False,
                 "status": "exec_error",
                 "error": str(exc),
                 "exit_code": 127,
-                "duration_s": round(time.monotonic() - started, 3),
+                "duration_s": round(elapsed, 3),
+                "duration_ms": round(elapsed * 1000),
             }
         finally:
             if proc is not None:
@@ -770,7 +840,9 @@ class SudoBroker:
                     with contextlib.suppress(OSError):
                         proc.stderr.close()
 
-        duration = round(time.monotonic() - started, 3)
+        elapsed = time.monotonic() - started
+        duration = round(elapsed, 3)
+        duration_ms = round(elapsed * 1000)
         stdout_text = (stdout_holder[0] if stdout_holder else b"").decode("utf-8", errors="replace")
         stderr_text = (stderr_holder[0] if stderr_holder else b"").decode("utf-8", errors="replace")
         self._audit(
@@ -787,6 +859,7 @@ class SudoBroker:
             "stdout": stdout_text,
             "stderr": stderr_text,
             "duration_s": duration,
+            "duration_ms": duration_ms,
             **({"error": f"Command timed out after {self.cfg.cmd_timeout_s}s"} if timed_out else {}),
         }
 
@@ -826,8 +899,12 @@ class SudoBroker:
 
     def _dispatch_ctrl(self, uid: int, msg: dict[str, Any]) -> dict[str, Any]:
         action = msg.get("action")
+        if action == "list_pending":
+            return self.ctrl_list_pending()
         if action == "get_request":
             return self.ctrl_get_request(str(msg.get("request_id", "")))
+        if action == "get_status":
+            return self.ctrl_get_status(str(msg.get("request_id", "")))
         if action == "get_auth_options":
             return self.ctrl_get_auth_options(str(msg.get("request_id", "")))
         if action == "submit_assertion":
@@ -837,7 +914,7 @@ class SudoBroker:
                 msg.get("command_hash"),
             )
         if action == "deny_request":
-            return self.ctrl_deny_request(str(msg.get("request_id", "")))
+            return self.ctrl_deny_request(str(msg.get("request_id", "")), pause=bool(msg.get("pause", False)))
         if action == "begin_enroll":
             if uid != 0 and os.geteuid() == 0:
                 return {"ok": False, "error": "Only root may start passkey enrollment"}

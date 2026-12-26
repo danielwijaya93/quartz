@@ -259,3 +259,148 @@ async def test_direct_runtime_factory_runs_without_llm_or_kernel(tmp_path: Path)
     assert len(resumed_rt.messages) == 2
     resumed_rt.kernel.interrupt()
     resumed_rt.kernel.close()
+
+
+async def test_direct_loop_surfaces_warnings_in_reply(tmp_path: Path) -> None:
+    class _WarnManager(_StubManager):
+        async def run_turn(self, key, blocks, **kwargs):
+            res = await super().run_turn(key, blocks, **kwargs)
+            return AgyResult(
+                text=res.text,
+                stop_reason=res.stop_reason,
+                session_id=res.session_id,
+                warnings=("thought level 'xhigh' unavailable; using 'high'",),
+            )
+
+    manager = _WarnManager(tmp_path)
+    view = ChannelTurnView()
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    messages = [{"role": "user", "content": "check warnings"}]
+    reply, updated, _tokens = await loop(None, "m", "", messages, None, observer=view, todo_sink=_SessionStub())
+    assert "[Note: thought level 'xhigh' unavailable; using 'high']" in reply
+    assert "[Note: thought level 'xhigh' unavailable; using 'high']" in view.final_text
+    assert updated[-1]["content"] == reply
+
+
+async def test_direct_loop_handles_steering_queue_mid_turn(tmp_path: Path) -> None:
+    from quartz.core.loop import SteeringQueue
+
+    turn1_started = asyncio.Event()
+    calls: list[list[dict[str, object]]] = []
+
+    class _SteerableManager(_StubManager):
+        async def run_turn(self, key, blocks, *, abort_event=None, on_update=None, **kwargs):
+            calls.append(list(blocks))
+            if len(calls) == 1:
+                turn1_started.set()
+                assert abort_event is not None
+                await abort_event.wait()
+                return AgyResult(text="", stop_reason="cancelled", session_id="acp-sid-1")
+            if on_update is not None:
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "steered ok"}})
+            return AgyResult(text="steered ok", stop_reason="end_turn", session_id="acp-sid-1")
+
+    manager = _SteerableManager(tmp_path)
+    sq = SteeringQueue()
+    view = ChannelTurnView()
+    loop = make_direct_loop(manager)  # type: ignore[arg-type]
+    messages = [{"role": "user", "content": "initial slow task"}]
+    task = asyncio.create_task(
+        loop(None, "m", "", messages, None, observer=view, steering_queue=sq, todo_sink=_SessionStub())
+    )
+    await turn1_started.wait()
+    sq.put_nowait("actually do this instead")
+    reply, updated, _ = await asyncio.wait_for(task, timeout=5.0)
+    assert len(calls) == 2
+    assert calls[1] == [{"type": "text", "text": "actually do this instead"}]
+    assert reply == "steered ok"
+    assert updated[-1] == {"role": "assistant", "content": "steered ok"}
+
+
+async def test_acp_direct_gateway_multi_turn_idle_loop_does_not_crash(tmp_path: Path) -> None:
+    from quartz.channels.gateway import ChannelGateway, GatewayConfig
+    from quartz.channels.guard import InboundGuard
+    from quartz.channels.store import ChannelStore
+    from quartz.channels.types import InboundMessage, OutboundReply
+
+    class _MemAdapter:
+        name = "email"
+        self_address = "agy@example.internal"
+
+        def __init__(self) -> None:
+            self.sent: list[OutboundReply] = []
+            self.processed: list[str] = []
+
+        async def start(self, on_message):
+            await asyncio.Event().wait()
+
+        async def catch_up(self, on_message):
+            return 0
+
+        async def send_reply(self, reply: OutboundReply) -> str | None:
+            self.sent.append(reply)
+            return f"s-{len(self.sent)}"
+
+        async def send_new_thread(self, message):
+            raise NotImplementedError
+
+        async def mark_processed(self, message: InboundMessage) -> None:
+            self.processed.append(message.message_id)
+
+        async def download_attachment(self, message, attachment, dest_dir):
+            return None
+
+        async def close(self) -> None:
+            pass
+
+    adapter = _MemAdapter()
+    store = ChannelStore(tmp_path / "agy-state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.internal"])
+    config = acp_config_from_dict({"mode": "plan", "thought_level": "low"})
+    manager = AgyManager(tmp_path, config, command_argv=(sys.executable, str(FAKE), "--fake-behavior=echo"))
+    gw = ChannelGateway(
+        adapter=adapter,  # type: ignore[arg-type]
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=make_direct_runtime_factory(tmp_path, sessions_dir=tmp_path / "sessions"),
+        loop_fn=make_direct_loop(manager),
+    )
+
+    def _inbound(mid: str, text: str) -> InboundMessage:
+        return InboundMessage(
+            channel="email",
+            thread_id="t-direct-1",
+            message_id=mid,
+            sender="owner@example.internal",
+            sender_name="Owner",
+            subject="Direct ACP",
+            text=text,
+            raw_text=text,
+            timestamp="2026-12-26T00:00:00Z",
+            is_authenticated=True,
+        )
+
+    try:
+        await gw.handle_message(_inbound("m1", "first turn"))
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while len(adapter.sent) < 1 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+        assert len(adapter.sent) == 1
+        assert "echo:" in adapter.sent[0].text and "first turn" in adapter.sent[0].text
+
+        # Let actor enter idle wait loop (_NullKernel.has_pending_events + wait_event)
+        await asyncio.sleep(0.15)
+        actor = gw._actors["t-direct-1"]
+        assert actor._task is not None and not actor._task.done()
+
+        # Turn 2 must succeed without actor crashing on _NullKernel!
+        await gw.handle_message(_inbound("m2", "second turn"))
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while len(adapter.sent) < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+        assert len(adapter.sent) == 2
+        assert "echo:" in adapter.sent[1].text and "second turn" in adapter.sent[1].text
+    finally:
+        await gw.shutdown()
+        await manager.aclose()

@@ -245,7 +245,7 @@ def test_remote_node_linux_and_macos(tmp_path: Path) -> None:
     assert "com.quartz.channel.email" in plist_text
     assert "macmini@example.internal" in plist_text
     assert "mac-secret-value" not in plist_text
-    assert "launchctl load -w" in res_mac.next_steps[0]
+    assert "launchctl bootstrap gui/$(id -u)" in res_mac.next_steps[0]
 
 
 def test_render_launchd_plist_escapes_xml_and_rejects_newlines(tmp_path: Path) -> None:
@@ -578,3 +578,79 @@ def test_webmail_option_native_docker_and_artifact_detection(tmp_path: Path) -> 
     boot_text = (out_mac / "bootstrap.sh").read_text()
     _assert_bash_syntax_ok(boot_text, tmp_path, "webmail-boot.sh")
     assert "tailscale serve --bg --set-path /mail http://127.0.0.1:8510/mail" in boot_text
+
+
+def test_native_apply_script_memory_dropin_strips_service_suffix(tmp_path: Path) -> None:
+    script = generate_native_apply_script(
+        hostname="box.tail123.ts.net",
+        spec_path=tmp_path / "spec.json",
+        service_name="stalwart.service",
+    )
+    _assert_bash_syntax_ok(script, tmp_path, "dropin.sh")
+    assert "/etc/systemd/system/${SERVICE_NAME%.service}.service.d" in script
+    assert "/etc/systemd/system/${SERVICE_NAME}.service.d" not in script
+
+    # Verify bash parameter expansion produces stalwart.service.d (NOT stalwart.service.service.d)
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'SERVICE_NAME=stalwart.service; printf "%s" "/etc/systemd/system/${SERVICE_NAME%.service}.service.d/memory.conf"',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.stdout == "/etc/systemd/system/stalwart.service.d/memory.conf"
+
+
+def test_setup_writes_channel_config_registry_and_acp_direct(tmp_path: Path) -> None:
+    from quartz.channels.config import load_channel_registry
+
+    out_dir = tmp_path / "channels"
+    sys_dir = tmp_path / "systemd"
+    launchd_dir = tmp_path / "LaunchAgents"
+
+    # 1. Standard email + webmail writes config.json with both entries
+    run_channel_setup(
+        mode="stalwart-native",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="quartz@example.internal",
+        https_port=8444,
+        yes=True,
+        webmail=True,
+        output_dir=out_dir,
+        systemd_unit_dir=sys_dir,
+        target_platform="linux",
+        output_fn=lambda _s: None,
+    )
+    # 2. Second --acp-direct remote setup on macOS writes agy entry + agy plist without clobbering default email
+    res_agy = run_channel_setup(
+        mode="remote-node",
+        hostname="laptop.tail999.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        inbox="agy@example.internal",
+        password="agy-secret-value",
+        yes=True,
+        acp_direct=True,
+        output_dir=out_dir,
+        launchd_agents_dir=launchd_dir,
+        target_platform="darwin",
+        output_fn=lambda _s: None,
+    )
+    assert res_agy.launchd_plist_path == launchd_dir / "com.quartz.channel.agy.plist"
+    plist_data = plistlib.loads(res_agy.launchd_plist_path.read_bytes())
+    assert plist_data["Label"] == "com.quartz.channel.agy"
+    assert "--acp-direct" in plist_data["ProgramArguments"]
+
+    reg = load_channel_registry(out_dir / "config.json")
+    assert reg["default"] == "email"
+    assert "email" in reg["channels"]
+    assert "agy" in reg["channels"]
+    assert "webmail" in reg["channels"]
+    assert reg["channels"]["agy"]["acp_direct"] is True
+    assert reg["channels"]["agy"]["inbox"] == "agy@example.internal"
+    assert reg["channels"]["email"]["inbox"] == "quartz@example.internal"

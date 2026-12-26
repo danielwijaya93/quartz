@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
-import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+
+from quartz._platform import MACOS_TAILSCALE_APP_BIN, find_tailscale_bin, write_private_file
 
 __all__ = [
     "DEFAULT_LAUNCHD_PLIST_PATH",
@@ -29,30 +27,10 @@ DEFAULT_SYSTEMD_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTE
 LAUNCHD_LABEL = "com.quartz.channel.email"
 LAUNCHD_PLIST_NAME = f"{LAUNCHD_LABEL}.plist"
 DEFAULT_LAUNCHD_PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST_NAME
-MACOS_TAILSCALE_APP_BIN = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 _JMAP_ROUTE_RE = re.compile(r"(?:^|\s)/jmap(?:/|\s|$)")
 _WELL_KNOWN_JMAP_ROUTE_RE = re.compile(r"(?:^|\s)/\.well-known/jmap(?:/|\s|$)")
 _URL_TOKEN_RE = re.compile(r"https?://\S+")
-
-
-def write_private_file(path: Path, content: str, *, mode: int = 0o600) -> Path:
-    """Atomically write *content* to *path* with permissions *mode* set before writing."""
-    target = path.expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, target)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return target
 
 
 def reject_newlines(name: str, value: str) -> str:
@@ -77,16 +55,6 @@ def sanitize_url(url: str | None) -> str | None:
         host = f"[{host}]"
     netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
     return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-
-
-def find_tailscale_bin() -> str | None:
-    """Locate the ``tailscale`` CLI binary, including the macOS app bundle fallback."""
-    found = shutil.which("tailscale")
-    if found:
-        return found
-    if sys.platform == "darwin" and MACOS_TAILSCALE_APP_BIN.is_file():
-        return str(MACOS_TAILSCALE_APP_BIN)
-    return None
 
 
 def parse_tailscale_serve_port_443(stdout: str) -> tuple[bool, bool, bool]:

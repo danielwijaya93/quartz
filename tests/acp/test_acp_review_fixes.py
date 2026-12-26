@@ -75,7 +75,7 @@ async def test_abort_enforces_grace_and_drops_wedged_client(tmp_path: Path) -> N
         # never 2x cancel_grace_s.
         assert time.monotonic() - started < 3.0
         assert manager._client is None
-        assert not manager._prompt_lock.locked()
+        assert not manager.session_lock("thread-1").locked()
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
     finally:
@@ -87,28 +87,29 @@ async def test_acquire_lock_preset_abort_raises_immediately(tmp_path: Path) -> N
     abort = asyncio.Event()
     abort.set()
     with pytest.raises(asyncio.CancelledError):
-        await manager._acquire_prompt_lock(abort)
-    assert not manager._prompt_lock.locked()
+        await manager._acquire_prompt_lock(abort, "t-abort")
+    assert not manager.session_lock("t-abort").locked()
     await manager.aclose()
 
 
 async def test_acquire_lock_abort_race_never_leaks(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
-    await manager._prompt_lock.acquire()
+    lock = manager.session_lock("t-race")
+    await lock.acquire()
     abort = asyncio.Event()
-    waiter = asyncio.create_task(manager._acquire_prompt_lock(abort))
+    waiter = asyncio.create_task(manager._acquire_prompt_lock(abort, "t-race"))
     await asyncio.sleep(0.1)
-    manager._prompt_lock.release()
+    lock.release()
     abort.set()
     acquired = False
     with contextlib.suppress(asyncio.CancelledError):
         await asyncio.wait_for(waiter, timeout=5)
         acquired = True
     if acquired:
-        assert manager._prompt_lock.locked()
-        manager._prompt_lock.release()
+        assert lock.locked()
+        lock.release()
     else:
-        assert not manager._prompt_lock.locked()
+        assert not lock.locked()
     await manager.aclose()
 
 

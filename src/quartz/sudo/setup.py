@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from quartz._platform import find_tailscale_bin, write_private_file
 from quartz.sudo.protocol import (
     AUDIT_LOG,
     CONFIG_DIR,
@@ -58,13 +59,20 @@ _RUNTIME_MODULES = ("protocol.py", "webauthn.py", "broker.py", "web.py", "notifi
 
 def _require_root(action: str) -> None:
     if os.geteuid() != 0:
-        sys.stderr.write(f"Error: `quartz sudo {action}` must be run as root (e.g. `sudo quartz sudo {action}`).\n")
+        sys.stderr.write(
+            f"Error: `quartz sudo {action}` must be run as root "
+            f'(e.g. `quartz sudo {action}` in a terminal, or `sudo "$(which quartz)" sudo {action}`).\n'
+        )
         sys.exit(1)
+
+
+def _tailscale_bin() -> str:
+    return find_tailscale_bin() or "tailscale"
 
 
 def _detect_tailscale_dns() -> str:
     proc = subprocess.run(
-        ["tailscale", "status", "--json"],
+        [_tailscale_bin(), "status", "--json"],
         capture_output=True,
         text=True,
         check=True,
@@ -108,15 +116,49 @@ def _parse_channel_cli_args(args: list[str]) -> dict[str, str]:
     return found
 
 
+def _detect_channel_from_registry(target_home: Path) -> dict[str, str]:
+    reg_path = target_home / ".quartz" / "channels" / "config.json"
+    if not reg_path.is_file():
+        return {}
+    try:
+        raw = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as _exc:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    channels = raw.get("channels")
+    if not isinstance(channels, dict):
+        return {}
+    default_key = raw.get("default")
+    candidates: list[dict[str, Any]] = []
+    if isinstance(default_key, str) and isinstance(channels.get(default_key), dict):
+        candidates.append(channels[default_key])
+    for entry in channels.values():
+        if isinstance(entry, dict) and entry not in candidates and entry.get("kind") != "webmail":
+            candidates.append(entry)
+    for entry in candidates:
+        inbox = str(entry.get("inbox") or "").strip()
+        pw_file = str(entry.get("password_file") or "").strip()
+        allows = entry.get("allow_senders")
+        allow_addr = str(allows[0]).strip() if isinstance(allows, list) and allows else ""
+        if inbox and allow_addr and pw_file:
+            found: dict[str, str] = {"inbox": inbox, "allow": allow_addr, "password_file": pw_file}
+            jmap_url = str(entry.get("jmap_url") or "").strip()
+            if jmap_url:
+                found["jmap_url"] = jmap_url
+            return found
+    return {}
+
+
 def _detect_existing_email_channel(target_home: Path) -> dict[str, Any] | None:
-    """Auto-detect existing ``quartz channel email`` JMAP settings (Linux systemd or macOS launchd)."""
-    found: dict[str, str] = {}
+    """Auto-detect existing ``quartz channel email`` JMAP settings (config.json, launchd, or systemd)."""
+    found = _detect_channel_from_registry(target_home)
 
     plist = target_home / "Library/LaunchAgents/com.quartz.channel.email.plist"
     unit = target_home / ".config/systemd/user/quartz-channel-email.service"
 
     from_plist = False
-    if plist.is_file():
+    if not found and plist.is_file():
         from_plist = True
         try:
             data = plistlib.loads(plist.read_bytes())
@@ -125,7 +167,7 @@ def _detect_existing_email_channel(target_home: Path) -> dict[str, Any] | None:
                 found = _parse_channel_cli_args([str(x) for x in prog_args])
         except Exception:
             found = {}
-    elif unit.is_file():
+    elif not found and unit.is_file():
         text = unit.read_text(encoding="utf-8", errors="ignore")
         for flag, key in (
             ("--inbox", "inbox"),
@@ -331,6 +373,7 @@ ExecStart={python_bin} -s -B -m quartz.sudo.broker --config {CONFIG_FILE}
 RuntimeDirectory=quartz-sudo
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+PrivateNetwork=yes
 PrivateTmp=yes
 ProtectHome=read-only
 Restart=on-failure
@@ -521,9 +564,7 @@ def run_setup(
         "credentials_file": str(CREDENTIALS_FILE),
         "audit_log": str(AUDIT_LOG),
     }
-    CONFIG_FILE.write_text(json.dumps(broker_cfg, indent=2) + "\n", encoding="utf-8")
-    os.chown(CONFIG_FILE, 0, web_gid)
-    os.chmod(CONFIG_FILE, 0o640)
+    write_private_file(CONFIG_FILE, json.dumps(broker_cfg, indent=2) + "\n", mode=0o640, uid=0, gid=web_gid)
 
     notify_cfg: dict[str, Any] | None = None
     if notify_type == "webhook":
@@ -555,15 +596,7 @@ def run_setup(
             print("    No existing email channel detected; notifier set to 'none' (edit /etc/quartz-sudo/notify.json).")
 
     if notify_cfg is not None:
-        tmp_notify = NOTIFY_FILE.with_suffix(".tmp")
-        fd = os.open(str(tmp_notify), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
-        try:
-            os.fchown(fd, 0, web_gid)
-            os.write(fd, (json.dumps(notify_cfg, indent=2) + "\n").encode("utf-8"))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp_notify, NOTIFY_FILE)
+        write_private_file(NOTIFY_FILE, json.dumps(notify_cfg, indent=2) + "\n", mode=0o640, uid=0, gid=web_gid)
 
     if IS_MACOS:
         print("4/6 Installing and loading macOS LaunchDaemons...")
@@ -579,7 +612,7 @@ def run_setup(
 
     print(f"5/6 Exposing {WEB_SOCK} on {origin} via tailscale serve...")
     subprocess.run(
-        ["tailscale", "serve", "--bg", f"--https={port}", f"unix:{WEB_SOCK}"],
+        [_tailscale_bin(), "serve", "--bg", f"--https={port}", f"unix:{WEB_SOCK}"],
         check=True,
     )
 
@@ -649,7 +682,7 @@ def run_doctor() -> int:
     else:
         print("  [INFO] passkeys: run with `sudo quartz sudo doctor` to inspect root-only credentials.json")
 
-    ts = subprocess.run(["tailscale", "serve", "status"], capture_output=True, text=True)
+    ts = subprocess.run([_tailscale_bin(), "serve", "status"], capture_output=True, text=True)
     has_serve = str(WEB_SOCK) in ts.stdout
     _check(
         "tailscale serve",

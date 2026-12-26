@@ -141,10 +141,12 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-approve:hover:not(:disabled) { background: var(--accent-hover); }
 .btn-deny { background: var(--danger); }
 .btn-deny:hover:not(:disabled) { background: var(--danger-hover); }
+.btn-pause { background: #64748b; grid-column: 1 / -1; padding: 11px 14px; font-size: 0.9rem; }
+.btn-pause:hover:not(:disabled) { background: #475569; }
 .btn-full { grid-column: 1 / -1; }
 #status {
   margin-top: 14px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 10px;
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -152,6 +154,50 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   display: none;
 }
 #status.visible { display: block; }
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--muted);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  vertical-align: middle;
+  margin-right: 8px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.badge-ok { background: #14532d; color: #bbf7d0; border-color: #16a34a; }
+.badge-err { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
+details.out-box { margin-top: 10px; }
+details.out-box summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+pre.out-pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+}
+.pending-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
+.pending-item {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.pending-item:hover { border-color: var(--accent); }
+.pending-reason { font-weight: 600; margin-bottom: 4px; }
+.pending-sub { color: var(--muted); font-size: 0.82rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.nav-link { color: var(--muted); font-size: 0.85rem; text-decoration: none; float: right; }
+.nav-link:hover { color: var(--text); }
 """
 
 _WEBAUTHN_HELPERS_JS = """
@@ -252,30 +298,116 @@ def _render_approval_page(req: dict[str, Any], nonce: str) -> str:
 {_WEBAUTHN_HELPERS_JS}
 const reqId = {_safe_js_json(str(req["request_id"]))};
 const cmdHash = {_safe_js_json(str(req.get("command_hash", "")))};
-let remaining = {expires_in};
+const initialStatus = {_safe_js_json(status)};
+const expiresAt = Date.now() + ({expires_in} * 1000);
 const timerEl = document.getElementById('timer');
 const statusEl = document.getElementById('status');
 const approveBtn = document.getElementById('approve-btn');
 const denyBtn = document.getElementById('deny-btn');
+const denyPauseBtn = document.getElementById('deny-pause-btn');
 
 function setStatus(msg) {{
   statusEl.textContent = msg;
   statusEl.classList.add('visible');
 }}
+function setRunningStatus(msg) {{
+  statusEl.textContent = '';
+  const sp = document.createElement('span');
+  sp.className = 'spinner';
+  statusEl.appendChild(sp);
+  statusEl.appendChild(document.createTextNode(msg));
+  statusEl.classList.add('visible');
+}}
+function renderOutcome(st) {{
+  statusEl.textContent = '';
+  const ok = st.status === 'completed' && st.exit_code === 0;
+  const badge = document.createElement('span');
+  badge.className = 'badge ' + (ok ? 'badge-ok' : 'badge-err');
+  badge.textContent = ok ? 'SUCCESS' : (st.status || 'FAILED').toUpperCase();
+  statusEl.appendChild(badge);
+  const dur = st.duration_ms != null ? (' in ' + (st.duration_ms / 1000).toFixed(2) + 's') : '';
+  const ec = st.exit_code != null ? (' (exit ' + st.exit_code + ')') : '';
+  const err = st.error ? (' — ' + st.error) : '';
+  statusEl.appendChild(document.createTextNode(' ' + ec + dur + err));
+  if (st.stdout_tail || st.stderr_tail) {{
+    const det = document.createElement('details');
+    det.className = 'out-box';
+    const sum = document.createElement('summary');
+    sum.textContent = 'Output (stdout / stderr)';
+    det.appendChild(sum);
+    if (st.stdout_tail) {{
+      const pre = document.createElement('pre');
+      pre.className = 'out-pre';
+      pre.textContent = st.stdout_tail;
+      det.appendChild(pre);
+    }}
+    if (st.stderr_tail) {{
+      const preErr = document.createElement('pre');
+      preErr.className = 'out-pre';
+      preErr.textContent = '[stderr]\\n' + st.stderr_tail;
+      det.appendChild(preErr);
+    }}
+    statusEl.appendChild(det);
+  }}
+  statusEl.classList.add('visible');
+}}
 function disableButtons() {{
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  if (denyPauseBtn) denyPauseBtn.disabled = true;
 }}
-if (timerEl && remaining > 0) {{
-  const iv = setInterval(() => {{
-    remaining = Math.max(0, remaining - 1);
-    timerEl.textContent = remaining + 's';
-    if (remaining === 0) {{
-      clearInterval(iv);
-      disableButtons();
-      setStatus('Request expired.');
+function enableButtons() {{
+  approveBtn.disabled = false;
+  denyBtn.disabled = false;
+  if (denyPauseBtn) denyPauseBtn.disabled = false;
+}}
+
+let timerIv = null;
+function updateTimer() {{
+  if (!timerEl || initialStatus !== 'pending') return;
+  const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  timerEl.textContent = left + 's';
+  if (left === 0) {{
+    if (timerIv) {{ clearInterval(timerIv); timerIv = null; }}
+    disableButtons();
+    setStatus('Request expired.');
+  }}
+}}
+if (timerEl && initialStatus === 'pending' && {expires_in} > 0) {{
+  updateTimer();
+  timerIv = setInterval(updateTimer, 1000);
+  document.addEventListener('visibilitychange', updateTimer);
+}}
+
+let polling = false;
+async function pollStatus() {{
+  if (polling) return;
+  polling = true;
+  if (timerIv) {{ clearInterval(timerIv); timerIv = null; }}
+  setRunningStatus('Approved — executing command...');
+  try {{
+    while (true) {{
+      const resp = await fetch('/api/r/' + encodeURIComponent(reqId) + '/status');
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {{
+        setStatus('Status error: ' + (data.error || 'unknown'));
+        break;
+      }}
+      if (data.status !== 'running' && data.status !== 'pending') {{
+        renderOutcome(data);
+        break;
+      }}
+      await new Promise(r => setTimeout(r, 500));
     }}
-  }}, 1000);
+  }} catch (err) {{
+    setStatus('Error polling status: ' + String(err));
+  }} finally {{
+    polling = false;
+  }}
+}}
+if (initialStatus === 'running') {{
+  disableButtons();
+  pollStatus();
 }}
 
 let abortCtrl = new AbortController();
@@ -295,12 +427,11 @@ approveBtn.addEventListener('click', async () => {{
     const cred = await navigator.credentials.get({{ publicKey, signal: abortCtrl.signal }});
     if (!cred) {{
       setStatus('No credential returned.');
-      approveBtn.disabled = false;
-      denyBtn.disabled = false;
+      enableButtons();
       return;
     }}
     const encoded = serializeAssertion(cred);
-    setStatus('Verifying signature and executing...');
+    setRunningStatus('Verifying signature...');
     const verResp = await fetch('/api/r/' + encodeURIComponent(reqId) + '/approve', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
@@ -308,9 +439,13 @@ approveBtn.addEventListener('click', async () => {{
     }});
     const verData = await verResp.json();
     if (verResp.ok && verData.ok) {{
-      setStatus('Approved and executed (exit code ' + verData.exit_code + ', ' + (verData.duration_s ?? 0) + 's).');
+      if (verData.status === 'running') {{
+        pollStatus();
+      }} else {{
+        renderOutcome(verData);
+      }}
     }} else if (verData.auth_ok) {{
-      setStatus('Approved, but execution failed (' + (verData.status || 'error') + '): ' + (verData.error || 'exit ' + verData.exit_code));
+      renderOutcome(verData);
     }} else {{
       if (verResp.status === 404 && typeof PublicKeyCredential.signalUnknownCredential === 'function') {{
         try {{
@@ -322,8 +457,7 @@ approveBtn.addEventListener('click', async () => {{
       }}
       setStatus('Verification failed: ' + (verData.error || 'unknown error'));
       if (verResp.status !== 429) {{
-        approveBtn.disabled = false;
-        denyBtn.disabled = false;
+        enableButtons();
       }}
     }}
   }} catch (err) {{
@@ -332,22 +466,32 @@ approveBtn.addEventListener('click', async () => {{
     }} else {{
       setStatus('Error: ' + (err && err.message ? err.message : String(err)));
     }}
-    approveBtn.disabled = false;
-    denyBtn.disabled = false;
+    enableButtons();
   }}
 }});
 
-denyBtn.addEventListener('click', async () => {{
+async function sendDeny(pause) {{
   disableButtons();
-  setStatus('Denying request...');
+  setStatus(pause ? 'Denying and pausing for 5m...' : 'Denying request...');
   try {{
-    const resp = await fetch('/api/r/' + encodeURIComponent(reqId) + '/deny', {{ method: 'POST' }});
+    const resp = await fetch('/api/r/' + encodeURIComponent(reqId) + '/deny', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ pause: !!pause }}),
+    }});
     const data = await resp.json();
-    setStatus(data.ok ? 'Denied. Broker entered cooldown.' : ('Error: ' + (data.error || 'failed')));
+    if (data.ok) {{
+      const cd = data.cooldown_s != null ? (' (' + data.cooldown_s + 's cooldown)') : '';
+      setStatus('Denied' + cd + '.');
+    }} else {{
+      setStatus('Error: ' + (data.error || 'failed'));
+    }}
   }} catch (err) {{
     setStatus('Error: ' + String(err));
   }}
-}});
+}}
+denyBtn.addEventListener('click', () => sendDeny(false));
+if (denyPauseBtn) denyPauseBtn.addEventListener('click', () => sendDeny(true));
 """
 
     return f"""<!doctype html>
@@ -360,6 +504,7 @@ denyBtn.addEventListener('click', async () => {{
 </head>
 <body>
 <main class="card">
+  <a class="nav-link" href="/pending">Pending Queue</a>
   <h1>Privileged Command Approval</h1>
   <div class="meta">
     ID: <span class="badge">{req_id}</span>
@@ -379,6 +524,7 @@ denyBtn.addEventListener('click', async () => {{
   <div class="actions">
     <button id="approve-btn" class="btn-approve"{disabled}>Approve with Biometrics</button>
     <button id="deny-btn" class="btn-deny"{disabled}>Deny</button>
+    <button id="deny-pause-btn" class="btn-pause"{disabled}>Deny &amp; Pause 5m</button>
   </div>
   <div id="status" role="status" aria-live="polite"></div>
 </main>
@@ -487,6 +633,42 @@ btn.addEventListener('click', async () => {{
 </html>"""
 
 
+def _render_pending_page(requests: list[dict[str, Any]], nonce: str) -> str:
+    if not requests:
+        body = '<p class="meta">No pending approval requests right now.</p>'
+    else:
+        items: list[str] = []
+        for req in requests:
+            rid = html.escape(str(req.get("request_id", "")))
+            reason = html.escape(str(req.get("reason", "")))
+            binary = html.escape(str(req.get("resolved_binary", "")))
+            status = html.escape(str(req.get("status", "pending")))
+            expires = int(req.get("expires_in", 0))
+            items.append(
+                f'<li><a class="pending-item" href="/r/{rid}">'
+                f'<div class="pending-reason">{reason}</div>'
+                f'<div class="pending-sub">{binary} &middot; '
+                f'<span class="badge">{status}</span> &middot; {expires}s left</div>'
+                f"</a></li>"
+            )
+        body = f'<ul class="pending-list">{"".join(items)}</ul>'
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quartz Sudo — Pending Queue</title>
+<style nonce="{nonce}">{_BASE_CSS}</style>
+</head>
+<body>
+<main class="card">
+  <h1>Pending Approval Requests</h1>
+  {body}
+</main>
+</body>
+</html>"""
+
+
 def _render_simple_page(title: str, message: str, nonce: str) -> str:
     return f"""<!doctype html>
 <html lang="en">
@@ -583,6 +765,30 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"ok": True, "service": "quartz-sudo-web"})
                 return
 
+            if path == "/pending":
+                try:
+                    res = ipc_call(ctrl_sock, {"action": "list_pending"})
+                except (OSError, EOFError, ValueError) as exc:
+                    self._send_html(
+                        503, _render_simple_page("Broker Unavailable", f"Could not reach broker: {exc}", nonce), nonce
+                    )
+                    return
+                raw_reqs = res.get("requests")
+                reqs: list[dict[str, Any]] = raw_reqs if isinstance(raw_reqs, list) else []
+                self._send_html(200, _render_pending_page(reqs, nonce), nonce)
+                return
+
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "r" and parts[3] == "status":
+                req_id = parts[2]
+                try:
+                    res = ipc_call(ctrl_sock, {"action": "get_status", "request_id": req_id})
+                except (OSError, EOFError, ValueError) as exc:
+                    self._send_json(503, {"ok": False, "error": f"Broker unavailable: {exc}"})
+                    return
+                self._send_json(200 if res.get("ok") else 404, res)
+                return
+
             if path.startswith("/r/"):
                 req_id = path[len("/r/") :].strip("/")
                 if not req_id or "/" in req_id:
@@ -605,7 +811,7 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 req_obj = res["request"]
-                if req_obj.get("status") != "pending":
+                if req_obj.get("status") not in ("pending", "running"):
                     st = str(req_obj.get("status", "finished"))
                     err = (req_obj.get("result") or {}).get("error")
                     msg = f"Request {req_id} is {st}." + (f" ({err})" if err else "")
@@ -672,13 +878,16 @@ def _make_handler(ctrl_sock: Path) -> type[BaseHTTPRequestHandler]:
                                 "assertion": body.get("assertion", {}),
                                 "command_hash": body.get("command_hash"),
                             },
-                            timeout=150.0,
+                            timeout=30.0,
                         )
                         code = 200 if (res.get("ok") or res.get("auth_ok")) else int(res.get("status", 400))
                         self._send_json(code, res)
                         return
                     if verb == "deny":
-                        res = ipc_call(ctrl_sock, {"action": "deny_request", "request_id": req_id})
+                        res = ipc_call(
+                            ctrl_sock,
+                            {"action": "deny_request", "request_id": req_id, "pause": bool(body.get("pause", False))},
+                        )
                         self._send_json(200 if res.get("ok") else 404, res)
                         return
 

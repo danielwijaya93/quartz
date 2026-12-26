@@ -29,7 +29,6 @@ class InboundAttachment:
     filename: str
     content_type: str = "application/octet-stream"
     size: int | None = None
-    download_url: str | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

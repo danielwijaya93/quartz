@@ -12,16 +12,30 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import smtplib
 import ssl
+import threading
+import time
+import urllib.error
 import urllib.request
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("quartz.sudo.notifier")
+
+_JMAP_CACHE_TTL_S = 300.0
+_jmap_cache_lock = threading.Lock()
+_jmap_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def clear_jmap_cache() -> None:
+    """Clear cached JMAP session/identity/mailbox metadata."""
+    with _jmap_cache_lock:
+        _jmap_cache.clear()
 
 
 def _load_secret(cfg: dict[str, Any], key: str = "password", file_key: str = "password_file") -> str:
@@ -51,15 +65,7 @@ def _format_wakeup_body(event: dict[str, Any]) -> tuple[str, str]:
     return subject, body
 
 
-def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
-    base_url = str(cfg["jmap_url"]).rstrip("/")
-    username = str(cfg["from_addr"])
-    to_addr = str(cfg["to_addr"])
-    password = _load_secret(cfg)
-
-    auth_raw = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
-    headers = {"Authorization": f"Basic {auth_raw}"}
-
+def _discover_jmap_meta(base_url: str, username: str, headers: dict[str, str]) -> dict[str, Any]:
     session_url = f"{base_url}/.well-known/jmap"
     req = urllib.request.Request(session_url, headers=headers)
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -68,7 +74,6 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
     api_url = str(session.get("apiUrl") or f"{base_url}/jmap")
     account_id = str(session["primaryAccounts"]["urn:ietf:params:jmap:mail"])
 
-    # Resolve identity + sent/drafts mailboxes in a single JMAP call
     lookup_req = urllib.request.Request(
         api_url,
         data=json.dumps(
@@ -103,6 +108,47 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
     drafts_id = next((m["id"] for m in mailboxes if m.get("role") == "drafts"), sent_id)
     if not identity_id or not drafts_id:
         raise RuntimeError("Could not resolve JMAP identity or drafts/sent mailbox")
+    return {
+        "api_url": api_url,
+        "account_id": account_id,
+        "identity_id": identity_id,
+        "drafts_id": drafts_id,
+        "sent_id": sent_id,
+    }
+
+
+def _get_cached_jmap_meta(
+    base_url: str,
+    username: str,
+    password: str,
+    headers: dict[str, str],
+) -> tuple[tuple[str, str, str], dict[str, Any], bool]:
+    pw_digest = hashlib.sha256(password.encode("utf-8")).hexdigest()[:16]
+    cache_key = (base_url, username, pw_digest)
+    now = time.monotonic()
+    with _jmap_cache_lock:
+        cached = _jmap_cache.get(cache_key)
+        if cached is not None and now < cached[0]:
+            return cache_key, cached[1], True
+    meta = _discover_jmap_meta(base_url, username, headers)
+    with _jmap_cache_lock:
+        _jmap_cache[cache_key] = (time.monotonic() + _JMAP_CACHE_TTL_S, meta)
+    return cache_key, meta, False
+
+
+def _post_jmap_send(
+    meta: dict[str, Any],
+    *,
+    username: str,
+    to_addr: str,
+    subject: str,
+    body: str,
+    headers: dict[str, str],
+) -> None:
+    account_id = meta["account_id"]
+    identity_id = meta["identity_id"]
+    drafts_id = meta["drafts_id"]
+    sent_id = meta["sent_id"]
 
     send_payload = {
         "using": [
@@ -157,7 +203,7 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
         ],
     }
     send_req = urllib.request.Request(
-        api_url,
+        meta["api_url"],
         data=json.dumps(send_payload).encode("utf-8"),
         headers={**headers, "Content-Type": "application/json"},
         method="POST",
@@ -167,6 +213,29 @@ def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
     for name, payload, _cid in result.get("methodResponses", []):
         if name == "error" or payload.get("notCreated"):
             raise RuntimeError(f"JMAP send failed: {result}")
+
+
+def _send_jmap(cfg: dict[str, Any], subject: str, body: str) -> None:
+    base_url = str(cfg["jmap_url"]).rstrip("/")
+    username = str(cfg["from_addr"])
+    to_addr = str(cfg["to_addr"])
+    password = _load_secret(cfg)
+
+    auth_raw = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+    headers = {"Authorization": f"Basic {auth_raw}"}
+
+    cache_key, meta, from_cache = _get_cached_jmap_meta(base_url, username, password, headers)
+    try:
+        _post_jmap_send(meta, username=username, to_addr=to_addr, subject=subject, body=body, headers=headers)
+    except (urllib.error.HTTPError, urllib.error.URLError, RuntimeError) as _exc:
+        with _jmap_cache_lock:
+            _jmap_cache.pop(cache_key, None)
+        if not from_cache:
+            raise
+        fresh_meta = _discover_jmap_meta(base_url, username, headers)
+        with _jmap_cache_lock:
+            _jmap_cache[cache_key] = (time.monotonic() + _JMAP_CACHE_TTL_S, fresh_meta)
+        _post_jmap_send(fresh_meta, username=username, to_addr=to_addr, subject=subject, body=body, headers=headers)
 
 
 def _send_smtp(cfg: dict[str, Any], subject: str, body: str) -> None:

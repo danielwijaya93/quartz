@@ -1646,3 +1646,185 @@ async def test_send_proactive_email_whitespace_body_with_attachment_uses_fallbac
         await jmap_client.aclose()
 
     assert jmap_bodies == ["(See attached file(s).)"]
+
+
+async def test_jmap_self_sent_echo_skipped_and_pipelined_changes_headers() -> None:
+    full_body_fetches: list[list[str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        if calls[0][0] == "Email/set":
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/set", {"created": {"draft": {"id": "em-self-sent", "threadId": "t-1"}}}, "0"],
+                        ["EmailSubmission/set", {"created": {"sub": {"id": "sub-1"}}}, "1"],
+                    ]
+                },
+            )
+        if calls[0][0] == "Email/changes":
+            # Verify pipelined lightweight header Email/get calls are included with #ids resultOf
+            assert len(calls) == 3
+            assert calls[1][0] == "Email/get"
+            assert calls[1][1]["#ids"] == {"resultOf": "ch", "name": "Email/changes", "path": "/created"}
+            assert "bodyValues" not in calls[1][1]["properties"]
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        [
+                            "Email/changes",
+                            {
+                                "oldState": "s1",
+                                "newState": "s2",
+                                "hasMoreChanges": False,
+                                "created": ["em-self-sent", "em-seen-other", "em-real-new"],
+                                "updated": [],
+                            },
+                            "ch",
+                        ],
+                        [
+                            "Email/get",
+                            {
+                                "state": "s2",
+                                "list": [
+                                    {
+                                        "id": "em-self-sent",
+                                        "mailboxIds": {"mb-sent": True},
+                                        "keywords": {"$seen": True},
+                                        "threadId": "t-1",
+                                        "from": [{"email": "bot@example.com"}],
+                                    },
+                                    {
+                                        "id": "em-seen-other",
+                                        "mailboxIds": {"mb-inbox": True},
+                                        "keywords": {"$seen": True},
+                                        "threadId": "t-2",
+                                        "from": [{"email": "alice@example.com"}],
+                                    },
+                                    {
+                                        "id": "em-real-new",
+                                        "mailboxIds": {"mb-inbox": True},
+                                        "keywords": {},
+                                        "threadId": "t-3",
+                                        "from": [{"email": "alice@example.com"}],
+                                    },
+                                ],
+                            },
+                            "hdr_c",
+                        ],
+                        ["Email/get", {"state": "s2", "list": []}, "hdr_u"],
+                    ]
+                },
+            )
+        if calls[0][0] == "Email/get":
+            ids = list(calls[0][1]["ids"])
+            full_body_fetches.append(ids)
+            return httpx2.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        [
+                            "Email/get",
+                            {
+                                "state": "s2",
+                                "list": [
+                                    {
+                                        "id": eid,
+                                        "threadId": "t-3",
+                                        "from": [{"email": "alice@example.com"}],
+                                        "subject": "Real",
+                                        "receivedAt": "2026-04-01T10:00:00Z",
+                                        "mailboxIds": {"mb-inbox": True},
+                                        "keywords": {},
+                                        "textBody": [{"partId": "p1"}],
+                                        "bodyValues": {"p1": {"value": "hello"}},
+                                    }
+                                    for eid in ids
+                                ],
+                            },
+                            calls[0][2],
+                        ]
+                    ]
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=client,
+    )
+    received: list[str] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        received.append(msg.message_id)
+
+    try:
+        session = await adapter.discover_session()
+        await adapter.send_new_thread(OutboundMessage(recipient="alice@example.com", subject="Hi", text="body"))
+        adapter._last_email_state = "s1"
+        await adapter._handle_state_change(
+            session,
+            {"@type": "StateChange", "changed": {"acc-1": {"Email": "s2"}}},
+            on_message,
+        )
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert full_body_fetches == [["em-real-new"]]
+    assert received == ["em-real-new"]
+
+
+async def test_jmap_empty_catchup_captures_email_state_and_set_keywords() -> None:
+    keyword_patches: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=_BASE_SESSION)
+        body = json.loads(request.content.decode("utf-8"))
+        calls = body["methodCalls"]
+        if calls[0][0] == "Mailbox/get":
+            return httpx2.Response(200, json=_bootstrap_responses(calls))
+        name, args, call_id = calls[0]
+        if name == "Email/query":
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/query", {"ids": [], "total": 0, "queryState": "qs-1"}, call_id]]},
+            )
+        if name == "Email/get" and args.get("ids") == []:
+            return httpx2.Response(
+                200,
+                json={"methodResponses": [["Email/get", {"state": "email-init-state", "list": []}, call_id]]},
+            )
+        if name == "Email/set":
+            keyword_patches.append(args["update"])
+            return httpx2.Response(200, json={"methodResponses": [["Email/set", {"updated": {"em-1": None}}, call_id]]})
+        return httpx2.Response(404)
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    adapter = JmapAdapter(
+        JmapConfig(server_url="https://mail.example.com", username="bot@example.com", password="pw"),
+        http_client=client,
+    )
+    try:
+        count = await adapter.catch_up(lambda _m: asyncio.sleep(0))
+        assert count == 0
+        assert adapter._last_email_state == "email-init-state"
+        await adapter.set_keywords("em-1", {"$seen": True, "$quartz_working": True})
+        await adapter.set_keywords("em-1", {"$quartz_working": None})
+    finally:
+        await adapter.close()
+        await client.aclose()
+
+    assert keyword_patches == [
+        {"em-1": {"keywords/$seen": True, "keywords/$quartz_working": True}},
+        {"em-1": {"keywords/$quartz_working": None}},
+    ]

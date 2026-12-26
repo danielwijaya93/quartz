@@ -371,8 +371,18 @@ def _enroll_key(broker: SudoBroker) -> tuple[ec.EllipticCurvePrivateKey, bytes]:
     return priv, cred_id
 
 
+def _wait_broker_done(broker: SudoBroker, req_id: str, timeout: float = 5.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = broker.ctrl_get_status(req_id)
+        if st.get("ok") and st.get("status") not in ("pending", "running"):
+            return st
+        time.sleep(0.02)
+    raise AssertionError(f"Timed out waiting for request {req_id} to finish")
+
+
 def test_broker_approve_executes_without_shell_and_blocks_toctou(tmp_path: Path) -> None:
-    broker = _make_broker(tmp_path)
+    broker = _make_broker(tmp_path, max_pending=2)
     priv, cred_id = _enroll_key(broker)
 
     # 1. Approve /usr/bin/echo with shell metacharacters — must stay literal!
@@ -386,16 +396,29 @@ def test_broker_approve_executes_without_shell_and_blocks_toctou(tmp_path: Path)
     assert sub["ok"]
     req_id = sub["request_id"]
 
-    # Second concurrent request must be rejected
-    dup = broker.submit_request(
+    # Bounded FIFO queue allows up to max_pending concurrent requests, rejecting overflow
+    sub_b = broker.submit_request(
         caller_uid=os.getuid(),
         caller_pid=os.getpid(),
         argv=["/usr/bin/id"],
-        reason="Concurrent",
+        reason="Second queued request",
         wait=False,
     )
-    assert not dup["ok"]
-    assert "already pending" in dup["error"]
+    assert sub_b["ok"]
+    overflow = broker.submit_request(
+        caller_uid=os.getuid(),
+        caller_pid=os.getpid(),
+        argv=["/usr/bin/id"],
+        reason="Third overflows queue",
+        wait=False,
+    )
+    assert not overflow["ok"]
+    assert "Too many pending" in overflow["error"]
+
+    # List pending includes both queued items in FIFO order
+    pending = broker.ctrl_list_pending()
+    assert pending["ok"]
+    assert [r["request_id"] for r in pending["requests"]] == [req_id, sub_b["request_id"]]
 
     opts = broker.ctrl_get_auth_options(req_id)
     assert opts["ok"]
@@ -409,7 +432,13 @@ def test_broker_approve_executes_without_shell_and_blocks_toctou(tmp_path: Path)
     )
     approved = broker.ctrl_submit_assertion(req_id, assertion, opts["command_hash"])
     assert approved["ok"]
-    assert approved["exit_code"] == 0
+    assert approved["auth_ok"] is True
+    assert approved["status"] == "running"
+
+    final_st = _wait_broker_done(broker, req_id)
+    assert final_st["status"] == "completed"
+    assert final_st["exit_code"] == 0
+    assert final_st["stdout_tail"] == "hello && id\n"
 
     st = broker.get_status(req_id)
     assert st["result"]["stdout"] == "hello && id\n"
@@ -438,17 +467,19 @@ def test_broker_approve_executes_without_shell_and_blocks_toctou(tmp_path: Path)
         sign_count=3,
     )
     res2 = broker.ctrl_submit_assertion(req2, assertion2, opts2["command_hash"])
-    assert res2["ok"] is False
+    assert res2["ok"] is True
     assert res2["auth_ok"] is True
-    assert res2["status"] == "failed"
-    assert "TOCTOU" in (res2.get("error") or "") or "modified" in (res2.get("error") or "")
+    assert res2["status"] == "running"
+    final2 = _wait_broker_done(broker, req2)
+    assert final2["status"] == "failed"
+    assert "TOCTOU" in (final2.get("error") or "") or "modified" in (final2.get("error") or "")
 
 
 def test_broker_deny_and_lockout_cooldown(tmp_path: Path) -> None:
-    broker = _make_broker(tmp_path, cooldown_s=60, max_attempts=3)
+    broker = _make_broker(tmp_path, cooldown_s=60, deny_cooldown_s=5, max_attempts=3)
     priv, cred_id = _enroll_key(broker)
 
-    # Deny triggers cooldown
+    # Normal deny triggers short deny_cooldown_s (5s), not the full 60s lockout cooldown
     sub = broker.submit_request(
         caller_uid=os.getuid(),
         caller_pid=os.getpid(),
@@ -459,15 +490,30 @@ def test_broker_deny_and_lockout_cooldown(tmp_path: Path) -> None:
     assert sub["ok"]
     denied = broker.ctrl_deny_request(sub["request_id"])
     assert denied["ok"]
+    assert denied["cooldown_s"] == 5
     blocked = broker.submit_request(
         caller_uid=os.getuid(),
         caller_pid=os.getpid(),
         argv=["/usr/bin/id"],
-        reason="During cooldown",
+        reason="During short deny cooldown",
         wait=False,
     )
     assert not blocked["ok"]
     assert "cooldown" in blocked["error"]
+
+    # Deny with pause=True triggers full cooldown_s (60s)
+    broker._cooldown_until_mono = 0.0
+    sub_pause = broker.submit_request(
+        caller_uid=os.getuid(),
+        caller_pid=os.getpid(),
+        argv=["/usr/bin/id"],
+        reason="Test deny pause",
+        wait=False,
+    )
+    assert sub_pause["ok"]
+    paused = broker.ctrl_deny_request(sub_pause["request_id"], pause=True)
+    assert paused["ok"]
+    assert paused["cooldown_s"] == 60
 
     # Reset cooldown for lockout test
     broker._cooldown_until_mono = 0.0
@@ -614,11 +660,18 @@ def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
         assert sub["ok"]
         req_id = sub["request_id"]
 
+        with urllib.request.urlopen(f"{base}/pending") as resp:
+            pending_html = resp.read().decode("utf-8")
+            assert resp.status == 200
+            assert "Verify end to end" in pending_html
+            assert f"/r/{req_id}" in pending_html
+
         with urllib.request.urlopen(f"{base}/r/{req_id}") as resp:
             body = resp.read().decode("utf-8")
             assert resp.status == 200
             assert "biometric-ok" in body
             assert "Approve with Biometrics" in body
+            assert "Deny &amp; Pause 5m" in body
 
         opt_req = urllib.request.Request(f"{base}/api/r/{req_id}/options", data=b"{}", method="POST")
         with urllib.request.urlopen(opt_req) as resp:
@@ -641,7 +694,21 @@ def test_end_to_end_http_security_headers_and_approval(tmp_path: Path) -> None:
         with urllib.request.urlopen(app_req) as resp:
             app_res = json.loads(resp.read().decode("utf-8"))
         assert app_res["ok"]
-        assert app_res["exit_code"] == 0
+        assert app_res["status"] == "running"
+
+        # Poll /api/r/<id>/status until execution finishes
+        polled: dict[str, Any] = {}
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(f"{base}/api/r/{req_id}/status") as resp:
+                polled = json.loads(resp.read().decode("utf-8"))
+            if polled.get("status") not in ("pending", "running"):
+                break
+            time.sleep(0.02)
+        assert polled["status"] == "completed"
+        assert polled["exit_code"] == 0
+        assert polled["stdout_tail"] == "biometric-ok\n"
+        assert isinstance(polled["duration_ms"], int)
 
         # Viewing completed request renders a clean finished page (no broken empty form)
         with urllib.request.urlopen(f"{base}/r/{req_id}") as resp:
@@ -717,9 +784,282 @@ def test_cbor_and_cose_adversarial_inputs() -> None:
 def test_sudo_runtime_modules_are_python_313_syntax_compatible() -> None:
     import ast
 
-    sudo_dir = Path(__file__).resolve().parents[1] / "src" / "quartz" / "sudo"
-    for py_file in sorted(sudo_dir.glob("*.py")):
+    root = Path(__file__).resolve().parents[1] / "src" / "quartz"
+    files = [*sorted((root / "sudo").glob("*.py")), root / "_platform.py"]
+    for py_file in files:
         ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file), feature_version=(3, 13))
+
+
+def test_sudo_setup_private_network_registry_and_notifier_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from quartz.sudo import cli as sudo_cli
+    from quartz.sudo import notifier as sudo_notifier
+    from quartz.sudo import setup as sudo_setup
+
+    # 1. _write_systemd_units includes PrivateNetwork=yes on broker unit
+    broker_unit = tmp_path / "quartz-sudo-broker.service"
+    web_unit = tmp_path / "quartz-sudo-web.service"
+    monkeypatch.setattr(sudo_setup, "BROKER_UNIT", broker_unit)
+    monkeypatch.setattr(sudo_setup, "WEB_UNIT", web_unit)
+    sudo_setup._write_systemd_units("/usr/bin/python3", "sudobroker", "sudobroker")
+    assert "PrivateNetwork=yes" in broker_unit.read_text(encoding="utf-8")
+
+    # 2. _detect_existing_email_channel reads ~/.quartz/channels/config.json first
+    pw_file = tmp_path / "reg.password"
+    pw_file.write_text("reg-secret\n", encoding="utf-8")
+    cfg_dir = tmp_path / ".quartz" / "channels"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "default": "email",
+                "channels": {
+                    "email": {
+                        "kind": "email",
+                        "inbox": "reg@example.internal",
+                        "jmap_url": "https://host.tail999.ts.net",
+                        "password_file": str(pw_file),
+                        "allow_senders": ["owner@example.internal"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    detected = sudo_setup._detect_existing_email_channel(tmp_path)
+    assert detected is not None
+    assert detected["from_addr"] == "reg@example.internal"
+    assert detected["to_addr"] == "owner@example.internal"
+    assert detected["password"] == "reg-secret"
+
+    # 3. Notifier caches JMAP session/identity/mailbox across sends and invalidates on error
+    sudo_notifier.clear_jmap_cache()
+    discover_calls = 0
+    send_calls = 0
+
+    def _fake_discover(base_url: str, username: str, headers: dict[str, str]) -> dict[str, Any]:
+        nonlocal discover_calls
+        del base_url, username, headers
+        discover_calls += 1
+        return {
+            "api_url": "http://127.0.0.1:8080/jmap",
+            "account_id": "a1",
+            "identity_id": "i1",
+            "drafts_id": "d1",
+            "sent_id": "s1",
+        }
+
+    def _fake_post(*_a: Any, **_kw: Any) -> None:
+        nonlocal send_calls
+        send_calls += 1
+        if send_calls == 3:
+            raise urllib.error.HTTPError("http://127.0.0.1:8080/jmap", 401, "Unauthorized", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sudo_notifier, "_discover_jmap_meta", _fake_discover)
+    monkeypatch.setattr(sudo_notifier, "_post_jmap_send", _fake_post)
+    ncfg = {
+        "type": "jmap",
+        "jmap_url": "http://127.0.0.1:8080",
+        "from_addr": "bot@example.internal",
+        "to_addr": "owner@example.internal",
+        "password": "secret",
+    }
+    sudo_notifier.send_wakeup(ncfg, {"request_id": "r1", "url": "https://h/r/r1"})
+    sudo_notifier.send_wakeup(ncfg, {"request_id": "r2", "url": "https://h/r/r2"})
+    assert discover_calls == 1
+    # 3rd send fails with 401 -> invalidates cache, rediscovers once, retries and succeeds!
+    sudo_notifier.send_wakeup(ncfg, {"request_id": "r3", "url": "https://h/r/r3"})
+    assert discover_calls == 2
+    assert send_calls == 4
+    sudo_notifier.clear_jmap_cache()
+
+    # 4. Self-elevation re-execs with sudo when non-root interactive POSIX (and skips when QUARTZ_SUDO_NO_REEXEC=1)
+    exec_calls: list[tuple[str, list[str]]] = []
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("QUARTZ_SUDO_NO_REEXEC", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(sudo_cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sudo_cli.sys.stdout, "isatty", lambda: True)
+    with (
+        patch("shutil.which", return_value="/usr/bin/sudo"),
+        patch("os.execvp", side_effect=lambda cmd, argv: exec_calls.append((cmd, list(argv)))),
+    ):
+        sudo_cli._maybe_reexec_with_sudo("setup", ["setup", "--port", "9443"])
+        monkeypatch.setenv("QUARTZ_SUDO_NO_REEXEC", "1")
+        sudo_cli._maybe_reexec_with_sudo("setup", ["setup"])
+    assert len(exec_calls) == 1
+    assert exec_calls[0][0] == "sudo"
+    assert "PYTHONDONTWRITEBYTECODE=1" in exec_calls[0][1]
+    assert exec_calls[0][1][-3:] == ["setup", "--port", "9443"]
+
+
+def test_async_approve_status_polling_pending_queue_and_deny_pause(tmp_path: Path) -> None:
+    """Exercise Wave 2 async approve, /api/r/<id>/status, /pending, FIFO queue, and deny vs pause."""
+    import socket
+
+    rp_id = "laptop.tail999.ts.net"
+    cfg = BrokerConfig(
+        rp_id=rp_id,
+        origin=f"https://{rp_id}:9443",
+        allowed_uids=[os.getuid()],
+        req_sock=tmp_path / "req.sock",
+        ctrl_sock=tmp_path / "ctrl.sock",
+        credentials_file=tmp_path / "credentials.json",
+        audit_log=tmp_path / "audit.jsonl",
+        exec_cwd=str(tmp_path),
+        check_root_ownership=False,
+        cooldown_s=60,
+        deny_cooldown_s=5,
+        max_pending=5,
+    )
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    stop_ev = threading.Event()
+    t_broker = threading.Thread(target=serve_broker, args=(cfg,), kwargs={"stop_event": stop_ev}, daemon=True)
+    t_broker.start()
+    for _ in range(50):
+        if cfg.req_sock.exists() and cfg.ctrl_sock.exists():
+            break
+        time.sleep(0.05)
+
+    notify_file = tmp_path / "notify.json"
+    notify_file.write_text(json.dumps({"type": "none"}), encoding="utf-8")
+    t_web = threading.Thread(
+        target=serve_web,
+        kwargs={
+            "ctrl_sock": cfg.ctrl_sock,
+            "web_sock": None,
+            "tcp_bind": ("127.0.0.1", port),
+            "notify_file": notify_file,
+            "stop_event": stop_ev,
+        },
+        daemon=True,
+    )
+    t_web.start()
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(50):
+            try:
+                with opener.open(f"{base}/healthz", timeout=1) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+
+        # Enroll passkey
+        enr = ipc_call(cfg.ctrl_sock, {"action": "begin_enroll", "label": "Phone"})
+        with opener.open(
+            urllib.request.Request(f"{base}/api/enroll/{enr['token']}/options", data=b"{}", method="POST")
+        ) as r:
+            opt_data = json.loads(r.read().decode("utf-8"))
+        priv, cred_id, reg_resp = _make_es256_registration(
+            rp_id=rp_id, origin=cfg.origin, challenge_b64=opt_data["options"]["challenge"]
+        )
+        with opener.open(
+            urllib.request.Request(
+                f"{base}/api/enroll/{enr['token']}/complete",
+                data=json.dumps({"response": reg_resp}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        ) as r:
+            assert json.loads(r.read().decode("utf-8"))["ok"]
+
+        # Queue 5 concurrent requests; 6th must be rejected
+        req_ids: list[str] = []
+        for idx in range(5):
+            sub = ipc_call(
+                cfg.req_sock,
+                {"action": "request", "reason": f"Task {idx}", "argv": ["/usr/bin/echo", f"out-{idx}"], "wait": False},
+            )
+            assert sub["ok"]
+            req_ids.append(sub["request_id"])
+        sixth = ipc_call(
+            cfg.req_sock,
+            {"action": "request", "reason": "Overflow", "argv": ["/usr/bin/echo", "nope"], "wait": False},
+        )
+        assert not sixth["ok"]
+        assert "Too many pending" in sixth["error"]
+
+        # /pending lists all 5
+        with opener.open(f"{base}/pending") as r:
+            pending_html = r.read().decode("utf-8")
+            for rid in req_ids:
+                assert f"/r/{rid}" in pending_html
+
+        # Async approve req_ids[0] -> immediate running status, then poll /api/r/<id>/status
+        rid0 = req_ids[0]
+        with opener.open(urllib.request.Request(f"{base}/api/r/{rid0}/options", data=b"{}", method="POST")) as r:
+            auth_opts = json.loads(r.read().decode("utf-8"))
+        assertion = _make_assertion(
+            priv=priv,
+            cred_id=cred_id,
+            rp_id=rp_id,
+            origin=cfg.origin,
+            challenge_b64=auth_opts["options"]["challenge"],
+            sign_count=2,
+        )
+        with opener.open(
+            urllib.request.Request(
+                f"{base}/api/r/{rid0}/approve",
+                data=json.dumps({"assertion": assertion, "command_hash": auth_opts["command_hash"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        ) as r:
+            app_res = json.loads(r.read().decode("utf-8"))
+        assert app_res["ok"] is True
+        assert app_res["status"] == "running"
+
+        polled: dict[str, Any] = {}
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with opener.open(f"{base}/api/r/{rid0}/status") as r:
+                polled = json.loads(r.read().decode("utf-8"))
+            if polled.get("status") not in ("pending", "running"):
+                break
+            time.sleep(0.02)
+        assert polled["status"] == "completed"
+        assert polled["exit_code"] == 0
+        assert polled["stdout_tail"] == "out-0\n"
+        assert isinstance(polled["duration_ms"], int)
+
+        # Normal deny returns short cooldown (5s); pause=True returns full cooldown (60s)
+        with opener.open(
+            urllib.request.Request(
+                f"{base}/api/r/{req_ids[1]}/deny",
+                data=json.dumps({"pause": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        ) as r:
+            d1 = json.loads(r.read().decode("utf-8"))
+        assert d1 == {"ok": True, "status": "denied", "cooldown_s": 5}
+
+        with opener.open(
+            urllib.request.Request(
+                f"{base}/api/r/{req_ids[2]}/deny",
+                data=json.dumps({"pause": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        ) as r:
+            d2 = json.loads(r.read().decode("utf-8"))
+        assert d2 == {"ok": True, "status": "denied", "cooldown_s": 60}
+    finally:
+        stop_ev.set()
+        t_broker.join(timeout=3.0)
+        t_web.join(timeout=3.0)
 
 
 def test_macos_launchd_plists_and_peercred_and_email_autodetect(tmp_path: Path) -> None:

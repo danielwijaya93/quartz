@@ -1626,10 +1626,10 @@ async def test_proactive_outbound_binding_to_active_thread_session_does_not_self
         loop_fn=loop_fn,
     )
     try:
-        # Step 1: t_old creates sess-shared-1 and stays warm/idle holding its lock.
+        # Step 1: t_old creates sess-shared-1 and releases its per-turn lock once idle (enabling local quartz -r).
         await gw.handle_message(_msg("m1", "Start thread old", thread_id="t_old"))
         await _wait_until(lambda: len(adapter.sent) == 1)
-        assert "sess-shared-1" in active_locks
+        assert "sess-shared-1" not in active_locks
 
         # Step 2: Proactive outbound binds t_new -> sess-shared-1.
         store.bind_outbound_thread(
@@ -1799,3 +1799,224 @@ async def test_user_stop_racing_with_gateway_shutdown_preserves_user_reason(tmp_
 
     assert len(adapter.sent) == 1
     assert "Stopped the current turn as requested." in adapter.sent[0].text
+
+
+async def test_immediate_receipt_keywords_and_delayed_ack(tmp_path: Path) -> None:
+    class KeywordAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.keyword_ops: list[tuple[str, dict[str, bool | None]]] = []
+
+        async def set_keywords(self, message_id: str, keywords: dict[str, bool | None]) -> None:
+            self.keyword_ops.append((message_id, dict(keywords)))
+
+    adapter = KeywordAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"], max_replies_per_hour=1)
+    release = asyncio.Event()
+
+    async def slow_loop(
+        client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any
+    ):
+        del client, model, sys_prompt, kernel, kw
+        await release.wait()
+        return "Final answer", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, ack_after_seconds=0.05),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-ack")[0],
+        loop_fn=slow_loop,
+    )
+    try:
+        await gw.handle_message(_msg("m-ack", "Run slow task"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert "Still working on this (session sess-ack)" in adapter.sent[0].text
+        # Immediate receipt keywords set before turn finished
+        assert adapter.keyword_ops[0] == ("m-ack", {"$seen": True, "$quartz_working": True})
+        # Delayed ack must NOT consume the hourly reply quota (max_replies_per_hour=1)
+        assert store.count_recent_outbound("email", "t1") == 0
+
+        release.set()
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert adapter.sent[1].text == "Final answer"
+        assert adapter.sent[1].html is not None and "quartz -r sess-ack" in adapter.sent[1].html
+        await _wait_until(lambda: len(adapter.keyword_ops) >= 2)
+        assert adapter.keyword_ops[-1] == ("m-ack", {"$quartz_working": None})
+    finally:
+        await gw.shutdown()
+
+
+async def test_per_turn_session_lock_and_external_jsonl_reload(tmp_path: Path) -> None:
+    from quartz.core.session import Session
+
+    sessions_dir = tmp_path / "sessions"
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    seen_history_lengths: list[int] = []
+
+    def factory(*, resume_id: str | None = None) -> AgentRuntime:
+        if resume_id:
+            sess, msgs = Session.load(resume_id, sessions_dir=sessions_dir)
+        else:
+            sess, msgs = Session.create(tmp_path, sessions_dir=sessions_dir), []
+        rt = AgentRuntime(
+            cwd=tmp_path,
+            kernel=TrackingKernel(cwd=tmp_path),
+            client=None,  # type: ignore[arg-type]
+            provider_name="fake",
+            model="fake-model",
+            effort="low",
+            system_prompt="sys",
+            active_session=sess,
+            messages=msgs,
+            usage_stats=TurnUsage(),
+            max_context_tokens=8000,
+            compact_reserve_tokens=1000,
+            keep_recent_tokens=2000,
+        )
+        return rt
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        seen_history_lengths.append(len(messages))
+        messages.append({"role": "assistant", "content": f"Turn {len(seen_history_lengths)}"})
+        return f"Turn {len(seen_history_lengths)}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=60.0),
+        runtime_factory=factory,
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "Hello from email"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        actor = gw._actors["t1"]
+        assert actor.runtime is not None
+        sid = actor.runtime.active_session.id
+
+        # Local takeover while actor is idle must succeed without SessionLockedError!
+        local_sess, local_msgs = Session.load(sid, sessions_dir=sessions_dir)
+        lock = local_sess.acquire_lock()
+        try:
+            local_msgs.append({"role": "user", "content": "local terminal prompt"})
+            local_msgs.append({"role": "assistant", "content": "local terminal reply"})
+            local_sess.save_messages(local_msgs)
+            # Bump mtime explicitly so filesystem granularity never hides the write
+            import os
+
+            st = local_sess.jsonl_path.stat()
+            os.utime(local_sess.jsonl_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        finally:
+            lock.release()
+
+        # Next email turn reloads the external local messages automatically!
+        await gw.handle_message(_msg("m2", "Back to email"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert seen_history_lengths == [1, 5]  # 2 from turn1 + 2 local + 1 new user msg
+    finally:
+        await gw.shutdown()
+
+
+async def test_rate_limit_skips_llm_and_sends_one_notice(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"], max_replies_per_hour=1)
+    llm_calls = 0
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        nonlocal llm_calls
+        del client, model, sys_prompt, kernel, kw
+        llm_calls += 1
+        return f"Reply #{llm_calls}", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, max_replies_per_hour=1),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-rl")[0],
+        loop_fn=loop_fn,
+    )
+    try:
+        await gw.handle_message(_msg("m1", "First"))
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert llm_calls == 1
+
+        # Second message hits rate limit -> LLM NOT called, ONE notice email sent
+        await gw.handle_message(_msg("m2", "Second"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        assert llm_calls == 1
+        assert "Hourly reply limit reached (1/hr)" in adapter.sent[1].text
+
+        # Third message still rate limited -> neither LLM nor a second notice sent
+        await gw.handle_message(_msg("m3", "Third"))
+        await _wait_until(lambda: _inbound_status(store, "m3") == "rate_limited")
+        assert llm_calls == 1
+        assert len(adapter.sent) == 2
+    finally:
+        await gw.shutdown()
+
+
+async def test_skipped_or_failed_inbound_attachment_noted_in_prompt(tmp_path: Path) -> None:
+    class FailingAttAdapter(FakeAdapter):
+        async def download_attachment(
+            self,
+            message: InboundMessage,
+            attachment: InboundAttachment,
+            dest_dir: Path,
+        ) -> Path | None:
+            del message, dest_dir
+            if attachment.filename == "boom.pdf":
+                raise RuntimeError("disk full")
+            return None
+
+    adapter = FailingAttAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    captured_prompts: list[str] = []
+
+    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
+        del client, model, sys_prompt, kernel, kw
+        captured_prompts.append(str(messages[-1]["content"]))
+        return "Noted", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-att-skip")[0],
+        loop_fn=loop_fn,
+    )
+    try:
+        m = InboundMessage(
+            channel="email",
+            thread_id="t1",
+            message_id="m-att",
+            sender="owner@example.com",
+            sender_name="Owner",
+            subject="Files",
+            text="Please read these",
+            raw_text="Please read these",
+            timestamp="2026-12-26T00:00:00Z",
+            attachments=(
+                InboundAttachment(attachment_id="a1", filename="huge.zip", content_type="application/zip"),
+                InboundAttachment(attachment_id="a2", filename="boom.pdf", content_type="application/pdf"),
+            ),
+            is_authenticated=True,
+        )
+        await gw.handle_message(m)
+        await _wait_until(lambda: len(adapter.sent) == 1)
+        assert captured_prompts
+        assert "[Note: Attachment(s) skipped:" in captured_prompts[0]
+        assert "huge.zip" in captured_prompts[0]
+        assert "boom.pdf" in captured_prompts[0]
+    finally:
+        await gw.shutdown()

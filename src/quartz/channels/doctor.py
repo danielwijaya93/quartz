@@ -34,6 +34,7 @@ from quartz.channels._common import (
     parse_tailscale_serve_port_443,
     sanitize_url,
 )
+from quartz.channels.config import DEFAULT_CHANNEL_CONFIG_PATH, get_channel_entry
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE, JmapAdapter, JmapConfig, JmapSession
 from quartz.channels.outbound import send_proactive_email
 from quartz.channels.store import DEFAULT_STORE_PATH
@@ -130,6 +131,7 @@ class DoctorOptions:
     send_test_to: str | None = None
     systemd_unit_path: Path | None = None
     launchd_plist_path: Path | None = None
+    config_path: Path | None = None
     check_local_ports: bool = True
 
 
@@ -426,48 +428,85 @@ def _resolve_allow_senders(
     return (), "missing"
 
 
-def _load_service_config(options: DoctorOptions) -> tuple[dict[str, Any], Path, Path, Literal["systemd", "launchd"]]:
+def _registry_entry_to_unit_data(
+    entry: Mapping[str, Any],
+    unit_path: Path,
+    plist_path: Path,
+) -> tuple[dict[str, Any], Path, Path]:
+    data: dict[str, Any] = {}
+    for key in ("transport", "inbox", "jmap_url", "jmap_username"):
+        val = entry.get(key)
+        if isinstance(val, str) and val.strip():
+            data[key] = val.strip()
+    for key in ("password_file", "state_db"):
+        val = entry.get(key)
+        if isinstance(val, str) and val.strip():
+            data[key] = Path(val).expanduser()
+    allows = entry.get("allow_senders")
+    if isinstance(allows, list):
+        cleaned = tuple(str(s).strip().lower() for s in allows if str(s).strip())
+        if cleaned:
+            data["allow_senders"] = cleaned
+    unit_name = entry.get("unit_name")
+    if isinstance(unit_name, str) and unit_name.strip():
+        unit_path = unit_path.parent / unit_name.strip()
+    plist_name = entry.get("plist_name")
+    if isinstance(plist_name, str) and plist_name.strip():
+        plist_path = plist_path.parent / plist_name.strip()
+    return data, unit_path, plist_path
+
+
+def _load_service_config(
+    options: DoctorOptions,
+) -> tuple[dict[str, Any], Path, Path, Literal["systemd", "launchd"], str]:
     unit_path = (options.systemd_unit_path or DEFAULT_SYSTEMD_UNIT_PATH).expanduser()
     plist_path = (options.launchd_plist_path or DEFAULT_LAUNCHD_PLIST_PATH).expanduser()
 
     if options.launchd_plist_path is not None and options.systemd_unit_path is None:
-        return parse_launchd_plist_args(plist_path), unit_path, plist_path, "launchd"
+        return parse_launchd_plist_args(plist_path), unit_path, plist_path, "launchd", "launchd"
     if options.systemd_unit_path is not None:
-        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd"
+        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd", "systemd"
+
+    reg_entry = get_channel_entry(path=options.config_path or DEFAULT_CHANNEL_CONFIG_PATH)
+    if reg_entry:
+        reg_data, unit_path, plist_path = _registry_entry_to_unit_data(reg_entry, unit_path, plist_path)
+        service_kind: Literal["systemd", "launchd"] = "launchd" if sys.platform == "darwin" else "systemd"
+        return reg_data, unit_path, plist_path, service_kind, "config"
+
     if sys.platform == "darwin":
         plist_data = parse_launchd_plist_args(plist_path)
         if plist_data or not unit_path.is_file():
-            return plist_data, unit_path, plist_path, "launchd"
-        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd"
+            return plist_data, unit_path, plist_path, "launchd", "launchd"
+        return parse_systemd_unit_execstart(unit_path), unit_path, plist_path, "systemd", "systemd"
     unit_data = parse_systemd_unit_execstart(unit_path)
     if unit_data:
-        return unit_data, unit_path, plist_path, "systemd"
+        return unit_data, unit_path, plist_path, "systemd", "systemd"
     plist_data = parse_launchd_plist_args(plist_path)
     if plist_data:
-        return plist_data, unit_path, plist_path, "launchd"
-    return {}, unit_path, plist_path, "systemd"
+        return plist_data, unit_path, plist_path, "launchd", "launchd"
+    return {}, unit_path, plist_path, "systemd", "systemd"
 
 
 def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
-    unit_data, unit_path, plist_path, service_kind = _load_service_config(options)
+    unit_data, unit_path, plist_path, service_kind, source_label = _load_service_config(options)
 
     inbox, inbox_src = _pick_str(
         options.inbox,
         unit_data.get("inbox"),
         "QUARTZ_CHANNEL_INBOX",
-        service_source=service_kind,
+        service_source=source_label,
     )
     jmap_url, url_src = _pick_str(
         options.jmap_url,
         unit_data.get("jmap_url"),
         "QUARTZ_JMAP_URL",
-        service_source=service_kind,
+        service_source=source_label,
     )
     raw_transport, transport_src = _pick_str(
         options.transport,
         unit_data.get("transport"),
         "QUARTZ_CHANNEL_TRANSPORT",
-        service_source=service_kind,
+        service_source=source_label,
     )
     if raw_transport:
         transport = raw_transport.lower()
@@ -482,7 +521,7 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         options.jmap_username,
         unit_data.get("jmap_username"),
         "QUARTZ_JMAP_USERNAME",
-        service_source=service_kind,
+        service_source=source_label,
     )
     if not jmap_username and inbox:
         jmap_username = inbox
@@ -492,19 +531,19 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         options.password_file,
         unit_data.get("password_file"),
         DEFAULT_PASSWORD_FILE,
-        service_source=service_kind,
+        service_source=source_label,
     )
     state_db, db_src = _pick_path(
         options.state_db,
         unit_data.get("state_db"),
         DEFAULT_STORE_PATH,
-        service_source=service_kind,
+        service_source=source_label,
     )
     unit_allow = unit_data.get("allow_senders")
     allow_senders, allow_src = _resolve_allow_senders(
         options.allow_senders,
         unit_allow if isinstance(unit_allow, tuple) else (),
-        service_source=service_kind,
+        service_source=source_label,
     )
 
     return _ResolvedConfig(
@@ -1281,8 +1320,9 @@ def _check_launchd_service(
     run_cmd: Callable[[list[str], float], tuple[int, str, str]],
 ) -> DoctorCheck:
     plist_exists = cfg.launchd_plist_path.is_file()
+    label = cfg.launchd_plist_path.stem or LAUNCHD_LABEL
     try:
-        rc, stdout, stderr = run_cmd(["launchctl", "list", LAUNCHD_LABEL], _PROBE_TIMEOUT_S)
+        rc, stdout, stderr = run_cmd(["launchctl", "list", label], _PROBE_TIMEOUT_S)
     except FileNotFoundError:
         return DoctorCheck(
             name="service",
@@ -1299,7 +1339,7 @@ def _check_launchd_service(
     details: dict[str, Any] = {
         "plist_path": str(cfg.launchd_plist_path),
         "plist_installed": plist_exists,
-        "label": LAUNCHD_LABEL,
+        "label": label,
         "rc": rc,
     }
     if rc == 0:
@@ -1315,32 +1355,32 @@ def _check_launchd_service(
             return DoctorCheck(
                 name="service",
                 status="pass",
-                summary=f"{LAUNCHD_LABEL} is running (launchd, pid={pid})",
+                summary=f"{label} is running (launchd, pid={pid})",
                 details=details,
             )
         if last_exit is not None and last_exit != 0:
             return DoctorCheck(
                 name="service",
                 status="fail",
-                summary=f"{LAUNCHD_LABEL} is loaded but not running (LastExitStatus={last_exit})",
+                summary=f"{label} is loaded but not running (LastExitStatus={last_exit})",
                 remediation=(
                     "Check ~/.quartz/channels/email.err.log and restart with: "
-                    f"launchctl kickstart -k gui/$(id -u)/{LAUNCHD_LABEL}"
+                    f"launchctl kickstart -k gui/$(id -u)/{label}"
                 ),
                 details=details,
             )
         return DoctorCheck(
             name="service",
             status="warn",
-            summary=f"{LAUNCHD_LABEL} is loaded in launchd but has no active PID",
-            remediation=f"Start it with: launchctl kickstart -k gui/$(id -u)/{LAUNCHD_LABEL}",
+            summary=f"{label} is loaded in launchd but has no active PID",
+            remediation=f"Start it with: launchctl kickstart -k gui/$(id -u)/{label}",
             details=details,
         )
     if not plist_exists:
         return DoctorCheck(
             name="service",
             status="warn",
-            summary=f"{LAUNCHD_LABEL} is not installed ({cfg.launchd_plist_path})",
+            summary=f"{label} is not installed ({cfg.launchd_plist_path})",
             remediation="Install it with `quartz channel setup --mode remote-node`.",
             details=details,
         )
@@ -1348,8 +1388,8 @@ def _check_launchd_service(
     return DoctorCheck(
         name="service",
         status="warn",
-        summary=f"{LAUNCHD_LABEL} is not loaded ({err_hint})",
-        remediation=f"Load it with: launchctl load -w {cfg.launchd_plist_path}",
+        summary=f"{label} is not loaded ({err_hint})",
+        remediation=f"Load it with: launchctl bootstrap gui/$(id -u) {cfg.launchd_plist_path}",
         details=details,
     )
 
@@ -1376,8 +1416,9 @@ def _check_service(
             summary="systemd user services are only checked on Linux",
         )
     unit_exists = cfg.unit_path.is_file()
+    unit_name = cfg.unit_path.name or SYSTEMD_UNIT_NAME
     try:
-        rc, stdout, stderr = run_cmd(["systemctl", "--user", "is-active", SYSTEMD_UNIT_NAME], _PROBE_TIMEOUT_S)
+        rc, stdout, stderr = run_cmd(["systemctl", "--user", "is-active", unit_name], _PROBE_TIMEOUT_S)
     except FileNotFoundError:
         return DoctorCheck(
             name="service",
@@ -1392,35 +1433,40 @@ def _check_service(
         )
 
     state = (stdout or stderr).strip().splitlines()[0] if (stdout or stderr).strip() else "unknown"
-    details = {"unit_path": str(cfg.unit_path), "unit_installed": unit_exists, "active_state": state}
+    details = {
+        "unit_name": unit_name,
+        "unit_path": str(cfg.unit_path),
+        "unit_installed": unit_exists,
+        "active_state": state,
+    }
     if rc == 0 and state == "active":
         return DoctorCheck(
             name="service",
             status="pass",
-            summary=f"{SYSTEMD_UNIT_NAME} is active",
+            summary=f"{unit_name} is active",
             details=details,
         )
     if state == "failed":
         return DoctorCheck(
             name="service",
             status="fail",
-            summary=f"{SYSTEMD_UNIT_NAME} is in failed state",
-            remediation=f"Inspect logs with: journalctl --user -u {SYSTEMD_UNIT_NAME} -n 50",
+            summary=f"{unit_name} is in failed state",
+            remediation=f"Inspect logs with: journalctl --user -u {unit_name} -n 50",
             details=details,
         )
     if not unit_exists:
         return DoctorCheck(
             name="service",
             status="warn",
-            summary=f"{SYSTEMD_UNIT_NAME} is not installed ({cfg.unit_path})",
+            summary=f"{unit_name} is not installed ({cfg.unit_path})",
             remediation="Install it with `quartz channel systemd --install` (or `quartz channel setup`).",
             details=details,
         )
     return DoctorCheck(
         name="service",
         status="warn",
-        summary=f"{SYSTEMD_UNIT_NAME} is {state}",
-        remediation=f"Start it with: systemctl --user enable --now {SYSTEMD_UNIT_NAME}",
+        summary=f"{unit_name} is {state}",
+        remediation=f"Start it with: systemctl --user enable --now {unit_name}",
         details=details,
     )
 
