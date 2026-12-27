@@ -18,6 +18,7 @@ import pytest
 from quartz.core.commands.settings_cmds import cmd_settings
 from quartz.settings import (
     DEFAULT_COMPACT_RESERVE_TOKENS,
+    DEFAULT_EMAIL_ACK_AFTER_SECONDS,
     DEFAULT_KEEP_RECENT_TOKENS,
     Settings,
     load_settings,
@@ -35,6 +36,17 @@ def test_load_defaults_from_missing_file(tmp_path: Path) -> None:
     assert settings == Settings()
     assert settings.compact_reserve_tokens == DEFAULT_COMPACT_RESERVE_TOKENS
     assert settings.keep_recent_tokens == DEFAULT_KEEP_RECENT_TOKENS
+
+
+def test_email_ack_after_seconds_default_override_and_invalid(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    assert load_settings(cfg).email_ack_after_seconds == DEFAULT_EMAIL_ACK_AFTER_SECONDS == 300
+    cfg.write_text(json.dumps({"email_ack_after_seconds": 123}), encoding="utf-8")
+    assert load_settings(cfg).email_ack_after_seconds == 123
+    cfg.write_text(json.dumps({"email_ack_after_seconds": -5}), encoding="utf-8")
+    assert load_settings(cfg).email_ack_after_seconds == DEFAULT_EMAIL_ACK_AFTER_SECONDS
+    cfg.write_text(json.dumps({"email_ack_after_seconds": 0}), encoding="utf-8")
+    assert load_settings(cfg).email_ack_after_seconds == 0
 
 
 def test_roundtrip_save_load(tmp_path: Path) -> None:
@@ -118,6 +130,7 @@ def test_settings_as_dict() -> None:
         "keep_recent_tokens": 2_000,
         "progress_every": 7,
         "headless_inline_wait_s": 120,
+        "email_ack_after_seconds": 300,
         "notifications": True,
         "theme": "quartz-ansi",
         "agents_profile": "default",

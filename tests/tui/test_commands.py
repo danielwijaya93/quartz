@@ -661,6 +661,7 @@ def test_settings_progress_edit_preserves_compaction_values(tmp_path: Path, monk
         "keep_recent_tokens": 32_000,
         "progress_every": 7,
         "headless_inline_wait_s": 120,
+        "email_ack_after_seconds": 300,
         "notifications": True,
         "theme": "quartz-ansi",
         "agents_profile": "default",

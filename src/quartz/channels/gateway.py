@@ -47,6 +47,7 @@ from quartz.errors import SessionLockedError, SessionNotFoundError
 from quartz.kernel.base import CellResult
 from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.media import MEDIA_MIME_TYPES, MediaAttachment, load_media_file, modality_for_mime
+from quartz.settings import load_settings
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +83,15 @@ class GatewayConfig:
     catchup_interval_s: float = 300.0
     max_replies_per_hour: int = DEFAULT_RATE_LIMIT_REPLIES
     rate_limit_window_s: float = DEFAULT_RATE_LIMIT_WINDOW_S
-    ack_after_seconds: float = 45.0
+    # None resolves per-turn from email_ack_after_seconds in ~/.quartz/config.json (0 disables the ack).
+    ack_after_seconds: float | None = None
     process_backlog: bool = False
+
+    def effective_ack_after_seconds(self) -> float:
+        """Explicit flag wins; otherwise resolve from settings per turn so config edits apply without a restart."""
+        if self.ack_after_seconds is not None:
+            return float(self.ack_after_seconds)
+        return float(load_settings().email_ack_after_seconds)
 
 
 def _build_bootstrap_options(config: GatewayConfig, resume_id: str | None) -> BootstrapOptions:
@@ -891,8 +899,9 @@ class ThreadActor:
         in_reply_to: str | None,
         recipient: str | None,
         subject: str,
+        ack_after_seconds: float,
     ) -> None:
-        await asyncio.sleep(self.config.ack_after_seconds)
+        await asyncio.sleep(ack_after_seconds)
         if not self._turn_in_progress or self._shutting_down:
             return
         ack_text = f"Still working on this (session {session_id}) — reply /stop to cancel."
@@ -932,13 +941,15 @@ class ThreadActor:
         self._turn_in_progress = True
         turn_started = time.monotonic()
         ack_task: asyncio.Task[None] | None = None
-        if self.config.ack_after_seconds > 0 and (in_reply_to or recipient):
+        ack_after_seconds = self.config.effective_ack_after_seconds()
+        if ack_after_seconds > 0 and (in_reply_to or recipient):
             ack_task = asyncio.create_task(
                 self._delayed_ack_worker(
                     session_id=rt.active_session.id,
                     in_reply_to=in_reply_to,
                     recipient=recipient,
                     subject=subject,
+                    ack_after_seconds=ack_after_seconds,
                 ),
                 name=f"channel-ack-{self.thread_id}",
             )

@@ -564,7 +564,7 @@ def test_cli_defaults_ack_after_and_send_config_registry_fallback(
     email_args = parser.parse_args(["email", "--inbox", "bot@example.internal", "--jmap-url", "https://mail.ts.net"])
     assert email_args.max_replies_per_hour == 10
     assert email_args.rate_limit_window_seconds == 300.0
-    assert email_args.ack_after_seconds == 45.0
+    assert email_args.ack_after_seconds is None  # resolves from ~/.quartz/config.json per turn
 
     setup_args = parser.parse_args(["setup", "--acp-direct", "--yes"])
     assert setup_args.acp_direct is True

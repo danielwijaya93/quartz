@@ -27,13 +27,16 @@ _MIN_TOKENS = 256
 _MAX_TOKENS = 10_000_000
 _MAX_PROGRESS_EVERY = 1_000
 _MAX_INLINE_WAIT_S = 3_600
+_MAX_EMAIL_ACK_S = 86_400
 DEFAULT_HEADLESS_INLINE_WAIT_S = 120
+DEFAULT_EMAIL_ACK_AFTER_SECONDS = 300
 
 _PERSISTED_FIELDS = (
     "compact_reserve_tokens",
     "keep_recent_tokens",
     "progress_every",
     "headless_inline_wait_s",
+    "email_ack_after_seconds",
     "notifications",
     "theme",
     "agents_profile",
@@ -48,6 +51,7 @@ class Settings:
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS
     progress_every: int = DEFAULT_PROGRESS_EVERY
     headless_inline_wait_s: int | None = DEFAULT_HEADLESS_INLINE_WAIT_S
+    email_ack_after_seconds: int = DEFAULT_EMAIL_ACK_AFTER_SECONDS
     notifications: bool = DEFAULT_NOTIFICATIONS_ENABLED
     theme: str = DEFAULT_THEME
     agents_profile: str = DEFAULT_AGENTS_PROFILE
@@ -224,6 +228,9 @@ def load_settings(path: Path | None = None) -> Settings:
         progress_every=_coerce_int_range(raw.get("progress_every"), DEFAULT_PROGRESS_EVERY, 0, _MAX_PROGRESS_EVERY),
         headless_inline_wait_s=_coerce_optional_int_range(
             raw.get("headless_inline_wait_s"), DEFAULT_HEADLESS_INLINE_WAIT_S, 0, _MAX_INLINE_WAIT_S
+        ),
+        email_ack_after_seconds=_coerce_int_range(
+            raw.get("email_ack_after_seconds"), DEFAULT_EMAIL_ACK_AFTER_SECONDS, 0, _MAX_EMAIL_ACK_S
         ),
         notifications=_coerce_bool(raw.get("notifications"), DEFAULT_NOTIFICATIONS_ENABLED),
         theme=_coerce_text(raw.get("theme"), DEFAULT_THEME),

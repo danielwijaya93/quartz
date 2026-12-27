@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from quartz.channels.gateway import ChannelGateway, ChannelTurnView, GatewayConfig
 from quartz.channels.guard import InboundGuard
 from quartz.channels.store import ChannelStore
@@ -1847,6 +1849,22 @@ async def test_immediate_receipt_keywords_and_delayed_ack(tmp_path: Path) -> Non
         assert adapter.keyword_ops[-1] == ("m-ack", {"$quartz_working": None})
     finally:
         await gw.shutdown()
+
+
+def test_effective_ack_after_seconds_config_fallback_and_explicit_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.settings import Settings
+
+    cfg = GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0)
+    monkeypatch.setattr("quartz.channels.gateway.load_settings", lambda: Settings(email_ack_after_seconds=123))
+    assert cfg.effective_ack_after_seconds() == 123.0
+    # Editing config takes effect on the next turn without recreating the gateway.
+    monkeypatch.setattr("quartz.channels.gateway.load_settings", lambda: Settings(email_ack_after_seconds=0))
+    assert cfg.effective_ack_after_seconds() == 0.0
+
+    explicit = GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, ack_after_seconds=0.05)
+    assert explicit.effective_ack_after_seconds() == 0.05
 
 
 async def test_per_turn_session_lock_and_external_jsonl_reload(tmp_path: Path) -> None:

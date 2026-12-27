@@ -150,8 +150,11 @@ def _add_email_options(parser: argparse.ArgumentParser, *, for_systemd: bool = F
     parser.add_argument(
         "--ack-after-seconds",
         type=float,
-        default=None if for_systemd else 45.0,
-        help="Send a short 'still working' reply if a turn runs longer than N seconds (0 disables; default: 45).",
+        default=None,
+        help=(
+            "Send a short 'still working' reply if a turn runs longer than N seconds (0 disables; "
+            "default: email_ack_after_seconds in ~/.quartz/config.json, currently 300)"
+        ),
     )
     if not for_systemd:
         parser.add_argument(
@@ -779,7 +782,7 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     inbox, senders = _require_inbox_and_allow(parser, args)
     _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
     _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
-    _validate_non_negative_finite(parser, "--ack-after-seconds", getattr(args, "ack_after_seconds", 45.0))
+    _validate_non_negative_finite(parser, "--ack-after-seconds", getattr(args, "ack_after_seconds", None))
     if args.allow_unauthenticated:
         print(
             "WARNING: --allow-unauthenticated is enabled. Unauthenticated emails may spoof allowed senders!",
@@ -832,7 +835,9 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         catchup_interval_s=args.catchup_seconds,
         max_replies_per_hour=args.max_replies_per_hour,
         rate_limit_window_s=window_s,
-        ack_after_seconds=float(getattr(args, "ack_after_seconds", 45.0)),
+        ack_after_seconds=(
+            float(args.ack_after_seconds) if getattr(args, "ack_after_seconds", None) is not None else None
+        ),
         process_backlog=args.process_backlog,
     )
     server_info = f", server={_sanitize_url_for_display(args.jmap_url)}" if args.jmap_url else ""
