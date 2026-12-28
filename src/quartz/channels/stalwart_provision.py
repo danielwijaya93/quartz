@@ -130,7 +130,7 @@ def load_provision_spec(path: Path) -> StalwartProvisionSpec:
             name=str(item["name"]),
             password=str(item["password"]),
             description=str(item.get("description", "")),
-                roles=(str(item["roles"]) if item.get("roles") else None),
+            roles=(str(item["roles"]) if item.get("roles") else None),
         )
         for item in raw_accounts
     )
@@ -721,7 +721,11 @@ async def raise_local_rate_limits(
                 if not oid:
                     continue
                 rate = item.get("rate") or {}
-                if isinstance(rate, Mapping) and int(rate.get("count") or 0) >= count and int(rate.get("period") or 0) == period_ms:
+                if (
+                    isinstance(rate, Mapping)
+                    and int(rate.get("count") or 0) >= count
+                    and int(rate.get("period") or 0) == period_ms
+                ):
                     continue
                 updates[oid] = {"rate": {"count": int(count), "period": int(period_ms)}}
                 updated[label] += 1
@@ -729,8 +733,15 @@ async def raise_local_rate_limits(
                 mutated = await _jmap_call(http, endpoint, auth, [[f"{method_base}/set", {"update": updates}, "upd"]])
                 if "upd" not in mutated:
                     raise StalwartProvisionError(f"{method_base}/set did not return a response for call 'upd'")
-                _check_set_errors(mutated["upd"])
-    return {"inbound_found": found.get("inbound", 0), "inbound_updated": updated.get("inbound", 0), "outbound_found": found.get("outbound", 0), "outbound_updated": updated.get("outbound", 0), "count": int(count), "period_ms": int(period_ms)}
+                _check_set_errors(f"{method_base}/set", mutated["upd"])
+    return {
+        "inbound_found": found.get("inbound", 0),
+        "inbound_updated": updated.get("inbound", 0),
+        "outbound_found": found.get("outbound", 0),
+        "outbound_updated": updated.get("outbound", 0),
+        "count": int(count),
+        "period_ms": int(period_ms),
+    }
 
 
 async def add_stalwart_accounts(

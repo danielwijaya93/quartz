@@ -1122,7 +1122,7 @@ class ThreadActor:
             if interim_task is not None:
                 try:
                     await asyncio.wait_for(interim_task, timeout=15.0)
-                except (TimeoutError, asyncio.CancelledError, Exception):
+                except TimeoutError, asyncio.CancelledError, Exception:
                     if not interim_task.done():
                         interim_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):

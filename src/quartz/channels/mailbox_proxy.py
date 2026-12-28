@@ -68,7 +68,7 @@ def peer_uid(sock: Any) -> int | None:
                 return None
             return int(struct.unpack_from("I", raw, 4)[0])
         raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERCRED, _Ucred.size)
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         return None
     if len(raw) < _Ucred.size:
         return None
@@ -79,6 +79,7 @@ def peer_uid(sock: Any) -> int | None:
 # --------------------------------------------------------------------------
 # Serialization helpers
 # --------------------------------------------------------------------------
+
 
 def _inbound_to_dict(msg: InboundMessage) -> dict[str, Any]:
     return {
@@ -154,9 +155,9 @@ def _session_from_dict(data: Mapping[str, Any]) -> JmapSession:
     return JmapSession(
         account_id=str(data.get("account_id") or ""),
         api_url=str(data.get("api_url") or ""),
-        upload_url=data.get("upload_url"),  # type: ignore[arg-type]
-        download_url=data.get("download_url"),  # type: ignore[arg-type]
-        event_source_url=data.get("event_source_url"),  # type: ignore[arg-type]
+        upload_url=str(data.get("upload_url") or ""),
+        download_url=str(data.get("download_url") or ""),
+        event_source_url=str(data.get("event_source_url") or ""),
         capabilities=frozenset(str(x) for x in (data.get("capabilities") or [])),
         mailboxes_by_role={str(k): str(v) for k, v in (data.get("mailboxes_by_role") or {}).items()},
         junk_mailbox_ids=frozenset(str(x) for x in (data.get("junk_mailbox_ids") or [])),
@@ -168,6 +169,7 @@ def _session_from_dict(data: Mapping[str, Any]) -> JmapSession:
 # --------------------------------------------------------------------------
 # Framed RPC connection
 # --------------------------------------------------------------------------
+
 
 class _RpcConnection:
     def __init__(
@@ -203,14 +205,14 @@ class _RpcConnection:
     async def _read_frame(self) -> dict[str, Any] | None:
         try:
             header = await self._reader.readexactly(_HEADER.size)
-        except (asyncio.IncompleteReadError, ConnectionError):
+        except asyncio.IncompleteReadError, ConnectionError:
             return None
         (size,) = _HEADER.unpack(header)
         if size < 0 or size > _MAX_FRAME_BYTES:
             raise ConnectionError(f"mailbox proxy frame too large: {size}")
         try:
             payload = await self._reader.readexactly(size)
-        except (asyncio.IncompleteReadError, ConnectionError):
+        except asyncio.IncompleteReadError, ConnectionError:
             return None
         obj = json.loads(payload.decode("utf-8"))
         return obj if isinstance(obj, dict) else None
@@ -298,9 +300,7 @@ class _RpcConnection:
             raise
         except Exception as exc:
             with contextlib.suppress(Exception):
-                await self._write(
-                    {"type": "response", "id": req_id, "error": f"{type(exc).__name__}: {exc}"}
-                )
+                await self._write({"type": "response", "id": req_id, "error": f"{type(exc).__name__}: {exc}"})
 
     def close(self) -> None:
         if self.closed:
@@ -318,7 +318,9 @@ class _RpcConnection:
             self._writer.close()
 
 
-def _run_reverse_call(conn: _RpcConnection, method: str, args: dict[str, Any], loop: asyncio.AbstractEventLoop, timeout: float = 30.0) -> Any:
+def _run_reverse_call(
+    conn: _RpcConnection, method: str, args: dict[str, Any], loop: asyncio.AbstractEventLoop, timeout: float = 30.0
+) -> Any:
     """Block the calling (worker) thread until the peer answers a reverse RPC."""
     fut = asyncio.run_coroutine_threadsafe(conn.call(method, args), loop)
     return fut.result(timeout=timeout)
@@ -339,16 +341,20 @@ def _install_filter_bridges(
     set_unknown = getattr(adapter, "set_unknown_filter", None)
     if callable(set_known):
         if has_known:
+
             def _known(mid: str) -> bool:
                 return bool(_run_reverse_call(conn, "filter_known", {"id": str(mid)}, loop))
+
             set_known(_known)
         else:
             set_known(None)
     if callable(set_unknown):
         if has_unknown:
+
             def _unknown(ids: Sequence[str]) -> list[str]:
                 result = _run_reverse_call(conn, "filter_unknown", {"ids": [str(x) for x in ids]}, loop)
                 return [str(x) for x in result] if isinstance(result, list) else []
+
             set_unknown(_unknown)
         else:
             set_unknown(None)
@@ -391,6 +397,7 @@ def _materialize_attachments(items: Any, tmpdir: Path) -> tuple[OutboundAttachme
 # --------------------------------------------------------------------------
 # Server
 # --------------------------------------------------------------------------
+
 
 class MailboxProxyServer:
     """Serve one real channel adapter to worker connections over a Unix socket."""
@@ -454,13 +461,18 @@ class MailboxProxyServer:
         async def dispatch(method: str, args: dict[str, Any]) -> Any:
             adapter = self._adapter
             if method == "info":
-                return {"name": str(getattr(adapter, "name", "")), "self_address": str(getattr(adapter, "self_address", ""))}
+                return {
+                    "name": str(getattr(adapter, "name", "")),
+                    "self_address": str(getattr(adapter, "self_address", "")),
+                }
             if method == "discover_session":
                 session = await adapter.discover_session()
                 return _session_to_dict(session)
             if method == "catch_up":
                 async with self._op_lock:
-                    _install_filter_bridges(adapter, conn, has_known=bool(args.get("has_known")), has_unknown=bool(args.get("has_unknown")))
+                    _install_filter_bridges(
+                        adapter, conn, has_known=bool(args.get("has_known")), has_unknown=bool(args.get("has_unknown"))
+                    )
                     try:
                         return {"count": int(await adapter.catch_up(_push_handler))}
                     finally:
@@ -616,6 +628,7 @@ async def run_mailbox_proxy_server(
 # --------------------------------------------------------------------------
 # Client adapter (worker side)
 # --------------------------------------------------------------------------
+
 
 def _safe_dest_name(filename: str, attachment_id: str, dest_dir: Path) -> Path:
     from .format import sanitize_filename
@@ -787,9 +800,7 @@ class ProxyMailboxAdapter:
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2.0, 15.0)
 
-    async def _serialize_attachments(
-        self, attachments: tuple[OutboundAttachment, ...]
-    ) -> list[dict[str, Any]]:
+    async def _serialize_attachments(self, attachments: tuple[OutboundAttachment, ...]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for att in attachments:
             data = await asyncio.to_thread(Path(att.path).read_bytes)
@@ -845,9 +856,7 @@ class ProxyMailboxAdapter:
             return None
         dest_dir = Path(dest_dir)
         await asyncio.to_thread(dest_dir.mkdir, parents=True, exist_ok=True)
-        dest = _safe_dest_name(
-            str(result.get("filename") or attachment.filename), attachment.attachment_id, dest_dir
-        )
+        dest = _safe_dest_name(str(result.get("filename") or attachment.filename), attachment.attachment_id, dest_dir)
         data = base64.b64decode(str(result.get("data_b64") or ""))
         await asyncio.to_thread(dest.write_bytes, data)
         return dest

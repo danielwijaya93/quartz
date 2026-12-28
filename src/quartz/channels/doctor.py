@@ -782,7 +782,11 @@ def _check_credentials(cfg: _ResolvedConfig) -> tuple[DoctorCheck, str | None]:
                 name="credentials",
                 status="pass",
                 summary=f"Mailbox proxy socket {cfg.proxy_socket} present (credential held by proxy service; peer UID checked)",
-                details={"source": "proxy_socket", "path": str(cfg.proxy_socket), "mode": f"{stat.S_IMODE(st.st_mode):04o}"},
+                details={
+                    "source": "proxy_socket",
+                    "path": str(cfg.proxy_socket),
+                    "mode": f"{stat.S_IMODE(st.st_mode):04o}",
+                },
             ),
             None,
         )

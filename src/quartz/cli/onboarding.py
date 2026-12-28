@@ -250,7 +250,7 @@ async def _run_acp_setup(
     )
     if not command:
         console_print("[dim]Cancelled.[/dim]")
-        return
+        return False
 
     mode = await _pick_option(
         "ACP session mode",
@@ -350,7 +350,7 @@ async def _run_channel_setup_step(*, include_agy: bool = False) -> None:
         if include_agy:
             kwargs["default_extra_inboxes"] = ("agy",)
         result = await asyncio.to_thread(run_channel_setup, **kwargs)
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt, EOFError:
         console_print("[dim]Email channel setup cancelled.[/dim]")
         return
     except Exception as exc:
@@ -362,7 +362,11 @@ async def _run_channel_setup_step(*, include_agy: bool = False) -> None:
         run_now = await _pick_option(
             f"Run `sudo {apply_script}` now?",
             [
-                ("yes", "Yes — apply now (recommended before quartz sudo setup)", "Installs Stalwart, proxies, workers & webmail"),
+                (
+                    "yes",
+                    "Yes — apply now (recommended before quartz sudo setup)",
+                    "Installs Stalwart, proxies, workers & webmail",
+                ),
                 ("no", "No — I'll run it manually later", f"Run `sudo {apply_script}` when ready"),
             ],
             current="yes",
@@ -370,7 +374,9 @@ async def _run_channel_setup_step(*, include_agy: bool = False) -> None:
         if run_now == "yes":
             proc = await asyncio.to_thread(subprocess.run, ["sudo", str(apply_script)], check=False)
             if proc.returncode != 0:
-                console_print(f"[yellow]Apply script exited with code {proc.returncode}. Fix any errors above and re-run `sudo {apply_script}`.[/yellow]")
+                console_print(
+                    f"[yellow]Apply script exited with code {proc.returncode}. Fix any errors above and re-run `sudo {apply_script}`.[/yellow]"
+                )
                 return
             console_print("[green]Email channel applied.[/green] Run `quartz channel doctor` to verify.")
 
@@ -407,7 +413,11 @@ async def _run_full_setup(
                 f"Provider & default model (logged in: {', '.join(logged_in)})",
                 [
                     ("keep", f"Keep existing ({detail})", "Continue setup with current provider & model"),
-                    ("choose", "Choose provider / model / effort", "Pick from logged-in providers or add a new API key"),
+                    (
+                        "choose",
+                        "Choose provider / model / effort",
+                        "Pick from logged-in providers or add a new API key",
+                    ),
                 ],
                 current="keep",
             )
@@ -427,7 +437,9 @@ async def _run_full_setup(
                 if pname in PROVIDERS
             ]
             provider_opts.append(("__login__", "Add / replace provider API key", "Log in to another provider"))
-            picked = await _pick_option("Choose default provider", provider_opts, current=saved_provider or logged_in[0])
+            picked = await _pick_option(
+                "Choose default provider", provider_opts, current=saved_provider or logged_in[0]
+            )
             if not picked:
                 console_print("[dim]Cancelled.[/dim]")
                 return
@@ -474,7 +486,11 @@ async def _run_full_setup(
     channel_choice = await _pick_option(
         "Set up private Email Channel (Stalwart + Quartz Mail webmail)?",
         [
-            ("yes", "Yes — set up email channel", "Private JMAP over Tailscale + secure mailbox-proxy + optional /mail"),
+            (
+                "yes",
+                "Yes — set up email channel",
+                "Private JMAP over Tailscale + secure mailbox-proxy + optional /mail",
+            ),
             ("no", "Skip", "Run `quartz channel setup` later if needed"),
         ],
         current="yes",
@@ -485,7 +501,11 @@ async def _run_full_setup(
     sudo_choice = await _pick_option(
         "Set up Mobile Biometric Sudo (`quartz sudo`)?",
         [
-            ("yes", "Yes — set up biometric mobile sudo", "Approve privileged commands via phone FaceID/fingerprint over Tailscale"),
+            (
+                "yes",
+                "Yes — set up biometric mobile sudo",
+                "Approve privileged commands via phone FaceID/fingerprint over Tailscale",
+            ),
             ("no", "Skip", "Run `quartz sudo setup` later if needed"),
         ],
         current="yes",

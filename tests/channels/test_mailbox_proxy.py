@@ -192,9 +192,7 @@ async def test_proxy_client_close_does_not_poison_shared_adapter(tmp_path: Path)
         try:
             session2 = await client2.discover_session()
             assert session2.account_id == "acc-1"
-            sent = await client2.send_new_thread(
-                OutboundMessage(recipient="human@q.network", subject="S", text="body")
-            )
+            sent = await client2.send_new_thread(OutboundMessage(recipient="human@q.network", subject="S", text="body"))
             assert sent.thread_id == "t-9"
         finally:
             await client2.close()
@@ -241,7 +239,6 @@ async def test_proxy_rejects_wrong_uid(tmp_path: Path) -> None:
     async with _pair(tmp_path, allowed_uids={os.getuid() + 99991}) as (_fake, client):
         with pytest.raises((ConnectionError, RuntimeError, OSError)):
             await client.discover_session()
-
 
 
 def test_build_adapter_mailbox_proxy() -> None:
@@ -351,7 +348,6 @@ def test_setup_secure_proxy_cli_writes_apply_script(tmp_path: Path, capsys) -> N
     assert "quartz-proxy-agy.service" in text
 
 
-
 def _bind_unix_socket(path: Path) -> Path:
     import socket as _socket
 
@@ -423,7 +419,6 @@ async def test_doctor_discovery_via_proxy(tmp_path: Path) -> None:
         if adapter is not None:
             await adapter.close()
         await server.close()
-
 
 
 def test_provision_roles_roundtrip_and_plan(tmp_path: Path) -> None:
@@ -557,7 +552,6 @@ def test_setup_repair_cli_writes_script(tmp_path: Path, capsys) -> None:
     assert "--allow-update" in script_path.read_text()
 
 
-
 async def test_proxy_server_close_with_connected_subscriber(tmp_path: Path) -> None:
     fake = FakeAdapter()
     server = MailboxProxyServer(fake, tmp_path / "proxy.sock", allowed_uids={os.getuid()})
@@ -576,7 +570,6 @@ async def test_proxy_server_close_with_connected_subscriber(tmp_path: Path) -> N
     await asyncio.wait_for(server.close(), timeout=5)
     await asyncio.wait_for(start_task, timeout=5)
     await client.close()
-
 
 
 def test_setup_secure_fresh_generates_proxy_layout(tmp_path: Path) -> None:
@@ -616,7 +609,7 @@ def test_setup_secure_fresh_generates_proxy_layout(tmp_path: Path) -> None:
     assert "/etc/quartz-channels/agy.password" in text
     assert "--phase raise-rate-limits" in text
     assert "bootstrap-admin.json" in text
-    assert text.index('trap cleanup EXIT') < text.index("HUMAN_USER=")
+    assert text.index("trap cleanup EXIT") < text.index("HUMAN_USER=")
     assert text.index("HUMAN_USER=") < text.index('echo "==> Configuring Stalwart memory drop-in')
     assert 'STALWART_ADMIN_CREDENTIALS_FILE="$(dirname "${SPEC_FILE}")/bootstrap-admin.json"' in text
     assert "install -o root -g root -m 0600" in text
@@ -628,7 +621,6 @@ def test_setup_secure_fresh_generates_proxy_layout(tmp_path: Path) -> None:
     assert "mailbox-proxy" in registry
     assert "/etc/quartz-channels/quartz.password" in registry
     assert result.apply_script == apply_script
-
 
 
 def test_peer_uid_darwin_mocked(monkeypatch) -> None:
@@ -776,7 +768,6 @@ def test_secure_native_apply_uses_actual_user_localpart(tmp_path: Path) -> None:
         },
     )
     assert "'alice': ('/etc/quartz-mail/webmail.password', 'quartzmail')" in script
-
 
 
 def test_append_account_credentials_dedupes_same_address(tmp_path: Path) -> None:

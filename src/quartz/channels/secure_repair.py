@@ -159,16 +159,14 @@ def generate_admin_repair_rotate_script(
     for _local, slug, var, svc, etc_path, is_admin in accounts:
         if is_admin or not etc_path:
             continue
-        lines.append(
-            f'printf \'%s\\n\' "${var}" | install -o {svc} -g {svc} -m 0600 /dev/stdin {etc_path}'
-        )
+        lines.append(f"printf '%s\\n' \"${var}\" | install -o {svc} -g {svc} -m 0600 /dev/stdin {etc_path}")
         if slug == "quartz":
             lines.append(
-                f'if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- {etc_path} || true; fi'
+                f"if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- {etc_path} || true; fi"
             )
     lines += [
         "install -d -o root -g root -m 0700 /etc/stalwart-admin",
-        "printf 'username: admin@%s\\npassword: %s\\n' \"$DOMAIN\" \"$ADMIN_PW\" > /etc/stalwart-admin/admin.txt",
+        'printf \'username: admin@%s\\npassword: %s\\n\' "$DOMAIN" "$ADMIN_PW" > /etc/stalwart-admin/admin.txt',
         "chmod 0600 /etc/stalwart-admin/admin.txt",
         "unset " + " ".join(pw_vars),
         'shred -u "${SPEC_FILE}" 2>/dev/null || rm -f "${SPEC_FILE}"',
@@ -181,7 +179,9 @@ def generate_admin_repair_rotate_script(
         + " ".join(dict.fromkeys(worker_units)),
         "sleep 3",
         'echo "stalwart: $(systemctl is-active "$SERVICE_NAME")"',
-        "for u in " + " ".join(dict.fromkeys(proxy_units)) + " quartz-mail.service; do echo \"$u: $(systemctl is-active $u)\"; done",
+        "for u in "
+        + " ".join(dict.fromkeys(proxy_units))
+        + ' quartz-mail.service; do echo "$u: $(systemctl is-active $u)"; done',
         'tailscale serve --bg --set-path=/admin http://127.0.0.1:8080/admin 2>/dev/null || echo "WARN could not install /admin route; add it manually"',
         'echo "PASS admin repaired and passwords rotated. Admin login saved to /etc/stalwart-admin/admin.txt (root-only)."',
         'echo "Next: quartz channel doctor   and   open https://$HOSTNAME/admin/ (sign in as admin@$DOMAIN)"',
@@ -234,23 +234,23 @@ def generate_macos_remote_secure_apply_script(
         'cp -a "$WORKER_PLIST" "$BACKUP/" 2>/dev/null || true',
         'echo "backup: $BACKUP"',
         "",
-        'install -d -o root -g wheel -m 0755 /Library/Quartz/home',
+        "install -d -o root -g wheel -m 0755 /Library/Quartz/home",
         'install -d -o root -g wheel -m 0755 "/Library/Quartz/home/$SLUG"',
-        'if ! dscl . -read /Groups/$SVC >/dev/null 2>&1; then',
-        '  NEXTGID=$(dscl . -list /Groups PrimaryGroupID | awk \'{print $2}\' | sort -n | tail -1); NEXTGID=$((NEXTGID + 1))',
-        '  dscl . -create /Groups/$SVC PrimaryGroupID $NEXTGID',
+        "if ! dscl . -read /Groups/$SVC >/dev/null 2>&1; then",
+        "  NEXTGID=$(dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | sort -n | tail -1); NEXTGID=$((NEXTGID + 1))",
+        "  dscl . -create /Groups/$SVC PrimaryGroupID $NEXTGID",
         '  dscl . -create /Groups/$SVC RealName "Quartz mailbox proxy $SLUG"',
-        'fi',
-        'NEXTGID=$(dscl . -read /Groups/$SVC PrimaryGroupID | awk \'{print $2}\')',
+        "fi",
+        "NEXTGID=$(dscl . -read /Groups/$SVC PrimaryGroupID | awk '{print $2}')",
         'if ! id -u "$SVC" >/dev/null 2>&1; then',
         '  TMPPW="$(openssl rand -base64 24)"',
         '  sysadminctl -addUser "$SVC" -fullName "Quartz mailbox proxy $SLUG" -password "$TMPPW" -GID "$NEXTGID" -shell /usr/bin/false -home "/Library/Quartz/home/$SLUG" >/dev/null 2>&1',
-        '  unset TMPPW',
+        "  unset TMPPW",
         "fi",
         'CURGID=$(id -g "$SVC")',
         'if [ "$CURGID" != "$NEXTGID" ]; then dscl . -change /Users/$SVC PrimaryGroupID $CURGID $NEXTGID; fi',
         'install -d -o "$SVC" -g "$SVC" -m 0755 "/Library/Quartz/home/$SLUG"',
-        f'REALBIN="$(python3 -c \'import os,sys; print(os.path.realpath(sys.argv[1]))\' {q(quartz_bin)})"',
+        f"REALBIN=\"$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' {q(quartz_bin)})\"",
         'P="$REALBIN"',
         'while [ "$P" != "/" ] && [ "$P" != "$HUMAN_HOME" ]; do P="$(dirname "$P")"; chmod +a "$SVC allow search" "$P" 2>/dev/null || true; done',
         'install -d -o "$SVC" -g "$SVC" -m 0755 "/Library/Quartz/channels" "/Library/Quartz/logs" "/Library/Quartz/home/$SLUG" "$SOCKET_DIR"',

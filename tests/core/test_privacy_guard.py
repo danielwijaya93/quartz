@@ -84,7 +84,9 @@ def _tracked_text_files() -> list[Path]:
 
 
 _SKIP_PERSONAL_NAME_FILES = frozenset({"LICENSE", "pyproject.toml", _SELF_REL})
-_GITHUB_REPO_REF_RE = re.compile(r"(?:github\.com/|@users\.noreply\.github\.com|[A-Za-z0-9_-]+/quartz(?:-mail)?)", re.IGNORECASE)
+_GITHUB_REPO_REF_RE = re.compile(
+    r"(?:github\.com/|@users\.noreply\.github\.com|[A-Za-z0-9_-]+/quartz(?:-mail)?)", re.IGNORECASE
+)
 
 
 def _author_personal_tokens() -> list[str]:
@@ -102,7 +104,10 @@ def test_no_personal_identities_or_secrets_in_tracked_files() -> None:
     findings: list[str] = []
     personal_tokens = _author_personal_tokens()
     personal_re = (
-        re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(t) for t in personal_tokens) + r")(?![A-Za-z0-9])", re.IGNORECASE)
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(t) for t in personal_tokens) + r")(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
         if personal_tokens
         else None
     )

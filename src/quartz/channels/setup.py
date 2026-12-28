@@ -777,7 +777,7 @@ def generate_native_apply_script(
             "RECOVERY_PW=\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')\"",
             'export STALWART_RECOVERY_ADMIN="admin:${RECOVERY_PW}"',
             "",
-            'install -d -o root -g root -m 0700 /etc/stalwart-admin',
+            "install -d -o root -g root -m 0700 /etc/stalwart-admin",
             'export STALWART_ADMIN_CREDENTIALS_FILE="$(dirname "${SPEC_FILE}")/bootstrap-admin.json"',
             'if [[ ! -f "${CONFIG_PATH}" ]]; then',
             '  echo "==> Phase 1: Bootstrapping Stalwart config.json..."',
@@ -886,7 +886,9 @@ def generate_native_apply_script(
             "install -d -o root -g root -m 0755 /etc/quartz-channels /etc/quartz-mail",
         ]
         for _svc_name in sorted({v[1] for v in _targets.values()}):
-            _sec.append(f'id {_svc_name} >/dev/null 2>&1 || useradd --system --home-dir "/var/lib/{_svc_name}" --no-create-home --shell /usr/sbin/nologin {_svc_name}')
+            _sec.append(
+                f'id {_svc_name} >/dev/null 2>&1 || useradd --system --home-dir "/var/lib/{_svc_name}" --no-create-home --shell /usr/sbin/nologin {_svc_name}'
+            )
             _sec.append(f'install -d -o {_svc_name} -g {_svc_name} -m 0700 "/var/lib/{_svc_name}"')
         _sec += [
             "export SPEC_FILE",
@@ -909,7 +911,9 @@ def generate_native_apply_script(
             "PYEOF",
         ]
         if any(_secure_proxy_slug(a) == "quartz" for a in _agent_inboxes):
-            _sec.append('if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- /etc/quartz-channels/quartz.password || true; fi')
+            _sec.append(
+                "if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- /etc/quartz-channels/quartz.password || true; fi"
+            )
         for _addr in _agent_inboxes:
             _slug = _secure_proxy_slug(_addr)
             _svc = _secure_service_user(_slug)
@@ -949,9 +953,7 @@ def generate_native_apply_script(
                 f'chown "$HUMAN_USER:$HUMAN_USER" "$HUMAN_HOME/.config/systemd/user/{_wname}"',
             ]
         if webmail:
-            _wm_aliases = str(_ctx.get("webmail_aliases") or "") or _format_webmail_aliases(
-                _agent_inboxes, _user_email
-            )
+            _wm_aliases = str(_ctx.get("webmail_aliases") or "") or _format_webmail_aliases(_agent_inboxes, _user_email)
             _wm_unit = render_webmail_systemd_unit(
                 webmail_bin=webmail_bin,
                 port=webmail_port,
@@ -964,13 +966,15 @@ def generate_native_apply_script(
             _wm_unit = _wm_unit.replace("WantedBy=default.target", "WantedBy=multi-user.target")
             _wm_unit = _wm_unit.replace("Type=simple\n", "Type=simple\nUser=quartzmail\nGroup=quartzmail\n", 1)
             _sec += [
-                'if [ ! -e /etc/systemd/system/quartz-mail.service ]; then',
+                "if [ ! -e /etc/systemd/system/quartz-mail.service ]; then",
                 "cat > /etc/systemd/system/quartz-mail.service <<'UNIT'",
                 _wm_unit.rstrip(),
                 "UNIT",
                 "fi",
             ]
-        _mem_idx = next(i for i, line_text in enumerate(lines) if 'echo "==> Configuring Stalwart memory drop-in' in line_text)
+        _mem_idx = next(
+            i for i, line_text in enumerate(lines) if 'echo "==> Configuring Stalwart memory drop-in' in line_text
+        )
         _shred_idx = _mem_idx - 2
         assert 'shred -u "${SPEC_FILE}"' in lines[_shred_idx]
         lines[_shred_idx:_shred_idx] = _sec
@@ -979,15 +983,19 @@ def generate_native_apply_script(
             'echo "==> Starting secure mailbox proxies and workers..."',
             "systemctl daemon-reload",
             'tailscale serve --bg --set-path=/admin http://127.0.0.1:8080/admin 2>/dev/null || echo "WARN could not install /admin route; add it manually"',
-            "systemctl enable " + " ".join(_proxy_units) + (" quartz-mail.service" if webmail else "") + " >/dev/null 2>&1 || true",
+            "systemctl enable "
+            + " ".join(_proxy_units)
+            + (" quartz-mail.service" if webmail else "")
+            + " >/dev/null 2>&1 || true",
             "systemctl restart " + " ".join(_proxy_units) + (" quartz-mail.service" if webmail else ""),
         ]
         for _sock2 in _sockets:
-            _start.append(f'for _i in $(seq 1 30); do [ -S {_sock2} ] && break; sleep 1; done')
+            _start.append(f"for _i in $(seq 1 30); do [ -S {_sock2} ] && break; sleep 1; done")
             _start.append(f'test -S {_sock2} || {{ echo "FAIL proxy socket missing: {_sock2}" >&2; exit 1; }}')
         _start += [
             'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user daemon-reload',
-            'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user enable --now ' + " ".join(_worker_units),
+            'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user enable --now '
+            + " ".join(_worker_units),
             "install -d -o root -g root -m 0700 /etc/stalwart-admin",
             'cp -a "$SPEC_DIR/stalwart-credentials.txt" /etc/stalwart-admin/stalwart-credentials.txt 2>/dev/null || true',
             'for f in jmap.password webmail.password stalwart-credentials.txt bootstrap-admin.json; do [ -e "$SPEC_DIR/$f" ] && shred -u "$SPEC_DIR/$f" || true; done',
@@ -1431,7 +1439,6 @@ def render_launchd_plist(
     )
 
 
-
 def render_mailbox_proxy_launchd_plist(
     *,
     socket_path: Path,
@@ -1522,6 +1529,7 @@ def render_mailbox_proxy_launchd_plist(
             "",
         ]
     )
+
 
 def render_credentials_summary(
     *,
@@ -1837,7 +1845,9 @@ def _setup_stalwart_server(
                     "user_email": norm_user_email,
                     "agent_inboxes": [norm_inbox] + [e for e in norm_extras if _secure_proxy_slug(e) == "agy"],
                     "webmail_aliases": _format_webmail_aliases([norm_inbox, *norm_extras], norm_user_email),
-                    "webmail_allowed_tailnet_users": [detect_tailscale_user_login()] if detect_tailscale_user_login() else [],
+                    "webmail_allowed_tailnet_users": [detect_tailscale_user_login()]
+                    if detect_tailscale_user_login()
+                    else [],
                 }
                 if secure_proxy
                 else None
@@ -1916,7 +1926,9 @@ def _setup_stalwart_server(
                 "url": webmail_url,
                 "port": webmail_port,
                 "username": norm_user_email,
-                "password_file": str(Path("/etc/quartz-mail/webmail.password")) if secure_proxy else str(webmail_pw_file),
+                "password_file": str(Path("/etc/quartz-mail/webmail.password"))
+                if secure_proxy
+                else str(webmail_pw_file),
             },
             path=out_dir / "config.json",
         )
@@ -2090,7 +2102,7 @@ def _setup_remote_node(
     )
     files.append(reg_path)
     apply_script_path: Path | None = None
-    if secure_proxy:
+    if secure_proxy and sock_path is not None and etc_cred is not None:
         from quartz.channels.secure_repair import generate_macos_remote_secure_apply_script
 
         _proxy_plist_text = render_mailbox_proxy_launchd_plist(
@@ -2382,7 +2394,6 @@ def run_channel_add_account(
     )
 
 
-
 def _secure_proxy_slug(inbox: str) -> str:
     local = inbox.rsplit("@", 1)[0].strip().lower() or "mailbox"
     return _sanitize_file_slug(local) or "mailbox"
@@ -2463,7 +2474,7 @@ def generate_secure_proxy_apply_script(
         '    echo "FAIL: no credential at $etc_path or legacy $legacy" >&2; exit 1',
         "  fi",
         "}",
-        'install -d -o root -g root -m 0755 /etc/quartz-channels /etc/quartz-mail',
+        "install -d -o root -g root -m 0755 /etc/quartz-channels /etc/quartz-mail",
     ]
 
     proxy_units: list[str] = []
@@ -2495,7 +2506,7 @@ def generate_secure_proxy_apply_script(
         ]
         if slug == "quartz":
             lines += [
-                f'if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- {shlex.quote(str(etc_cred))} || true; fi',
+                f"if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- {shlex.quote(str(etc_cred))} || true; fi",
             ]
         proxy_unit = render_mailbox_proxy_systemd_unit(
             socket_path=sock,
@@ -2552,7 +2563,7 @@ def generate_secure_proxy_apply_script(
             "# --- quartz-mail webmail (human mailbox, dedicated service user) ---",
             "ensure_user quartzmail",
             f"cred_install {shlex.quote(str(wm_legacy))} {shlex.quote(str(wm_etc))} quartzmail",
-            'if [ ! -e /etc/systemd/system/quartz-mail.service ]; then',
+            "if [ ! -e /etc/systemd/system/quartz-mail.service ]; then",
             "cat > /etc/systemd/system/quartz-mail.service <<'UNIT'",
             wm_unit.rstrip(),
             "UNIT",
@@ -2576,21 +2587,27 @@ def generate_secure_proxy_apply_script(
         lines.append("systemctl restart quartz-mail.service")
     for sock in sockets:
         lines += [
-            f'for _ in $(seq 1 30); do [ -S {shlex.quote(sock)} ] && break; sleep 1; done',
+            f"for _ in $(seq 1 30); do [ -S {shlex.quote(sock)} ] && break; sleep 1; done",
             f'test -S {shlex.quote(sock)} || {{ echo "FAIL: proxy socket missing: {sock}" >&2; exit 1; }}',
         ]
     lines += [
         "echo '==> Starting worker services...'",
         'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user daemon-reload',
-        'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user enable --now ' + " ".join(worker_units),
+        'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user enable --now '
+        + " ".join(worker_units),
         "echo '==> Shredding legacy home credential copies...'",
     ]
     for legacy in dict.fromkeys(legacy_files):
-        lines.append(f'[ -e {shlex.quote(legacy)} ] && shred -u {shlex.quote(legacy)} || true')
+        lines.append(f"[ -e {shlex.quote(legacy)} ] && shred -u {shlex.quote(legacy)} || true")
     lines += [
         "sleep 3",
-        "for u in " + " ".join(proxy_units) + (" quartz-mail.service" if webmail else "") + "; do echo \"$u: $(systemctl is-active $u)\"; done",
-        'for u in ' + " ".join(worker_units) + '; do echo "$u (worker): $(runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user is-active $u)"; done',
+        "for u in "
+        + " ".join(proxy_units)
+        + (" quartz-mail.service" if webmail else "")
+        + '; do echo "$u: $(systemctl is-active $u)"; done',
+        "for u in "
+        + " ".join(worker_units)
+        + '; do echo "$u (worker): $(runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user is-active $u)"; done',
         'echo "PASS secure-proxy applied. Rollback backup: $BACKUP"',
         'echo "Next: quartz channel doctor"',
         "",
@@ -2734,9 +2751,7 @@ def run_channel_setup(
     eff_extras = list(extra_inboxes)
     if not eff_extras and not yes:
         auto_extras = [
-            item if "@" in item else f"{item}@{eff_domain}"
-            for item in default_extra_inboxes
-            if str(item).strip()
+            item if "@" in item else f"{item}@{eff_domain}" for item in default_extra_inboxes if str(item).strip()
         ]
         for addr in auto_extras:
             output_fn(f"Including local ACP inbox: {addr}")

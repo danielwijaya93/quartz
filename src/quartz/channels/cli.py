@@ -1447,9 +1447,7 @@ def _run_mailbox_proxy_command(parser: argparse.ArgumentParser, args: argparse.N
         parser.error("--jmap-url is required for mailbox-proxy (or set QUARTZ_JMAP_URL).")
     username = (getattr(args, "jmap_username", None) or "").strip() or inbox
     password = load_password(password_file=getattr(args, "password_file", None))
-    adapter = JmapAdapter(
-        JmapConfig(server_url=jmap_url, username=username, password=password, self_address=inbox)
-    )
+    adapter = JmapAdapter(JmapConfig(server_url=jmap_url, username=username, password=password, self_address=inbox))
     allowed = {int(u) for u in (getattr(args, "allowed_uid", None) or [])} or {os.getuid()}
 
     async def _serve() -> None:
@@ -1496,7 +1494,9 @@ def _run_secure_proxy_setup_command(parser: argparse.ArgumentParser, args: argpa
     user_email = (args.user_email or f"user@{domain}").strip()
     inbox = (args.inbox or f"quartz@{domain}").strip()
     hostname = _normalize_fqdn(args.hostname or detect_tailscale_fqdn() or "mail.local.ts.net")
-    port_suffix = f":{int(args.https_port)}" if getattr(args, "https_port", None) and int(args.https_port) != 443 else ""
+    port_suffix = (
+        f":{int(args.https_port)}" if getattr(args, "https_port", None) and int(args.https_port) != 443 else ""
+    )
     jmap_url = f"https://{hostname}{port_suffix}"
     extras = [str(x).strip() for x in (getattr(args, "extra_inbox", None) or []) if str(x).strip()]
     agents: list[dict[str, Any]] = [{"inbox": inbox, "acp_direct": False}]
@@ -1510,7 +1510,7 @@ def _run_secure_proxy_setup_command(parser: argparse.ArgumentParser, args: argpa
     human_user = getpass.getuser()
     try:
         human_uid = int(pwd.getpwnam(human_user).pw_uid)
-    except (KeyError, AttributeError):
+    except KeyError, AttributeError:
         human_uid = os.getuid()
     script = generate_secure_proxy_apply_script(
         human_user=human_user,
