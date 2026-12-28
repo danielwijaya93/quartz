@@ -7,27 +7,24 @@ This runbook sets up a **private-only** [Stalwart Mail Server](https://stalw.art
 You do **not** need to click through Stalwart's WebUI wizard. Run the guided CLI setup:
 
 ```bash
-# On the primary Stalwart host (native Linux or Docker):
-quartz channel setup
-
-# Non-interactive example (Linux native, cleanly resetting any previous Stalwart state; add --webmail for optional Quartz Mail at /mail):
-quartz channel setup \
-  --mode stalwart-native \
+# On the primary Stalwart host (Linux native/systemd — secure-by-default):
+quartz channel setup --secure-proxy --reset --yes \
   --domain example.internal \
   --user-email user@example.internal \
   --inbox quartz@example.internal \
-  --extra-inbox macmini@example.internal \
-  --webmail \
-  --reset --yes
+  --extra-inbox agy@example.internal \
+  --hostname <host>.<tailnet>.ts.net \
+  --webmail
 
-# Then run the 1 generated sudo script, start the user daemon(s), and verify end-to-end:
+# Then run the 1 generated sudo script and verify end-to-end (it starts the
+# mailbox proxies, worker services, and Quartz Mail for you):
 sudo ~/.quartz/channels/apply-stalwart.sh
-systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
-systemctl --user enable --now quartz-mail.service   # if --webmail was enabled
+quartz channel doctor
+quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service   # if you added a local agy gateway
 quartz channel doctor --send-test
 ```
 
-When `--webmail` is enabled (or selected interactively), setup downloads the standalone [quartz-mail](https://github.com/danielwijaya93/quartz-mail) binary, writes `~/.quartz/channels/webmail.password` (`0600`), installs `quartz-mail.service` (or `com.quartz.mail.plist` on macOS), and exposes it over Tailscale Serve at `https://<host>.<tailnet>.ts.net/mail/` (default port `8505`, override with `--webmail-port`).
+When `--webmail` is enabled (or selected interactively), setup downloads the standalone [quartz-mail](https://github.com/danielwijaya93/quartz-mail) binary and exposes it over Tailscale Serve at `https://<host>.<tailnet>.ts.net/mail/` (default port `8505`, override with `--webmail-port`). On secure-proxy installs the human mailbox password lives only in `/etc/quartz-mail/webmail.password` (owned by the dedicated `quartzmail` service account), the apply script installs `quartz-mail.service` as a system service, and the home staging copy is shredded during apply. Legacy installs keep the password at `~/.quartz/channels/webmail.password` (`0600`) and a user service.
 
 For secondary machines added later (like Mac Mini), create the mailbox on the Stalwart host first, then link the remote machine:
 
@@ -36,7 +33,7 @@ For secondary machines added later (like Mac Mini), create the mailbox on the St
 quartz channel add-account macmini@example.internal
 sudo ~/.quartz/channels/add-account-macmini.sh
 
-# 2. On the secondary machine (paste the password from ~/.quartz/channels/stalwart-credentials.txt):
+# 2. On the secondary machine (secure installs: read the password on the host with sudo cat /etc/stalwart-admin/stalwart-credentials.txt; legacy installs keep it in ~/.quartz/channels/stalwart-credentials.txt):
 quartz channel setup --mode remote-node
 quartz channel doctor --send-test
 ```
@@ -81,7 +78,7 @@ sudo journalctl -u stalwart -n 30 --no-pager
 
 ### Keep it private-only
 
-Open the Web Admin UI at `http://127.0.0.1:8080/admin` (or install `stalwart-cli` below) and configure listeners so Stalwart is **never** exposed to public SMTP:
+Open the Web Admin UI at `https://<host>.<tailnet>.ts.net/admin/` (or install `stalwart-cli` below) and configure listeners so Stalwart is **never** exposed to public SMTP:
 
 1. **Disable SMTP inbound port 25** (no public mail reception / open relay risk).
 2. Bind listeners to `127.0.0.1` and/or your Tailscale interface IP (`tailscale ip -4`):
@@ -133,7 +130,7 @@ Tailscale certs expire every ~90 days. Add a monthly systemd timer or root cron 
 
 ## 3. Create Domain `example.internal` and the 3 Accounts
 
-Install `stalwart-cli` (or use the Web Admin UI at `http://127.0.0.1:8080/admin`):
+Install `stalwart-cli` (or use the Web Admin UI at `https://<host>.<tailnet>.ts.net/admin/`):
 
 ```bash
 # Verified install (do not pipe the installer script to sh unverified):
@@ -194,6 +191,8 @@ Do **not** configure a catch-all address. Only these three explicit accounts sho
 ---
 
 ## 4. Store Password Files & Launch Quartz
+
+**Secure-proxy installs:** do not create password files in your home directory. Each mailbox proxy service account owns its credential under `/etc/quartz-channels/<slug>.password`, and the worker talks to the proxy over `/run/quartz-mail-<slug>/<slug>.sock`. The manual steps below describe the legacy direct-JMAP layout only.
 
 Quartz reads the JMAP password from `~/.quartz/channels/jmap.password` (mode `0600`) or `QUARTZ_JMAP_PASSWORD`. `--jmap-username` defaults to `--inbox`.
 

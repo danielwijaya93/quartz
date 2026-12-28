@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         load_password,
         parse_jmap_email,
     )
+    from quartz.channels.mailbox_proxy import MailboxProxyServer, ProxyMailboxAdapter
     from quartz.channels.outbound import send_proactive_email
     from quartz.channels.setup import SetupMode, SetupResult, run_channel_setup
     from quartz.channels.stalwart_provision import (
@@ -96,6 +97,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "JmapSession": ("quartz.channels.jmap", "JmapSession"),
     "load_password": ("quartz.channels.jmap", "load_password"),
     "parse_jmap_email": ("quartz.channels.jmap", "parse_jmap_email"),
+    "MailboxProxyServer": ("quartz.channels.mailbox_proxy", "MailboxProxyServer"),
+    "ProxyMailboxAdapter": ("quartz.channels.mailbox_proxy", "ProxyMailboxAdapter"),
     "send_proactive_email": ("quartz.channels.outbound", "send_proactive_email"),
     "SetupMode": ("quartz.channels.setup", "SetupMode"),
     "SetupResult": ("quartz.channels.setup", "SetupResult"),
@@ -138,11 +141,13 @@ __all__ = [
     "JmapAdapter",
     "JmapConfig",
     "JmapSession",
+    "MailboxProxyServer",
     "MessageHandler",
     "OutboundAttachment",
     "OutboundMessage",
     "OutboundReply",
     "OutboundSent",
+    "ProxyMailboxAdapter",
     "SetupMode",
     "SetupResult",
     "StalwartAccountSpec",

@@ -57,7 +57,7 @@ __all__ = [
 
 CheckStatus = Literal["pass", "warn", "fail", "skip"]
 
-_SUPPORTED_TRANSPORTS = frozenset({"jmap"})
+_SUPPORTED_TRANSPORTS = frozenset({"jmap", "mailbox-proxy"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _TLS_WARN_DAYS = 21.0
 _PROBE_TIMEOUT_S = 5.0
@@ -91,6 +91,7 @@ _UNIT_VALUE_FLAGS: dict[str, str] = {
 _UNIT_PATH_FLAGS: dict[str, str] = {
     "--password-file": "password_file",
     "--state-db": "state_db",
+    "--proxy-socket": "proxy_socket",
 }
 
 
@@ -124,6 +125,7 @@ class DoctorOptions:
     jmap_url: str | None = None
     jmap_username: str | None = None
     password_file: Path | None = None
+    proxy_socket: Path | None = None
     state_db: Path | None = None
     allow_senders: tuple[str, ...] = ()
     verify_tls: bool = True
@@ -216,6 +218,7 @@ class _ResolvedConfig:
     launchd_plist_path: Path
     service_kind: Literal["systemd", "launchd"]
     sources: dict[str, str]
+    proxy_socket: Path | None = None
 
 
 def _unescape_systemd_value(value: str) -> str:
@@ -440,7 +443,7 @@ def _registry_entry_to_unit_data(
         val = entry.get(key)
         if isinstance(val, str) and val.strip():
             data[key] = val.strip()
-    for key in ("password_file", "state_db"):
+    for key in ("password_file", "state_db", "proxy_socket"):
         val = entry.get(key)
         if isinstance(val, str) and val.strip():
             data[key] = Path(val).expanduser()
@@ -535,6 +538,17 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         DEFAULT_PASSWORD_FILE,
         service_source=source_label,
     )
+    _proxy_env = os.getenv("QUARTZ_MAILBOX_PROXY_SOCKET")
+    _proxy_raw = options.proxy_socket or unit_data.get("proxy_socket") or _proxy_env
+    proxy_socket = Path(_proxy_raw).expanduser() if _proxy_raw else None
+    if options.proxy_socket:
+        proxy_src = "cli"
+    elif unit_data.get("proxy_socket"):
+        proxy_src = source_label
+    elif _proxy_env:
+        proxy_src = "env"
+    else:
+        proxy_src = "missing"
     state_db, db_src = _pick_path(
         options.state_db,
         unit_data.get("state_db"),
@@ -559,12 +573,14 @@ def _resolve_config(options: DoctorOptions) -> _ResolvedConfig:
         unit_path=unit_path,
         launchd_plist_path=plist_path,
         service_kind=service_kind,
+        proxy_socket=proxy_socket,
         sources={
             "transport": transport_src,
             "inbox": inbox_src,
             "jmap_url": url_src,
             "jmap_username": user_src,
             "password_file": pw_src,
+            "proxy_socket": proxy_src,
             "state_db": db_src,
             "allow_senders": allow_src,
         },
@@ -657,6 +673,7 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
         "inbox": cfg.inbox,
         "server_url": sanitized_url,
         "jmap_username": cfg.jmap_username if cfg.transport == "jmap" else None,
+        "proxy_socket": str(cfg.proxy_socket) if cfg.proxy_socket else None,
         "allow_senders": list(cfg.allow_senders),
         "sources": dict(cfg.sources),
     }
@@ -666,7 +683,7 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
             name="config",
             status="fail",
             summary=f"Unsupported transport {cfg.transport!r}",
-            remediation="Use --transport jmap.",
+            remediation="Use --transport jmap or mailbox-proxy.",
             details=details,
         )
 
@@ -675,6 +692,8 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
         missing.append("--inbox (or QUARTZ_CHANNEL_INBOX)")
     if cfg.transport == "jmap" and not cfg.jmap_url:
         missing.append("--jmap-url (or QUARTZ_JMAP_URL)")
+    if cfg.transport == "mailbox-proxy" and not cfg.proxy_socket:
+        missing.append("--proxy-socket (or QUARTZ_MAILBOX_PROXY_SOCKET)")
     if missing:
         return DoctorCheck(
             name="config",
@@ -701,6 +720,8 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
     ]
     if cfg.transport == "jmap" and sanitized_url:
         parts.append(f"server={sanitized_url} ({cfg.sources['jmap_url']})")
+    if cfg.transport == "mailbox-proxy" and cfg.proxy_socket:
+        parts.append(f"proxy_socket={cfg.proxy_socket} ({cfg.sources.get('proxy_socket', 'missing')})")
 
     if cfg.transport == "jmap" and _url_has_userinfo(cfg.jmap_url):
         return DoctorCheck(
@@ -720,6 +741,51 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
 
 
 def _check_credentials(cfg: _ResolvedConfig) -> tuple[DoctorCheck, str | None]:
+    if cfg.transport == "mailbox-proxy":
+        if cfg.proxy_socket is None:
+            return (
+                DoctorCheck(
+                    name="credentials",
+                    status="fail",
+                    summary="Mailbox proxy socket is not configured",
+                    remediation="Pass --proxy-socket (or set QUARTZ_MAILBOX_PROXY_SOCKET); the proxy service holds the mailbox credential.",
+                    details={"source": "proxy_socket", "path": None},
+                ),
+                None,
+            )
+        try:
+            st = cfg.proxy_socket.stat()
+        except OSError as exc:
+            return (
+                DoctorCheck(
+                    name="credentials",
+                    status="fail",
+                    summary=f"Unable to stat mailbox proxy socket {cfg.proxy_socket}: {exc}",
+                    remediation="Start the mailbox proxy service (systemctl status quartz-proxy-*) and verify --proxy-socket matches its socket path.",
+                    details={"source": "proxy_socket", "path": str(cfg.proxy_socket)},
+                ),
+                None,
+            )
+        if not stat.S_ISSOCK(st.st_mode):
+            return (
+                DoctorCheck(
+                    name="credentials",
+                    status="fail",
+                    summary=f"Mailbox proxy path {cfg.proxy_socket} is not a socket",
+                    remediation="Start the mailbox proxy service and verify --proxy-socket matches its socket path.",
+                    details={"source": "proxy_socket", "path": str(cfg.proxy_socket)},
+                ),
+                None,
+            )
+        return (
+            DoctorCheck(
+                name="credentials",
+                status="pass",
+                summary=f"Mailbox proxy socket {cfg.proxy_socket} present (credential held by proxy service; peer UID checked)",
+                details={"source": "proxy_socket", "path": str(cfg.proxy_socket), "mode": f"{stat.S_IMODE(st.st_mode):04o}"},
+            ),
+            None,
+        )
     if cfg.transport == "jmap":
         cred_path = cfg.password_file
         env_name = "QUARTZ_JMAP_PASSWORD"
@@ -1263,7 +1329,35 @@ async def _check_jmap_discovery(
     options: DoctorOptions,
     secret: str | None,
     http_client: httpx2.AsyncClient | None,
-) -> tuple[DoctorCheck, JmapAdapter | None]:
+) -> tuple[DoctorCheck, ChannelAdapter | None]:
+    if cfg.transport == "mailbox-proxy":
+        if not cfg.proxy_socket or not cfg.inbox:
+            return (
+                DoctorCheck(
+                    name="jmap_discovery",
+                    status="skip",
+                    summary="Skipped because config or credentials check failed",
+                ),
+                None,
+            )
+        from quartz.channels.mailbox_proxy import ProxyMailboxAdapter
+
+        proxy_adapter = ProxyMailboxAdapter(cfg.proxy_socket, name="email", self_address=cfg.inbox)
+        try:
+            session = await proxy_adapter.discover_session()
+        except Exception as exc:
+            await proxy_adapter.close()
+            return (
+                DoctorCheck(
+                    name="jmap_discovery",
+                    status="fail",
+                    summary=f"Mailbox proxy discovery failed: {exc}",
+                    remediation="Verify the mailbox proxy service is active, --proxy-socket matches its socket path, and your UID is in its --allowed-uid list.",
+                    details={"proxy_socket": str(cfg.proxy_socket)},
+                ),
+                None,
+            )
+        return _describe_jmap_session(dataclasses.replace(cfg, jmap_url=session.api_url), session), proxy_adapter
     if not cfg.jmap_url or not cfg.inbox or not secret:
         return (
             DoctorCheck(
@@ -1611,7 +1705,7 @@ async def run_channel_doctor(
         return ts_chk, lp_chk
 
     async def _run_api_check() -> tuple[DoctorCheck | None, ChannelAdapter | None]:
-        if cfg.transport == "jmap":
+        if cfg.transport in ("jmap", "mailbox-proxy"):
             if config_check.status == "fail":
                 return (
                     DoctorCheck(

@@ -62,14 +62,16 @@ echo | openssl s_client -connect <host>.<tailnet>.ts.net:993 -servername <host>.
 echo | openssl s_client -connect <host>.<tailnet>.ts.net:465 -servername <host>.<tailnet>.ts.net 2>/dev/null | grep -E 'subject=|issuer=|Verify return code'
 
 # 3. Send a live Stage 3 proactive test email to Thunderbird
+# Secure-proxy installs talk to the local proxy and need no password file:
 quartz channel send \
-  --transport jmap \
-  --jmap-url https://<host>.<tailnet>.ts.net \
+  --transport mailbox-proxy \
+  --proxy-socket /run/quartz-mail-quartz/quartz.sock \
   --inbox quartz@example.internal \
-  --password-file ~/.quartz/channels/jmap.password \
   --to user@example.internal \
   --subject "Quartz health check" \
   --body "Smoke test from quartz@example.internal"
+# Legacy direct-JMAP installs: replace the transport lines with
+# --transport jmap --jmap-url https://<host>.<tailnet>.ts.net --password-file ~/.quartz/channels/jmap.password
 ```
 
 ---
@@ -115,7 +117,21 @@ quartz channel add-account macmini@example.internal
 sudo ~/.quartz/channels/add-account-macmini.sh   # omit sudo for Docker setups
 ```
 
-This appends the new credentials and a ready-to-run `quartz channel setup --mode remote-node ...` command to `~/.quartz/channels/stalwart-credentials.txt` (`0600`). Pass `--reset-password` to rotate an existing account's password via the same flow, or use the Admin WebUI:
+Legacy installs append the new credentials and a ready-to-run `quartz channel setup --mode remote-node ...` command to `~/.quartz/channels/stalwart-credentials.txt` (`0600`). On secure-proxy installs the credentials summary lives root-only at `/etc/stalwart-admin/stalwart-credentials.txt` — read it with `sudo cat` in your own terminal, never through chat. Pass `--reset-password` to rotate an existing account's password via the same flow, or use the Admin WebUI:
+
+**Secure-proxy installs — rotate with the repair script, not by hand:**
+
+```bash
+quartz channel setup --repair-admin-rotate --yes \
+  --domain example.internal --user-email user@example.internal \
+  --inbox quartz@example.internal --extra-inbox agy@example.internal --acp-direct \
+  --hostname <host>.<tailnet>.ts.net
+sudo ~/.quartz/channels/apply-admin-repair-rotate.sh
+```
+
+That script generates new passwords root-side, applies them via Stalwart recovery mode, installs them into the existing `/etc` credential files, and restarts the proxies/webmail. Do not echo passwords into `/etc` files as your normal user.
+
+Legacy/manual rotation:
 
 1. Open Stalwart Admin WebUI → **Accounts** → select the account (`quartz@example.internal`, `macmini@example.internal`, or `user@example.internal`) → update password → **Save**.
 2. Update the local `0600` password file on the matching Quartz machine (use **single quotes** in both bash and fish so `$` / `!` are never expanded):
@@ -157,7 +173,7 @@ Because Quartz talks to Stalwart purely over HTTPS JMAP:
 ### 1. WebUI shows *"The application is not registered with this server"*
 - **Symptom:** Visiting `http://127.0.0.1:8080/admin` or `https://<host>:8444/admin` redirects to `/login` and displays *"The application is not registered with this server"*.
 - **Cause:** Stalwart `1.3+` strictly matches OAuth `client_id` against `https://<server.hostname>/admin/oauth-client.json` (HTTPS port `443`, no port suffix).
-- **Fix:** Access the admin UI via `https://<host>.<tailnet>.ts.net/admin/` (see **Section 2B** if another app occupies `/` on `tailscale serve`).
+- **Fix:** Access the admin UI via `https://<host>.<tailnet>.ts.net/admin/` (see **Section 2B** if another app occupies `/` on `tailscale serve`). On secure installs the apply script installs that `/admin` route and saves the bootstrap admin credential to `/etc/stalwart-admin/bootstrap-admin.json` (read it with `sudo cat` in your own terminal).
 
 ### 2. `Invalid server hostname` during Stalwart setup
 - **Cause:** Stalwart requires a valid FQDN with at least one dot (bare names like `quartz` are rejected).
@@ -166,7 +182,7 @@ Because Quartz talks to Stalwart purely over HTTPS JMAP:
 ### 3. `401 Unauthorized` on JMAP or `AUTHENTICATIONFAILED` on IMAP
 - **Causes & Fixes:**
   1. **No password set on account:** Stalwart `1.3+` creates accounts without a password until you open the account page and save a password.
-  2. **Password mismatch with `~/.quartz/channels/jmap.password`:** The file must contain the exact password set for `quartz@example.internal` in Stalwart. Rewrite it with **single quotes** (`printf '%s\n' '...' > ~/.quartz/channels/jmap.password`) so fish/bash doesn't expand `$` or `!`.
+  2. **Password mismatch:** On secure-proxy installs the credential lives only in `/etc/quartz-channels/quartz.password` (owned by `quartzsvc`, read by the proxy service) — rotate it with the repair script in **Section 2C**, never by echoing a password into `/etc` as your normal user. On legacy installs the file is `~/.quartz/channels/jmap.password` and must contain the exact password set for `quartz@example.internal` in Stalwart; rewrite it with **single quotes** so fish/bash doesn't expand `$` or `!`.
   3. **Wrong username:** Stalwart uses full email usernames (`quartz@example.internal`, `user@example.internal`).
 
 ### 4. `tailscale serve` already uses port `443`

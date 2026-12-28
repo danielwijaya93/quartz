@@ -27,6 +27,7 @@ __all__ = [
     "bootstrap_stalwart",
     "configure_stalwart",
     "load_provision_spec",
+    "raise_local_rate_limits",
     "wait_for_stalwart_jmap",
     "write_provision_spec",
 ]
@@ -50,12 +51,15 @@ class StalwartAccountSpec:
     name: str
     password: str
     description: str = ""
+    roles: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
             raise ValueError("account name must be non-empty")
         if not self.password:
             raise ValueError(f"password for account {self.name!r} must be non-empty")
+        if self.roles is not None and self.roles not in ("User", "Admin"):
+            raise ValueError("roles must be 'User' or 'Admin' when set")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -98,6 +102,7 @@ def _spec_to_dict(spec: StalwartProvisionSpec) -> dict[str, Any]:
                 "name": acct.name,
                 "password": acct.password,
                 "description": acct.description,
+                **({"roles": acct.roles} if acct.roles else {}),
             }
             for acct in spec.accounts
         ],
@@ -125,6 +130,7 @@ def load_provision_spec(path: Path) -> StalwartProvisionSpec:
             name=str(item["name"]),
             password=str(item["password"]),
             description=str(item.get("description", "")),
+                roles=(str(item["roles"]) if item.get("roles") else None),
         )
         for item in raw_accounts
     )
@@ -490,14 +496,18 @@ def _plan_account_changes(
 
         existing = by_name.get(norm_key)
         cred: dict[str, Any] = {"0": {"@type": "Password", "secret": spec_acct.password}}
+        roles_obj = {"@type": spec_acct.roles} if spec_acct.roles else None
         if existing is None:
-            create[spec_acct.name] = {
+            create_obj: dict[str, Any] = {
                 "@type": "User",
                 "name": spec_acct.name,
                 "domainId": domain_id,
                 "description": spec_acct.description,
                 "credentials": cred,
             }
+            if roles_obj is not None:
+                create_obj["roles"] = roles_obj
+            create[spec_acct.name] = create_obj
             created_names.append(spec_acct.name)
             continue
         acct_id = str(existing.get("id") or "")
@@ -512,6 +522,8 @@ def _plan_account_changes(
         patch: dict[str, Any] = {"credentials": cred}
         if spec_acct.description and existing.get("description") != spec_acct.description:
             patch["description"] = spec_acct.description
+        if roles_obj is not None and existing.get("roles") != roles_obj:
+            patch["roles"] = roles_obj
         update[acct_id] = patch
         updated_names.append(spec_acct.name)
     return create, update, created_names, updated_names
@@ -653,6 +665,64 @@ async def configure_stalwart(
         "accounts_created": sorted(a_created_names),
         "accounts_updated": sorted(a_updated_names),
     }
+
+
+async def raise_local_rate_limits(
+    url: str,
+    admin_user: str,
+    admin_pass: str,
+    *,
+    count: int = 5000,
+    period_ms: int = 3600000,
+    client: httpx2.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Raise built-in local rate-limit throttles that throttle private-server mail.
+
+    Updates the default inbound ``senderDomain+rcpt`` throttle (25/hour) and any
+    per-recipient-domain outbound throttle to a generous private-server limit.
+    Returns counts of updated throttles per direction.
+    """
+
+    endpoint = _normalize_jmap_endpoint(url)
+    auth = httpx2.BasicAuth(admin_user, admin_pass)
+    targets = [
+        ("inbound", "x:MtaInboundThrottle", {"senderDomain", "rcpt"}),
+        ("outbound", "x:MtaOutboundThrottle", {"rcptDomain"}),
+    ]
+    updated: dict[str, int] = {}
+    found: dict[str, int] = {}
+    async with _client_scope(client) as http:
+        for label, method_base, wanted_keys in targets:
+            listed = await _jmap_call(http, endpoint, auth, [[f"{method_base}/get", {}, "lst"]])
+            lst = listed.get("lst") or {}
+            items = lst.get("list") or []
+            found[label] = 0
+            updated[label] = 0
+            updates: dict[str, Any] = {}
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                key_obj = item.get("key") or {}
+                if not isinstance(key_obj, Mapping):
+                    continue
+                present = {str(k) for k, v in key_obj.items() if v}
+                if not wanted_keys.issubset(present):
+                    continue
+                found[label] += 1
+                oid = str(item.get("id") or "")
+                if not oid:
+                    continue
+                rate = item.get("rate") or {}
+                if isinstance(rate, Mapping) and int(rate.get("count") or 0) >= count and int(rate.get("period") or 0) == period_ms:
+                    continue
+                updates[oid] = {"rate": {"count": int(count), "period": int(period_ms)}}
+                updated[label] += 1
+            if updates:
+                mutated = await _jmap_call(http, endpoint, auth, [[f"{method_base}/set", {"update": updates}, "upd"]])
+                if "upd" not in mutated:
+                    raise StalwartProvisionError(f"{method_base}/set did not return a response for call 'upd'")
+                _check_set_errors(mutated["upd"])
+    return {"inbound_found": found.get("inbound", 0), "inbound_updated": updated.get("inbound", 0), "outbound_found": found.get("outbound", 0), "outbound_updated": updated.get("outbound", 0), "count": int(count), "period_ms": int(period_ms)}
 
 
 async def add_stalwart_accounts(

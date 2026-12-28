@@ -12,12 +12,13 @@ import shlex
 import shutil
 import signal
 import sys
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
-from quartz.channels._common import SYSTEMD_UNIT_NAME, reject_newlines, sanitize_url
+from quartz.channels._common import SYSTEMD_UNIT_NAME, reject_newlines, sanitize_url, write_private_file
 from quartz.channels.config import get_channel_entry, list_channel_entries, save_channel_entry
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
 
@@ -29,12 +30,13 @@ __all__ = [
     "_handle_channel_cli",
     "build_channel_adapter",
     "build_parser",
+    "render_mailbox_proxy_systemd_unit",
     "render_systemd_unit",
 ]
 
 DEFAULT_STATE_DB = Path.home() / ".quartz" / "channels" / "state.db"
 DEFAULT_ACP_STATE_DB = Path.home() / ".quartz" / "channels" / "agy-state.db"
-SUPPORTED_TRANSPORTS = ("jmap",)
+SUPPORTED_TRANSPORTS = ("jmap", "mailbox-proxy")
 
 
 def _add_transport_options(
@@ -70,6 +72,12 @@ def _add_transport_options(
         type=Path,
         default=DEFAULT_PASSWORD_FILE,
         help=f"Path to file containing JMAP password (default: {DEFAULT_PASSWORD_FILE}).",
+    )
+    parser.add_argument(
+        "--proxy-socket",
+        type=Path,
+        default=(Path(os.environ["QUARTZ_MAILBOX_PROXY_SOCKET"]) if os.getenv("QUARTZ_MAILBOX_PROXY_SOCKET") else None),
+        help="Unix socket path of a mailbox proxy (required when --transport mailbox-proxy).",
     )
     parser.add_argument(
         "--max-attachment-mb",
@@ -266,6 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_parser.add_argument("--jmap-url", default=None, help="Override detected JMAP server URL.")
     doctor_parser.add_argument("--jmap-username", default=None, help="Override detected JMAP login username.")
     doctor_parser.add_argument("--password-file", type=Path, default=None, help="Override JMAP password file.")
+    doctor_parser.add_argument("--proxy-socket", type=Path, default=None, help="Override mailbox proxy socket path.")
     doctor_parser.add_argument("--state-db", type=Path, default=None, help="Override channel state.db path.")
     doctor_parser.add_argument("--allow", action="append", default=[], help="Allowed sender (repeatable).")
     doctor_parser.add_argument(
@@ -379,6 +388,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Configure a dedicated --acp-direct gateway service (separate unit/plist and state DB).",
     )
+    setup_parser.add_argument(
+        "--secure-proxy",
+        action="store_true",
+        default=False,
+        help="Generate a secure mailbox-proxy apply script (service accounts, /etc credentials, proxy + worker units) instead of the legacy direct-JMAP layout.",
+    )
+    setup_parser.add_argument(
+        "--repair-admin-rotate",
+        action="store_true",
+        default=False,
+        help="Generate a root apply script that creates a permanent Stalwart Admin principal and rotates mailbox passwords via recovery mode.",
+    )
 
     add_acct_parser = sub.add_parser(
         "add-account",
@@ -433,7 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     provision_parser.add_argument(
         "--phase",
-        choices=("bootstrap", "configure", "add-accounts"),
+        choices=("bootstrap", "configure", "add-accounts", "raise-rate-limits"),
         required=True,
         help="Provisioning phase to execute against Stalwart recovery mode.",
     )
@@ -459,6 +480,36 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=20.0,
         help="Seconds to wait for Stalwart recovery JMAP endpoint (default: 20).",
+    )
+
+    proxy_parser = sub.add_parser(
+        "mailbox-proxy",
+        help="Serve one mailbox through a Unix socket proxy (runs as the mailbox's service account).",
+    )
+    proxy_parser.add_argument("--socket", type=Path, required=True, help="Unix socket path to listen on.")
+    proxy_parser.add_argument("--inbox", required=True, help="Mailbox address served by this proxy.")
+    proxy_parser.add_argument(
+        "--jmap-url",
+        default=os.getenv("QUARTZ_JMAP_URL"),
+        help="JMAP server base URL (or QUARTZ_JMAP_URL).",
+    )
+    proxy_parser.add_argument(
+        "--jmap-username",
+        default=os.getenv("QUARTZ_JMAP_USERNAME"),
+        help="JMAP login username (defaults to --inbox).",
+    )
+    proxy_parser.add_argument(
+        "--password-file",
+        type=Path,
+        default=DEFAULT_PASSWORD_FILE,
+        help=f"Path to file containing JMAP password (default: {DEFAULT_PASSWORD_FILE}).",
+    )
+    proxy_parser.add_argument(
+        "--allowed-uid",
+        action="append",
+        type=int,
+        default=[],
+        help="Worker UID allowed to connect (repeatable; default: current UID).",
     )
     return parser
 
@@ -548,7 +599,14 @@ def build_channel_adapter(
     inbox: str,
 ) -> ChannelAdapter:
     """Construct the configured :class:`ChannelAdapter` for `quartz channel` commands."""
-    _resolve_transport(args, parser)
+    transport = _resolve_transport(args, parser)
+    if transport == "mailbox-proxy":
+        from quartz.channels.mailbox_proxy import ProxyMailboxAdapter
+
+        socket_path = getattr(args, "proxy_socket", None)
+        if not socket_path:
+            parser.error("--proxy-socket is required when --transport mailbox-proxy.")
+        return ProxyMailboxAdapter(Path(socket_path), name="email", self_address=inbox)
     from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
 
     jmap_url = (getattr(args, "jmap_url", None) or "").strip()
@@ -595,6 +653,7 @@ def render_systemd_unit(
     jmap_url: str | None = None,
     jmap_username: str | None = None,
     password_file: Path = DEFAULT_PASSWORD_FILE,
+    proxy_socket: Path | None = None,
     max_attachment_mb: float | None = None,
     internal_domains: list[str] | None = None,
     acp_direct: bool = False,
@@ -608,6 +667,8 @@ def render_systemd_unit(
         _reject_unit_newlines("internal_domains", domain)
     _reject_unit_newlines("cwd", str(work_dir))
     _reject_unit_newlines("password_file", str(password_file))
+    if proxy_socket is not None:
+        _reject_unit_newlines("proxy_socket", str(proxy_socket))
     _reject_unit_newlines("executable", executable)
     if provider is not None:
         _reject_unit_newlines("provider", provider)
@@ -628,37 +689,58 @@ def render_systemd_unit(
     if ack_after_seconds is not None and (not math.isfinite(ack_after_seconds) or ack_after_seconds < 0):
         raise ValueError("ack_after_seconds must be >= 0")
 
-    if transport.strip().lower() != "jmap":
+    transport_name = transport.strip().lower()
+    if transport_name not in SUPPORTED_TRANSPORTS:
         raise ValueError(f"Unsupported transport: {transport!r}")
-    url = (jmap_url or "").strip()
-    if not url:
-        raise ValueError("jmap_url is required when transport='jmap'")
-    parsed_url = urlsplit(url)
-    if parsed_url.username is not None or parsed_url.password is not None:
-        raise ValueError("jmap_url must not contain embedded credentials; use --jmap-username and --password-file")
+    url = ""
+    if transport_name == "mailbox-proxy":
+        if proxy_socket is None:
+            raise ValueError("proxy_socket is required when transport='mailbox-proxy'")
+    else:
+        url = (jmap_url or "").strip()
+        if not url:
+            raise ValueError("jmap_url is required when transport='jmap'")
+        parsed_url = urlsplit(url)
+        if parsed_url.username is not None or parsed_url.password is not None:
+            raise ValueError("jmap_url must not contain embedded credentials; use --jmap-username and --password-file")
     if max_attachment_mb is not None and (not math.isfinite(max_attachment_mb) or max_attachment_mb <= 0):
         raise ValueError("max_attachment_mb must be greater than 0")
-    cmd = [
-        executable,
-        "channel",
-        "email",
-        "--transport",
-        "jmap",
-        "--inbox",
-        inbox,
-        "--jmap-url",
-        url,
-        "--password-file",
-        str(password_file),
-        "--cwd",
-        str(work_dir),
-    ]
+    if transport_name == "mailbox-proxy":
+        cmd = [
+            executable,
+            "channel",
+            "email",
+            "--transport",
+            "mailbox-proxy",
+            "--proxy-socket",
+            str(proxy_socket),
+            "--inbox",
+            inbox,
+            "--cwd",
+            str(work_dir),
+        ]
+    else:
+        cmd = [
+            executable,
+            "channel",
+            "email",
+            "--transport",
+            "jmap",
+            "--inbox",
+            inbox,
+            "--jmap-url",
+            url,
+            "--password-file",
+            str(password_file),
+            "--cwd",
+            str(work_dir),
+        ]
     if acp_direct:
         cmd.append("--acp-direct")
     username = (jmap_username or "").strip()
-    if username and username != inbox:
+    if transport_name == "jmap" and username and username != inbox:
         cmd.extend(["--jmap-username", username])
-    if max_attachment_mb is not None:
+    if transport_name == "jmap" and max_attachment_mb is not None:
         cmd.extend(["--max-attachment-mb", str(max_attachment_mb)])
 
     for sender in allowed_senders:
@@ -708,6 +790,78 @@ def render_systemd_unit(
             "",
             "[Install]",
             "WantedBy=default.target",
+            "",
+        ]
+    )
+
+
+def render_mailbox_proxy_systemd_unit(
+    *,
+    socket_path: Path,
+    password_file: Path,
+    service_user: str,
+    allowed_uids: Sequence[int],
+    inbox: str,
+    jmap_url: str,
+    jmap_username: str | None = None,
+    executable: str = "quartz",
+    slug: str = "mailbox",
+) -> str:
+    """Render a systemd *system* unit for a mailbox proxy running as ``service_user``."""
+    for field_name, val in (
+        ("socket_path", str(socket_path)),
+        ("password_file", str(password_file)),
+        ("service_user", service_user),
+        ("inbox", inbox),
+        ("jmap_url", jmap_url),
+        ("executable", executable),
+        ("slug", slug),
+    ):
+        _reject_unit_newlines(field_name, val)
+    uids = [int(u) for u in allowed_uids]
+    if not uids or any(u < 0 for u in uids):
+        raise ValueError("allowed_uids must contain at least one non-negative UID")
+    if not jmap_url.strip():
+        raise ValueError("jmap_url is required for a mailbox proxy unit")
+    cmd = [
+        executable,
+        "channel",
+        "mailbox-proxy",
+        "--socket",
+        str(socket_path),
+        "--inbox",
+        inbox,
+        "--jmap-url",
+        jmap_url,
+        "--password-file",
+        str(password_file),
+    ]
+    username = (jmap_username or "").strip()
+    if username and username != inbox:
+        cmd.extend(["--jmap-username", username])
+    for uid in uids:
+        cmd.extend(["--allowed-uid", str(uid)])
+    exec_start = shlex.join(cmd).replace("\\", "\\\\").replace("%", "%%")
+    return "\n".join(
+        [
+            "[Unit]",
+            f"Description=Quartz mailbox proxy ({slug})",
+            "After=network-online.target",
+            "Wants=network-online.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            f"User={service_user}",
+            f"Group={service_user}",
+            f"RuntimeDirectory=quartz-mail-{slug}",
+            "RuntimeDirectoryMode=0755",
+            "Environment=MALLOC_ARENA_MAX=2",
+            f"ExecStart={exec_start}",
+            "Restart=always",
+            "RestartSec=5",
+            "",
+            "[Install]",
+            "WantedBy=multi-user.target",
             "",
         ]
     )
@@ -1127,6 +1281,7 @@ def _run_doctor_command(args: argparse.Namespace) -> None:
         jmap_url=args.jmap_url,
         jmap_username=args.jmap_username,
         password_file=args.password_file,
+        proxy_socket=getattr(args, "proxy_socket", None),
         state_db=args.state_db,
         allow_senders=tuple(s.strip().lower() for s in args.allow if s.strip()),
         verify_tls=not args.insecure_tls,
@@ -1146,6 +1301,12 @@ def _run_doctor_command(args: argparse.Namespace) -> None:
 
 
 def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if getattr(args, "repair_admin_rotate", False):
+        _run_admin_repair_setup_command(parser, args)
+        return
+    if getattr(args, "secure_proxy", False) and not getattr(args, "reset", False) and getattr(args, "mode", None) != "remote-node":
+        _run_secure_proxy_setup_command(parser, args)
+        return
     from quartz.channels.setup import SetupMode, run_channel_setup
 
     try:
@@ -1164,6 +1325,7 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             webmail=args.webmail,
             webmail_port=args.webmail_port,
             acp_direct=bool(getattr(args, "acp_direct", False)),
+            secure_proxy=bool(getattr(args, "secure_proxy", False)),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -1218,6 +1380,7 @@ async def _execute_provision_stalwart(
         bootstrap_stalwart,
         configure_stalwart,
         load_provision_spec,
+        raise_local_rate_limits,
         wait_for_stalwart_jmap,
     )
 
@@ -1225,7 +1388,22 @@ async def _execute_provision_stalwart(
     await wait_for_stalwart_jmap(url, admin_user, admin_pass, timeout_s=timeout_s)
     if phase == "bootstrap":
         res = await bootstrap_stalwart(url, admin_user, admin_pass, spec)
-        return {"phase": "bootstrap", "username": res.get("username", "")}
+        username = res.get("username", "")
+        cred_file = os.getenv("STALWART_ADMIN_CREDENTIALS_FILE", "").strip()
+        result: dict[str, object] = {"phase": "bootstrap", "username": username}
+        if cred_file:
+            secret = res.get("secret", "")
+            if secret:
+                write_private_file(
+                    Path(cred_file),
+                    json.dumps({"username": username, "password": secret, "domain": spec.domain}) + "\n",
+                    mode=0o600,
+                )
+                result["admin_credentials_file"] = cred_file
+        return result
+    if phase == "raise-rate-limits":
+        summary = await raise_local_rate_limits(url, admin_user, admin_pass)
+        return {"phase": "raise-rate-limits", **summary}
     if phase == "add-accounts":
         summary = await add_stalwart_accounts(url, admin_user, admin_pass, spec, allow_update=allow_update)
         return {"phase": "add-accounts", **summary}
@@ -1251,6 +1429,152 @@ def _run_provision_stalwart_command(parser: argparse.ArgumentParser, args: argpa
     print(json.dumps(result))
 
 
+def _run_mailbox_proxy_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    from quartz.channels.jmap import JmapAdapter, JmapConfig, load_password
+    from quartz.channels.mailbox_proxy import MailboxProxyServer
+
+    inbox = (args.inbox or "").strip()
+    if not inbox:
+        parser.error("--inbox is required for mailbox-proxy.")
+    jmap_url = (getattr(args, "jmap_url", None) or "").strip()
+    if not jmap_url:
+        parser.error("--jmap-url is required for mailbox-proxy (or set QUARTZ_JMAP_URL).")
+    username = (getattr(args, "jmap_username", None) or "").strip() or inbox
+    password = load_password(password_file=getattr(args, "password_file", None))
+    adapter = JmapAdapter(
+        JmapConfig(server_url=jmap_url, username=username, password=password, self_address=inbox)
+    )
+    allowed = {int(u) for u in (getattr(args, "allowed_uid", None) or [])} or {os.getuid()}
+
+    async def _serve() -> None:
+        server = MailboxProxyServer(adapter, Path(args.socket), allowed_uids=allowed)
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        installed: list[signal.Signals] = []
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with suppress(NotImplementedError, ValueError):
+                loop.add_signal_handler(sig, stop.set)
+                installed.append(sig)
+        await server.start()
+        print(
+            f"quartz mailbox-proxy listening on {args.socket} for {inbox} (allowed_uids={sorted(allowed)})",
+            file=sys.stderr,
+            flush=True,
+        )
+        try:
+            await stop.wait()
+        finally:
+            for sig in installed:
+                with suppress(NotImplementedError, ValueError):
+                    loop.remove_signal_handler(sig)
+            await server.close()
+            await adapter.close()
+
+    asyncio.run(_serve())
+
+
+def _run_secure_proxy_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    import getpass
+    import pwd
+
+    from quartz.channels.setup import (
+        _infer_domain_from_addresses,
+        _normalize_fqdn,
+        _resolve_quartz_bin,
+        detect_tailscale_fqdn,
+        generate_secure_proxy_apply_script,
+        write_private_file,
+    )
+
+    domain = (args.domain or _infer_domain_from_addresses(args.inbox, args.user_email) or "example.internal").strip()
+    user_email = (args.user_email or f"user@{domain}").strip()
+    inbox = (args.inbox or f"quartz@{domain}").strip()
+    hostname = _normalize_fqdn(args.hostname or detect_tailscale_fqdn() or "mail.local.ts.net")
+    port_suffix = f":{int(args.https_port)}" if getattr(args, "https_port", None) and int(args.https_port) != 443 else ""
+    jmap_url = f"https://{hostname}{port_suffix}"
+    extras = [str(x).strip() for x in (getattr(args, "extra_inbox", None) or []) if str(x).strip()]
+    agents: list[dict[str, Any]] = [{"inbox": inbox, "acp_direct": False}]
+    if getattr(args, "acp_direct", False):
+        agy_inbox = next(
+            (x for x in extras if "@" in x and x.rsplit("@", 1)[0].lower() == "agy"),
+            f"agy@{domain}",
+        )
+        if agy_inbox.lower() != inbox.lower():
+            agents.append({"inbox": agy_inbox, "acp_direct": True})
+    human_user = getpass.getuser()
+    try:
+        human_uid = int(pwd.getpwnam(human_user).pw_uid)
+    except (KeyError, AttributeError):
+        human_uid = os.getuid()
+    script = generate_secure_proxy_apply_script(
+        human_user=human_user,
+        human_home=Path.home(),
+        human_uid=human_uid,
+        user_email=user_email,
+        agents=agents,
+        jmap_url=jmap_url,
+        quartz_bin=_resolve_quartz_bin(None),
+        webmail=bool(getattr(args, "webmail", False)),
+        webmail_port=int(getattr(args, "webmail_port", 8505) or 8505),
+    )
+    out_dir = (args.output_dir or (Path.home() / ".quartz" / "channels")).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script_path = write_private_file(out_dir / "apply-secure-proxy.sh", script, mode=0o700)
+    print("Secure mailbox-proxy plan generated (no secrets written to your home directory).")
+    print(f"  Human mailbox: {user_email}")
+    for agent in agents:
+        print(f"  Agent mailbox: {agent['inbox']}{' (ACP direct)' if agent.get('acp_direct') else ''}")
+    print(f"  JMAP URL: {jmap_url}")
+    print("Next steps:")
+    print(f"  1. sudo {script_path}")
+    print("  2. quartz channel doctor")
+
+
+def _run_admin_repair_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    import getpass
+
+    from quartz.channels.secure_repair import generate_admin_repair_rotate_script
+    from quartz.channels.setup import (
+        _infer_domain_from_addresses,
+        _normalize_fqdn,
+        _resolve_quartz_bin,
+        detect_tailscale_fqdn,
+        write_private_file,
+    )
+
+    domain = (args.domain or _infer_domain_from_addresses(args.inbox, args.user_email) or "example.internal").strip()
+    user_email = (args.user_email or f"user@{domain}").strip()
+    inbox = (args.inbox or f"quartz@{domain}").strip()
+    hostname = _normalize_fqdn(args.hostname or detect_tailscale_fqdn() or "mail.local.ts.net")
+    extras = [str(x).strip() for x in (getattr(args, "extra_inbox", None) or []) if str(x).strip()]
+    agent_inboxes = [inbox]
+    if getattr(args, "acp_direct", False):
+        agy_inbox = next(
+            (x for x in extras if "@" in x and x.rsplit("@", 1)[0].lower() == "agy"),
+            f"agy@{domain}",
+        )
+        if agy_inbox.lower() != inbox.lower():
+            agent_inboxes.append(agy_inbox)
+    script = generate_admin_repair_rotate_script(
+        human_user=getpass.getuser(),
+        human_home=Path.home(),
+        domain=domain,
+        user_email=user_email,
+        agent_inboxes=agent_inboxes,
+        hostname=hostname,
+        quartz_bin=_resolve_quartz_bin(None),
+    )
+    out_dir = (args.output_dir or (Path.home() / ".quartz" / "channels")).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script_path = write_private_file(out_dir / "apply-admin-repair-rotate.sh", script, mode=0o700)
+    print("Admin repair + password rotation script generated (contains no secrets).")
+    print(f"  Admin account to create: admin@{domain} (password saved root-only by the apply script)")
+    print("Next steps:")
+    print(f"  1. sudo {script_path}")
+    print("  2. quartz channel doctor")
+    print(f"  3. Open https://{hostname}/admin/ and sign in as admin@{domain}")
+
+
 def _handle_channel_cli(argv: list[str]) -> None:
     """Dispatch `quartz channel <subcommand>` CLI invocations."""
     parser = build_parser()
@@ -1265,6 +1589,7 @@ def _handle_channel_cli(argv: list[str]) -> None:
         "setup": lambda: _run_setup_command(parser, args),
         "add-account": lambda: _run_add_account_command(parser, args),
         "provision-stalwart": lambda: _run_provision_stalwart_command(parser, args),
+        "mailbox-proxy": lambda: _run_mailbox_proxy_command(parser, args),
     }
     handler = dispatch.get(args.subcommand)
     if handler is not None:

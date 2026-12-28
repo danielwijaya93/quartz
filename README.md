@@ -220,22 +220,30 @@ Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) 
 
 ### Option 1: Private Self-Hosted Stalwart over Tailscale *(Recommended — Unlimited)*
 
-Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled, Let's Encrypt TLS via `tailscale cert`, JMAP for Quartz, IMAPS `993` + SMTPS `465` for Thunderbird) with **zero WebUI clicking**:
+Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled, Let's Encrypt TLS via `tailscale cert`, JMAP for Quartz, IMAPS `993` + SMTPS `465` for Thunderbird) with **zero WebUI clicking** and secure-by-default credential isolation:
+
+- A tiny **mailbox proxy** system service per agent mailbox runs as its own OS service account and is the only process that can read that mailbox's password (`/etc/quartz-channels/<slug>.password`).
+- The Quartz/Agy **worker** services run as your normal user and talk to their proxy over a peer-UID-checked Unix socket (`/run/quartz-mail-<slug>/<slug>.sock`). Agent tool calls cannot read mailbox passwords — including your human mailbox password, which only the Quartz Mail BFF (`quartzmail` service account) can read.
+- The apply script also persists the generated Stalwart admin credential to `/etc/stalwart-admin/bootstrap-admin.json`, installs the `/admin` Tailscale route, and raises local rate limits for private-server volume.
 
 ```bash
-# 1. Guided setup wizard (supports Docker Compose or Linux native systemd)
-quartz channel setup
+# 1. Generate the fresh secure setup (Linux native/systemd; --reset also wipes any existing Stalwart data after backup)
+quartz channel setup --secure-proxy --reset --yes   --domain example.internal   --user-email you@example.internal   --inbox quartz@example.internal   --extra-inbox agy@example.internal   --hostname <host>.<tailnet>.ts.net   --webmail
 
-# 2. Apply the generated Stalwart bootstrap script (native: apply-stalwart.sh, Docker: bootstrap.sh)
+# 2. Apply it (the one privileged step; creates service accounts, installs /etc credentials, starts proxies + workers)
 sudo ~/.quartz/channels/apply-stalwart.sh
 
-# 3. Start the user email daemon (and quartz-mail.service if --webmail was enabled) and verify end-to-end
-systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-email.service
-systemctl --user enable --now quartz-mail.service   # if --webmail was enabled
+# 3. Verify end-to-end
+quartz channel doctor
+quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service   # if you added a local agy gateway
 quartz channel doctor --send-test
 ```
 
-Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-generated Thunderbird login card, optional Quartz Mail URL (`https://<host>.<tailnet>.ts.net/mail/`), and secondary-machine command.
+Credentials after setup: mailbox passwords live only in the service-owned `/etc` files. Use `sudo cat /etc/stalwart-admin/stalwart-credentials.txt` for the Thunderbird login card, `sudo cat /etc/stalwart-admin/bootstrap-admin.json` for the Stalwart Admin UI login at `https://<host>.<tailnet>.ts.net/admin/`, and `sudo cat /etc/quartz-mail/webmail.password` if Thunderbird needs your human mailbox password. Never send these values through chat or email.
+
+> Existing installs: run `quartz channel setup --secure-proxy` (without `--reset`) to generate a migration apply script instead, then run it with `sudo` and re-run `quartz channel doctor`.
+>
+> Secure-proxy setup supports Linux/systemd hosts and macOS remote nodes. Docker installs still use the legacy direct-JMAP flow until their secure variant lands.
 
 <details>
 <summary>Non-interactive setup, adding a second machine, & proactive outbound threads</summary>
@@ -243,12 +251,13 @@ Open `~/.quartz/channels/stalwart-credentials.txt` (`0600`) for your auto-genera
 Non-interactive setup (Linux native with an extra Mac Mini mailbox + optional webmail):
 
 ```bash
-quartz channel setup \
+quartz channel setup --secure-proxy --reset \
   --mode stalwart-native \
   --domain example.internal \
   --user-email you@example.internal \
   --inbox quartz@example.internal \
-  --extra-inbox macmini@example.internal \
+  --extra-inbox agy@example.internal \
+  --hostname <host>.<tailnet>.ts.net \
   --webmail \
   --yes
 ```
@@ -281,6 +290,9 @@ quartz channel send \
   --attach report.pdf \
   --bind-current-session
 ```
+
+On secure-proxy installs, send through the local proxy instead of reading a password file:
+`quartz channel send --transport mailbox-proxy --proxy-socket /run/quartz-mail-quartz/quartz.sock --inbox quartz@example.internal --to you@example.internal --subject "Morning briefing" --body "Summary attached."`.
 
 Replying to that email in Thunderbird automatically resumes the exact bound Quartz session.
 
