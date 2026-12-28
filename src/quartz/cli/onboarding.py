@@ -229,7 +229,12 @@ def _print_next_steps() -> None:
     )
 
 
-async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
+async def _run_acp_setup(
+    cwd: Path,
+    *,
+    config_path: Path | None = None,
+    standalone: bool = True,
+) -> bool:
     """Interactive setup for driving an external ACP coding agent (e.g. `agy acp`)."""
     console_print("[bold]Direct ACP Agent Setup (agy acp)[/bold]")
     console_print(
@@ -258,7 +263,7 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
     )
     if not mode:
         console_print("[dim]Cancelled.[/dim]")
-        return
+        return False
 
     probe_cfg = acp_config_from_dict(
         {
@@ -284,7 +289,7 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
             "[dim]Install the agent CLI (or pass its path above), then run `agy acp --login` once in a terminal "
             "and re-run `quartz acp doctor`.[/dim]"
         )
-        return
+        return False
 
     console_print(
         f"[green]Connected to {escape(str(report.agent_name or report.command))} "
@@ -298,7 +303,7 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
         picked_model = await _pick_option("Default ACP model", model_opts, current=current.model or "")
         if picked_model is None:
             console_print("[dim]Cancelled.[/dim]")
-            return
+            return False
         chosen_model = picked_model or None
 
     chosen_thought: str | None = current.thought_level
@@ -310,7 +315,7 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
         )
         if picked_thought is None:
             console_print("[dim]Cancelled.[/dim]")
-            return
+            return False
         chosen_thought = picked_thought or None
 
     saved_path = write_acp_config(
@@ -325,21 +330,26 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
         path=config_path,
     )
     console_print(f"[green]Saved ACP config to {escape(str(saved_path))}.[/green]")
-    console_print("\n[bold]Next steps for direct ACP email gateway:[/bold]")
-    console_print("  [dim]1. Verify health anytime:[/dim] quartz acp doctor")
-    console_print(
-        "  [dim]2. Include agy@<domain> during `quartz channel setup` (extra inboxes prompt) "
-        "so `apply-stalwart.sh` installs both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.[/dim]"
-    )
+    if standalone:
+        console_print("\n[bold]Next steps for direct ACP email gateway:[/bold]")
+        console_print("  [dim]1. Verify health anytime:[/dim] quartz acp doctor")
+        console_print(
+            "  [dim]2. Run `quartz channel setup` (agy@<domain> will be pre-filled in Extra inboxes) "
+            "so `apply-stalwart.sh` installs both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.[/dim]"
+        )
+    return True
 
 
-async def _run_channel_setup_step() -> None:
+async def _run_channel_setup_step(*, include_agy: bool = False) -> None:
     """Run the interactive email channel setup and optionally apply the generated script."""
     from quartz.channels.setup import run_channel_setup
 
     console_print("\n[bold]Email channel setup (Stalwart + secure mailbox-proxy + Quartz Mail)[/bold]")
     try:
-        result = await asyncio.to_thread(run_channel_setup)
+        kwargs: dict[str, Any] = {}
+        if include_agy:
+            kwargs["default_extra_inboxes"] = ("agy",)
+        result = await asyncio.to_thread(run_channel_setup, **kwargs)
     except (KeyboardInterrupt, EOFError):
         console_print("[dim]Email channel setup cancelled.[/dim]")
         return
@@ -437,8 +447,9 @@ async def _run_full_setup(
         ],
         current="no",
     )
+    acp_configured = False
     if acp_choice == "yes":
-        await _run_acp_setup(cwd, config_path=acp_config_path)
+        acp_configured = await _run_acp_setup(cwd, config_path=acp_config_path, standalone=False)
 
     channel_choice = await _pick_option(
         "Set up private Email Channel (Stalwart + Quartz Mail webmail)?",
@@ -449,7 +460,7 @@ async def _run_full_setup(
         current="yes",
     )
     if channel_choice == "yes":
-        await _run_channel_setup_step()
+        await _run_channel_setup_step(include_agy=acp_configured)
 
     sudo_choice = await _pick_option(
         "Set up Mobile Biometric Sudo (`quartz sudo`)?",

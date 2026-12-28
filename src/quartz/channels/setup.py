@@ -2569,6 +2569,7 @@ def run_channel_setup(
     user_email: str | None = None,
     inbox: str | None = None,
     extra_inboxes: Sequence[str] = (),
+    default_extra_inboxes: Sequence[str] = (),
     https_port: int | None = None,
     reset: bool = False,
     yes: bool = False,
@@ -2695,9 +2696,14 @@ def run_channel_setup(
 
     eff_extras = list(extra_inboxes)
     if not eff_extras and not yes:
+        default_extra_str = ", ".join(
+            item if "@" in item else f"{item}@{eff_domain}"
+            for item in default_extra_inboxes
+            if str(item).strip()
+        )
         raw_extras = _prompt_value(
             "Extra inboxes (comma-separated, e.g. agy@example.internal, macmini@example.internal — optional)",
-            "",
+            default_extra_str,
             yes=False,
             input_fn=input_fn,
         )
