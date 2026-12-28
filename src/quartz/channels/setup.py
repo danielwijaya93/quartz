@@ -296,6 +296,25 @@ def _render_webmail_install_lines(
     return lines
 
 
+def _format_webmail_aliases(inboxes: Sequence[str], user_email: str) -> str:
+    """Build a comma-separated ``short:email`` alias spec for ``quartz-mail --aliases``."""
+    pairs: list[str] = []
+    seen: set[str] = set()
+    for addr in inboxes:
+        clean = str(addr).strip().lower()
+        if not clean or "@" not in clean:
+            continue
+        short = clean.split("@", 1)[0].strip()
+        if not short or short in seen:
+            continue
+        seen.add(short)
+        pairs.append(f"{short}:{clean}")
+    clean_user = str(user_email).strip().lower()
+    if clean_user and "me" not in seen:
+        pairs.append(f"me:{clean_user}")
+    return ",".join(pairs)
+
+
 def render_webmail_systemd_unit(
     *,
     webmail_bin: Path,
@@ -305,6 +324,7 @@ def render_webmail_systemd_unit(
     password_file: Path,
     stalwart_url: str = "http://127.0.0.1:8080",
     allowed_tailnet_users: Sequence[str] | None = None,
+    aliases: str | None = None,
 ) -> str:
     """Render a systemd user service unit for the standalone ``quartz-mail`` binary."""
     for field_name, val in (
@@ -336,6 +356,9 @@ def render_webmail_systemd_unit(
         reject_newlines("allowed_tailnet_users", user)
     if tailnet_users:
         exec_parts.extend(["--allowed-tailnet-users", ",".join(tailnet_users)])
+    if aliases and aliases.strip():
+        reject_newlines("aliases", aliases.strip())
+        exec_parts.extend(["--aliases", aliases.strip()])
     exec_start = " ".join(shlex.quote(p) for p in exec_parts)
     return "\n".join(
         [
@@ -367,6 +390,7 @@ def render_webmail_launchd_plist(
     log_dir: Path,
     stalwart_url: str = "http://127.0.0.1:8080",
     allowed_tailnet_users: Sequence[str] | None = None,
+    aliases: str | None = None,
 ) -> str:
     """Render a macOS launchd plist for the standalone ``quartz-mail`` binary."""
     args = [
@@ -389,6 +413,9 @@ def render_webmail_launchd_plist(
         reject_newlines("allowed_tailnet_users", user)
     if tailnet_users:
         args.extend(["--allowed-tailnet-users", ",".join(tailnet_users)])
+    if aliases and aliases.strip():
+        reject_newlines("aliases", aliases.strip())
+        args.extend(["--aliases", aliases.strip()])
     arg_lines = "\n".join(f"        <string>{xml_escape(a)}</string>" for a in args)
     stdout_log = xml_escape(str(log_dir / "quartz-mail.log"))
     stderr_log = xml_escape(str(log_dir / "quartz-mail.err.log"))
@@ -922,6 +949,9 @@ def generate_native_apply_script(
                 f'chown "$HUMAN_USER:$HUMAN_USER" "$HUMAN_HOME/.config/systemd/user/{_wname}"',
             ]
         if webmail:
+            _wm_aliases = str(_ctx.get("webmail_aliases") or "") or _format_webmail_aliases(
+                _agent_inboxes, _user_email
+            )
             _wm_unit = render_webmail_systemd_unit(
                 webmail_bin=webmail_bin,
                 port=webmail_port,
@@ -929,6 +959,7 @@ def generate_native_apply_script(
                 username=_user_email,
                 password_file=Path("/etc/quartz-mail/webmail.password"),
                 allowed_tailnet_users=[str(u) for u in (_ctx.get("webmail_allowed_tailnet_users") or [])] or None,
+                aliases=_wm_aliases or None,
             )
             _wm_unit = _wm_unit.replace("WantedBy=default.target", "WantedBy=multi-user.target")
             _wm_unit = _wm_unit.replace("Type=simple\n", "Type=simple\nUser=quartzmail\nGroup=quartzmail\n", 1)
@@ -1805,6 +1836,7 @@ def _setup_stalwart_server(
                     "human_uid": os.getuid(),
                     "user_email": norm_user_email,
                     "agent_inboxes": [norm_inbox] + [e for e in norm_extras if _secure_proxy_slug(e) == "agy"],
+                    "webmail_aliases": _format_webmail_aliases([norm_inbox, *norm_extras], norm_user_email),
                     "webmail_allowed_tailnet_users": [detect_tailscale_user_login()] if detect_tailscale_user_login() else [],
                 }
                 if secure_proxy
@@ -1892,6 +1924,7 @@ def _setup_stalwart_server(
     webmail_service_path: Path | None = None
     detected_tailnet_user = detect_tailscale_user_login()
     allowed_tailnet_users = [detected_tailnet_user] if detected_tailnet_user else None
+    webmail_aliases = _format_webmail_aliases([norm_inbox, *norm_extras], norm_user_email)
     if webmail and webmail_pw_file is not None and install_service:
         if is_macos:
             wm_plist = render_webmail_launchd_plist(
@@ -1902,6 +1935,7 @@ def _setup_stalwart_server(
                 password_file=webmail_pw_file,
                 log_dir=out_dir,
                 allowed_tailnet_users=allowed_tailnet_users,
+                aliases=webmail_aliases or None,
             )
             webmail_service_path = write_private_file(
                 launchd_agents_dir / WEBMAIL_LAUNCHD_PLIST_NAME,
@@ -1916,6 +1950,7 @@ def _setup_stalwart_server(
                 username=norm_user_email,
                 password_file=webmail_pw_file,
                 allowed_tailnet_users=allowed_tailnet_users,
+                aliases=webmail_aliases or None,
             )
             webmail_service_path = write_private_file(
                 systemd_unit_dir / WEBMAIL_SYSTEMD_UNIT_NAME,
@@ -2500,6 +2535,7 @@ def generate_secure_proxy_apply_script(
         wm_etc = Path("/etc/quartz-mail/webmail.password")
         wm_legacy = channels_dir / "webmail.password"
         legacy_files.append(str(wm_legacy))
+        wm_aliases = _format_webmail_aliases([str(a.get("inbox") or "") for a in agents], user_email)
         wm_unit = render_webmail_systemd_unit(
             webmail_bin=Path("/usr/local/bin/quartz-mail"),
             port=int(webmail_port),
@@ -2507,6 +2543,7 @@ def generate_secure_proxy_apply_script(
             username=user_email,
             password_file=wm_etc,
             allowed_tailnet_users=list(webmail_allowed_tailnet_users or []) or None,
+            aliases=wm_aliases or None,
         )
         wm_unit = wm_unit.replace("WantedBy=default.target", "WantedBy=multi-user.target")
         wm_unit = wm_unit.replace("Type=simple\n", "Type=simple\nUser=quartzmail\nGroup=quartzmail\n", 1)
