@@ -24,7 +24,12 @@ from rich.markup import escape
 from quartz._io import atomic_write_json
 from quartz.acp.config import acp_config_from_dict, default_acp_config_path, load_acp_config, load_raw_acp_config
 from quartz.acp.manager import AgyManager
-from quartz.core.providers_service import PROVIDERS, saved_provider_base_url
+from quartz.core.providers_service import (
+    PROVIDERS,
+    list_logged_in_providers,
+    load_model_config,
+    saved_provider_base_url,
+)
 from quartz.settings import load_settings, update_config_json
 from quartz.tui.modals import _pick_option, _pick_theme, _prompt_input
 from quartz.tui.provider_setup import _login_provider
@@ -379,9 +384,34 @@ async def _run_full_setup(
     acp_config_path: Path | None = None,
 ) -> None:
     """Guided end-to-end setup: provider/model, optional sandbox/theme, ACP, email channel, and mobile sudo."""
-    provider = await _login_provider(prompt_model=True)
-    if not provider:
-        return
+    logged_in = list_logged_in_providers()
+    provider: str | None = None
+    if logged_in:
+        saved_cfg = load_model_config()
+        saved_provider = saved_cfg.get("provider") if saved_cfg.get("provider") in logged_in else logged_in[0]
+        saved_model = saved_cfg.get("model") or ""
+        detail = f"{saved_provider}" + (f" / {saved_model}" if saved_model else "")
+        auth_choice = await _pick_option(
+            f"Provider authentication (logged in: {', '.join(logged_in)})",
+            [
+                ("keep", f"Keep existing credentials ({detail})", "Continue setup without re-entering API keys"),
+                ("login", "Log in / switch provider or default model", "Choose a provider, API key, or default model"),
+            ],
+            current="keep",
+        )
+        if not auth_choice:
+            console_print("[dim]Cancelled.[/dim]")
+            return
+        if auth_choice == "keep":
+            provider = str(saved_provider)
+        else:
+            provider = await _login_provider(prompt_model=True)
+            if not provider:
+                return
+    else:
+        provider = await _login_provider(prompt_model=True)
+        if not provider:
+            return
 
     env = detect_sandbox_env()
     if not env.in_sandbox:

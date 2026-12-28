@@ -147,6 +147,30 @@ async def _login_provider(
     env_key = os.getenv(env_var, "").strip() if env_var else ""
 
     spec = PROVIDERS[target_provider]
+    already_logged_in = target_provider in list_logged_in_providers()
+    if already_logged_in:
+        keep_choice = await _pick_option(
+            f"{spec.label} is already logged in",
+            [
+                ("keep", f"Keep existing {spec.label} credentials", "Continue with saved key from ~/.quartz/auth.json"),
+                ("replace", "Enter a new API key", "Replace saved key in ~/.quartz/auth.json"),
+            ],
+            current="keep",
+        )
+        if not keep_choice:
+            console_print("[dim]Cancelled.[/dim]")
+            return None
+        if keep_choice == "keep":
+            saved_cfg = load_model_config()
+            should_pick_model = (
+                prompt_model
+                if prompt_model is not None
+                else (target_provider == "custom" or not saved_cfg.get("model"))
+            )
+            if should_pick_model:
+                await _pick_and_save_default_model(target_provider)
+            return target_provider
+
     base_url: str | None = spec.base_url or None
     if target_provider == "custom":
         values = await _prompt_form(
