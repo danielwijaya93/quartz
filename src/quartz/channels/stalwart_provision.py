@@ -336,7 +336,15 @@ async def bootstrap_stalwart(
         responses = await _jmap_call(http, endpoint, auth, method_calls)
 
     result = responses.get("b1", {})
-    _check_set_errors("x:Bootstrap/set", result)
+    try:
+        _check_set_errors("x:Bootstrap/set", result)
+    except StalwartProvisionError as exc:
+        if "Invalid default domain" in str(exc):
+            raise StalwartProvisionError(
+                f"{exc} — Stalwart requires an IANA-recognized TLD (e.g. .internal, .network, .dev, .bot, .sh, .box) "
+                f"and rejects non-IANA TLDs (got {spec.domain!r})."
+            ) from exc
+        raise
     updated = result.get("updated")
     singleton = updated.get("singleton") if isinstance(updated, Mapping) else None
     if not isinstance(singleton, Mapping):

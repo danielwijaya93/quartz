@@ -2625,7 +2625,12 @@ def run_channel_setup(
     elif inferred_domain is not None:
         eff_domain = inferred_domain
     else:
-        eff_domain = _prompt_value("Mail domain", "example.internal", yes=yes, input_fn=input_fn)
+        eff_domain = _prompt_value(
+            "Mail domain (use .internal or any IANA TLD like .network/.dev/.bot)",
+            "example.internal",
+            yes=yes,
+            input_fn=input_fn,
+        )
 
     eff_user = user_email or _prompt_value(
         "Allowed sender email",
