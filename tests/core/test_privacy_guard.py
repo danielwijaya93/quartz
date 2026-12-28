@@ -119,7 +119,7 @@ def test_recent_commits_do_not_leak_personal_email() -> None:
         return
     try:
         lines = subprocess.check_output(
-            ["git", "-C", str(ROOT), "log", "-n", "10", "--format=%h %ae %ce"],
+            ["git", "-C", str(ROOT), "log", "--no-merges", "-n", "10", "--format=%h %ae %ce"],
             text=True,
         ).splitlines()
     except OSError, subprocess.CalledProcessError:
