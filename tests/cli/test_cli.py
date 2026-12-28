@@ -95,3 +95,58 @@ def test_empty_prompt_flag_rejected(monkeypatch: Any) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.main()
     assert exc_info.value.code == 2
+
+
+# --- dead-end error next steps (q-ux-simple) ---
+
+
+def test_mcp_list_empty_shows_how_to_add(tmp_path: Path, capsys: Any) -> None:
+    from quartz.cli.subcommands import _mcp_list
+
+    _mcp_list(tmp_path / "mcp.json")
+    out = capsys.readouterr().out
+    assert "No MCP servers configured" in out
+    assert "quartz mcp add <name> --url" in out
+    assert "quartz mcp add <name> --" in out
+
+
+def test_mcp_add_without_target_shows_concrete_examples(tmp_path: Path, capsys: Any) -> None:
+    from quartz.cli.subcommands import _handle_mcp_cli
+
+    with pytest.raises(SystemExit) as exc_info:
+        _handle_mcp_cli(["add", "foo"])
+    assert exc_info.value.code == 2
+    out = capsys.readouterr().out
+    squished = " ".join(out.split())
+    assert "--url https://example.com/mcp" in squished
+    assert "-- npx -y" in squished
+
+
+def test_mcp_enable_without_name_points_at_list(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    from quartz.cli.subcommands import _handle_mcp_cli
+
+    monkeypatch.setenv("MCP_CONFIG", str(tmp_path / "mcp.json"))
+    with pytest.raises(SystemExit) as exc_info:
+        _handle_mcp_cli(["enable"])
+    assert exc_info.value.code == 2
+    out = capsys.readouterr().out
+    assert "quartz mcp list" in out
+    assert "quartz mcp enable <name>" in out
+
+
+def test_resume_missing_named_session_names_it_and_suggests_continue(monkeypatch: Any, capsys: Any) -> None:
+    from quartz.errors import SessionNotFoundError
+
+    def _boom(_opts: Any) -> Any:
+        raise SessionNotFoundError(Path("/some/project"))
+
+    monkeypatch.setattr(cli, "build_runtime", _boom, raising=False)
+    monkeypatch.setattr(cli, "_short_path", lambda cwd: str(cwd), raising=False)
+    args = cli._build_arg_parser().parse_args(["-r", "nosuchsession", "-p", "hi"])
+    with pytest.raises(SystemExit) as exc_info:
+        cli._build_runtime(args)
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "nosuchsession" in combined
+    assert "quartz -c" in combined

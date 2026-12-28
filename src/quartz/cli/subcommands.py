@@ -120,6 +120,10 @@ def _mcp_list(cfg_path: Any) -> None:
     servers = load_raw_mcp_config(cfg_path)
     if not servers:
         console.print(f"[dim]No MCP servers configured in {cfg_path}[/dim]")
+        console.print(
+            "Add one with `quartz mcp add <name> --url <url>` or "
+            "`quartz mcp add <name> -- <command> args...`, then run `quartz mcp list` to confirm."
+        )
         return
     for name, spec in sorted(servers.items()):
         enabled = spec.get("enabled", True) is not False
@@ -149,7 +153,10 @@ def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
     target_enabled = args.action == "enable"
     targets = sorted(load_raw_mcp_config(cfg_path).keys()) if args.all else list(args.names)
     if not targets:
-        console.print("[red]Error: specify server name(s) or --all[/red]")
+        console.print(
+            "[red]Error: specify server name(s) or --all (e.g. `quartz mcp enable <name>`); "
+            "run `quartz mcp list` to see configured names[/red]"
+        )
         sys.exit(2)
     missing = [n for n in targets if not set_mcp_server_enabled(n, target_enabled, cfg_path)]
     verb = "Enabled" if target_enabled else "Disabled"
@@ -157,7 +164,10 @@ def _mcp_toggle(args: argparse.Namespace, cfg_path: Any) -> None:
     if updated:
         console.print(f"[green]{verb} MCP server(s): {escape(', '.join(updated))}[/green]")
     if missing:
-        console.print(f"[red]Not found in {escape(str(cfg_path))}: {escape(', '.join(missing))}[/red]")
+        console.print(
+            f"[red]Not found in {escape(str(cfg_path))}: {escape(', '.join(missing))}. "
+            "Run `quartz mcp list` to see configured names.[/red]"
+        )
         sys.exit(1)
 
 
@@ -174,7 +184,11 @@ def _mcp_add(args: argparse.Namespace, cfg_path: Any) -> None:
     else:
         cmd_parts = list(args.cmd[1:]) if args.cmd and args.cmd[0] == "--" else list(args.cmd)
         if not cmd_parts:
-            console.print("[red]Error: provide --url or a stdio command (e.g. -- npx ...)[/red]")
+            console.print(
+                "[red]Error: provide --url or a stdio command, e.g. "
+                "`quartz mcp add <name> --url https://example.com/mcp` or "
+                "`quartz mcp add <name> -- npx -y <package>`[/red]"
+            )
             sys.exit(2)
         spec["command"] = cmd_parts[0]
         if len(cmd_parts) > 1:
@@ -200,10 +214,17 @@ def _mcp_login(args: argparse.Namespace, cfg_path: Any) -> None:
     servers = load_raw_mcp_config(cfg_path)
     target_spec = servers.get(args.name)
     if target_spec is None:
-        console.print(f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}[/red]")
+        console.print(
+            f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}. "
+            "Run `quartz mcp list` to see configured names.[/red]"
+        )
         sys.exit(1)
     if "url" not in target_spec:
-        console.print(f"[red]MCP server '{escape(args.name)}' is not an HTTP server.[/red]")
+        console.print(
+            f"[red]MCP server '{escape(args.name)}' is not an HTTP server, so OAuth login does not apply. "
+            "For stdio servers pass credentials with `--env KEY=VALUE` on `quartz mcp add`; "
+            "for HTTP servers re-add with `--url`.[/red]"
+        )
         sys.exit(2)
     try:
         asyncio.run(
@@ -235,7 +256,10 @@ def _handle_mcp_cli(argv: list[str]) -> None:
             if remove_mcp_server(args.name, cfg_path):
                 console.print(f"[green]Removed MCP server '{escape(args.name)}' from {escape(str(cfg_path))}[/green]")
             else:
-                console.print(f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}[/red]")
+                console.print(
+                    f"[red]MCP server '{escape(args.name)}' not found in {escape(str(cfg_path))}. "
+                    "Run `quartz mcp list` to see configured names.[/red]"
+                )
                 sys.exit(1)
         case "enable" | "disable":
             _mcp_toggle(args, cfg_path)

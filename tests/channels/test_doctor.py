@@ -14,8 +14,10 @@ import pytest
 
 from quartz.channels.cli import render_systemd_unit
 from quartz.channels.doctor import (
+    DoctorCheck,
     DoctorOptions,
     DoctorProbes,
+    DoctorReport,
     parse_launchd_plist_args,
     parse_systemd_unit_execstart,
     run_channel_doctor,
@@ -766,3 +768,25 @@ def test_doctor_reads_channel_config_registry_first(tmp_path: Path) -> None:
     checks = _checks_by_name(report)
     assert checks["config"].status == "pass"
     assert checks["config"].details["sources"]["inbox"] == "config"
+
+
+def test_doctor_format_text_failed_shows_next_step() -> None:
+    report = DoctorReport(
+        transport="jmap",
+        inbox=None,
+        server_url=None,
+        checks=(DoctorCheck(name="config", status="fail", summary="missing"),),
+    )
+    text = report.format_text()
+    assert "Summary: FAILED" in text
+    assert "Next: fix the first [FAIL] above, then re-run `quartz channel doctor`." in text
+
+
+def test_doctor_format_text_ok_has_no_next_step() -> None:
+    report = DoctorReport(
+        transport="jmap",
+        inbox=None,
+        server_url=None,
+        checks=(DoctorCheck(name="config", status="pass", summary="ok"),),
+    )
+    assert "Next:" not in report.format_text()
