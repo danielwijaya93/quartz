@@ -606,7 +606,7 @@ def build_channel_adapter(
         socket_path = getattr(args, "proxy_socket", None)
         if not socket_path:
             parser.error("--proxy-socket is required when --transport mailbox-proxy.")
-        return ProxyMailboxAdapter(Path(socket_path), name="email", self_address=inbox)
+        return ProxyMailboxAdapter(Path(socket_path), name="email", self_address=inbox, reconnect=True)
     from quartz.channels.jmap import DEFAULT_MAX_ATTACHMENT_BYTES, JmapAdapter, JmapConfig, load_password
 
     jmap_url = (getattr(args, "jmap_url", None) or "").strip()

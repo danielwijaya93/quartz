@@ -834,7 +834,12 @@ def generate_native_apply_script(
         _agent_inboxes = [str(a) for a in (_ctx.get("agent_inboxes") or [])]
         _targets: dict[str, tuple[str, str]] = {}
         if webmail:
-            _targets["daniel"] = ("/etc/quartz-mail/webmail.password", "quartzmail")
+            _user_local = (
+                _user_email.rsplit("@", 1)[0].strip().lower()
+                if "@" in _user_email
+                else (_user_email.strip().lower() or "user")
+            )
+            _targets[_user_local] = ("/etc/quartz-mail/webmail.password", "quartzmail")
         _proxy_units: list[str] = []
         _worker_units: list[str] = []
         _sockets: list[str] = []

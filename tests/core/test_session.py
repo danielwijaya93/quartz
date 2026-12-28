@@ -180,7 +180,11 @@ def test_latest_id_skips_channel_sessions(tmp_path: Path) -> None:
     cli.save_messages([{"role": "user", "content": "terminal work"}])
     chan = Session.create(tmp_path, sessions_dir=sessions_dir, origin=ORIGIN_CHANNEL)
     assert chan.origin == ORIGIN_CHANNEL
-    chan.save_messages([{"role": "user", "content": "[channel:email from:daniel@q.network]\n\nemail work"}])
+    chan.save_messages([{"role": "user", "content": "[channel:email from:user@example.internal]\n\nemail work"}])
+    # Ensure deterministic mtime ordering when both sessions are created within the same second.
+    chan_file = sessions_dir / f"{chan.id}.jsonl"
+    st = chan_file.stat()
+    os.utime(chan_file, (st.st_atime + 2.0, st.st_mtime + 2.0))
     assert Session.latest_id(cwd=tmp_path, sessions_dir=sessions_dir) == cli.id
     assert Session.latest_id(cwd=tmp_path, sessions_dir=sessions_dir, origins=(ORIGIN_CLI, ORIGIN_CHANNEL)) == chan.id
     listed = Session.list_for_cwd(tmp_path, sessions_dir=sessions_dir, origins=(ORIGIN_CLI,))
@@ -196,7 +200,7 @@ def test_legacy_channel_prefix_reindexes_as_channel(tmp_path: Path) -> None:
         "20261228-022034-b5aa71",
         tmp_path,
         [
-            {"role": "user", "content": '[channel:email from:daniel@q.network subject:"x"]\n\nhello'},
+            {"role": "user", "content": '[channel:email from:user@example.internal subject:"x"]\n\nhello'},
             {"role": "assistant", "content": "reply"},
         ],
         origin=ORIGIN_CLI,

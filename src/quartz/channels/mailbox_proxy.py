@@ -187,6 +187,8 @@ class _RpcConnection:
         self._id_lock = threading.Lock()
         self._send_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._event_task: asyncio.Task[Any] | None = None
         self.closed = False
 
     async def _write(self, obj: Mapping[str, Any]) -> None:
@@ -233,7 +235,29 @@ class _RpcConnection:
             raise ConnectionError("mailbox proxy connection is closed")
         await self._write({"type": "event", **dict(payload)})
 
+    async def _run_events(self) -> None:
+        while True:
+            obj = await self._event_queue.get()
+            try:
+                if self._on_event is not None:
+                    result = self._on_event(obj)
+                    if asyncio.iscoroutine(result):
+                        await result
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("mailbox proxy event handler failed")
+            finally:
+                self._event_queue.task_done()
+
+    async def drain_events(self) -> None:
+        """Wait until all events queued so far have finished executing."""
+        if self._event_task is not None and not self._event_task.done():
+            await self._event_queue.join()
+
     async def run(self) -> None:
+        if self._on_event is not None and self._event_task is None:
+            self._event_task = asyncio.create_task(self._run_events())
         try:
             while not self.closed:
                 obj = await self._read_frame()
@@ -254,12 +278,7 @@ class _RpcConnection:
                     self._tasks.add(task)
                     task.add_done_callback(self._tasks.discard)
                 elif kind == "event" and self._on_event is not None:
-                    try:
-                        result = self._on_event(obj)
-                        if asyncio.iscoroutine(result):
-                            await result
-                    except Exception:
-                        logger.exception("mailbox proxy event handler failed")
+                    self._event_queue.put_nowait(obj)
                 # unknown frames are ignored
         finally:
             self.close()
@@ -293,6 +312,8 @@ class _RpcConnection:
         self._pending.clear()
         for task in list(self._tasks):
             task.cancel()
+        if self._event_task is not None and not self._event_task.done():
+            self._event_task.cancel()
         with contextlib.suppress(Exception):
             self._writer.close()
 
@@ -387,6 +408,9 @@ class MailboxProxyServer:
         self._server: asyncio.Server | None = None
         self._op_lock = asyncio.Lock()
         self._connections: set[_RpcConnection] = set()
+        self._active_start_conn: _RpcConnection | None = None
+        self._active_start_task: asyncio.Task[Any] | None = None
+        self._active_start_filters: tuple[Any, Any] = (None, None)
 
     async def start(self) -> None:
         self._socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -436,39 +460,59 @@ class MailboxProxyServer:
                 return _session_to_dict(session)
             if method == "catch_up":
                 async with self._op_lock:
-                    prev = _install_filter_bridges(adapter, conn, has_known=bool(args.get("has_known")), has_unknown=bool(args.get("has_unknown")))
+                    _install_filter_bridges(adapter, conn, has_known=bool(args.get("has_known")), has_unknown=bool(args.get("has_unknown")))
                     try:
                         return {"count": int(await adapter.catch_up(_push_handler))}
                     finally:
-                        _restore_filter_bridges(adapter, *prev)
+                        _restore_filter_bridges(adapter, *self._active_start_filters)
             if method == "start":
                 if state.get("start_task") is not None and not state["start_task"].done():
                     raise RuntimeError("mailbox proxy start already active on this connection")
-                prev = _install_filter_bridges(adapter, conn, has_known=bool(args.get("has_known")), has_unknown=bool(args.get("has_unknown")))
+                async with self._op_lock:
+                    prev_task = self._active_start_task
+                    if prev_task is not None and not prev_task.done():
+                        prev_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await prev_task
+                    _install_filter_bridges(
+                        adapter,
+                        conn,
+                        has_known=bool(args.get("has_known")),
+                        has_unknown=bool(args.get("has_unknown")),
+                    )
+                    self._active_start_conn = conn
+                    self._active_start_filters = (
+                        getattr(adapter, "_is_known", None),
+                        getattr(adapter, "_filter_unknown", None),
+                    )
 
-                async def _run_start() -> None:
-                    try:
-                        await adapter.start(_push_handler)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        logger.warning("mailbox proxy adapter start ended with error: %s", exc)
+                    async def _run_start() -> None:
+                        try:
+                            await adapter.start(_push_handler)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            logger.warning("mailbox proxy adapter start ended with error: %s", exc)
+                            with contextlib.suppress(Exception):
+                                await conn.send_event({"event": "closed", "error": f"{type(exc).__name__}: {exc}"})
+                            return
                         with contextlib.suppress(Exception):
-                            await conn.send_event({"event": "closed", "error": f"{type(exc).__name__}: {exc}"})
-                        return
-                    with contextlib.suppress(Exception):
-                        await conn.send_event({"event": "closed"})
-                    return
-                    # finally handled below via wrapper task
-                async def _run_start_wrapped() -> None:
-                    try:
-                        await _run_start()
-                    finally:
-                        _restore_filter_bridges(adapter, *prev)
-                        state["start_task"] = None
+                            await conn.send_event({"event": "closed"})
 
-                task = asyncio.create_task(_run_start_wrapped())
-                state["start_task"] = task
+                    async def _run_start_wrapped() -> None:
+                        try:
+                            await _run_start()
+                        finally:
+                            if self._active_start_conn is conn:
+                                self._active_start_conn = None
+                                self._active_start_task = None
+                                self._active_start_filters = (None, None)
+                                _restore_filter_bridges(adapter, None, None)
+                            state["start_task"] = None
+
+                    task = asyncio.create_task(_run_start_wrapped())
+                    state["start_task"] = task
+                    self._active_start_task = task
                 return {"started": True}
             if method == "stop":
                 # Client disconnect: cancel only this connection's subscription.
@@ -600,16 +644,20 @@ class ProxyMailboxAdapter:
         name: str = "email",
         self_address: str = "",
         request_timeout: float = 120.0,
+        reconnect: bool = False,
     ) -> None:
         self._socket_path = Path(socket_path)
         self._name = name
         self._self_address = self_address
         self._request_timeout = request_timeout
+        self._reconnect = reconnect
         self._conn: _RpcConnection | None = None
+        self._connect_lock = asyncio.Lock()
         self._reader_task: asyncio.Task[Any] | None = None
         self._handler: MessageHandler | None = None
         self._closed_event = asyncio.Event()
         self._closed_event.set()
+        self._stopping = False
         self._is_known: Callable[[str], bool] | None = None
         self._filter_unknown: Callable[[Sequence[str]], list[str]] | None = None
 
@@ -640,38 +688,49 @@ class ProxyMailboxAdapter:
             except Exception:
                 logger.exception("mailbox proxy message handler failed")
         elif event == "closed":
+            err = obj.get("error")
+            if err:
+                logger.warning("mailbox proxy stream closed with error: %s", err)
             self._closed_event.set()
 
     async def _ensure_connected(self) -> _RpcConnection:
         if self._conn is not None and not self._conn.closed:
             return self._conn
-        reader, writer = await asyncio.open_unix_connection(str(self._socket_path))
-        conn = _RpcConnection(reader, writer, on_request=self._handle_reverse, on_event=self._on_event)
-        self._conn = conn
-        self._reader_task = asyncio.create_task(conn.run())
-        self._reader_task.add_done_callback(lambda _t: self._closed_event.set())
-        if not self._self_address:
-            try:
-                info = await conn.call("info", {}, timeout=10.0)
-                if isinstance(info, Mapping):
-                    if not self._name:
-                        self._name = str(info.get("name") or "email")
-                    self._self_address = str(info.get("self_address") or "")
-            except Exception:
-                logger.debug("mailbox proxy info lookup failed", exc_info=True)
-        return conn
+        async with self._connect_lock:
+            if self._conn is not None and not self._conn.closed:
+                return self._conn
+            reader, writer = await asyncio.open_unix_connection(str(self._socket_path))
+            conn = _RpcConnection(reader, writer, on_request=self._handle_reverse, on_event=self._on_event)
+            self._conn = conn
+            self._reader_task = asyncio.create_task(conn.run())
+            self._reader_task.add_done_callback(lambda _t: self._closed_event.set())
+            if not self._self_address:
+                try:
+                    info = await conn.call("info", {}, timeout=10.0)
+                    if isinstance(info, Mapping):
+                        if not self._name:
+                            self._name = str(info.get("name") or "email")
+                        self._self_address = str(info.get("self_address") or "")
+                except Exception:
+                    logger.debug("mailbox proxy info lookup failed", exc_info=True)
+            return conn
 
     async def _handle_reverse(self, method: str, args: dict[str, Any]) -> Any:
         if method == "filter_known":
             mid = str(args.get("id") or "")
-            return bool(self._is_known(mid)) if self._is_known is not None else False
+            if self._is_known is None:
+                return False
+            return bool(await asyncio.to_thread(self._is_known, mid))
         if method == "filter_unknown":
             ids = [str(x) for x in (args.get("ids") or [])]
             if self._filter_unknown is None:
                 if self._is_known is None:
                     return ids
-                return [mid for mid in ids if not self._is_known(mid)]
-            return [str(x) for x in self._filter_unknown(ids)]
+                is_known = self._is_known
+                return await asyncio.to_thread(lambda: [mid for mid in ids if not is_known(mid)])
+            filter_unknown = self._filter_unknown
+            result = await asyncio.to_thread(filter_unknown, ids)
+            return [str(x) for x in result]
         raise RuntimeError(f"unknown reverse mailbox proxy method: {method}")
 
     async def _call(self, method: str, args: dict[str, Any] | None = None) -> Any:
@@ -686,22 +745,47 @@ class ProxyMailboxAdapter:
         prev = self._handler
         self._handler = on_message
         try:
-            result = await self._call(
+            conn = await self._ensure_connected()
+            result = await conn.call(
                 "catch_up",
                 {"has_known": self._is_known is not None, "has_unknown": self._filter_unknown is not None},
+                timeout=self._request_timeout,
             )
+            await conn.drain_events()
             return int((result or {}).get("count") or 0)
         finally:
             self._handler = prev
 
     async def start(self, on_message: MessageHandler) -> None:
         self._handler = on_message
-        self._closed_event.clear()
-        await self._call(
-            "start",
-            {"has_known": self._is_known is not None, "has_unknown": self._filter_unknown is not None},
-        )
-        await self._closed_event.wait()
+        self._stopping = False
+        backoff = 1.0
+        while not self._stopping:
+            self._closed_event.clear()
+            try:
+                await self._call(
+                    "start",
+                    {"has_known": self._is_known is not None, "has_unknown": self._filter_unknown is not None},
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self._stopping or not self._reconnect:
+                    raise
+                logger.warning("mailbox proxy start failed (%s); retrying in %.1fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 15.0)
+                continue
+            backoff = 1.0
+            await self._closed_event.wait()
+            if self._stopping or not self._reconnect:
+                return
+            logger.warning("mailbox proxy connection closed unexpectedly; reconnecting in %.1fs", backoff)
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2.0, 15.0)
 
     async def _serialize_attachments(
         self, attachments: tuple[OutboundAttachment, ...]
@@ -769,6 +853,7 @@ class ProxyMailboxAdapter:
         return dest
 
     async def close(self) -> None:
+        self._stopping = True
         conn = self._conn
         self._conn = None
         self._closed_event.set()

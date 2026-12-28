@@ -169,7 +169,7 @@ stalwart-cli create Account/User \
   --field name=user \
   --field domainId="$DOMAIN_ID" \
   --field description="User personal inbox" \
-  --field 'credentials={"0":{"@type":"Password","secret":"<STRONG_DANIEL_PASSWORD>"}}'
+  --field 'credentials={"0":{"@type":"Password","secret":"<STRONG_USER_PASSWORD>"}}'
 
 stalwart-cli create Account/User \
   --field name=quartz \

@@ -83,8 +83,29 @@ def _tracked_text_files() -> list[Path]:
     return files
 
 
+_SKIP_PERSONAL_NAME_FILES = frozenset({"LICENSE", "pyproject.toml", _SELF_REL})
+_GITHUB_REPO_REF_RE = re.compile(r"(?:github\.com/|@users\.noreply\.github\.com|[A-Za-z0-9_-]+/quartz(?:-mail)?)", re.IGNORECASE)
+
+
+def _author_personal_tokens() -> list[str]:
+    """Derive personal name tokens dynamically from pyproject.toml authors without embedding them here."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    tokens: set[str] = set()
+    for entry in data.get("project", {}).get("authors") or []:
+        name = str(entry.get("name") or "")
+        for part in re.findall(r"[A-Za-z]{4,}", name):
+            tokens.add(part.lower())
+    return sorted(tokens)
+
+
 def test_no_personal_identities_or_secrets_in_tracked_files() -> None:
     findings: list[str] = []
+    personal_tokens = _author_personal_tokens()
+    personal_re = (
+        re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(t) for t in personal_tokens) + r")(?![A-Za-z0-9])", re.IGNORECASE)
+        if personal_tokens
+        else None
+    )
     for path in _tracked_text_files():
         rel = path.relative_to(ROOT).as_posix()
         if rel == _SELF_REL:
@@ -100,6 +121,11 @@ def test_no_personal_identities_or_secrets_in_tracked_files() -> None:
                 findings.append(f"{rel}: non-synthetic home path ({m.group(0)!r})")
         for m in _SECRET_RE.finditer(text):
             findings.append(f"{rel}: secret/key material matched ({m.group(0)[:12]}...)")
+        if personal_re is not None and rel not in _SKIP_PERSONAL_NAME_FILES:
+            # Strip GitHub repo URLs / noreply handles (e.g. github.com/<owner>/quartz) before scanning.
+            scrubbed = _GITHUB_REPO_REF_RE.sub("", text)
+            for m in personal_re.finditer(scrubbed):
+                findings.append(f"{rel}: author personal name token leaked ({m.group(0)!r})")
     assert findings == [], "Privacy/secret guard failed:\n" + "\n".join(findings)
 
 

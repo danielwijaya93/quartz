@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import builtins
 import symtable
-from collections.abc import Container, Iterator
+from collections.abc import Container
 from pathlib import Path
 
 _STD_MODULE_DUNDERS: frozenset[str] = frozenset(
@@ -36,12 +36,6 @@ def module_bound_names(table: symtable.SymbolTable) -> set[str]:
         for s in table.get_symbols()
         if s.is_assigned() or s.is_imported() or s.is_namespace() or s.is_parameter()
     }
-
-
-def _walk_tables(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
-    yield table
-    for child in table.get_children():
-        yield from _walk_tables(child)
 
 
 def unresolved_global_names(

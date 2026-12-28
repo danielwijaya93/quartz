@@ -46,9 +46,9 @@ def generate_admin_repair_rotate_script(
     human_home = Path(human_home)
     q = shlex.quote
     user_local = user_email.rsplit("@", 1)[0].strip().lower()
-    # account tuples: (localpart, env var, service user, etc credential path, is_admin)
-    accounts: list[tuple[str, str, str, str, bool]] = [
-        (user_local, "DANIEL_PW", "quartzmail", "/etc/quartz-mail/webmail.password", False)
+    # account tuples: (localpart, slug, env var, service user, etc credential path, is_admin)
+    accounts: list[tuple[str, str, str, str, str, bool]] = [
+        (user_local, user_local, "USER_PW", "quartzmail", "/etc/quartz-mail/webmail.password", False)
     ]
     seen = {user_local}
     for addr in agent_inboxes:
@@ -59,13 +59,13 @@ def generate_admin_repair_rotate_script(
         slug = _secure_proxy_slug(str(addr))
         svc = _secure_service_user(slug)
         var = slug.upper().replace("-", "_") + "_PW"
-        accounts.append((local, var, svc, f"/etc/quartz-channels/{slug}.password", False))
-    accounts.append(("admin", "ADMIN_PW", "", "", True))
+        accounts.append((local, slug, var, svc, f"/etc/quartz-channels/{slug}.password", False))
+    accounts.append(("admin", "admin", "ADMIN_PW", "", "", True))
 
-    pw_vars = [a[1] for a in accounts] + ["RECOVERY_PW"]
+    pw_vars = [a[2] for a in accounts] + ["RECOVERY_PW"]
     spec_accounts = [
         {"name": local, "password_env": var, **({"roles": "Admin"} if is_admin else {})}
-        for (local, var, _svc, _etc, is_admin) in accounts
+        for (local, _slug, var, _svc, _etc, is_admin) in accounts
     ]
     lines: list[str] = [
         "#!/usr/bin/env bash",
@@ -136,13 +136,13 @@ def generate_admin_repair_rotate_script(
     lines.extend(_render_native_recovery_helpers(log_prefix="stalwart-repair", restart_service_on_cleanup=True))
     proxy_units: list[str] = []
     worker_units: list[str] = []
-    for local, _var, _svc, _etc, is_admin in accounts:
+    for local, slug, _var, _svc, _etc, is_admin in accounts:
         if is_admin:
             continue
         if local == user_local:
             continue
-        proxy_units.append(f"quartz-proxy-{local}.service")
-        worker_units.append(ACP_SYSTEMD_UNIT_NAME if local == "agy" else SYSTEMD_UNIT_NAME)
+        proxy_units.append(f"quartz-proxy-{slug}.service")
+        worker_units.append(ACP_SYSTEMD_UNIT_NAME if slug == "agy" else SYSTEMD_UNIT_NAME)
     lines += [
         "echo '==> Stopping Quartz mail services...'",
         "systemctl stop " + " ".join(dict.fromkeys(proxy_units)) + " quartz-mail.service 2>/dev/null || true",
@@ -156,13 +156,13 @@ def generate_admin_repair_rotate_script(
         "stop_recovery",
         "echo '==> Installing rotated credentials...'",
     ]
-    for local, var, svc, etc_path, is_admin in accounts:
+    for _local, slug, var, svc, etc_path, is_admin in accounts:
         if is_admin or not etc_path:
             continue
         lines.append(
             f'printf \'%s\\n\' "${var}" | install -o {svc} -g {svc} -m 0600 /dev/stdin {etc_path}'
         )
-        if local == "quartz":
+        if slug == "quartz":
             lines.append(
                 f'if id sudobroker >/dev/null 2>&1; then setfacl -m u:sudobroker:r--,m::r-- {etc_path} || true; fi'
             )
@@ -252,7 +252,7 @@ def generate_macos_remote_secure_apply_script(
         'install -d -o "$SVC" -g "$SVC" -m 0755 "/Library/Quartz/home/$SLUG"',
         f'REALBIN="$(python3 -c \'import os,sys; print(os.path.realpath(sys.argv[1]))\' {q(quartz_bin)})"',
         'P="$REALBIN"',
-        'while [ "$P" != "$HUMAN_HOME" ]; do P="$(dirname "$P")"; chmod +a "$SVC allow search" "$P" 2>/dev/null || true; done',
+        'while [ "$P" != "/" ] && [ "$P" != "$HUMAN_HOME" ]; do P="$(dirname "$P")"; chmod +a "$SVC allow search" "$P" 2>/dev/null || true; done',
         'install -d -o "$SVC" -g "$SVC" -m 0755 "/Library/Quartz/channels" "/Library/Quartz/logs" "/Library/Quartz/home/$SLUG" "$SOCKET_DIR"',
         'install -o "$SVC" -g "$SVC" -m 0600 "$STAGING_PW" "$ETC_CRED"',
         "cat > \"$PROXY_PLIST\" <<'UNIT'",

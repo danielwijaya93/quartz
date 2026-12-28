@@ -258,7 +258,7 @@ def test_build_adapter_mailbox_proxy() -> None:
             "--inbox",
             "quartz@q.network",
             "--allow",
-            "daniel@q.network",
+            "user@example.internal",
         ]
     )
     adapter = build_channel_adapter(parser, args, inbox="quartz@q.network")
@@ -330,7 +330,7 @@ def test_setup_secure_proxy_cli_writes_apply_script(tmp_path: Path, capsys) -> N
             "--domain",
             "q.network",
             "--user-email",
-            "daniel@q.network",
+            "user@example.internal",
             "--inbox",
             "quartz@q.network",
             "--extra-inbox",
@@ -377,7 +377,7 @@ def test_doctor_resolves_mailbox_proxy_unit(tmp_path: Path) -> None:
     unit.write_text(
         "[Service]\n"
         f"ExecStart=quartz channel email --transport mailbox-proxy --proxy-socket {sock} "
-        "--inbox quartz@q.network --allow daniel@q.network\n"
+        "--inbox quartz@q.network --allow user@example.internal\n"
     )
     parsed = parse_systemd_unit_execstart(unit)
     assert parsed["transport"] == "mailbox-proxy"
@@ -407,7 +407,7 @@ async def test_doctor_discovery_via_proxy(tmp_path: Path) -> None:
         jmap_username=None,
         password_file=tmp_path / "unused.password",
         state_db=tmp_path / "state.db",
-        allow_senders=("daniel@q.network",),
+        allow_senders=("user@example.internal",),
         unit_path=tmp_path / "quartz-channel-email.service",
         launchd_plist_path=tmp_path / "com.quartz.channel.email.plist",
         service_kind="systemd",
@@ -538,7 +538,7 @@ def test_setup_repair_cli_writes_script(tmp_path: Path, capsys) -> None:
             "--domain",
             "q.network",
             "--user-email",
-            "daniel@q.network",
+            "user@example.internal",
             "--inbox",
             "quartz@q.network",
             "--extra-inbox",
@@ -592,7 +592,7 @@ def test_setup_secure_fresh_generates_proxy_layout(tmp_path: Path) -> None:
         yes=True,
         hostname="mail.example.ts.net",
         domain="q.network",
-        user_email="daniel@q.network",
+        user_email="user@q.network",
         inbox="quartz@q.network",
         extra_inboxes=("agy@q.network",),
         output_dir=out_dir,
@@ -653,7 +653,7 @@ def test_render_launchd_mailbox_proxy_worker_and_daemon() -> None:
 
     worker = render_launchd_plist(
         inbox="testmac@q.network",
-        allowed_senders=["daniel@q.network"],
+        allowed_senders=["user@example.internal"],
         transport="mailbox-proxy",
         proxy_socket=Path("/tmp/quartz-mail-testmac/testmac.sock"),
         label="com.quartz.channel.testmac",
@@ -692,9 +692,9 @@ def test_setup_remote_node_secure_macos_generates_apply_script(tmp_path: Path) -
         target_platform="darwin",
         yes=True,
         domain="q.network",
-        user_email="daniel@q.network",
+        user_email="user@q.network",
         inbox="testmac@q.network",
-        hostname="dw-yoga.tail67cef1.ts.net",
+        hostname="host.tail1234.ts.net",
         password="testpw",
         output_dir=out_dir,
         launchd_agents_dir=launch_dir,
@@ -719,8 +719,63 @@ def test_setup_remote_node_secure_macos_generates_apply_script(tmp_path: Path) -
     assert "/Library/Quartz/channels/testmac.password" in text
     assert "launchctl bootstrap system" in text
     assert "com.quartz.mailbox.proxy.testmac" in text
+    assert 'while [ "$P" != "/" ] && [ "$P" != "$HUMAN_HOME" ]' in text
     syntax = subprocess.run(["bash", "-n", str(apply_script)], capture_output=True, text=True)
     assert syntax.returncode == 0, syntax.stderr
+
+
+async def test_proxy_concurrent_start_and_catch_up_share_connection(tmp_path: Path) -> None:
+    async with _pair(tmp_path) as (_fake, client):
+        seen: list[str] = []
+        got = asyncio.Event()
+
+        async def on_message(msg: InboundMessage) -> None:
+            seen.append(msg.message_id)
+            got.set()
+
+        start_task = asyncio.create_task(client.start(on_message))
+        count = await client.catch_up(on_message)
+        await asyncio.wait_for(got.wait(), timeout=5)
+        assert count == 2
+        assert "m1" in seen
+        assert "m2" in seen
+        await client.close()
+        await asyncio.wait_for(start_task, timeout=5)
+
+
+async def test_proxy_event_handler_can_call_rpc_without_deadlock(tmp_path: Path) -> None:
+    async with _pair(tmp_path) as (fake, client):
+        marked_done = asyncio.Event()
+
+        async def on_message(msg: InboundMessage) -> None:
+            # Making a proxy RPC from inside an inbound event callback must not deadlock _RpcConnection.run().
+            await client.mark_processed(msg)
+            marked_done.set()
+
+        start_task = asyncio.create_task(client.start(on_message))
+        await asyncio.wait_for(marked_done.wait(), timeout=5)
+        assert fake.marked == ["m1"]
+        await client.close()
+        await asyncio.wait_for(start_task, timeout=5)
+
+
+def test_secure_native_apply_uses_actual_user_localpart(tmp_path: Path) -> None:
+    from quartz.channels.setup import generate_native_apply_script
+
+    script = generate_native_apply_script(
+        hostname="mail.tail1234.ts.net",
+        spec_path=tmp_path / "spec.json",
+        webmail=True,
+        secure_proxy=True,
+        secure_context={
+            "human_user": "alice",
+            "human_home": tmp_path,
+            "human_uid": 1000,
+            "user_email": "alice@example.internal",
+            "agent_inboxes": ["quartz@example.internal"],
+        },
+    )
+    assert "'alice': ('/etc/quartz-mail/webmail.password', 'quartzmail')" in script
 
 
 

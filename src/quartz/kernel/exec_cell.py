@@ -118,11 +118,8 @@ def _compile_cell(code: str, cell_id: str) -> tuple[ast.Module, Any, bool, str]:
         # which walks every node in the tree (the dominant per-cell overhead
         # on large cells: ~58% of eval_cell time under cProfile).
         assign = ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=last_expr.value)
-        for node in (assign, assign.targets[0]):
-            node.lineno = last_expr.lineno
-            node.col_offset = last_expr.col_offset
-            node.end_lineno = last_expr.end_lineno
-            node.end_col_offset = last_expr.end_col_offset
+        ast.copy_location(assign, last_expr)
+        ast.copy_location(assign.targets[0], last_expr)
         tree.body[-1] = assign
     compiled = compile(tree, "<ipython>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     return tree, compiled, has_trailing_expr, key

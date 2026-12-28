@@ -191,6 +191,7 @@ class ChannelTurnView(TurnView):
         self._attached_paths: list[OutboundAttachment] = []
         self._seen_paths: set[Path] = set()
         self._last_text_at: float = 0.0
+        self._pending_len: int = 0
         self._generation: int = 0
 
     def reset(self) -> None:
@@ -199,11 +200,13 @@ class ChannelTurnView(TurnView):
         self._seen_paths.clear()
         self.streamed_any[0] = False
         self._last_text_at = 0.0
+        self._pending_len = 0
         self._generation += 1
 
     def on_text_delta(self, text: str) -> None:
         if text:
             self._turn_text_parts.append(text)
+            self._pending_len += len(text)
             self._last_text_at = time.monotonic()
             if text.strip():
                 self.streamed_any[0] = True
@@ -214,6 +217,7 @@ class ChannelTurnView(TurnView):
         self._turn_text_parts.clear()
         self.streamed_any[0] = False
         self._last_text_at = 0.0
+        self._pending_len = 0
         self._generation += 1
 
     def on_steering(self, text: str) -> None:
@@ -222,6 +226,7 @@ class ChannelTurnView(TurnView):
         self._turn_text_parts.clear()
         self.streamed_any[0] = False
         self._last_text_at = 0.0
+        self._pending_len = 0
         self._generation += 1
 
     def on_tool_result(self, tool_call_id: str, cell: CellResult) -> None:
@@ -245,6 +250,11 @@ class ChannelTurnView(TurnView):
     def pending_text(self) -> str:
         """Current streamed-text buffer (cleared on tool call / steering)."""
         return "".join(self._turn_text_parts)
+
+    @property
+    def pending_length(self) -> int:
+        """Character length of the current streamed-text buffer without joining."""
+        return self._pending_len
 
     @property
     def text_generation(self) -> int:
@@ -964,6 +974,7 @@ class ThreadActor:
         *,
         view: ChannelTurnView,
         sent_segments: list[str],
+        stop_event: asyncio.Event,
         in_reply_to: str | None,
         recipient: str | None,
         subject: str,
@@ -981,20 +992,24 @@ class ThreadActor:
         flushed_generation = view.text_generation
         flushed_len = 0
         last_send_at = 0.0
-        while self._turn_in_progress and not self._shutting_down:
-            await asyncio.sleep(poll_s)
+        while self._turn_in_progress and not self._shutting_down and not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=poll_s)
+                break
+            except TimeoutError:
+                pass
             generation = view.text_generation
             if generation != flushed_generation:
                 flushed_generation = generation
                 flushed_len = 0
-            pending_snapshot = view.pending_text
-            if len(pending_snapshot) <= flushed_len:
+            if view.pending_length <= flushed_len:
                 continue
             if view.last_text_at <= 0 or time.monotonic() - view.last_text_at < quiet_seconds:
                 continue
             now = time.monotonic()
             if last_send_at and now - last_send_at < min_interval_seconds:
                 continue
+            pending_snapshot = view.pending_text
             segment_exact = pending_snapshot[flushed_len:]
             segment = segment_exact.strip()
             if not segment:
@@ -1056,6 +1071,7 @@ class ThreadActor:
                 name=f"channel-ack-{self.thread_id}",
             )
         sent_interims: list[str] = []
+        interim_stop = asyncio.Event()
         interim_task: asyncio.Task[None] | None = None
         interim_quiet_s = self.config.interim_segment_quiet_seconds
         if interim_quiet_s is not None and interim_quiet_s >= 0 and (in_reply_to or recipient):
@@ -1063,6 +1079,7 @@ class ThreadActor:
                 self._interim_segment_worker(
                     view=view,
                     sent_segments=sent_interims,
+                    stop_event=interim_stop,
                     in_reply_to=in_reply_to,
                     recipient=recipient,
                     subject=subject,
@@ -1094,11 +1111,15 @@ class ThreadActor:
             if ack_task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await ack_task
-            if interim_task is not None and not interim_task.done():
-                interim_task.cancel()
+            interim_stop.set()
             if interim_task is not None:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await interim_task
+                try:
+                    await asyncio.wait_for(interim_task, timeout=15.0)
+                except (TimeoutError, asyncio.CancelledError, Exception):
+                    if not interim_task.done():
+                        interim_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await interim_task
             await self._cancel_steer_downloads()
             self._abort = None
             self._steering = None
