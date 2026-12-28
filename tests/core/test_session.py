@@ -17,7 +17,7 @@ import pytest
 
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.core.commands.registry import COMMAND_REGISTRY
-from quartz.core.session import ORIGIN_CLI, Session
+from quartz.core.session import ORIGIN_CHANNEL, ORIGIN_CLI, Session
 from quartz.core.session_index import SessionIndex, get_session_index
 from quartz.kernel.records import (
     decode_line,
@@ -172,6 +172,38 @@ def test_session_list_for_cwd(tmp_path: Path) -> None:
     assert listed[0]["message_count"] == 1
     assert listed[1]["preview"] == "first in a"
     assert listed[1]["message_count"] == 2
+
+
+def test_latest_id_skips_channel_sessions(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    cli = Session.create(tmp_path, sessions_dir=sessions_dir)
+    cli.save_messages([{"role": "user", "content": "terminal work"}])
+    chan = Session.create(tmp_path, sessions_dir=sessions_dir, origin=ORIGIN_CHANNEL)
+    assert chan.origin == ORIGIN_CHANNEL
+    chan.save_messages([{"role": "user", "content": "[channel:email from:daniel@q.network]\n\nemail work"}])
+    assert Session.latest_id(cwd=tmp_path, sessions_dir=sessions_dir) == cli.id
+    assert Session.latest_id(cwd=tmp_path, sessions_dir=sessions_dir, origins=(ORIGIN_CLI, ORIGIN_CHANNEL)) == chan.id
+    listed = Session.list_for_cwd(tmp_path, sessions_dir=sessions_dir, origins=(ORIGIN_CLI,))
+    assert [item["id"] for item in listed] == [cli.id]
+    loaded, _ = Session.load(chan.id, sessions_dir=sessions_dir)
+    assert loaded.origin == ORIGIN_CHANNEL
+
+
+def test_legacy_channel_prefix_reindexes_as_channel(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    _write_session(
+        sessions_dir,
+        "20261228-022034-b5aa71",
+        tmp_path,
+        [
+            {"role": "user", "content": '[channel:email from:daniel@q.network subject:"x"]\n\nhello'},
+            {"role": "assistant", "content": "reply"},
+        ],
+        origin=ORIGIN_CLI,
+    )
+    rows, _ = Session.list_all(cwd=tmp_path, sessions_dir=sessions_dir, limit=None)
+    assert [r["origin"] for r in rows] == ["channel"]
+    assert Session.latest_id(cwd=tmp_path, sessions_dir=sessions_dir) is None
 
 
 def test_session_save_messages_detects_in_place_and_grown_compaction(tmp_path: Path) -> None:

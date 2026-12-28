@@ -18,10 +18,12 @@ from quartz.kernel.records import (
 if TYPE_CHECKING:
     from quartz.core.session import Session
 
-#: Which front end created a session. Only `"cli"` is written today; sessions from
-#: older versions may carry `"web"`, which now reads as `ORIGIN_CLI`.
+#: Which front end created a session. `"cli"` for terminal sessions, `"channel"`
+#: for sessions driven over a channel (e.g. email). Sessions from older versions
+#: may carry `"web"`, which now reads as `ORIGIN_CLI`.
 ORIGIN_CLI = "cli"
-_ORIGINS = frozenset({ORIGIN_CLI})
+ORIGIN_CHANNEL = "channel"
+_ORIGINS = frozenset({ORIGIN_CLI, ORIGIN_CHANNEL})
 
 
 def _apply_session_meta_dict(session: Session, rec: dict[str, Any]) -> None:

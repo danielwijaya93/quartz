@@ -24,6 +24,9 @@ from quartz.core.session_codec import (
     _resolve_session_jsonl,
 )
 from quartz.core.session_codec import (
+    ORIGIN_CHANNEL as ORIGIN_CHANNEL,
+)
+from quartz.core.session_codec import (
     ORIGIN_CLI as ORIGIN_CLI,
 )
 from quartz.core.session_codec import (
@@ -331,7 +334,20 @@ class Session:
         return get_session_index(sessions_dir).resolve_by_name(root, cleaned, cwd)
 
     @classmethod
-    def latest_id(cls, cwd: Path | None = None, sessions_dir: Path | None = None) -> str | None:
+    def latest_id(
+        cls,
+        cwd: Path | None = None,
+        sessions_dir: Path | None = None,
+        *,
+        origins: tuple[str, ...] = (ORIGIN_CLI,),
+    ) -> str | None:
+        """Newest session id among ``origins`` (terminal sessions by default).
+
+        Channel-driven sessions (email/ACP relays) share the sessions dir and
+        cwd with terminal sessions, so resume-latest must not pick one up just
+        because it was updated most recently; explicit resume by id/name is
+        unaffected.
+        """
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return None
@@ -339,20 +355,22 @@ class Session:
 
         idx = get_session_index(sessions_dir)
         if cwd is not None:
-            rows = idx.list_for_cwd(root, cwd)
+            rows = idx.list_for_cwd(root, cwd, origins=origins)
             return str(rows[0]["id"]) if rows else None
-        rows, _ = idx.list_all(root, limit=1)
+        rows, _ = idx.list_all(root, limit=1, origins=origins)
         return str(rows[0]["sessionId"]) if rows else None
 
     @classmethod
-    def list_for_cwd(cls, cwd: Path, sessions_dir: Path | None = None) -> list[dict[str, Any]]:
+    def list_for_cwd(
+        cls, cwd: Path, sessions_dir: Path | None = None, *, origins: tuple[str, ...] | None = None
+    ) -> list[dict[str, Any]]:
         """List non-empty sessions for `cwd`, sorted newest-first via SQLite SessionIndex."""
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return []
         from quartz.core.session_index import get_session_index
 
-        return get_session_index(sessions_dir).list_for_cwd(root, cwd)
+        return get_session_index(sessions_dir).list_for_cwd(root, cwd, origins=origins)
 
     @classmethod
     def list_all(
@@ -362,6 +380,7 @@ class Session:
         cursor: str | None = None,
         limit: int | None = 50,
         sessions_dir: Path | None = None,
+        origins: tuple[str, ...] | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """List non-empty sessions, newest-first, as ``SessionInfo`` dicts.
 
@@ -382,7 +401,7 @@ class Session:
         if not root.is_dir():
             return [], None
         index = get_session_index(sessions_dir)
-        return index.list_all(root, cwd=cwd, cursor=cursor, limit=limit)
+        return index.list_all(root, cwd=cwd, cursor=cursor, limit=limit, origins=origins)
 
     @classmethod
     def search(

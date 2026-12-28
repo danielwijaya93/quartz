@@ -838,6 +838,9 @@ def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace
         ack_after_seconds=(
             float(args.ack_after_seconds) if getattr(args, "ack_after_seconds", None) is not None else None
         ),
+        # ACP-direct (agy) turns stream cron progress segments mid-turn; email each
+        # completed segment on the same thread instead of burying it in the final reply.
+        interim_segment_quiet_seconds=(15.0 if getattr(args, "acp_direct", False) else None),
         process_backlog=args.process_backlog,
     )
     server_info = f", server={_sanitize_url_for_display(args.jmap_url)}" if args.jmap_url else ""

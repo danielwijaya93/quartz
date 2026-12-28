@@ -85,6 +85,11 @@ class GatewayConfig:
     rate_limit_window_s: float = DEFAULT_RATE_LIMIT_WINDOW_S
     # None resolves per-turn from email_ack_after_seconds in ~/.quartz/config.json (0 disables the ack).
     ack_after_seconds: float | None = None
+    # None disables interim segment emails. When set (the acp-direct CLI passes 15s), a
+    # completed streamed text segment (e.g. an agy cron progress update) is emailed on the
+    # same thread mid-turn after this many quiet seconds with no new streamed text.
+    interim_segment_quiet_seconds: float | None = None
+    interim_min_interval_seconds: float = 30.0
     process_backlog: bool = False
 
     def effective_ack_after_seconds(self) -> float:
@@ -101,6 +106,9 @@ def _build_bootstrap_options(config: GatewayConfig, resume_id: str | None) -> Bo
         model=config.model,
         effort=config.effort,
         resume_id=resume_id,
+        # Channel sessions live in the same sessions dir/cwd as terminal ones;
+        # stamp them so `quartz -c` (terminal resume-latest) never picks one up.
+        origin="channel",
         channel=True,
         shared_host_mcp=True,
     )
@@ -182,16 +190,21 @@ class ChannelTurnView(TurnView):
         self._turn_text_parts: list[str] = []
         self._attached_paths: list[OutboundAttachment] = []
         self._seen_paths: set[Path] = set()
+        self._last_text_at: float = 0.0
+        self._generation: int = 0
 
     def reset(self) -> None:
         self._turn_text_parts.clear()
         self._attached_paths.clear()
         self._seen_paths.clear()
         self.streamed_any[0] = False
+        self._last_text_at = 0.0
+        self._generation += 1
 
     def on_text_delta(self, text: str) -> None:
         if text:
             self._turn_text_parts.append(text)
+            self._last_text_at = time.monotonic()
             if text.strip():
                 self.streamed_any[0] = True
 
@@ -200,12 +213,16 @@ class ChannelTurnView(TurnView):
         # Narration before an ipython tool call is intermediate, not the final reply.
         self._turn_text_parts.clear()
         self.streamed_any[0] = False
+        self._last_text_at = 0.0
+        self._generation += 1
 
     def on_steering(self, text: str) -> None:
         del text
         # Abandoned partial text before mid-turn steering is not the final reply.
         self._turn_text_parts.clear()
         self.streamed_any[0] = False
+        self._last_text_at = 0.0
+        self._generation += 1
 
     def on_tool_result(self, tool_call_id: str, cell: CellResult) -> None:
         del tool_call_id
@@ -223,6 +240,21 @@ class ChannelTurnView(TurnView):
     def final_text(self) -> str:
         """Return the final user-facing reply text for this turn."""
         return "".join(self._turn_text_parts).strip()
+
+    @property
+    def pending_text(self) -> str:
+        """Current streamed-text buffer (cleared on tool call / steering)."""
+        return "".join(self._turn_text_parts)
+
+    @property
+    def text_generation(self) -> int:
+        """Increments whenever the streamed-text buffer is cleared."""
+        return self._generation
+
+    @property
+    def last_text_at(self) -> float:
+        """Monotonic time of the last streamed text chunk (0 if none current)."""
+        return self._last_text_at
 
     @property
     def attachments(self) -> tuple[OutboundAttachment, ...]:
@@ -287,6 +319,15 @@ def _format_turn_footer(session_id: str | None, elapsed_s: float) -> str | None:
         return None
     dur = f"{elapsed_s:.1f}s" if elapsed_s < 10.0 else f"{round(elapsed_s)}s"
     return f"session: {session_id} · {dur} · quartz -r {session_id}"
+
+
+def _strip_sent_segments(text: str, segments: tuple[str, ...] | list[str]) -> str:
+    """Remove each already-emailed interim segment (once) from the final reply text."""
+    for segment in segments:
+        needle = segment.strip()
+        if needle and needle in text:
+            text = text.replace(needle, "", 1)
+    return text.strip()
 
 
 def _ensure_inbound_dir(scratch_dir: Path | None, cwd: Path) -> Path:
@@ -913,8 +954,69 @@ class ThreadActor:
             subject=subject or None,
             recipient=recipient,
         )
-        with contextlib.suppress(Exception):
+        try:
             await self.adapter.send_reply(reply)
+        except Exception:
+            logger.warning("Delayed ack email failed on thread %s", self.thread_id, exc_info=True)
+
+    async def _interim_segment_worker(
+        self,
+        *,
+        view: ChannelTurnView,
+        sent_segments: list[str],
+        in_reply_to: str | None,
+        recipient: str | None,
+        subject: str,
+        quiet_seconds: float,
+        min_interval_seconds: float,
+    ) -> None:
+        """Email completed streamed-text segments mid-turn on the same thread.
+
+        A segment is complete when no new text has streamed for
+        ``quiet_seconds``. Sent segments are recorded so the final reply can
+        have them stripped (no duplicates). Direct adapter sends (like the
+        delayed ack) so interim updates never consume the final-reply quota.
+        """
+        poll_s = 0.05 if quiet_seconds <= 0 else min(0.5, max(0.01, quiet_seconds / 2))
+        flushed_generation = view.text_generation
+        flushed_len = 0
+        last_send_at = 0.0
+        while self._turn_in_progress and not self._shutting_down:
+            await asyncio.sleep(poll_s)
+            generation = view.text_generation
+            if generation != flushed_generation:
+                flushed_generation = generation
+                flushed_len = 0
+            pending_snapshot = view.pending_text
+            if len(pending_snapshot) <= flushed_len:
+                continue
+            if view.last_text_at <= 0 or time.monotonic() - view.last_text_at < quiet_seconds:
+                continue
+            now = time.monotonic()
+            if last_send_at and now - last_send_at < min_interval_seconds:
+                continue
+            segment_exact = pending_snapshot[flushed_len:]
+            segment = segment_exact.strip()
+            if not segment:
+                flushed_len = len(pending_snapshot)
+                continue
+            reply = OutboundReply(
+                thread_id=self.thread_id,
+                in_reply_to=in_reply_to,
+                text=segment,
+                html=render_markdown_html(segment),
+                subject=subject or None,
+                recipient=recipient,
+            )
+            try:
+                await self.adapter.send_reply(reply)
+            except Exception:
+                logger.warning("Interim segment email failed on thread %s", self.thread_id, exc_info=True)
+                last_send_at = now
+                continue
+            sent_segments.append(segment)
+            flushed_len = len(pending_snapshot)
+            last_send_at = now
 
     async def _cancel_steer_downloads(self) -> None:
         tasks = list(self._steer_download_tasks)
@@ -953,6 +1055,22 @@ class ThreadActor:
                 ),
                 name=f"channel-ack-{self.thread_id}",
             )
+        sent_interims: list[str] = []
+        interim_task: asyncio.Task[None] | None = None
+        interim_quiet_s = self.config.interim_segment_quiet_seconds
+        if interim_quiet_s is not None and interim_quiet_s >= 0 and (in_reply_to or recipient):
+            interim_task = asyncio.create_task(
+                self._interim_segment_worker(
+                    view=view,
+                    sent_segments=sent_interims,
+                    in_reply_to=in_reply_to,
+                    recipient=recipient,
+                    subject=subject,
+                    quiet_seconds=float(interim_quiet_s),
+                    min_interval_seconds=float(self.config.interim_min_interval_seconds),
+                ),
+                name=f"channel-interim-{self.thread_id}",
+            )
         await asyncio.to_thread(
             self.store.set_thread_status,
             self.channel,
@@ -976,6 +1094,11 @@ class ThreadActor:
             if ack_task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await ack_task
+            if interim_task is not None and not interim_task.done():
+                interim_task.cancel()
+            if interim_task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await interim_task
             await self._cancel_steer_downloads()
             self._abort = None
             self._steering = None
@@ -1007,6 +1130,7 @@ class ThreadActor:
             abort_reason=abort.reason,
             session_id=rt.active_session.id,
             elapsed_s=elapsed_s,
+            sent_interims=tuple(sent_interims),
         )
         return outcome.status
 
@@ -1022,11 +1146,16 @@ class ThreadActor:
         abort_reason: str | None = None,
         session_id: str | None = None,
         elapsed_s: float = 0.0,
+        sent_interims: tuple[str, ...] = (),
     ) -> None:
         try:
             if status is TurnStatus.OK:
                 final_text = view.final_text
                 attachments = view.attachments
+                if sent_interims:
+                    final_text = _strip_sent_segments(final_text, sent_interims)
+                    if not final_text and not attachments:
+                        return
                 if is_no_reply(final_text) and not attachments:
                     return
                 reply_text = "" if is_no_reply(final_text) else final_text

@@ -42,7 +42,7 @@ from quartz.core.providers_service import (
     resolve_effort,
 )
 from quartz.core.runtime import AgentRuntime
-from quartz.core.session import Session
+from quartz.core.session import ORIGIN_CLI, Session
 from quartz.tui.command_render import (
     _RENDERERS,
     _render_jobs,
@@ -290,7 +290,7 @@ async def _terminal_continue(rt: AgentRuntime, arg: str) -> None:
             return
         chosen_id = resolved
     else:
-        sessions_list = Session.list_for_cwd(rt.cwd)
+        sessions_list = Session.list_for_cwd(rt.cwd, origins=(ORIGIN_CLI,))
         if not sessions_list:
             console_print(f"[dim]No saved sessions found for {escape(_short_path(rt.cwd))}.[/dim]")
             return

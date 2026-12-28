@@ -298,7 +298,7 @@ class TestStorageV13:
     def test_v13_migration_schema_and_covering_indexes(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v13.db"
         with QuartzDB(db_path) as db:
-            assert db.schema_version == CURRENT_SCHEMA_VERSION == 13
+            assert db.schema_version == CURRENT_SCHEMA_VERSION >= 13
             conn = db.read_connection()
             indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
             for dropped in (

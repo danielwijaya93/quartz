@@ -20,7 +20,7 @@ __all__ = [
 
 MigrationStep = str | Callable[[sqlite3.Connection], None]
 
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
 
 
 @dataclasses.dataclass(frozen=True)
@@ -183,6 +183,14 @@ def _apply_v13_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+def _apply_v14_reindex_sessions(conn: sqlite3.Connection) -> None:
+    """Invalidate cached file stats so the next index sync fully re-parses every
+    session log once. The re-parse backfills `origin="channel"` for legacy
+    channel-driven sessions (never stamped at creation) so terminal
+    resume-latest can exclude them."""
+    conn.execute("UPDATE sessions_index SET mtime_ns = -1, file_size = -1")
+
+
 CORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=11, name="consolidated_core_schema_v11", up=_apply_v11_schema),
     Migration(
@@ -191,9 +199,14 @@ CORE_MIGRATIONS: tuple[Migration, ...] = (
         up=_apply_v12_indexes,
     ),
     Migration(
-        version=CURRENT_SCHEMA_VERSION,
+        version=13,
         name="drop_unused_and_widen_usage_covering_indexes_v13",
         up=_apply_v13_indexes,
+    ),
+    Migration(
+        version=CURRENT_SCHEMA_VERSION,
+        name="invalidate_session_index_for_origin_backfill_v14",
+        up=_apply_v14_reindex_sessions,
     ),
 )
 

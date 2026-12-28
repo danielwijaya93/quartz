@@ -22,7 +22,8 @@ from quartz.kernel.records import (
 
 _MAX_FTS_CONTENT_CHARS = 256 * 1024
 _ORIGIN_CLI = "cli"
-_ORIGINS = frozenset({_ORIGIN_CLI})
+_ORIGIN_CHANNEL = "channel"
+_ORIGINS = frozenset({_ORIGIN_CLI, _ORIGIN_CHANNEL})
 _TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
 
 
@@ -124,6 +125,21 @@ class _Scanner:
         self.total_chars = 0
         self.meta_patches: dict[str, Any] = {}
         self.tail_viable = True
+        self._seen_user_message = False
+
+    def _note_first_user_message(self, msg: Any) -> None:
+        # Sessions created by a channel gateway before origins were stamped
+        # carry `origin="cli"` in meta but open with a `[channel:...]` user
+        # message. Detect that so legacy channel sessions re-index as channel
+        # instead of leaking into the terminal's resume-latest pick.
+        if self._seen_user_message:
+            return
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            return
+        self._seen_user_message = True
+        text = content_to_text(msg.get("content", "")).strip()
+        if text.startswith("[channel:"):
+            self.origin = _ORIGIN_CHANNEL
 
     def absorb_preview(self, msg: Any) -> None:
         preview = _extract_preview(msg)
@@ -163,6 +179,8 @@ class _Scanner:
     def absorb_message(self, record: dict[str, Any]) -> None:
         self.message_count += 1
         msg = record.get("message")
+        if not self.tail:
+            self._note_first_user_message(msg)
         self.absorb_preview(msg)
         self.absorb_content(msg)
 
@@ -174,6 +192,7 @@ class _Scanner:
         self.chunks.clear()
         self.total_chars = 0
         for msg in compacted:
+            self._note_first_user_message(msg)
             self.absorb_preview(msg)
         for msg in compacted:
             self.absorb_content(msg)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import logging
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1847,6 +1848,89 @@ async def test_immediate_receipt_keywords_and_delayed_ack(tmp_path: Path) -> Non
         assert adapter.sent[1].html is not None and "quartz -r sess-ack" in adapter.sent[1].html
         await _wait_until(lambda: len(adapter.keyword_ops) >= 2)
         assert adapter.keyword_ops[-1] == ("m-ack", {"$quartz_working": None})
+    finally:
+        await gw.shutdown()
+
+
+async def test_interim_segment_emailed_same_thread_and_stripped_from_final(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"], max_replies_per_hour=1)
+
+    async def seg_loop(
+        client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any
+    ):
+        view = kw["observer"]
+        view.on_text_delta("Progress update one.\n")
+        await asyncio.sleep(0.6)
+        view.on_text_delta("Final answer.")
+        return "Progress update one.\nFinal answer.", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(
+            cwd=tmp_path,
+            idle_timeout_s=5.0,
+            ack_after_seconds=0,
+            interim_segment_quiet_seconds=0.05,
+            interim_min_interval_seconds=0,
+        ),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-seg")[0],
+        loop_fn=seg_loop,
+    )
+    try:
+        await gw.handle_message(_msg("m-seg", "Run task"))
+        await _wait_until(lambda: len(adapter.sent) == 2)
+        interim, final = adapter.sent
+        assert interim.text == "Progress update one."
+        assert interim.thread_id == "t1"
+        assert interim.in_reply_to == "m-seg"
+        assert interim.recipient == "owner@example.com"
+        assert interim.subject == "Re: Fwd: Quarterly check"
+        # Already-emailed interim text is stripped from the final reply (no duplicate).
+        assert final.text == "Final answer."
+        # Like the delayed ack, interim updates do not consume the reply quota.
+        assert store.count_recent_outbound("email", "t1") == 1
+    finally:
+        await gw.shutdown()
+
+
+async def test_delayed_ack_failure_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    class FlakyAdapter(FakeAdapter):
+        async def send_reply(self, reply: OutboundReply) -> str | None:
+            if "Still working on this" in reply.text:
+                raise RuntimeError("jmap down")
+            return await super().send_reply(reply)
+
+    adapter = FlakyAdapter()
+    store = ChannelStore(tmp_path / "state.db")
+    guard = InboundGuard(self_address=adapter.self_address, allowlist=["owner@example.com"])
+    release = asyncio.Event()
+
+    async def slow_loop(
+        client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any
+    ):
+        del client, model, sys_prompt, kernel, kw
+        await release.wait()
+        return "Final answer", messages, 2
+
+    gw = ChannelGateway(
+        adapter=adapter,
+        store=store,
+        guard=guard,
+        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0, ack_after_seconds=0.05),
+        runtime_factory=lambda *, resume_id=None: _make_runtime(tmp_path, resume_id or "sess-ack")[0],
+        loop_fn=slow_loop,
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="quartz.channels.gateway"):
+            await gw.handle_message(_msg("m-ackfail", "Run slow task"))
+            await _wait_until(lambda: "Delayed ack email failed" in caplog.text)
+            release.set()
+            await _wait_until(lambda: len(adapter.sent) == 1)
+            assert adapter.sent[0].text == "Final answer"
     finally:
         await gw.shutdown()
 

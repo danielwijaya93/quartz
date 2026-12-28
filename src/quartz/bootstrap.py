@@ -77,9 +77,9 @@ class BootstrapOptions:
     # TTY detection; headless runs set it directly.
     plain_output: bool = False
     progress_every: int | None = None
-    # Recorded in the session's `meta` record. `core.session.ORIGIN_CLI` is the only
-    # value written today; the field stays so sessions written by older versions
-    # keep parsing.
+    # Recorded in the session's `meta` record. Terminal entry points leave the
+    # `core.session.ORIGIN_CLI` default; the channel gateway passes
+    # `ORIGIN_CHANNEL` so resume-latest in a terminal skips channel sessions.
     origin: str = "cli"
     compact_reserve_tokens: int | None = None
     keep_recent_tokens: int | None = None

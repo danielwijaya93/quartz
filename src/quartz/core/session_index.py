@@ -440,10 +440,13 @@ class SessionIndex:
         cwd: Path | None = None,
         cursor: str | None = None,
         limit: int | None = 50,
+        origins: tuple[str, ...] | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """List non-empty sessions newest-first using SQLite keyset pagination."""
         root = sessions_dir.resolve()
         if not root.is_dir():
+            return [], None
+        if origins is not None and len(origins) == 0:
             return [], None
         self._sync_once(root)
 
@@ -451,6 +454,9 @@ class SessionIndex:
         target_cwd = str(cwd.resolve()) if cwd is not None else None
         base_where = "has_messages = 1 AND cwd = ?" if target_cwd is not None else "has_messages = 1 AND cwd != ''"
         params: list[object] = [target_cwd] if target_cwd is not None else []
+        if origins:
+            base_where += f" AND origin IN ({', '.join('?' for _ in origins)})"
+            params.extend(origins)
 
         if cursor is not None:
             cursor_row = conn.execute(
@@ -503,23 +509,32 @@ class SessionIndex:
         next_cursor = results[-1]["sessionId"] if (has_more and results) else None
         return results, next_cursor
 
-    def list_for_cwd(self, sessions_dir: Path, cwd: Path) -> list[dict[str, Any]]:
+    def list_for_cwd(
+        self, sessions_dir: Path, cwd: Path, *, origins: tuple[str, ...] | None = None
+    ) -> list[dict[str, Any]]:
         """List non-empty sessions for ``cwd`` newest-first using the SQLite index."""
         root = sessions_dir.resolve()
         if not root.is_dir():
             return []
+        if origins is not None and len(origins) == 0:
+            return []
         self._sync_once(root)
         target_cwd = str(cwd.resolve())
+        origin_clause = ""
+        origin_params: tuple[str, ...] = ()
+        if origins:
+            origin_clause = f" AND origin IN ({', '.join('?' for _ in origins)})"
+            origin_params = tuple(origins)
         rows = (
             self._db.read_connection()
             .execute(
-                """
+                f"""
             SELECT session_id, name, title, last_user_preview, message_count, updated_at
             FROM sessions_index
-            WHERE has_messages = 1 AND cwd = ?
+            WHERE has_messages = 1 AND cwd = ?{origin_clause}
             ORDER BY updated_at DESC, session_id DESC
             """,
-                (target_cwd,),
+                (target_cwd, *origin_params),
             )
             .fetchall()
         )
