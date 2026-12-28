@@ -7,13 +7,15 @@ This runbook sets up a **private-only** [Stalwart Mail Server](https://stalw.art
 You do **not** need to click through Stalwart's WebUI wizard. Run the guided CLI setup:
 
 ```bash
-# On the primary Stalwart host (Linux native/systemd — secure-by-default):
-quartz channel setup --secure-proxy --reset --yes \
+# On the primary Stalwart host (interactive — defaults to Linux native + secure mailbox-proxy):
+quartz channel setup
+
+# Or non-interactive:
+quartz channel setup --yes \
   --domain example.internal \
   --user-email user@example.internal \
   --inbox quartz@example.internal \
   --extra-inbox agy@example.internal \
-  --hostname <host>.<tailnet>.ts.net \
   --webmail
 
 # Then run the 1 generated sudo script and verify end-to-end (it starts the

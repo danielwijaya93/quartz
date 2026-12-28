@@ -43,15 +43,23 @@ the suite passes (11 passed).
 
 ## Installation
 
-Requires **Python 3.14+**. Recommended: install via [`uv`](https://docs.astral.sh/uv/) (automatically downloads Python 3.14 if you don't have it):
+Requires **Python 3.14+**. Recommended: install from PyPI via [`uv`](https://docs.astral.sh/uv/) (automatically downloads Python 3.14 if you don't have it):
 
 ```bash
 # Install uv if needed: https://docs.astral.sh/uv/getting-started/installation/
 uv tool install quartz-agent
+# Upgrade later:
+uv tool upgrade quartz-agent
 ```
 
 <details>
-<summary>Other installation methods (pipx / pip / from source)</summary>
+<summary>Other installation methods (GitHub / pipx / pip / source development)</summary>
+
+Directly from GitHub `main`:
+
+```bash
+uv tool install git+https://github.com/danielwijaya93/quartz.git
+```
 
 With `pipx` or `pip` (requires Python 3.14+ already installed):
 
@@ -61,15 +69,13 @@ pipx install quartz-agent
 pip install quartz-agent
 ```
 
-From source (for development):
+Contributing / local development (keeps your installed `quartz` CLI separate from the repo):
 
 ```bash
 git clone https://github.com/danielwijaya93/quartz.git
 cd quartz
-uv tool install --editable .
+uv run pytest
 ```
-
-After pulling dependency changes in `pyproject.toml` or `uv.lock`, refresh with `uv tool install --editable . --force`.
 
 </details>
 
@@ -81,7 +87,7 @@ Just run `quartz` in any project directory — on first run it launches an inter
 quartz
 ```
 
-Or run the setup wizard explicitly anytime (also configures **Direct ACP / `agy acp`** or generates `~/.srt-settings.json`):
+Or run the all-in-one setup wizard anytime (configures **Provider/Model**, **Sandbox/Theme**, **Direct ACP / `agy acp`**, **Email Channel + Quartz Mail**, and **Mobile Biometric Sudo** in one guided flow):
 
 ```bash
 quartz setup
@@ -227,40 +233,38 @@ Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled,
 - The apply script also persists the generated Stalwart admin credential to `/etc/stalwart-admin/bootstrap-admin.json`, installs the `/admin` Tailscale route, and raises local rate limits for private-server volume.
 
 ```bash
-# 1. Generate the fresh secure setup (Linux native/systemd; --reset also wipes any existing Stalwart data after backup)
-quartz channel setup --secure-proxy --reset --yes   --domain example.internal   --user-email you@example.internal   --inbox quartz@example.internal   --extra-inbox agy@example.internal   --hostname <host>.<tailnet>.ts.net   --webmail
+# 1. Interactive setup (auto-detects Tailscale FQDN; defaults to Linux native + secure mailbox-proxy)
+quartz channel setup
 
-# 2. Apply it (the one privileged step; creates service accounts, installs /etc credentials, starts proxies + workers)
+# 2. Apply it (the one privileged step; installs Stalwart, service accounts, /etc credentials, proxies & workers)
 sudo ~/.quartz/channels/apply-stalwart.sh
 
 # 3. Verify end-to-end
 quartz channel doctor
-quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service   # if you added a local agy gateway
 quartz channel doctor --send-test
 ```
 
 Credentials after setup: mailbox passwords live only in the service-owned `/etc` files. Use `sudo cat /etc/stalwart-admin/stalwart-credentials.txt` for the Thunderbird login card, `sudo cat /etc/stalwart-admin/bootstrap-admin.json` for the Stalwart Admin UI login at `https://<host>.<tailnet>.ts.net/admin/`, and `sudo cat /etc/quartz-mail/webmail.password` if Thunderbird needs your human mailbox password. Never send these values through chat or email.
 
-> Existing installs: run `quartz channel setup --secure-proxy` (without `--reset`) to generate a migration apply script instead, then run it with `sudo` and re-run `quartz channel doctor`.
+> Existing legacy installs: run `quartz channel setup --migrate-secure-proxy` to generate a migration script, then run it with `sudo` and re-run `quartz channel doctor`.
 >
-> Secure-proxy setup supports Linux/systemd hosts and macOS remote nodes. Docker installs still use the legacy direct-JMAP flow until their secure variant lands.
+> Secure-proxy is on by default for Linux (`stalwart-native`) and macOS (`remote-node`). Docker installs (`--mode stalwart-docker`) and Termux/non-root installs use direct JMAP (`--no-secure-proxy`).
 
 <details>
 <summary>Non-interactive setup, adding a second machine, & proactive outbound threads</summary>
 
-Non-interactive setup (Linux native with an extra Mac Mini mailbox + optional webmail):
+Non-interactive setup (Linux native with a local `agy` ACP inbox + Quartz Mail webmail):
 
 ```bash
-quartz channel setup --secure-proxy --reset \
-  --mode stalwart-native \
+quartz channel setup --yes \
   --domain example.internal \
   --user-email you@example.internal \
   --inbox quartz@example.internal \
   --extra-inbox agy@example.internal \
-  --hostname <host>.<tailnet>.ts.net \
-  --webmail \
-  --yes
+  --webmail
 ```
+
+Add `--reset` only if you want to back up and wipe an existing Stalwart data directory before provisioning from scratch.
 
 **Adding a second machine (e.g. Mac Mini):**
 
@@ -269,11 +273,12 @@ quartz channel setup --secure-proxy --reset \
    quartz channel add-account macmini@example.internal
    sudo ~/.quartz/channels/add-account-macmini.sh
    ```
-   Copy the generated password (and pre-filled remote command) from `~/.quartz/channels/stalwart-credentials.txt`.
+   Read the generated password on the host (`sudo cat /etc/stalwart-admin/stalwart-credentials.txt`).
 
-2. On the second machine, link it and verify:
+2. On the second machine (macOS defaults to `remote-node` + secure-proxy), link it and verify:
    ```bash
-   quartz channel setup --mode remote-node
+   quartz channel setup
+   sudo ~/.quartz/channels/apply-secure-remote-macmini.sh
    quartz channel doctor --send-test
    ```
 
@@ -281,8 +286,8 @@ quartz channel setup --secure-proxy --reset \
 
 ```bash
 quartz channel send \
-  --transport jmap \
-  --jmap-url https://<host>.<tailnet>.ts.net \
+  --transport mailbox-proxy \
+  --proxy-socket /run/quartz-mail-quartz/quartz.sock \
   --inbox quartz@example.internal \
   --to you@example.internal \
   --subject "Morning briefing" \
@@ -291,10 +296,9 @@ quartz channel send \
   --bind-current-session
 ```
 
-On secure-proxy installs, send through the local proxy instead of reading a password file:
-`quartz channel send --transport mailbox-proxy --proxy-socket /run/quartz-mail-quartz/quartz.sock --inbox quartz@example.internal --to you@example.internal --subject "Morning briefing" --body "Summary attached."`.
+On direct-JMAP installs (Docker / Fastmail / Termux), pass `--transport jmap --jmap-url https://<host>.<tailnet>.ts.net` instead of `--transport mailbox-proxy --proxy-socket ...`.
 
-Replying to that email in Thunderbird automatically resumes the exact bound Quartz session.
+Replying to that email automatically resumes the exact bound Quartz session.
 
 </details>
 
@@ -316,20 +320,12 @@ Prefer driving an external ACP coding agent (such as **`agy acp`**) through your
 # 1. Authenticate your ACP agent once in a terminal, then configure & probe it:
 agy acp --login
 quartz setup --acp          # interactive wizard: probes agy acp & writes ~/.quartz/acp.json
-# or probe directly without sending any prompt:
 quartz acp doctor
 
-# 2. Install a dedicated systemd unit (defaults to quartz-channel-agy.service & agy-state.db,
-#    so it runs cleanly alongside quartz-channel-email.service):
-quartz channel systemd \
-  --inbox agy@example.internal \
-  --allow you@example.internal \
-  --jmap-url https://<host>.<tailnet>.ts.net \
-  --password-file ~/.quartz/channels/agy-jmap.password \
-  --acp-direct \
-  --install
-
-systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-agy.service
+# 2. Include agy@example.internal when running `quartz channel setup` (via the extra inboxes
+#    prompt or `--extra-inbox agy@example.internal`) — apply-stalwart.sh automatically installs
+#    both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.
+quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service
 ```
 
 <details>
@@ -385,13 +381,13 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 ### Setup & Usage
 
 ```bash
-# 1. Automated setup: installs immutable root-owned runtime, systemd/launchd services,
-#    Tailscale HTTPS (:9443), auto-detects quartz-channel email for wake-up pings,
+# 1. Automated setup (auto-elevates via sudo): installs immutable root-owned runtime,
+#    systemd/launchd services, Tailscale HTTPS (:9443), auto-detects email wake-up pings,
 #    and prompts you to enroll your phone's passkey via link/QR code.
-sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo setup
+quartz sudo setup
 
 # 2. Verify all layers (runtime, services, sockets, Tailscale serve, passkeys)
-sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo doctor
+quartz sudo doctor
 
 # 3. Test a privileged command (sends wake-up email -> open link -> tap Approve with Biometrics)
 sudo-req --reason "Test biometric approval" -- /usr/bin/id
@@ -402,17 +398,17 @@ sudo-req --reason "Test biometric approval" -- /usr/bin/id
 
 ```bash
 # Enroll a backup phone/passkey
-sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo enroll --label "Backup Phone"
+quartz sudo enroll --label "Backup Phone"
 
 # Non-blocking request (returns request_id immediately) & status check
 sudo-req --async --reason "Update apt cache" -- /usr/bin/apt-get update
 quartz sudo status <request_id>
 
 # Use a webhook (ntfy / Pushover / Telegram) instead of email for wake-up pings
-sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
+quartz sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
 
 # Remove services, runtime, and (with --purge) /etc/quartz-sudo & logs
-sudo PYTHONDONTWRITEBYTECODE=1 "$(which quartz)" sudo uninstall --purge
+quartz sudo uninstall --purge
 ```
 
 </details>

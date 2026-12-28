@@ -793,7 +793,7 @@ def generate_native_apply_script(
             ]
         )
 
-    if webmail and not secure_proxy:
+    if webmail:
         lines.extend(
             _render_webmail_install_lines(
                 webmail_bin=webmail_bin,
@@ -2583,7 +2583,7 @@ def run_channel_setup(
     webmail: bool | None = None,
     webmail_port: int = _WEBMAIL_DEFAULT_PORT,
     acp_direct: bool = False,
-    secure_proxy: bool = False,
+    secure_proxy: bool | None = None,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> SetupResult:
@@ -2601,7 +2601,7 @@ def run_channel_setup(
             raise ValueError(f"Unsupported setup mode {mode!r}. Choose from: {', '.join(_VALID_MODES)}")
         chosen_mode = mode
     else:
-        default_mode: SetupMode = "stalwart-native" if detect_stalwart_installed() else "stalwart-docker"
+        default_mode: SetupMode = "remote-node" if is_macos else "stalwart-native"
         raw_mode = _prompt_value(
             f"Setup mode ({'/'.join(_VALID_MODES)})",
             default_mode,
@@ -2611,6 +2611,13 @@ def run_channel_setup(
         if raw_mode not in _VALID_MODES:
             raise ValueError(f"Unsupported setup mode {raw_mode!r}. Choose from: {', '.join(_VALID_MODES)}")
         chosen_mode = raw_mode  # type: ignore[assignment]
+
+    if secure_proxy is None:
+        eff_secure_proxy = (chosen_mode == "stalwart-native" and not is_macos) or (
+            chosen_mode == "remote-node" and is_macos
+        )
+    else:
+        eff_secure_proxy = bool(secure_proxy)
 
     inferred_domain = _infer_domain_from_addresses(inbox, user_email)
     if domain is not None and domain.strip():
@@ -2668,7 +2675,7 @@ def run_channel_setup(
             systemd_unit_dir=eff_systemd_dir,
             launchd_agents_dir=eff_launchd_dir,
             acp_direct=acp_direct,
-            secure_proxy=secure_proxy,
+            secure_proxy=eff_secure_proxy,
             output_fn=output_fn,
         )
 
@@ -2684,7 +2691,7 @@ def run_channel_setup(
     eff_extras = list(extra_inboxes)
     if not eff_extras and not yes:
         raw_extras = _prompt_value(
-            "Extra remote machine inboxes (comma-separated, optional)",
+            "Extra inboxes (comma-separated, e.g. agy@example.internal, macmini@example.internal — optional)",
             "",
             yes=False,
             input_fn=input_fn,
@@ -2703,8 +2710,8 @@ def run_channel_setup(
         eff_webmail = False
     else:
         ans = _prompt_value(
-            "Install optional quartz-mail webmail at /mail (y/N)",
-            "n",
+            "Install optional quartz-mail webmail at /mail (Y/n)",
+            "y",
             yes=False,
             input_fn=input_fn,
         ).lower()
@@ -2729,6 +2736,6 @@ def run_channel_setup(
         webmail=eff_webmail,
         webmail_port=webmail_port,
         acp_direct=acp_direct,
-        secure_proxy=secure_proxy,
+        secure_proxy=eff_secure_proxy,
         output_fn=output_fn,
     )

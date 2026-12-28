@@ -390,9 +390,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup_parser.add_argument(
         "--secure-proxy",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use isolated mailbox-proxy service accounts and /etc credentials (default: on for Linux stalwart-native and macOS remote-node; pass --no-secure-proxy for direct JMAP).",
+    )
+    setup_parser.add_argument(
+        "--migrate-secure-proxy",
         action="store_true",
         default=False,
-        help="Generate a secure mailbox-proxy apply script (service accounts, /etc credentials, proxy + worker units) instead of the legacy direct-JMAP layout.",
+        help="Generate a root migration script to move an existing legacy direct-JMAP install to the secure mailbox-proxy layout.",
     )
     setup_parser.add_argument(
         "--repair-admin-rotate",
@@ -1304,7 +1310,7 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
     if getattr(args, "repair_admin_rotate", False):
         _run_admin_repair_setup_command(parser, args)
         return
-    if getattr(args, "secure_proxy", False) and not getattr(args, "reset", False) and getattr(args, "mode", None) != "remote-node":
+    if getattr(args, "migrate_secure_proxy", False):
         _run_secure_proxy_setup_command(parser, args)
         return
     from quartz.channels.setup import SetupMode, run_channel_setup
@@ -1325,7 +1331,7 @@ def _run_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace
             webmail=args.webmail,
             webmail_port=args.webmail_port,
             acp_direct=bool(getattr(args, "acp_direct", False)),
-            secure_proxy=bool(getattr(args, "secure_proxy", False)),
+            secure_proxy=getattr(args, "secure_proxy", None),
         )
     except ValueError as exc:
         parser.error(str(exc))

@@ -13,6 +13,7 @@ import dataclasses
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -322,14 +323,116 @@ async def _run_acp_setup(cwd: Path, *, config_path: Path | None = None) -> None:
     console_print("\n[bold]Next steps for direct ACP email gateway:[/bold]")
     console_print("  [dim]1. Verify health anytime:[/dim] quartz acp doctor")
     console_print(
-        "  [dim]2. Install dedicated systemd unit (uses agy-state.db & quartz-channel-agy.service):[/dim]\n"
-        "     quartz channel systemd --inbox agy@example.internal --allow you@example.internal \\\n"
-        "       --jmap-url https://<host>.<tailnet>.ts.net --acp-direct --install"
+        "  [dim]2. Include agy@<domain> during `quartz channel setup` (extra inboxes prompt) "
+        "so `apply-stalwart.sh` installs both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.[/dim]"
     )
-    console_print(
-        "  [dim]3. Enable & start:[/dim]\n"
-        "     systemctl --user daemon-reload && systemctl --user enable --now quartz-channel-agy.service"
+
+
+async def _run_channel_setup_step() -> None:
+    """Run the interactive email channel setup and optionally apply the generated script."""
+    from quartz.channels.setup import run_channel_setup
+
+    console_print("\n[bold]Email channel setup (Stalwart + secure mailbox-proxy + Quartz Mail)[/bold]")
+    try:
+        result = await asyncio.to_thread(run_channel_setup)
+    except (KeyboardInterrupt, EOFError):
+        console_print("[dim]Email channel setup cancelled.[/dim]")
+        return
+    except Exception as exc:
+        console_print(f"[red]Email channel setup failed:[/red] {escape(str(exc))}")
+        return
+
+    apply_script = next((p for p in result.files_written if p.name.startswith("apply-") and p.suffix == ".sh"), None)
+    if apply_script is not None and shutil.which("sudo"):
+        run_now = await _pick_option(
+            f"Run `sudo {apply_script}` now?",
+            [
+                ("yes", "Yes — apply now (recommended before quartz sudo setup)", "Installs Stalwart, proxies, workers & webmail"),
+                ("no", "No — I'll run it manually later", f"Run `sudo {apply_script}` when ready"),
+            ],
+            current="yes",
+        )
+        if run_now == "yes":
+            proc = await asyncio.to_thread(subprocess.run, ["sudo", str(apply_script)], check=False)
+            if proc.returncode != 0:
+                console_print(f"[yellow]Apply script exited with code {proc.returncode}. Fix any errors above and re-run `sudo {apply_script}`.[/yellow]")
+                return
+            console_print("[green]Email channel applied.[/green] Run `quartz channel doctor` to verify.")
+
+
+async def _run_sudo_setup_step() -> None:
+    """Run `quartz sudo setup` (auto-elevates via sudo in an interactive terminal)."""
+    console_print("\n[bold]Mobile biometric sudo setup (`quartz sudo`)[/bold]")
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-B", "-m", "quartz", "sudo", "setup"],
+        check=False,
     )
+    if proc.returncode != 0:
+        console_print(f"[yellow]`quartz sudo setup` exited with code {proc.returncode}.[/yellow]")
+
+
+async def _run_full_setup(
+    cwd: Path,
+    *,
+    srt_path: Path | None = None,
+    acp_config_path: Path | None = None,
+) -> None:
+    """Guided end-to-end setup: provider/model, optional sandbox/theme, ACP, email channel, and mobile sudo."""
+    provider = await _login_provider(prompt_model=True)
+    if not provider:
+        return
+
+    env = detect_sandbox_env()
+    if not env.in_sandbox:
+        extras_choice = await _pick_option(
+            "Terminal theme / sandbox",
+            [
+                ("skip", "Continue with defaults", "Default quartz-ansi theme, unsandboxed"),
+                ("theme", "Pick a terminal theme", "Live preview & save to ~/.quartz/config.json"),
+                ("sandbox", "Show / configure sandbox (nono / srt / Docker)", "Optionally write ~/.srt-settings.json"),
+            ],
+            current="skip",
+        )
+        if extras_choice == "theme":
+            await _pick_and_save_theme()
+        elif extras_choice == "sandbox":
+            await _handle_sandbox_flow(provider, env, srt_path=srt_path)
+
+    acp_choice = await _pick_option(
+        "Configure Direct ACP email agent (agy acp)?",
+        [
+            ("no", "Skip", "Run `quartz setup --acp` later if needed"),
+            ("yes", "Yes — configure agy acp", "Probe agy acp & write ~/.quartz/acp.json"),
+        ],
+        current="no",
+    )
+    if acp_choice == "yes":
+        await _run_acp_setup(cwd, config_path=acp_config_path)
+
+    channel_choice = await _pick_option(
+        "Set up private Email Channel (Stalwart + Quartz Mail webmail)?",
+        [
+            ("yes", "Yes — set up email channel", "Private JMAP over Tailscale + secure mailbox-proxy + optional /mail"),
+            ("no", "Skip", "Run `quartz channel setup` later if needed"),
+        ],
+        current="yes",
+    )
+    if channel_choice == "yes":
+        await _run_channel_setup_step()
+
+    sudo_choice = await _pick_option(
+        "Set up Mobile Biometric Sudo (`quartz sudo`)?",
+        [
+            ("yes", "Yes — set up biometric mobile sudo", "Approve privileged commands via phone FaceID/fingerprint over Tailscale"),
+            ("no", "Skip", "Run `quartz sudo setup` later if needed"),
+        ],
+        current="yes",
+    )
+    if sudo_choice == "yes":
+        await _run_sudo_setup_step()
+
+    _print_next_steps()
 
 
 async def run_onboarding_wizard(
@@ -355,19 +458,43 @@ async def run_onboarding_wizard(
         mode_choice = await _pick_option(
             "What would you like to configure?",
             [
-                ("quartz", "Quartz coding agent", "Provider API key, default model, sandbox & theme"),
+                (
+                    "full",
+                    "Full guided setup (recommended)",
+                    "Provider/model, optional agy ACP, private email channel & mobile biometric sudo",
+                ),
+                ("quartz", "Quartz coding agent only", "Provider API key, default model, sandbox & theme"),
+                (
+                    "channel",
+                    "Email channel (Stalwart + Quartz Mail)",
+                    "Private JMAP over Tailscale, secure mailbox proxies & webmail",
+                ),
                 (
                     "acp",
                     "Direct ACP email agent (agy acp)",
-                    "Probe agy acp, write ~/.quartz/acp.json & gateway command",
+                    "Probe agy acp & write ~/.quartz/acp.json",
+                ),
+                (
+                    "sudo",
+                    "Mobile biometric sudo (quartz sudo)",
+                    "Phone FaceID/fingerprint passkey approval over Tailscale HTTPS",
                 ),
             ],
         )
         if not mode_choice:
             console_print("[dim]Cancelled.[/dim]")
             return False
+        if mode_choice == "full":
+            await _run_full_setup(cwd, srt_path=srt_path, acp_config_path=acp_config_path)
+            return False
+        if mode_choice == "channel":
+            await _run_channel_setup_step()
+            return False
         if mode_choice == "acp":
             await _run_acp_setup(cwd, config_path=acp_config_path)
+            return False
+        if mode_choice == "sudo":
+            await _run_sudo_setup_step()
             return False
     else:
         console_print("[bold]Welcome to Quartz[/bold] [dim]— let's configure your first provider (~30s).[/dim]")

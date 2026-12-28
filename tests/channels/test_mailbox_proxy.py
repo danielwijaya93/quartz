@@ -325,7 +325,7 @@ def test_setup_secure_proxy_cli_writes_apply_script(tmp_path: Path, capsys) -> N
     _handle_channel_cli(
         [
             "setup",
-            "--secure-proxy",
+            "--migrate-secure-proxy",
             "--yes",
             "--domain",
             "q.network",
