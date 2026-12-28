@@ -381,16 +381,31 @@ class AgyManager:
         model_opt = _find_option(options, "model")
         current_model = _current_value(model_opt) or result.current_model_id
         desired_model = target.model or current_model
+        inferred_thought: str | None = None
         if desired_model and current_model != desired_model:
             valid = _option_values(model_opt)
             if valid and desired_model not in valid:
+                # Some ACP servers expose effort-suffixed IDs in legacy `models`
+                # (e.g. `gemini-4-neon-medium`) while `config_options["model"]`
+                # expects the base ID (`gemini-4-neon`) + `thought_level`.
+                matched_base: str | None = None
+                for suffix in ("-xhigh", "-high", "-medium", "-low"):
+                    if desired_model.endswith(suffix):
+                        candidate = desired_model[: -len(suffix)]
+                        if candidate in valid:
+                            matched_base = candidate
+                            inferred_thought = suffix[1:]
+                            break
+                if matched_base is not None:
+                    desired_model = matched_base
+            if valid and desired_model not in valid:
                 warnings.append(f"model {desired_model!r} unavailable; keeping {current_model!r}")
-            else:
+            elif desired_model != current_model:
                 options = list(await client.set_config_option(sid, "model", desired_model))
                 current_model = desired_model
         thought_opt = _find_option(options, "thought_level")
         current_thought = _current_value(thought_opt)
-        desired_thought = target.thought_level or current_thought
+        desired_thought = target.thought_level or inferred_thought or current_thought
         chosen_thought = current_thought
         if desired_thought and current_thought != desired_thought:
             valid_t = _option_values(thought_opt)
@@ -749,6 +764,8 @@ class AgyManager:
                 )
                 probe = await client.new_session(str(self._cwd))
                 await client.close_session(probe.session_id)
+                model_opt = _find_option(probe.config_options, "model")
+                config_models = _option_values(model_opt)
                 thought_opt = _find_option(probe.config_options, "thought_level")
                 return DoctorReport(
                     command=binary,
@@ -756,7 +773,7 @@ class AgyManager:
                     agent_name=init.agent_name,
                     agent_version=init.agent_version,
                     auth_method_ids=init.auth_method_ids,
-                    models=probe.models,
+                    models=config_models or probe.models,
                     modes=probe.modes,
                     thought_levels=_option_values(thought_opt),
                 )

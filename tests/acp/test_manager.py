@@ -148,9 +148,17 @@ async def test_doctor_report(tmp_path: Path) -> None:
         report = await manager.doctor()
     assert report.found is True
     assert report.agent_name == "Fake ACP Server"
-    assert "fake-base-high" in report.models
+    assert "fake-base" in report.models
     assert report.thought_levels == ("low", "high")
     assert report.error is None
+
+
+async def test_suffixed_model_name_resolves_to_base_model_without_warning(tmp_path: Path) -> None:
+    async with _running(tmp_path, model="fake-alt-low") as manager:
+        handle = await manager.ensure_session("thread-suffix")
+    assert handle.model == "fake-alt"
+    assert handle.thought_level == "low"
+    assert handle.warnings == ()
 
 
 async def test_idle_process_eviction_and_respawn(tmp_path: Path) -> None:

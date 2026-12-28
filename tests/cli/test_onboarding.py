@@ -237,13 +237,22 @@ async def test_full_setup_keeps_existing_auth_from_real_auth_file(
     monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "auth.json"))
     monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
     save_provider_auth("openrouter", "sk-or-test-key")
+    save_provider_auth("openai", "sk-openai-test-key")
 
-    picks = iter(["full", "keep", "skip", "no", "no", "no"])
+    # When no default model is saved yet, full setup prompts to choose among
+    # logged-in providers and picks a default model & effort.
+    picks = iter(["full", "openai", "skip", "no", "no", "no"])
+    picked_provider_for_model: list[str] = []
 
     async def _fake_pick(title: str, options: Any, **kwargs: Any) -> str:
         return next(picks)
 
+    async def _fake_pick_model(provider: str, **kwargs: Any) -> tuple[str, str]:
+        picked_provider_for_model.append(provider)
+        return ("gpt-5", "medium")
+
     monkeypatch.setattr("quartz.cli.onboarding._pick_option", _fake_pick)
+    monkeypatch.setattr("quartz.cli.onboarding._pick_and_save_default_model", _fake_pick_model)
     monkeypatch.setattr(
         "quartz.cli.onboarding.detect_sandbox_env",
         lambda: SandboxEnv(in_sandbox=False, has_nono=False, has_srt=False, has_docker=False, editable_root=None),
@@ -251,6 +260,7 @@ async def test_full_setup_keeps_existing_auth_from_real_auth_file(
 
     should_launch = await run_onboarding_wizard(cwd=tmp_path, allow_mode_choice=True)
     assert should_launch is False
+    assert picked_provider_for_model == ["openai"]
 
 
 async def test_login_provider_keep_existing_credentials_skips_api_key_prompt(

@@ -324,10 +324,17 @@ def _reload_session_messages_from_disk(rt: AgentRuntime) -> bool:
     return True
 
 
-def _format_turn_footer(session_id: str | None, elapsed_s: float) -> str | None:
+def _format_turn_footer(
+    session_id: str | None,
+    elapsed_s: float,
+    *,
+    acp_session_id: str | None = None,
+) -> str | None:
+    dur = f"{elapsed_s:.1f}s" if elapsed_s < 10.0 else f"{round(elapsed_s)}s"
+    if acp_session_id:
+        return f"session: {acp_session_id} · {dur} · agy -r {acp_session_id}"
     if not session_id:
         return None
-    dur = f"{elapsed_s:.1f}s" if elapsed_s < 10.0 else f"{round(elapsed_s)}s"
     return f"session: {session_id} · {dur} · quartz -r {session_id}"
 
 
@@ -1150,6 +1157,7 @@ class ThreadActor:
             subject=subject,
             abort_reason=abort.reason,
             session_id=rt.active_session.id,
+            acp_session_id=getattr(rt.active_session, "acp_session_id", None),
             elapsed_s=elapsed_s,
             sent_interims=tuple(sent_interims),
         )
@@ -1166,6 +1174,7 @@ class ThreadActor:
         subject: str,
         abort_reason: str | None = None,
         session_id: str | None = None,
+        acp_session_id: str | None = None,
         elapsed_s: float = 0.0,
         sent_interims: tuple[str, ...] = (),
     ) -> None:
@@ -1180,7 +1189,7 @@ class ThreadActor:
                 if is_no_reply(final_text) and not attachments:
                     return
                 reply_text = "" if is_no_reply(final_text) else final_text
-                footer = _format_turn_footer(session_id, elapsed_s)
+                footer = _format_turn_footer(session_id, elapsed_s, acp_session_id=acp_session_id)
                 await self._send_rate_limited(
                     in_reply_to=in_reply_to,
                     recipient=recipient,

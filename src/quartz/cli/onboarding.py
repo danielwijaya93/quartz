@@ -32,7 +32,7 @@ from quartz.core.providers_service import (
 )
 from quartz.settings import load_settings, update_config_json
 from quartz.tui.modals import _pick_option, _pick_theme, _prompt_input
-from quartz.tui.provider_setup import _login_provider
+from quartz.tui.provider_setup import _login_provider, _pick_and_save_default_model
 from quartz.tui.render import console_print, dock_status
 
 __all__ = [
@@ -398,26 +398,46 @@ async def _run_full_setup(
     provider: str | None = None
     if logged_in:
         saved_cfg = load_model_config()
-        saved_provider = saved_cfg.get("provider") if saved_cfg.get("provider") in logged_in else logged_in[0]
-        saved_model = saved_cfg.get("model") or ""
-        detail = f"{saved_provider}" + (f" / {saved_model}" if saved_model else "")
-        auth_choice = await _pick_option(
-            f"Provider authentication (logged in: {', '.join(logged_in)})",
-            [
-                ("keep", f"Keep existing credentials ({detail})", "Continue setup without re-entering API keys"),
-                ("login", "Log in / switch provider or default model", "Choose a provider, API key, or default model"),
-            ],
-            current="keep",
-        )
-        if not auth_choice:
-            console_print("[dim]Cancelled.[/dim]")
-            return
-        if auth_choice == "keep":
-            provider = str(saved_provider)
-        else:
-            provider = await _login_provider(prompt_model=True)
-            if not provider:
+        saved_provider = saved_cfg.get("provider") if saved_cfg.get("provider") in logged_in else None
+        saved_model = str(saved_cfg.get("model") or "").strip()
+        saved_effort = str(saved_cfg.get("effort") or "").strip()
+        if saved_provider and saved_model:
+            detail = f"{saved_provider} / {saved_model}" + (f" ({saved_effort})" if saved_effort else "")
+            auth_choice = await _pick_option(
+                f"Provider & default model (logged in: {', '.join(logged_in)})",
+                [
+                    ("keep", f"Keep existing ({detail})", "Continue setup with current provider & model"),
+                    ("choose", "Choose provider / model / effort", "Pick from logged-in providers or add a new API key"),
+                ],
+                current="keep",
+            )
+            if not auth_choice:
+                console_print("[dim]Cancelled.[/dim]")
                 return
+            if auth_choice == "keep":
+                provider = str(saved_provider)
+        if provider is None:
+            provider_opts: list[tuple[str, str, str]] = [
+                (
+                    pname,
+                    PROVIDERS[pname].label if pname in PROVIDERS else pname,
+                    "Logged in — choose default model & effort",
+                )
+                for pname in logged_in
+                if pname in PROVIDERS
+            ]
+            provider_opts.append(("__login__", "Add / replace provider API key", "Log in to another provider"))
+            picked = await _pick_option("Choose default provider", provider_opts, current=saved_provider or logged_in[0])
+            if not picked:
+                console_print("[dim]Cancelled.[/dim]")
+                return
+            if picked == "__login__":
+                provider = await _login_provider(prompt_model=True)
+                if not provider:
+                    return
+            else:
+                provider = picked
+                await _pick_and_save_default_model(provider)
     else:
         provider = await _login_provider(prompt_model=True)
         if not provider:
