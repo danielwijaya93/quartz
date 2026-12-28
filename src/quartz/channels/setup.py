@@ -2696,18 +2696,21 @@ def run_channel_setup(
 
     eff_extras = list(extra_inboxes)
     if not eff_extras and not yes:
-        default_extra_str = ", ".join(
+        auto_extras = [
             item if "@" in item else f"{item}@{eff_domain}"
             for item in default_extra_inboxes
             if str(item).strip()
-        )
+        ]
+        for addr in auto_extras:
+            output_fn(f"Including local ACP inbox: {addr}")
         raw_extras = _prompt_value(
-            "Extra inboxes (comma-separated, e.g. agy@example.internal, macmini@example.internal — optional)",
-            default_extra_str,
+            f"Remote machine inboxes (comma-separated, e.g. macmini@{eff_domain}, termux@{eff_domain} — optional)",
+            "",
             yes=False,
             input_fn=input_fn,
         )
-        eff_extras = [item.strip() for item in raw_extras.split(",") if item.strip()]
+        remote_extras = [item.strip() for item in raw_extras.split(",") if item.strip()]
+        eff_extras = list(dict.fromkeys([*auto_extras, *remote_extras]))
 
     if https_port is not None:
         eff_https_port = https_port
