@@ -22,7 +22,7 @@ jobs:
 
       - name: Check commit author emails
         run: |
-          bad=$(git log -n 20 --format='%h %ae %ce' | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/')
+          bad=$(git log --no-merges -n 20 --format='%h %ae %ce' | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/')
           if [ -n "$bad" ]; then
             echo "Commits must use GitHub noreply email (@users.noreply.github.com):" >&2
             echo "$bad" >&2

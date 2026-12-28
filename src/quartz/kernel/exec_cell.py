@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import builtins
 import contextlib
 import importlib
 import io
@@ -31,6 +30,9 @@ from quartz.kernel.helpers.env import format_python_env_hint
 from quartz.kernel.host_channel import bind_cell_output, bind_cell_scope, unbind_cell_output, unbind_cell_scope
 from quartz.kernel.pycheck import (
     AUTO_IMPORT_BLOCKLIST as _AUTO_IMPORT_BLOCKLIST,
+)
+from quartz.kernel.pycheck import (
+    BUILTIN_NAMES as _BUILTIN_NAMES,
 )
 from quartz.kernel.pycheck import (
     LAZY_STDLIB_SYMBOLS as _LAZY_STDLIB_SYMBOLS,
@@ -59,11 +61,13 @@ def _build_symtable(code: str) -> symtable.SymbolTable | None:
 
 
 def _auto_import_for_ast(tree: ast.AST, code: str, namespace: dict[str, Any]) -> None:
-    allowed = frozenset(namespace) | frozenset(dir(builtins))
     table = _build_symtable(code)
     if table is None:
         return
-    unbound = unresolved_global_names(table, allowed)
+    # Membership-test the live namespace dict and the cached builtin frozenset
+    # directly; building `frozenset(namespace) | frozenset(dir(builtins))` per
+    # cell allocated ~200-entry sets that were only ever tested for membership.
+    unbound = unresolved_global_names(table, _BUILTIN_NAMES, namespace)
     if not unbound:
         return
     auto_imported_roots: set[str] = set()
@@ -109,8 +113,17 @@ def _compile_cell(code: str, cell_id: str) -> tuple[ast.Module, Any, bool, str]:
     if has_trailing_expr:
         last_expr = tree.body[-1]
         assert isinstance(last_expr, ast.Expr)
-        tree.body[-1] = ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=last_expr.value)
-        ast.fix_missing_locations(tree)
+        # Only the two synthesized nodes lack locations; copy the trailing
+        # expression's span onto them instead of `ast.fix_missing_locations`,
+        # which walks every node in the tree (the dominant per-cell overhead
+        # on large cells: ~58% of eval_cell time under cProfile).
+        assign = ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=last_expr.value)
+        for node in (assign, assign.targets[0]):
+            node.lineno = last_expr.lineno
+            node.col_offset = last_expr.col_offset
+            node.end_lineno = last_expr.end_lineno
+            node.end_col_offset = last_expr.end_col_offset
+        tree.body[-1] = assign
     compiled = compile(tree, "<ipython>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     return tree, compiled, has_trailing_expr, key
 

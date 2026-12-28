@@ -360,7 +360,18 @@ def _build_runtime(args: argparse.Namespace) -> tuple[AgentRuntime, bool]:
     try:
         return _get_attr("build_runtime")(_bootstrap_options(args))
     except SessionNotFoundError as exc:
-        _print_error(f"No previous session found for {_get_attr('_short_path')(exc.cwd)}.")
+        short_cwd = _get_attr("_short_path")(exc.cwd)
+        requested = getattr(args, "resume", None)
+        if requested:
+            message = f"No session named or with ID '{requested}' found for {short_cwd}."
+            hint = "Tip: `quartz -c` resumes the latest session in this directory."
+        elif getattr(args, "cont", False):
+            message = f"No previous session found for {short_cwd}."
+            hint = "Start a new session with `quartz`."
+        else:
+            message = f"No previous session found for {short_cwd}."
+            hint = "Start a new session with `quartz`, or resume the latest here with `quartz -c`."
+        _print_error(f"{message} {hint}")
         sys.exit(1)
     except (CredentialError, EndpointConfigError, FileNotFoundError) as exc:
         _print_error(str(exc))

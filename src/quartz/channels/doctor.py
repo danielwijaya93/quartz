@@ -198,6 +198,8 @@ class DoctorReport:
             f"{counts['pass']} passed, {counts['warn']} warnings, "
             f"{counts['fail']} failed, {counts['skip']} skipped"
         )
+        if not self.ok:
+            lines.append("Next: fix the first [FAIL] above, then re-run `quartz channel doctor`.")
         return "\n".join(lines)
 
 
@@ -678,7 +680,7 @@ def _check_config(cfg: _ResolvedConfig) -> DoctorCheck:
             name="config",
             status="fail",
             summary=f"Missing required configuration: {', '.join(missing)}",
-            remediation="Pass the missing flags, set env vars, or install a systemd unit via `quartz channel systemd --install`.",
+            remediation="New setup? Run `quartz channel setup`. Existing setup: pass the missing flags, set env vars, or install a systemd unit via `quartz channel systemd --install`.",
             details=details,
         )
 

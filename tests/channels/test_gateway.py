@@ -1918,6 +1918,13 @@ async def test_per_turn_session_lock_and_external_jsonl_reload(tmp_path: Path) -
         actor = gw._actors["t1"]
         assert actor.runtime is not None
         sid = actor.runtime.active_session.id
+        # Sent != unlocked: the reply is delivered inside _execute_turn, but the
+        # per-turn session lock is released only afterwards, in
+        # _handle_inbound_message's finally (after mtime sync + mark-processed).
+        # Wait for handling to finish so the local takeover below does not race
+        # the unlock — this flaked as SessionLockedError under load/in CI
+        # (also red on main), ~1 in 12 runs locally.
+        await _wait_until(lambda: not actor._handling_message)
 
         # Local takeover while actor is idle must succeed without SessionLockedError!
         local_sess, local_msgs = Session.load(sid, sessions_dir=sessions_dir)

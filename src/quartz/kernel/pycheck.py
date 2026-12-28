@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import builtins
 import symtable
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path
 
 _STD_MODULE_DUNDERS: frozenset[str] = frozenset(
@@ -44,23 +44,32 @@ def _walk_tables(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
         yield from _walk_tables(child)
 
 
-def unresolved_global_names(table: symtable.SymbolTable, allowed: frozenset[str]) -> set[str]:
-    """Names that are read somewhere but never bound at module scope nor in `allowed`."""
-    bound = module_bound_names(table) | allowed
-    # Treat `global X; X = ...` inside functions as module-bound.
-    for scope in _walk_tables(table):
-        for sym in scope.get_symbols():
-            if sym.is_declared_global() and sym.is_assigned():
-                bound.add(sym.get_name())
-    missing: set[str] = set()
+def unresolved_global_names(
+    table: symtable.SymbolTable,
+    allowed: Container[str],
+    extra_allowed: Container[str] = (),
+) -> set[str]:
+    """Names that are read somewhere but never bound at module scope nor in `allowed`.
+
+    `allowed`/`extra_allowed` are only ever membership-tested (never copied into a
+    union set), so callers may pass a live namespace dict or a module-level
+    frozenset at no per-call allocation cost. The symbol tables are walked once:
+    referenced globals are collected during the walk and names bound via
+    ``global X; X = ...`` inside a function are subtracted afterwards.
+    """
+    bound = module_bound_names(table)
+    declared_global_bound: set[str] = set()
+    candidates: set[str] = set()
 
     def _collect(scope: symtable.SymbolTable, class_bound: frozenset[str]) -> None:
         is_annotation = scope.get_type() == "annotation" or scope.get_name() == "__annotate__"
         for sym in scope.get_symbols():
+            if sym.is_declared_global() and sym.is_assigned():
+                declared_global_bound.add(sym.get_name())
             if sym.is_referenced() and sym.is_global():
                 name = sym.get_name()
-                if name not in bound and not (is_annotation and name in class_bound):
-                    missing.add(name)
+                if not (is_annotation and name in class_bound):
+                    candidates.add(name)
         if scope.get_type() == "class":
             class_bound = class_bound | {
                 s.get_name() for s in scope.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()
@@ -69,7 +78,11 @@ def unresolved_global_names(table: symtable.SymbolTable, allowed: frozenset[str]
             _collect(child, class_bound)
 
     _collect(table, frozenset())
-    return missing
+    return {
+        name
+        for name in candidates
+        if name not in bound and name not in declared_global_bound and name not in allowed and name not in extra_allowed
+    }
 
 
 def _first_load_lines(tree: ast.AST, names: set[str]) -> dict[str, int]:
@@ -106,7 +119,7 @@ def check_python_source(path: Path, content: str, *, allowed: frozenset[str] = f
         return [f"SyntaxError at line {exc.lineno}: {exc.msg}"]
     if _has_star_import(tree):
         return []
-    missing = unresolved_global_names(table, BUILTIN_NAMES | allowed)
+    missing = unresolved_global_names(table, BUILTIN_NAMES, allowed)
     lines = _first_load_lines(tree, missing)
     # Names without a source-level load are compiler-synthesized (e.g. __conditional_annotations__).
     ordered = sorted((lines[n], n) for n in missing if n in lines)
