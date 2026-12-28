@@ -227,3 +227,58 @@ def test_setup_cli_requires_tty(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as excinfo:
         _handle_setup_cli([])
     assert excinfo.value.code == 1
+
+
+async def test_full_setup_keeps_existing_auth_from_real_auth_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.core.providers_service import save_provider_auth
+
+    monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "auth.json"))
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
+    save_provider_auth("openrouter", "sk-or-test-key")
+
+    picks = iter(["full", "keep", "skip", "no", "no", "no"])
+
+    async def _fake_pick(title: str, options: Any, **kwargs: Any) -> str:
+        return next(picks)
+
+    monkeypatch.setattr("quartz.cli.onboarding._pick_option", _fake_pick)
+    monkeypatch.setattr(
+        "quartz.cli.onboarding.detect_sandbox_env",
+        lambda: SandboxEnv(in_sandbox=False, has_nono=False, has_srt=False, has_docker=False, editable_root=None),
+    )
+
+    should_launch = await run_onboarding_wizard(cwd=tmp_path, allow_mode_choice=True)
+    assert should_launch is False
+
+
+async def test_login_provider_keep_existing_credentials_skips_api_key_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.core.providers_service import save_provider_auth
+    from quartz.tui.provider_setup import _login_provider
+
+    monkeypatch.setenv("QUARTZ_AUTH_FILE", str(tmp_path / "auth.json"))
+    monkeypatch.setenv("QUARTZ_CONFIG_FILE", str(tmp_path / "config.json"))
+    save_provider_auth("openrouter", "sk-or-test-key")
+
+    async def _fake_pick(title: str, options: Any, **kwargs: Any) -> str:
+        return "keep"
+
+    async def _fail_prompt(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("Should not prompt for API key when keeping existing credentials")
+
+    async def _fake_pick_model(title: str, models: list[str], **kwargs: Any) -> tuple[str, str]:
+        return ("anthropic/claude-sonnet-4", "medium")
+
+    monkeypatch.setattr("quartz.tui.provider_setup._pick_option", _fake_pick)
+    monkeypatch.setattr("quartz.tui.provider_setup._prompt_input", _fail_prompt)
+    monkeypatch.setattr("quartz.tui.provider_setup.discover_models", lambda p: (["anthropic/claude-sonnet-4"], None))
+    monkeypatch.setattr("quartz.tui.provider_setup._pick_model_and_effort", _fake_pick_model)
+
+    provider = await _login_provider("openrouter", prompt_model=True)
+    assert provider == "openrouter"
+    saved = load_model_config()
+    assert saved["provider"] == "openrouter"
+    assert saved["model"] == "anthropic/claude-sonnet-4"

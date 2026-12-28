@@ -384,7 +384,7 @@ async def _run_full_setup(
     acp_config_path: Path | None = None,
 ) -> None:
     """Guided end-to-end setup: provider/model, optional sandbox/theme, ACP, email channel, and mobile sudo."""
-    logged_in = list_logged_in_providers()
+    logged_in = list(list_logged_in_providers())
     provider: str | None = None
     if logged_in:
         saved_cfg = load_model_config()
