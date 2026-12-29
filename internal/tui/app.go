@@ -36,15 +36,21 @@ type AppConfig struct {
 	InitialMessages []core.Message
 	Models          func() []string
 	Sessions        func() []PickerOption
-	OnSelectSession func(id string) error
-	OnThemeChange   func(theme string)
-	RunTurn         func(ctx context.Context, input string, obs *core.TurnObserver) (string, error)
-	HandleSlash     func(line string) (handled bool, output string, shouldExit bool)
-	BgManager       *background.Manager
-	HistoryPath     string
-	In              io.Reader
-	Out             io.Writer
-	Err             io.Writer
+	OnSelectSession     func(id string) error
+	OnThemeChange       func(theme string)
+	LoadSettings        func() SettingsValues
+	SaveSettings        func(SettingsValues) error
+	ConfiguredProviders func() map[string]bool
+	SaveAuth            func(provider, apiKey, baseURL string) error
+	DeleteAuth          func(provider string) (bool, error)
+	MCPServers          func() []MCPServerStatus
+	RunTurn             func(ctx context.Context, input string, obs *core.TurnObserver) (string, error)
+	HandleSlash         func(line string) (handled bool, output string, shouldExit bool)
+	BgManager           *background.Manager
+	HistoryPath         string
+	In                  io.Reader
+	Out                 io.Writer
+	Err                 io.Writer
 }
 
 type modalKind int
@@ -56,6 +62,7 @@ const (
 	modalModel
 	modalEffort
 	modalSessions
+	modalLogout
 )
 
 // NativeDock implements Quartz's scrollback-native inline bottom dock TUI.
@@ -73,6 +80,7 @@ type NativeDock struct {
 
 	modal     *PickerModal
 	modalKind modalKind
+	screen    InlineScreen
 
 	turnRunning   bool
 	aborting      bool
@@ -224,6 +232,9 @@ func (d *NativeDock) postUI(fn func()) {
 }
 
 func (d *NativeDock) renderReplayText(width int) string {
+	if len(d.cfg.InitialMessages) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString(RenderWelcomeHeader(d.cfg.Version, d.modelLabel(), d.cfg.Cwd, d.sessionID(), d.pal))
 	b.WriteByte('\n')
@@ -269,7 +280,9 @@ func (d *NativeDock) renderReplayText(width int) string {
 
 func (d *NativeDock) runNonTTY(ctx context.Context) error {
 	width := d.termWidth()
-	_, _ = io.WriteString(d.cfg.Out, d.renderReplayText(width))
+	if len(d.cfg.InitialMessages) > 0 {
+		_, _ = io.WriteString(d.cfg.Out, d.renderReplayText(width))
+	}
 
 	sc := bufio.NewScanner(d.cfg.In)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -371,7 +384,9 @@ func (d *NativeDock) runTTY(ctx context.Context) error {
 
 	_ = d.history.Load()
 	width := d.termWidth()
-	d.renderer.EmitScrollback(d.renderReplayText(width))
+	if len(d.cfg.InitialMessages) > 0 {
+		d.renderer.EmitScrollback(d.renderReplayText(width))
+	}
 	d.paintNow()
 
 	inputCh := make(chan []byte, 32)
@@ -512,7 +527,12 @@ func (d *NativeDock) ComposeFrame(width int) DockFrame {
 		state.SelectedIdx = d.popup.Index
 	}
 
-	if d.modal != nil {
+	if d.screen != nil {
+		sLines, sRow, sCol := d.screen.RenderWithCursor(width)
+		state.ModalLines = sLines
+		state.CursorRow = sRow
+		state.CursorCol = sCol
+	} else if d.modal != nil {
 		mLines, mRow, mCol := d.modal.RenderWithCursor(width)
 		state.ModalLines = mLines
 		state.CursorRow = mRow
@@ -527,6 +547,24 @@ func (d *NativeDock) paintNow() {
 }
 
 func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
+	if d.screen != nil {
+		d.screen.HandleEvent(ev)
+		if d.screen.Done() {
+			finished := d.screen
+			d.screen = nil
+			switch s := finished.(type) {
+			case *SettingsScreen:
+				if s.OpenModelPicker() {
+					d.openModelPicker()
+				}
+			case *LoginScreen:
+				if s.Saved() {
+					d.renderer.EmitScrollback(StyleText(d.pal.Success, "Logged in to "+s.Provider()+" (saved to ~/.quartz/auth.json).") + "\n")
+				}
+			}
+		}
+		return
+	}
 	if d.modal != nil {
 		d.modal.HandleEvent(ev)
 		if d.modalKind == modalTheme && !d.modal.Done() {
@@ -703,16 +741,85 @@ func (d *NativeDock) acceptCompletion() {
 func (d *NativeDock) openCommandPalette() {
 	opts := []PickerOption{
 		{ID: "/model", Label: "/model", Detail: "Switch the active model"},
-		{ID: "/theme", Label: "/theme", Detail: "Switch the TUI color theme"},
 		{ID: "/effort", Label: "/effort", Detail: "Set reasoning effort level"},
-		{ID: "/sessions", Label: "/sessions", Detail: "Browse and resume saved sessions"},
+		{ID: "/settings", Label: "/settings", Detail: "Edit preferences and defaults"},
+		{ID: "/theme", Label: "/theme", Detail: "Switch the TUI color theme"},
+		{ID: "/login", Label: "/login", Detail: "Log in to an LLM provider"},
+		{ID: "/logout", Label: "/logout", Detail: "Remove stored provider credentials"},
+		{ID: "/continue", Label: "/continue", Detail: "Browse and resume saved sessions"},
+		{ID: "/session", Label: "/session", Detail: "Switch or inspect the current session"},
+		{ID: "/mcp", Label: "/mcp", Detail: "Inspect configured MCP servers"},
+		{ID: "/jobs", Label: "/jobs", Detail: "View and manage background jobs"},
+		{ID: "/usage", Label: "/usage", Detail: "Show token usage and cost"},
 		{ID: "/compact", Label: "/compact", Detail: "Compact conversation context"},
-		{ID: "/clear", Label: "/clear", Detail: "Clear the current conversation"},
-		{ID: "/bg", Label: "/bg", Detail: "Manage background shell jobs"},
+		{ID: "/reset", Label: "/reset", Detail: "Start a fresh conversation"},
+		{ID: "/diff", Label: "/diff", Detail: "Show git diff summary"},
 		{ID: "/help", Label: "/help", Detail: "Show available commands and shortcuts"},
+		{ID: "/exit", Label: "/exit", Detail: "Exit Quartz"},
 	}
 	d.modal = NewPickerModal("Command Palette", opts, "")
 	d.modalKind = modalPalette
+	d.popup.Close()
+}
+
+func (d *NativeDock) openSettingsScreen() {
+	vals := DefaultSettingsValues()
+	if d.cfg.LoadSettings != nil {
+		vals = d.cfg.LoadSettings()
+	}
+	vals.Theme = d.theme
+	if vals.DefaultModel == "" {
+		vals.DefaultModel = d.modelLabel()
+	}
+	if vals.DefaultEffort == "" {
+		vals.DefaultEffort = d.effortLabel()
+	}
+	d.screen = NewSettingsScreen(vals, d.cfg.SaveSettings, func(theme string) {
+		d.SetTheme(theme)
+	})
+	d.popup.Close()
+}
+
+func (d *NativeDock) openLoginScreen() {
+	var configured map[string]bool
+	if d.cfg.ConfiguredProviders != nil {
+		configured = d.cfg.ConfiguredProviders()
+	}
+	d.screen = NewLoginScreen(configured, d.cfg.SaveAuth)
+	d.popup.Close()
+}
+
+func (d *NativeDock) openLogoutPicker() {
+	var opts []PickerOption
+	if d.cfg.ConfiguredProviders != nil {
+		for p, ok := range d.cfg.ConfiguredProviders() {
+			if ok {
+				opts = append(opts, PickerOption{ID: p, Label: p, Detail: "api_key"})
+			}
+		}
+	}
+	if len(opts) == 0 {
+		d.renderer.EmitScrollback(StyleText(d.pal.Muted, "No stored provider logins found in ~/.quartz/auth.json.") + "\n")
+		return
+	}
+	d.modal = NewPickerModal("Log out from Provider", opts, "")
+	d.modalKind = modalLogout
+	d.popup.Close()
+}
+
+func (d *NativeDock) openJobsScreen() {
+	d.screen = NewJobsScreen(d.cfg.BgManager, func(text string) {
+		d.renderer.EmitScrollback(text + "\n")
+	})
+	d.popup.Close()
+}
+
+func (d *NativeDock) openMCPScreen() {
+	var servers []MCPServerStatus
+	if d.cfg.MCPServers != nil {
+		servers = d.cfg.MCPServers()
+	}
+	d.screen = NewMCPScreen(servers)
 	d.popup.Close()
 }
 
@@ -790,6 +897,25 @@ func (d *NativeDock) finishModal(ctx context.Context) {
 		d.dispatchSlashInteractive(ctx, "/model "+sel.ID)
 	case modalEffort:
 		d.dispatchSlashInteractive(ctx, "/effort "+sel.ID)
+	case modalLogout:
+		if d.cfg.DeleteAuth != nil {
+			removed, err := d.cfg.DeleteAuth(sel.ID)
+			if err != nil {
+				d.renderer.EmitScrollback(StyleText(d.pal.Error, "Logout failed: "+err.Error()) + "\n")
+			} else if removed {
+				d.renderer.EmitScrollback(StyleText(d.pal.Success, "Logged out from "+sel.ID+".") + "\n")
+			} else {
+				d.renderer.EmitScrollback(StyleText(d.pal.Muted, "No stored credentials found for "+sel.ID+".") + "\n")
+			}
+		} else if d.cfg.HandleSlash != nil {
+			_, out, shouldExit := d.cfg.HandleSlash("/logout " + sel.ID)
+			if out != "" {
+				d.renderer.EmitScrollback(out + "\n")
+			}
+			if shouldExit {
+				d.exiting = true
+			}
+		}
 	case modalSessions:
 		if d.cfg.OnSelectSession != nil {
 			if err := d.cfg.OnSelectSession(sel.ID); err != nil {
@@ -869,7 +995,32 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 			d.openEffortPicker()
 			return
 		}
-	case "/sessions":
+	case "/settings":
+		if len(fields) == 1 {
+			d.openSettingsScreen()
+			return
+		}
+	case "/login":
+		if len(fields) == 1 {
+			d.openLoginScreen()
+			return
+		}
+	case "/logout":
+		if len(fields) == 1 {
+			d.openLogoutPicker()
+			return
+		}
+	case "/jobs":
+		if len(fields) == 1 {
+			d.openJobsScreen()
+			return
+		}
+	case "/mcp":
+		if len(fields) == 1 {
+			d.openMCPScreen()
+			return
+		}
+	case "/sessions", "/continue", "/session":
 		if len(fields) == 1 && d.cfg.Sessions != nil {
 			d.openSessionsPicker()
 			return
@@ -955,10 +1106,19 @@ func (d *NativeDock) helpText() string {
 		"  /help       Show available commands and shortcuts",
 		"  /model      Switch the active model",
 		"  /effort     Set reasoning effort level",
+		"  /settings   Edit preferences and defaults",
 		"  /theme      Switch the TUI color theme",
+		"  /login      Log in to an LLM provider",
+		"  /logout     Remove stored provider credentials",
+		"  /continue   Browse and resume saved sessions",
+		"  /session    Switch or inspect the current session",
 		"  /sessions   Browse and resume saved sessions",
+		"  /mcp        Inspect configured MCP servers",
+		"  /jobs       View and manage background jobs",
+		"  /usage      Show token usage and cost",
 		"  /compact    Compact conversation context",
-		"  /clear      Clear the current conversation",
+		"  /reset      Start a fresh conversation",
+		"  /diff       Show git diff summary",
 		"  /bg         Manage background shell jobs (/bg kill <id>)",
 		"  /exit       Exit Quartz",
 		"  !<cmd>      Run a local shell command",

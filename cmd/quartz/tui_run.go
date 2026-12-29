@@ -146,17 +146,40 @@ func runInteractiveTUI(args []string) int {
 	activeEffort := reg.ResolveEffort(activeProvider, effort)
 
 	sessionsDir, _ := core.DefaultSessionsDir()
-	sess, msgs, err := loadOrCreateSession(resumeID, cwd, sessionsDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error initializing session: %v\n", err)
-		return 1
+	var sess *core.Session
+	var msgs []core.Message
+	var initialReplay []core.Message
+	if strings.TrimSpace(resumeID) != "" {
+		loaded, loadedMsgs, err := core.LoadSession(resumeID, sessionsDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading session %s: %v\n", resumeID, err)
+			return 1
+		}
+		sess = loaded
+		msgs = loadedMsgs
+		initialReplay = append([]core.Message(nil), msgs...)
 	}
-	initialReplay := append([]core.Message(nil), msgs...)
 
+	var mcpCfgs map[string]mcp.ServerConfig
 	var mcpPool *mcp.Pool
-	if mcpCfgs, err := mcp.LoadConfig(homeDir, cwd); err == nil && len(mcpCfgs) > 0 {
-		mcpPool = mcp.NewPool(mcpCfgs)
-		defer mcpPool.Close()
+	if cfgs, err := mcp.LoadConfig(homeDir, cwd); err == nil {
+		mcpCfgs = cfgs
+		if len(cfgs) > 0 {
+			mcpPool = mcp.NewPool(cfgs)
+			defer mcpPool.Close()
+		}
+	}
+
+	ensureSession := func() (*core.Session, error) {
+		if sess != nil {
+			return sess, nil
+		}
+		created, err := core.CreateSession(cwd, sessionsDir)
+		if err != nil {
+			return nil, err
+		}
+		sess = created
+		return sess, nil
 	}
 
 	if len(msgs) == 0 {
@@ -195,18 +218,102 @@ func runInteractiveTUI(args []string) int {
 		},
 	}
 
+	configPath := filepath.Join(homeDir, ".quartz", "config.json")
+	loadSettingsVals := func() tui.SettingsValues {
+		s, err := auth.LoadSettings("")
+		if err != nil {
+			s = auth.DefaultSettings()
+		}
+		return tui.SettingsValues{
+			Theme:                loadConfiguredTheme(),
+			AgentsProfile:        s.AgentsProfile,
+			Notifications:        s.Notifications,
+			CompactReserveTokens: s.CompactReserveTokens,
+			KeepRecentTokens:     s.KeepRecentTokens,
+			ProgressEvery:        s.ProgressEvery,
+			DefaultProvider:      activeProvider,
+			DefaultModel:         activeModel,
+			DefaultEffort:        activeEffort,
+		}
+	}
+	saveSettingsVals := func(vals tui.SettingsValues) error {
+		_ = os.MkdirAll(filepath.Dir(configPath), 0o700)
+		m := map[string]any{}
+		if raw, err := os.ReadFile(configPath); err == nil {
+			_ = json.Unmarshal(raw, &m)
+		}
+		m["theme"] = vals.Theme
+		m["agents_profile"] = vals.AgentsProfile
+		m["notifications"] = vals.Notifications
+		m["compact_reserve_tokens"] = vals.CompactReserveTokens
+		m["keep_recent_tokens"] = vals.KeepRecentTokens
+		m["progress_every"] = vals.ProgressEvery
+		out, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(configPath, append(out, '\n'), 0o600)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 
 	err = tui.Run(ctx, tui.AppConfig{
-		Version:         version,
-		Cwd:             cwd,
-		Theme:           loadConfiguredTheme(),
-		ModelLabel:      func() string { return sctx.Model },
-		EffortLabel:     func() string { return sctx.Effort },
-		SessionID:       func() string { return sess.ID },
+		Version:     version,
+		Cwd:         cwd,
+		Theme:       loadConfiguredTheme(),
+		ModelLabel:  func() string { return sctx.Model },
+		EffortLabel: func() string { return sctx.Effort },
+		SessionID: func() string {
+			if sess == nil {
+				return ""
+			}
+			return sess.ID
+		},
 		UsageInfo:       func() (int, int) { return lastPromptTokens, ctxTokens },
 		InitialMessages: initialReplay,
+		LoadSettings:    loadSettingsVals,
+		SaveSettings:    saveSettingsVals,
+		ConfiguredProviders: func() map[string]bool {
+			out := map[string]bool{}
+			if listed, err := store.List(); err == nil {
+				for k := range listed {
+					out[k] = true
+				}
+			}
+			return out
+		},
+		SaveAuth: func(provider, apiKey, baseURL string) error {
+			return store.Set(provider, auth.Credentials{
+				APIKey:  apiKey,
+				BaseURL: baseURL,
+			})
+		},
+		DeleteAuth: func(provider string) (bool, error) {
+			return store.Delete(provider)
+		},
+		MCPServers: func() []tui.MCPServerStatus {
+			names := make([]string, 0, len(mcpCfgs))
+			for name := range mcpCfgs {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			out := make([]tui.MCPServerStatus, 0, len(names))
+			for _, name := range names {
+				cfg := mcpCfgs[name]
+				detail := cfg.URL
+				if detail == "" {
+					detail = strings.TrimSpace(cfg.Command + " " + strings.Join(cfg.Args, " "))
+				}
+				out = append(out, tui.MCPServerStatus{
+					Name:      name,
+					Transport: cfg.Transport,
+					Enabled:   !cfg.Disabled,
+					Detail:    detail,
+				})
+			}
+			return out
+		},
 		Models: func() []string {
 			var out []string
 			seen := map[string]bool{}
@@ -244,18 +351,25 @@ func runInteractiveTUI(args []string) int {
 		OnThemeChange: saveConfiguredTheme,
 		BgManager:     bgMgr,
 		HandleSlash: func(line string) (bool, string, bool) {
+			sctx.Session = sess
 			sctx.Messages = msgs
 			handled, out, exit := cli.HandleSlashCommand(line, sctx)
+			sess = sctx.Session
 			msgs = sctx.Messages
 			return handled, out, exit
 		},
 		RunTurn: func(turnCtx context.Context, input string, obs *core.TurnObserver) (string, error) {
+			curSess, err := ensureSession()
+			if err != nil {
+				return "", err
+			}
+			sctx.Session = curSess
 			msgs = append(msgs, core.TextMessage(core.RoleUser, input))
 			ka := &kernelAdapter{
 				r:          runner,
 				cwd:        cwd,
 				scratchDir: cwd,
-				sessionID:  sess.ID,
+				sessionID:  curSess.ID,
 			}
 			tools := core.DefaultTools()
 			var extraHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
@@ -319,7 +433,7 @@ func runInteractiveTUI(args []string) int {
 			msgs = res.Messages
 			lastPromptTokens = res.LastPromptTokens
 			sctx.LastUsage = res.Usage
-			_ = sess.SaveMessages(msgs, false)
+			_ = curSess.SaveMessages(msgs, false)
 			return strings.TrimSpace(res.Text), nil
 		},
 	})

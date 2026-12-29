@@ -184,3 +184,171 @@ func TestDockCommandPaletteAndShellCommand(t *testing.T) {
 		t.Fatalf("unexpected shell output: %q", shellOut)
 	}
 }
+
+func TestDockFreshStartupZeroHeader(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	err := Run(context.Background(), AppConfig{
+		Version: "2.0.0",
+		Cwd:     t.TempDir(),
+		Theme:   "quartz-ansi",
+		In:      strings.NewReader("/exit\n"),
+		Out:     &out,
+		Err:     &errBuf,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := StripANSI(out.String()); got != "" {
+		t.Fatalf("expected ZERO header output on fresh startup, got %q", got)
+	}
+}
+
+func TestDockInteractiveScreensAndPalette(t *testing.T) {
+	var out bytes.Buffer
+	var savedSettings SettingsValues
+	var savedAuthProvider, savedAuthKey, deletedProvider string
+	configured := map[string]bool{"openrouter": true}
+
+	bg := background.NewManager()
+	defer bg.Close()
+	job, err := bg.Start(context.Background(), "echo done-tail", "")
+	if err != nil {
+		t.Fatalf("bg.Start: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	dock := NewNativeDock(AppConfig{
+		Cwd:         t.TempDir(),
+		Theme:       "quartz-ansi",
+		ModelLabel:  func() string { return "muse-ember-1.1" },
+		EffortLabel: func() string { return "max" },
+		Models:      func() []string { return []string{"openrouter/gpt-5"} },
+		Sessions:    func() []PickerOption { return []PickerOption{{ID: "s1", Label: "s1"}} },
+		LoadSettings: func() SettingsValues {
+			return DefaultSettingsValues()
+		},
+		SaveSettings: func(v SettingsValues) error {
+			savedSettings = v
+			return nil
+		},
+		ConfiguredProviders: func() map[string]bool { return configured },
+		SaveAuth: func(p, k, _ string) error {
+			savedAuthProvider, savedAuthKey = p, k
+			configured[p] = true
+			return nil
+		},
+		DeleteAuth: func(p string) (bool, error) {
+			deletedProvider = p
+			delete(configured, p)
+			return true, nil
+		},
+		MCPServers: func() []MCPServerStatus {
+			return []MCPServerStatus{{Name: "fs", Transport: "stdio", Enabled: true, Detail: "npx fs-server"}}
+		},
+		BgManager: bg,
+		In:        strings.NewReader(""),
+		Out:       &out,
+	})
+
+	// /settings cycles theme live & toggles notifications & saves.
+	dock.dispatchSlashInteractive(context.Background(), "/settings")
+	if dock.screen == nil {
+		t.Fatal("expected /settings to open SettingsScreen")
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "right"})
+	if dock.Theme() == "quartz-ansi" || savedSettings.Theme != dock.Theme() {
+		t.Fatalf("expected live theme cycle and save, got dock=%q saved=%q", dock.Theme(), savedSettings.Theme)
+	}
+	// Move down to Notifications (index 2) and toggle.
+	dock.handleEvent(context.Background(), KeyEvent{Key: "down"})
+	dock.handleEvent(context.Background(), KeyEvent{Key: "down"})
+	dock.handleEvent(context.Background(), KeyEvent{Key: " "})
+	if savedSettings.Notifications {
+		t.Fatal("expected Notifications toggled to false")
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "escape"})
+	if dock.screen != nil {
+		t.Fatal("expected Escape to close SettingsScreen")
+	}
+
+	// /login masks API key and saves via SaveAuth.
+	dock.dispatchSlashInteractive(context.Background(), "/login")
+	if dock.screen == nil {
+		t.Fatal("expected /login to open LoginScreen")
+	}
+	// First provider is opencode-go.
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	for _, r := range "sk-secret" {
+		dock.handleEvent(context.Background(), KeyEvent{Key: string(r), Rune: r})
+	}
+	lines, _, _ := dock.screen.RenderWithCursor(80)
+	renderedLogin := StripANSI(strings.Join(lines, "\n"))
+	if strings.Contains(renderedLogin, "sk-secret") || !strings.Contains(renderedLogin, "•••••••••") {
+		t.Fatalf("expected masked API key in LoginScreen, got:\n%s", renderedLogin)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if savedAuthProvider != "opencode-go" || savedAuthKey != "sk-secret" {
+		t.Fatalf("unexpected SaveAuth call: provider=%q key=%q", savedAuthProvider, savedAuthKey)
+	}
+
+	// /logout deletes configured provider.
+	dock.dispatchSlashInteractive(context.Background(), "/logout")
+	if dock.modal == nil || dock.modalKind != modalLogout {
+		t.Fatal("expected /logout to open logout picker")
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if deletedProvider == "" {
+		t.Fatal("expected DeleteAuth to be called on logout confirm")
+	}
+
+	// /continue and /session open session picker.
+	for _, cmd := range []string{"/continue", "/session"} {
+		dock.dispatchSlashInteractive(context.Background(), cmd)
+		if dock.modal == nil || dock.modalKind != modalSessions {
+			t.Fatalf("expected %s to open sessions picker", cmd)
+		}
+		dock.handleEvent(context.Background(), KeyEvent{Key: "escape"})
+	}
+
+	// /jobs shows completed job and prints tail on Enter.
+	dock.dispatchSlashInteractive(context.Background(), "/jobs")
+	if dock.screen == nil {
+		t.Fatal("expected /jobs to open JobsScreen")
+	}
+	jLines, _, _ := dock.screen.RenderWithCursor(80)
+	if !strings.Contains(StripANSI(strings.Join(jLines, "\n")), job.ID) {
+		t.Fatalf("expected job #%s in JobsScreen", job.ID)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if dock.screen != nil {
+		t.Fatal("expected JobsScreen to close after printing tail")
+	}
+
+	// /mcp shows configured MCP server.
+	dock.dispatchSlashInteractive(context.Background(), "/mcp")
+	if dock.screen == nil {
+		t.Fatal("expected /mcp to open MCPScreen")
+	}
+	mLines, _, _ := dock.screen.RenderWithCursor(80)
+	if !strings.Contains(StripANSI(strings.Join(mLines, "\n")), "fs") {
+		t.Fatalf("expected MCP server 'fs' in MCPScreen")
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "escape"})
+
+	// Command palette includes all required commands.
+	dock.openCommandPalette()
+	wantPalette := []string{
+		"/model", "/effort", "/settings", "/theme", "/login", "/logout",
+		"/continue", "/session", "/mcp", "/jobs", "/usage", "/compact",
+		"/reset", "/diff", "/help", "/exit",
+	}
+	matchSet := map[string]bool{}
+	for _, opt := range dock.modal.Matches() {
+		matchSet[opt.ID] = true
+	}
+	for _, cmd := range wantPalette {
+		if !matchSet[cmd] {
+			t.Errorf("command palette missing %q", cmd)
+		}
+	}
+}

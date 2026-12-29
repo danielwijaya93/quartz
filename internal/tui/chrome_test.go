@@ -137,6 +137,22 @@ func TestChromeBannerAndGitHead(t *testing.T) {
 		t.Errorf("narrow banner %q should preserve model", narrowPlain)
 	}
 
+	// Fresh session: PromptTokens == 0 omits token counter even when MaxContextTokens > 0.
+	freshBanner := StripANSI(FormatBanner(BannerState{
+		Model:            "muse-ember-1.1",
+		Effort:           "max",
+		Cwd:              "/tmp/proj",
+		Branch:           "main",
+		PromptTokens:     0,
+		MaxContextTokens: 128000,
+	}, 80, pal))
+	if strings.Contains(freshBanner, "0/128.0k") || strings.Contains(freshBanner, "128.0k") {
+		t.Errorf("fresh banner should omit token counter when PromptTokens == 0: %q", freshBanner)
+	}
+	if !strings.Contains(freshBanner, "muse-ember-1.1 · max") {
+		t.Errorf("fresh banner missing model · effort: %q", freshBanner)
+	}
+
 	// Token compact formatter.
 	if got := FormatTokensCompact(0); got != "0" {
 		t.Errorf("FormatTokensCompact(0) = %q", got)
@@ -170,11 +186,43 @@ func TestChromeComposeDockFrameVariants(t *testing.T) {
 	if len(emptyFrame.Lines) != 4 {
 		t.Fatalf("empty frame lines = %d, want 4", len(emptyFrame.Lines))
 	}
-	if got := StripANSI(emptyFrame.Lines[1]); !strings.Contains(got, "Ask anything") {
-		t.Errorf("expected placeholder in input row, got %q", got)
+	if got := StripANSI(emptyFrame.Lines[1]); !strings.Contains(got, "› Ask anything") {
+		t.Errorf("expected '› ' prompt glyph + placeholder in input row, got %q", got)
 	}
 	if emptyFrame.CursorRow != 1 || emptyFrame.CursorCol != 2 {
 		t.Errorf("empty cursor = (%d,%d), want (1,2)", emptyFrame.CursorRow, emptyFrame.CursorCol)
+	}
+
+	// Completion popup renders BELOW input box lines and ABOVE bottom divider.
+	compOnly := ComposeDockFrame(DockFrameState{
+		Completions: []CompletionItem{
+			{Value: "/model", Display: "/model", Meta: "switch model"},
+			{Value: "/help", Display: "/help", Meta: "show help"},
+		},
+		SelectedIdx: 0,
+		InputLines:  []string{"/"},
+		CursorRow:   0,
+		CursorCol:   1,
+		Banner:      banner,
+	}, 80, pal)
+	// Lines: [0]=top divider, [1]=input line, [2]=comp 0, [3]=comp 1, [4]=bottom divider, [5]=banner
+	if len(compOnly.Lines) != 6 {
+		t.Fatalf("compOnly lines = %d, want 6", len(compOnly.Lines))
+	}
+	if compOnly.EditorTop != 1 || compOnly.CursorRow != 1 || compOnly.CursorCol != 3 {
+		t.Errorf("compOnly cursor=(%d,%d) editorTop=%d, want (1,3) editorTop=1", compOnly.CursorRow, compOnly.CursorCol, compOnly.EditorTop)
+	}
+	if !strings.HasPrefix(StripANSI(compOnly.Lines[0]), "───") {
+		t.Errorf("line 0 should be top divider, got %q", StripANSI(compOnly.Lines[0]))
+	}
+	if !strings.Contains(StripANSI(compOnly.Lines[1]), "› /") {
+		t.Errorf("line 1 should be input row, got %q", StripANSI(compOnly.Lines[1]))
+	}
+	if !strings.Contains(StripANSI(compOnly.Lines[2]), "/model") || !strings.Contains(StripANSI(compOnly.Lines[3]), "/help") {
+		t.Errorf("completion rows should be below input box (lines 2..3), got %q / %q", StripANSI(compOnly.Lines[2]), StripANSI(compOnly.Lines[3]))
+	}
+	if !strings.HasPrefix(StripANSI(compOnly.Lines[4]), "───") {
+		t.Errorf("line 4 should be bottom divider, got %q", StripANSI(compOnly.Lines[4]))
 	}
 
 	// Multi-line input + progress + completion popup (>8 items shows overflow).

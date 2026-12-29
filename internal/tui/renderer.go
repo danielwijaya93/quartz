@@ -13,7 +13,7 @@ const (
 	hideCursor = "\x1b[?25l"
 	showCursor = "\x1b[?25h"
 
-	inputPromptPrefix = "❯ "
+	inputPromptPrefix = "› "
 	inputPlaceholder  = "Ask anything · /help · @file · !cmd · Ctrl+Shift+P"
 	maxCompletionRows = 8
 )
@@ -180,11 +180,6 @@ func ComposeDockFrame(state DockFrameState, width int, pal Palette) DockFrame {
 		lines = append(lines, state.ModalLines...)
 	}
 
-	// Optional completion popup (up to 8 rows).
-	if len(state.Completions) > 0 {
-		lines = append(lines, formatCompletionLines(state.Completions, state.SelectedIdx, width, pal)...)
-	}
-
 	// Top horizontal divider with optional state label.
 	lines = append(lines, FormatDivider(width, resolveDividerLabel(state), pal))
 
@@ -224,6 +219,11 @@ func ComposeDockFrame(state DockFrameState, width int, pal Palette) DockFrame {
 	}
 	cursorRow := editorTop + cRow
 	cursorCol := prefixW + cCol
+
+	// Optional completion popup (up to 8 rows), below input lines and above bottom divider.
+	if len(state.Completions) > 0 {
+		lines = append(lines, formatCompletionLines(state.Completions, state.SelectedIdx, width, pal)...)
+	}
 
 	// Bottom horizontal divider.
 	lines = append(lines, FormatDivider(width, "", pal))

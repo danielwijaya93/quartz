@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielwijaya93/quartz/internal/auth"
 	"github.com/danielwijaya93/quartz/internal/core"
 )
 
@@ -480,5 +481,172 @@ func TestHandleSlashCommands(t *testing.T) {
 	}
 	if handled, _, exit := HandleSlashCommand("/quit", sctx); !handled || !exit {
 		t.Fatalf("expected /quit to signal exit")
+	}
+}
+
+func TestHandleSlashCommandsParity(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	authPath := filepath.Join(tmp, "auth.json")
+	cfgPath := filepath.Join(tmp, "config.json")
+	attachFile := filepath.Join(tmp, "note.txt")
+	if err := os.WriteFile(attachFile, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := core.CreateSession(tmp, sessionsDir, core.WithSessionID("parity-sess"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SaveMessages([]core.Message{core.TextMessage(core.RoleUser, "hello")}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	verbose := false
+	trace := false
+	var resetCalled bool
+	var renamedTo string
+	var attachedPath string
+
+	sctx := &SlashContext{
+		Session:      sess,
+		Provider:     "openai",
+		Model:        "gpt-4.1",
+		Effort:       "medium",
+		Cwd:          tmp,
+		SessionsDir:  sessionsDir,
+		SettingsPath: cfgPath,
+		AuthStore:    auth.NewStore(authPath),
+		SystemPrompt: func() string { return "SYS PROMPT TEST" },
+		BgJobs:       func() string { return "job-1 running" },
+		MCPStatus:    func() string { return "mcp-alpha [enabled]" },
+		OnReset:      func() { resetCalled = true },
+		OnRename:     func(name string) { renamedTo = name },
+		OnAttach:     func(path string) { attachedPath = path },
+		Verbose:      &verbose,
+		Trace:        &trace,
+		Messages:     []core.Message{core.TextMessage(core.RoleUser, "hello")},
+		LastUsage:    core.Usage{InputTokens: 100, OutputTokens: 20, CachedTokens: 10},
+	}
+
+	// /login and /logout with 0600 perms
+	handled, out, exit := HandleSlashCommand("/login openrouter sk-test-123", sctx)
+	if !handled || exit || !strings.Contains(out, "Saved credentials for openrouter") {
+		t.Fatalf("unexpected /login: %v %v %q", handled, exit, out)
+	}
+	info, err := os.Stat(authPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected auth.json 0600, err=%v mode=%v", err, info.Mode().Perm())
+	}
+	_, out, _ = HandleSlashCommand("/logout openrouter", sctx)
+	if !strings.Contains(out, "Removed stored credentials for openrouter") {
+		t.Fatalf("unexpected /logout: %q", out)
+	}
+
+	// /settings list, set, reset
+	_, out, _ = HandleSlashCommand("/settings list", sctx)
+	if !strings.Contains(out, "reserve_tokens:") || !strings.Contains(out, "theme:") {
+		t.Fatalf("unexpected /settings list: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/settings set progress_every 5", sctx)
+	if !strings.Contains(out, "Saved. progress_every = 5.") {
+		t.Fatalf("unexpected /settings set: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/settings reset", sctx)
+	if !strings.Contains(out, "Reset all settings to defaults") {
+		t.Fatalf("unexpected /settings reset: %q", out)
+	}
+
+	// /theme
+	_, out, _ = HandleSlashCommand("/theme nord", sctx)
+	if sctx.Theme != "nord" || !strings.Contains(out, "theme = nord") {
+		t.Fatalf("unexpected /theme: theme=%q out=%q", sctx.Theme, out)
+	}
+
+	// /mcp, /session, /continue, /rename, /usage, /prompt, /scratch, /attach
+	_, out, _ = HandleSlashCommand("/mcp", sctx)
+	if !strings.Contains(out, "mcp-alpha") {
+		t.Fatalf("unexpected /mcp: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/session", sctx)
+	if !strings.Contains(out, "parity-sess") {
+		t.Fatalf("unexpected /session: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/continue", sctx)
+	if !strings.Contains(out, "parity-sess") {
+		t.Fatalf("unexpected /continue: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/rename my-chat", sctx)
+	if renamedTo != "my-chat" || !strings.Contains(out, "my-chat") {
+		t.Fatalf("unexpected /rename: renamedTo=%q out=%q", renamedTo, out)
+	}
+	_, out, _ = HandleSlashCommand("/usage", sctx)
+	if !strings.Contains(out, "100 in / 20 out / 10 cached") {
+		t.Fatalf("unexpected /usage: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/prompt", sctx)
+	if out != "SYS PROMPT TEST" {
+		t.Fatalf("unexpected /prompt: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/scratch", sctx)
+	if !strings.Contains(out, "parity-sess") {
+		t.Fatalf("unexpected /scratch: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/attach note.txt", sctx)
+	if attachedPath != attachFile || !strings.Contains(out, "Attached:") {
+		t.Fatalf("unexpected /attach: path=%q out=%q", attachedPath, out)
+	}
+
+	// /helpers, /jobs, /schedule, /cron, /todo, /trace, /verbose, /diff
+	_, out, _ = HandleSlashCommand("/helpers", sctx)
+	if !strings.Contains(out, "bash(") {
+		t.Fatalf("unexpected /helpers: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/jobs", sctx)
+	if !strings.Contains(out, "job-1 running") {
+		t.Fatalf("unexpected /jobs: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/schedule", sctx)
+	if !strings.Contains(out, "No active schedules") {
+		t.Fatalf("unexpected /schedule: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/cron", sctx)
+	if !strings.Contains(out, "No active schedules") {
+		t.Fatalf("unexpected /cron: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/todo", sctx)
+	if !strings.Contains(out, "No active todo list") {
+		t.Fatalf("unexpected /todo: %q", out)
+	}
+	_, out, _ = HandleSlashCommand("/trace on", sctx)
+	if !trace || !strings.Contains(out, "on") {
+		t.Fatalf("unexpected /trace on: trace=%v out=%q", trace, out)
+	}
+	_, out, _ = HandleSlashCommand("/verbose on", sctx)
+	if !verbose || !strings.Contains(out, "on") {
+		t.Fatalf("unexpected /verbose on: verbose=%v out=%q", verbose, out)
+	}
+	_, out, _ = HandleSlashCommand("/diff", sctx)
+	if out == "" {
+		t.Fatal("expected non-empty /diff output")
+	}
+
+	// /reset
+	_, out, _ = HandleSlashCommand("/reset", sctx)
+	if !resetCalled || len(sctx.Messages) != 0 {
+		t.Fatalf("unexpected /reset: resetCalled=%v msgs=%d out=%q", resetCalled, len(sctx.Messages), out)
+	}
+
+	// /help mentions all 25 commands
+	_, helpOut, _ := HandleSlashCommand("/help", sctx)
+	for _, cmd := range []string{
+		"/login", "/logout", "/model", "/effort", "/settings", "/theme", "/mcp",
+		"/session", "/continue", "/rename", "/usage", "/compact", "/prompt",
+		"/reset", "/scratch", "/attach", "/helpers", "/jobs", "/schedule",
+		"/todo", "/trace", "/verbose", "/diff", "/help", "/exit",
+	} {
+		if !strings.Contains(helpOut, cmd) {
+			t.Errorf("/help missing command %s", cmd)
+		}
 	}
 }

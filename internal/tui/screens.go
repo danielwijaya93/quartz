@@ -1,0 +1,838 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/danielwijaya93/quartz/internal/background"
+)
+
+// InlineScreen is an interactive inline view rendered inside the dock overlay.
+type InlineScreen interface {
+	HandleEvent(ev InputEvent)
+	RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int)
+	Done() bool
+}
+
+// SettingsValues holds the editable user preferences shown in SettingsScreen.
+type SettingsValues struct {
+	Theme                string
+	AgentsProfile        string
+	Notifications        bool
+	CompactReserveTokens int
+	KeepRecentTokens     int
+	ProgressEvery        int
+	DefaultProvider      string
+	DefaultModel         string
+	DefaultEffort        string
+}
+
+// DefaultSettingsValues returns the default values for Reset Defaults.
+func DefaultSettingsValues() SettingsValues {
+	return SettingsValues{
+		Theme:                DefaultTheme,
+		AgentsProfile:        "default",
+		Notifications:        true,
+		CompactReserveTokens: 16384,
+		KeepRecentTokens:     32000,
+		ProgressEvery:        0,
+	}
+}
+
+type settingKind int
+
+const (
+	settingTheme settingKind = iota
+	settingAgents
+	settingBool
+	settingInt
+	settingPicker
+	settingAction
+)
+
+type settingItem struct {
+	key         string
+	label       string
+	description string
+	kind        settingKind
+	presets     []int
+}
+
+var settingsItems = []settingItem{
+	{
+		key:         "theme",
+		label:       "Theme",
+		description: "Color theme for the dock and transcript.",
+		kind:        settingTheme,
+	},
+	{
+		key:         "agents",
+		label:       "Agents Profile",
+		description: "Global ~/.quartz/AGENTS.md profile (default or off).",
+		kind:        settingAgents,
+	},
+	{
+		key:         "notifications",
+		label:       "Notifications",
+		description: "Send desktop/terminal notifications when a turn or job finishes.",
+		kind:        settingBool,
+	},
+	{
+		key:         "reserve",
+		label:       "Reserve Tokens",
+		description: "Tokens held back before auto-compaction triggers.",
+		kind:        settingInt,
+		presets:     []int{1024, 2048, 4096, 8192, 16384, 32768, 65536},
+	},
+	{
+		key:         "keep",
+		label:       "Keep Recent Tokens",
+		description: "Approximate token budget of recent turns preserved verbatim.",
+		kind:        settingInt,
+		presets:     []int{4096, 8192, 16000, 32000, 64000, 128000},
+	},
+	{
+		key:         "progress",
+		label:       "Progress Every N Calls",
+		description: "Emit a brief progress update every N calls (0 disables).",
+		kind:        settingInt,
+		presets:     []int{0, 1, 2, 3, 5, 10, 20},
+	},
+	{
+		key:         "default_model",
+		label:       "Default Model",
+		description: "Provider, model, and effort new sessions start with. Opens the model picker.",
+		kind:        settingPicker,
+	},
+	{
+		key:         "reset",
+		label:       "Reset Defaults",
+		description: "Restore all settings to their default values.",
+		kind:        settingAction,
+	},
+}
+
+func stepPreset(current int, presets []int, delta int) int {
+	if len(presets) == 0 {
+		return current
+	}
+	for i, v := range presets {
+		if v == current {
+			idx := (i + delta) % len(presets)
+			if idx < 0 {
+				idx += len(presets)
+			}
+			return presets[idx]
+		}
+	}
+	if delta > 0 {
+		for _, v := range presets {
+			if v > current {
+				return v
+			}
+		}
+		return presets[0]
+	}
+	for i := len(presets) - 1; i >= 0; i-- {
+		if presets[i] < current {
+			return presets[i]
+		}
+	}
+	return presets[len(presets)-1]
+}
+
+// SettingsScreen is the flat inline /settings screen matching Python NativeSettingsScreen.
+type SettingsScreen struct {
+	vals            SettingsValues
+	cursor          int
+	done            bool
+	openModelPicker bool
+	status          string
+	statusErr       bool
+	onSave          func(SettingsValues) error
+	onTheme         func(string)
+}
+
+// NewSettingsScreen creates a SettingsScreen initialized with vals.
+func NewSettingsScreen(vals SettingsValues, onSave func(SettingsValues) error, onTheme func(string)) *SettingsScreen {
+	if strings.TrimSpace(vals.Theme) == "" {
+		vals.Theme = DefaultTheme
+	}
+	if strings.TrimSpace(vals.AgentsProfile) == "" {
+		vals.AgentsProfile = "default"
+	}
+	if vals.CompactReserveTokens <= 0 {
+		vals.CompactReserveTokens = 16384
+	}
+	if vals.KeepRecentTokens <= 0 {
+		vals.KeepRecentTokens = 32000
+	}
+	return &SettingsScreen{
+		vals:    vals,
+		onSave:  onSave,
+		onTheme: onTheme,
+	}
+}
+
+// Done reports whether the screen has been dismissed.
+func (s *SettingsScreen) Done() bool { return s.done }
+
+// OpenModelPicker reports whether the user selected Default Model.
+func (s *SettingsScreen) OpenModelPicker() bool { return s.openModelPicker }
+
+// Values returns the current settings snapshot.
+func (s *SettingsScreen) Values() SettingsValues { return s.vals }
+
+func (s *SettingsScreen) itemValue(item settingItem) string {
+	switch item.key {
+	case "theme":
+		return s.vals.Theme
+	case "agents":
+		return s.vals.AgentsProfile
+	case "notifications":
+		if s.vals.Notifications {
+			return "on"
+		}
+		return "off"
+	case "reserve":
+		return fmt.Sprintf("%d", s.vals.CompactReserveTokens)
+	case "keep":
+		return fmt.Sprintf("%d", s.vals.KeepRecentTokens)
+	case "progress":
+		return fmt.Sprintf("%d", s.vals.ProgressEvery)
+	case "default_model":
+		if s.vals.DefaultProvider != "" && s.vals.DefaultModel != "" {
+			lbl := s.vals.DefaultProvider + " / " + s.vals.DefaultModel
+			if s.vals.DefaultEffort != "" {
+				lbl += " · " + s.vals.DefaultEffort
+			}
+			return lbl
+		}
+		if s.vals.DefaultModel != "" {
+			return s.vals.DefaultModel
+		}
+		return "(auto)"
+	default:
+		return "Restore defaults"
+	}
+}
+
+func (s *SettingsScreen) persist(msg string) {
+	s.statusErr = false
+	if s.onSave != nil {
+		if err := s.onSave(s.vals); err != nil {
+			s.status = "Save failed: " + err.Error()
+			s.statusErr = true
+			return
+		}
+	}
+	s.status = msg
+}
+
+func (s *SettingsScreen) step(item settingItem, delta int) {
+	switch item.kind {
+	case settingTheme:
+		names := ThemeNames()
+		idx := 0
+		for i, n := range names {
+			if n == s.vals.Theme {
+				idx = i
+				break
+			}
+		}
+		idx = (idx + delta) % len(names)
+		if idx < 0 {
+			idx += len(names)
+		}
+		s.vals.Theme = names[idx]
+		if s.onTheme != nil {
+			s.onTheme(s.vals.Theme)
+		}
+		s.persist("Theme set to " + s.vals.Theme)
+	case settingAgents:
+		if s.vals.AgentsProfile == "off" {
+			s.vals.AgentsProfile = "default"
+		} else {
+			s.vals.AgentsProfile = "off"
+		}
+		s.persist("Agents profile set to " + s.vals.AgentsProfile)
+	case settingBool:
+		s.vals.Notifications = !s.vals.Notifications
+		state := "off"
+		if s.vals.Notifications {
+			state = "on"
+		}
+		s.persist("Notifications " + state)
+	case settingInt:
+		switch item.key {
+		case "reserve":
+			s.vals.CompactReserveTokens = stepPreset(s.vals.CompactReserveTokens, item.presets, delta)
+			s.persist(fmt.Sprintf("Reserve tokens set to %d", s.vals.CompactReserveTokens))
+		case "keep":
+			s.vals.KeepRecentTokens = stepPreset(s.vals.KeepRecentTokens, item.presets, delta)
+			s.persist(fmt.Sprintf("Keep recent tokens set to %d", s.vals.KeepRecentTokens))
+		case "progress":
+			s.vals.ProgressEvery = stepPreset(s.vals.ProgressEvery, item.presets, delta)
+			s.persist(fmt.Sprintf("Progress every set to %d", s.vals.ProgressEvery))
+		}
+	case settingPicker:
+		s.openModelPicker = true
+		s.done = true
+	case settingAction:
+		prevModel := s.vals.DefaultModel
+		prevProv := s.vals.DefaultProvider
+		prevEffort := s.vals.DefaultEffort
+		s.vals = DefaultSettingsValues()
+		s.vals.DefaultModel = prevModel
+		s.vals.DefaultProvider = prevProv
+		s.vals.DefaultEffort = prevEffort
+		if s.onTheme != nil {
+			s.onTheme(s.vals.Theme)
+		}
+		s.persist("Settings reset to defaults")
+	}
+}
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (s *SettingsScreen) HandleEvent(ev InputEvent) {
+	if s.done {
+		return
+	}
+	ke, ok := ev.(KeyEvent)
+	if !ok {
+		return
+	}
+	switch ke.Key {
+	case "escape", "ctrl+c":
+		s.done = true
+	case "up", "ctrl+p":
+		s.cursor = (s.cursor - 1 + len(settingsItems)) % len(settingsItems)
+	case "down", "ctrl+n":
+		s.cursor = (s.cursor + 1) % len(settingsItems)
+	case "left", "shift+tab":
+		s.step(settingsItems[s.cursor], -1)
+	case "right", "tab", "enter", " ", "space":
+		s.step(settingsItems[s.cursor], 1)
+	}
+}
+
+// RenderWithCursor formats the settings screen inline for the dock overlay.
+func (s *SettingsScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	rule := "\x1b[2m" + strings.Repeat("─", width) + "\x1b[0m"
+	lines = append(lines, rule, "  \x1b[1mSettings\x1b[0m", "")
+
+	labelW := 24
+	for _, it := range settingsItems {
+		if len(it.label)+2 > labelW {
+			labelW = len(it.label) + 2
+		}
+	}
+	for i, it := range settingsItems {
+		sel := i == s.cursor
+		prefix := "  "
+		if sel {
+			prefix = "> "
+		}
+		val := s.itemValue(it)
+		var row strings.Builder
+		row.WriteString("  ")
+		if sel {
+			row.WriteString("\x1b[1;36m")
+			row.WriteString(prefix)
+			row.WriteString(fmt.Sprintf("%-*s", labelW, it.label))
+			row.WriteString("\x1b[0m")
+		} else {
+			row.WriteString(prefix)
+			row.WriteString(fmt.Sprintf("%-*s", labelW, it.label))
+		}
+		row.WriteString("\x1b[2m")
+		row.WriteString(val)
+		row.WriteString("\x1b[0m")
+		lines = append(lines, row.String())
+	}
+
+	if s.cursor >= 0 && s.cursor < len(settingsItems) {
+		lines = append(lines, "", "  \x1b[2m"+settingsItems[s.cursor].description+"\x1b[0m")
+	}
+	if s.status != "" {
+		style := "\x1b[2m"
+		if s.statusErr {
+			style = "\x1b[31m"
+		}
+		lines = append(lines, "", "  "+style+s.status+"\x1b[0m")
+	}
+	lines = append(lines, "", "  \x1b[2mKeyboard: ↑/↓ Navigate  ←/→/Space/Enter Change  esc Close\x1b[0m")
+	return lines, 0, 0
+}
+
+type loginStep int
+
+const (
+	loginStepProvider loginStep = iota
+	loginStepBaseURL
+	loginStepAPIKey
+)
+
+var loginProviders = []PickerOption{
+	{ID: "opencode-go", Label: "OpenCode Go", Detail: "OpenCode Go subscription"},
+	{ID: "openrouter", Label: "OpenRouter", Detail: "Claude, Gemini, GPT, DeepSeek via one key"},
+	{ID: "openai", Label: "OpenAI", Detail: "GPT-4.1, o3, o4-mini"},
+	{ID: "deepseek", Label: "DeepSeek", Detail: "DeepSeek direct API"},
+	{ID: "custom", Label: "Custom", Detail: "Ollama, vLLM, LM Studio, LiteLLM, etc."},
+}
+
+// LoginScreen is the interactive inline /login flow:
+// provider picker -> (optional base URL for custom) -> masked API key prompt.
+type LoginScreen struct {
+	step     loginStep
+	picker   *PickerModal
+	provider string
+	baseURL  *TextBuffer
+	apiKey   *TextBuffer
+	done     bool
+	saved    bool
+	errMsg   string
+	onSave   func(provider, apiKey, baseURL string) error
+}
+
+// NewLoginScreen creates a LoginScreen wired to onSave.
+// Configured providers (optional) are annotated in the provider list.
+func NewLoginScreen(configured map[string]bool, onSave func(provider, apiKey, baseURL string) error) *LoginScreen {
+	opts := make([]PickerOption, len(loginProviders))
+	for i, p := range loginProviders {
+		opt := p
+		if configured[p.ID] {
+			opt.Detail = "configured · " + p.Detail
+		}
+		opts[i] = opt
+	}
+	return &LoginScreen{
+		step:    loginStepProvider,
+		picker:  NewPickerModal("Log in to Provider", opts, ""),
+		baseURL: NewSingleLineTextBuffer(),
+		apiKey:  NewSingleLineTextBuffer(),
+		onSave:  onSave,
+	}
+}
+
+// Done reports whether the login flow finished (saved or cancelled).
+func (l *LoginScreen) Done() bool { return l.done }
+
+// Saved reports whether credentials were persisted.
+func (l *LoginScreen) Saved() bool { return l.saved }
+
+// Provider returns the selected provider ID.
+func (l *LoginScreen) Provider() string { return l.provider }
+
+// ErrMessage returns any save error message.
+func (l *LoginScreen) ErrMessage() string { return l.errMsg }
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (l *LoginScreen) HandleEvent(ev InputEvent) {
+	if l.done {
+		return
+	}
+	switch l.step {
+	case loginStepProvider:
+		l.picker.HandleEvent(ev)
+		if l.picker.Done() {
+			if l.picker.Cancelled() || l.picker.Selected() == nil {
+				l.done = true
+				return
+			}
+			l.provider = l.picker.Selected().ID
+			l.errMsg = ""
+			if l.provider == "custom" {
+				l.step = loginStepBaseURL
+			} else {
+				l.step = loginStepAPIKey
+			}
+		}
+	case loginStepBaseURL:
+		if ke, ok := ev.(KeyEvent); ok {
+			switch ke.Key {
+			case "escape":
+				l.step = loginStepProvider
+				l.picker = NewPickerModal("Log in to Provider", l.picker.options, l.provider)
+				return
+			case "ctrl+c":
+				l.done = true
+				return
+			case "enter":
+				l.step = loginStepAPIKey
+				l.errMsg = ""
+				return
+			}
+		}
+		l.baseURL.HandleEditEvent(ev)
+	case loginStepAPIKey:
+		if ke, ok := ev.(KeyEvent); ok {
+			switch ke.Key {
+			case "escape":
+				if l.provider == "custom" {
+					l.step = loginStepBaseURL
+				} else {
+					l.step = loginStepProvider
+					l.picker = NewPickerModal("Log in to Provider", l.picker.options, l.provider)
+				}
+				return
+			case "ctrl+c":
+				l.done = true
+				return
+			case "enter":
+				key := strings.TrimSpace(l.apiKey.Text())
+				if key == "" {
+					l.errMsg = "API key cannot be empty."
+					return
+				}
+				if l.onSave != nil {
+					if err := l.onSave(l.provider, key, strings.TrimSpace(l.baseURL.Text())); err != nil {
+						l.errMsg = err.Error()
+						return
+					}
+				}
+				l.saved = true
+				l.done = true
+				return
+			}
+		}
+		l.apiKey.HandleEditEvent(ev)
+	}
+}
+
+// RenderWithCursor formats the active login step for the dock overlay.
+func (l *LoginScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	switch l.step {
+	case loginStepProvider:
+		return l.picker.RenderWithCursor(width)
+	case loginStepBaseURL:
+		rule := "\x1b[2m" + strings.Repeat("─", width) + "\x1b[0m"
+		prefix := "Base URL: "
+		val := l.baseURL.Text()
+		lines = []string{
+			rule,
+			"  \x1b[1mLog in to " + l.provider + "\x1b[0m",
+			"",
+			"  \x1b[2m" + prefix + "\x1b[0m" + val,
+			"",
+			"  \x1b[2mKeyboard: enter Continue  esc Back\x1b[0m",
+		}
+		return lines, 3, 2 + len(prefix) + l.baseURL.Cursor()
+	default:
+		rule := "\x1b[2m" + strings.Repeat("─", width) + "\x1b[0m"
+		prefix := "API key: "
+		masked := strings.Repeat("•", len([]rune(l.apiKey.Text())))
+		lines = []string{
+			rule,
+			"  \x1b[1mLog in to " + l.provider + "\x1b[0m",
+			"",
+			"  \x1b[2m" + prefix + "\x1b[0m" + masked,
+		}
+		if l.errMsg != "" {
+			lines = append(lines, "", "  \x1b[31m"+l.errMsg+"\x1b[0m")
+		}
+		lines = append(lines, "", "  \x1b[2mKeyboard: enter Save to ~/.quartz/auth.json  esc Back\x1b[0m")
+		return lines, 3, 2 + len(prefix) + l.apiKey.Cursor()
+	}
+}
+
+// JobsScreen is the interactive inline /jobs activity screen.
+type JobsScreen struct {
+	mgr      *background.Manager
+	jobs     []*background.Job
+	cursor   int
+	status   string
+	tailOut  string
+	done     bool
+	onOutput func(text string)
+}
+
+// NewJobsScreen creates a JobsScreen backed by mgr.
+func NewJobsScreen(mgr *background.Manager, onOutput func(text string)) *JobsScreen {
+	s := &JobsScreen{
+		mgr:      mgr,
+		onOutput: onOutput,
+	}
+	s.refresh()
+	return s
+}
+
+// Done reports whether the screen has been dismissed.
+func (j *JobsScreen) Done() bool { return j.done }
+
+func (j *JobsScreen) refresh() {
+	if j.mgr == nil {
+		j.jobs = nil
+		j.cursor = 0
+		j.tailOut = ""
+		return
+	}
+	j.jobs = j.mgr.List()
+	if len(j.jobs) == 0 {
+		j.cursor = 0
+		j.tailOut = ""
+		return
+	}
+	if j.cursor >= len(j.jobs) {
+		j.cursor = len(j.jobs) - 1
+	}
+	if j.cursor < 0 {
+		j.cursor = 0
+	}
+	j.tailOut = strings.TrimRight(j.jobs[j.cursor].Tail, "\r\n")
+}
+
+func (j *JobsScreen) killSelected() {
+	if len(j.jobs) == 0 || j.mgr == nil {
+		return
+	}
+	job := j.jobs[j.cursor]
+	if job.Status != background.StatusRunning {
+		j.status = fmt.Sprintf("Job #%s is already %s.", job.ID, job.Status)
+		return
+	}
+	if err := j.mgr.Kill(job.ID); err != nil {
+		j.status = "Kill failed: " + err.Error()
+	} else {
+		j.status = fmt.Sprintf("Killed job #%s (pid %d)", job.ID, job.PID)
+	}
+	j.refresh()
+}
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (j *JobsScreen) HandleEvent(ev InputEvent) {
+	if j.done {
+		return
+	}
+	ke, ok := ev.(KeyEvent)
+	if !ok {
+		return
+	}
+	switch ke.Key {
+	case "escape", "ctrl+c", "q":
+		j.done = true
+	case "up", "ctrl+p":
+		if len(j.jobs) > 0 {
+			j.cursor = (j.cursor - 1 + len(j.jobs)) % len(j.jobs)
+			j.status = ""
+			j.refresh()
+		}
+	case "down", "ctrl+n":
+		if len(j.jobs) > 0 {
+			j.cursor = (j.cursor + 1) % len(j.jobs)
+			j.status = ""
+			j.refresh()
+		}
+	case "k":
+		j.killSelected()
+	case "enter":
+		if len(j.jobs) == 0 {
+			return
+		}
+		job := j.jobs[j.cursor]
+		if job.Status == background.StatusRunning {
+			j.killSelected()
+			return
+		}
+		if j.onOutput != nil {
+			body := strings.TrimRight(job.Tail, "\r\n")
+			if body == "" {
+				body = "(no output)"
+			}
+			j.onOutput(fmt.Sprintf("Job #%s [%s exit:%d] %s\n%s", job.ID, job.Status, job.ExitCode, job.Command, body))
+			j.done = true
+		}
+	}
+}
+
+// RenderWithCursor formats the background jobs list and tail preview inline.
+func (j *JobsScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	j.refresh()
+	rule := "\x1b[2m" + strings.Repeat("─", width) + "\x1b[0m"
+	running := 0
+	for _, job := range j.jobs {
+		if job.Status == background.StatusRunning {
+			running++
+		}
+	}
+	title := "Activity"
+	if running > 0 {
+		title = fmt.Sprintf("Activity (%d running)", running)
+	}
+	lines = append(lines, rule, "  \x1b[1m"+title+"\x1b[0m", "")
+
+	if len(j.jobs) == 0 {
+		lines = append(lines, "    \x1b[2mNo background jobs.\x1b[0m")
+	} else {
+		maxRows := 8
+		if len(j.jobs) < maxRows {
+			maxRows = len(j.jobs)
+		}
+		start := j.cursor - maxRows/2
+		if start < 0 {
+			start = 0
+		}
+		if start > len(j.jobs)-maxRows {
+			start = len(j.jobs) - maxRows
+		}
+		end := start + maxRows
+		for i := start; i < end; i++ {
+			job := j.jobs[i]
+			sel := i == j.cursor
+			prefix := "  "
+			if sel {
+				prefix = "> "
+			}
+			badge := "✓"
+			if job.Status == background.StatusRunning {
+				badge = "●"
+			} else if job.Status == background.StatusFailed || job.Status == background.StatusKilled {
+				badge = "✗"
+			}
+			cmd := firstLine(job.Command, max(12, width-32))
+			detail := fmt.Sprintf("%s  exit:%d  %s", job.Status, job.ExitCode, FormatDuration(job.Duration))
+			if job.Status == background.StatusRunning {
+				detail = fmt.Sprintf("running  %s", FormatDuration(job.Duration))
+			}
+			row := fmt.Sprintf("%s%s #%-3s pid:%-6d %s", prefix, badge, job.ID, job.PID, cmd)
+			if sel {
+				lines = append(lines, "  \x1b[1;36m"+row+"\x1b[0m  \x1b[2m"+detail+"\x1b[0m")
+			} else {
+				lines = append(lines, "  "+row+"  \x1b[2m"+detail+"\x1b[0m")
+			}
+		}
+
+		// Tail preview (last 5 lines).
+		lines = append(lines, "", "  \x1b[2m"+strings.Repeat("─", min(width-4, 60))+"\x1b[0m")
+		if j.tailOut == "" {
+			lines = append(lines, "  \x1b[2m(no output yet)\x1b[0m")
+		} else {
+			tailLines := strings.Split(j.tailOut, "\n")
+			if len(tailLines) > 5 {
+				tailLines = tailLines[len(tailLines)-5:]
+			}
+			maxW := max(16, width-4)
+			for _, tl := range tailLines {
+				if CellWidth(tl) > maxW {
+					tl = ClipCells(tl, maxW-1) + "…"
+				}
+				lines = append(lines, "  \x1b[2m"+tl+"\x1b[0m")
+			}
+		}
+	}
+
+	if j.status != "" {
+		lines = append(lines, "", "  \x1b[2m"+j.status+"\x1b[0m")
+	}
+	lines = append(lines, "", "  \x1b[2mKeyboard: ↑/↓ Navigate  k Kill  enter Kill/Tail  esc Close\x1b[0m")
+	return lines, 0, 0
+}
+
+// MCPServerStatus describes one configured MCP server for MCPScreen.
+type MCPServerStatus struct {
+	Name      string
+	Transport string
+	Enabled   bool
+	Detail    string
+}
+
+// MCPScreen is the interactive inline /mcp status screen.
+type MCPScreen struct {
+	servers []MCPServerStatus
+	cursor  int
+	done    bool
+}
+
+// NewMCPScreen creates an MCPScreen showing servers.
+func NewMCPScreen(servers []MCPServerStatus) *MCPScreen {
+	cp := make([]MCPServerStatus, len(servers))
+	copy(cp, servers)
+	return &MCPScreen{servers: cp}
+}
+
+// Done reports whether the screen has been dismissed.
+func (m *MCPScreen) Done() bool { return m.done }
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (m *MCPScreen) HandleEvent(ev InputEvent) {
+	if m.done {
+		return
+	}
+	ke, ok := ev.(KeyEvent)
+	if !ok {
+		return
+	}
+	switch ke.Key {
+	case "escape", "ctrl+c", "q", "enter":
+		m.done = true
+	case "up", "ctrl+p":
+		if len(m.servers) > 0 {
+			m.cursor = (m.cursor - 1 + len(m.servers)) % len(m.servers)
+		}
+	case "down", "ctrl+n":
+		if len(m.servers) > 0 {
+			m.cursor = (m.cursor + 1) % len(m.servers)
+		}
+	}
+}
+
+// RenderWithCursor formats the MCP servers status list inline.
+func (m *MCPScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	rule := "\x1b[2m" + strings.Repeat("─", width) + "\x1b[0m"
+	lines = append(lines, rule, "  \x1b[1mMCP Servers\x1b[0m", "")
+
+	if len(m.servers) == 0 {
+		lines = append(lines, "    \x1b[2mNo MCP servers configured.\x1b[0m")
+	} else {
+		labelW := 18
+		for _, s := range m.servers {
+			if len(s.Name)+2 > labelW {
+				labelW = len(s.Name) + 2
+			}
+		}
+		for i, s := range m.servers {
+			sel := i == m.cursor
+			prefix := "  "
+			if sel {
+				prefix = "> "
+			}
+			state := "enabled"
+			if !s.Enabled {
+				state = "disabled"
+			}
+			detail := fmt.Sprintf("%s (%s)", state, s.Transport)
+			if s.Detail != "" {
+				detail += " · " + s.Detail
+			}
+			var row strings.Builder
+			row.WriteString("  ")
+			if sel {
+				row.WriteString("\x1b[1;36m")
+				row.WriteString(prefix)
+				row.WriteString(fmt.Sprintf("%-*s", labelW, s.Name))
+				row.WriteString("\x1b[0m")
+			} else {
+				row.WriteString(prefix)
+				row.WriteString(fmt.Sprintf("%-*s", labelW, s.Name))
+			}
+			row.WriteString("\x1b[2m")
+			row.WriteString(detail)
+			row.WriteString("\x1b[0m")
+			lines = append(lines, row.String())
+		}
+	}
+	lines = append(lines, "", "  \x1b[2mKeyboard: ↑/↓ Navigate  esc Close\x1b[0m")
+	return lines, 0, 0
+}

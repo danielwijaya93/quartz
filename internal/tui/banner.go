@@ -220,12 +220,13 @@ func buildBannerRight(state BannerState, pal Palette) (styled string, plain stri
 		styledParts = append(styledParts, StyleText(pal.Accent, ml))
 		plainParts = append(plainParts, ml)
 	}
-	if state.MaxContextTokens > 0 {
-		tok := FormatTokensCompact(state.PromptTokens) + "/" + FormatTokensCompact(state.MaxContextTokens)
-		styledParts = append(styledParts, StyleText(pal.Muted, tok))
-		plainParts = append(plainParts, tok)
-	} else if state.PromptTokens > 0 {
-		tok := FormatTokensCompact(state.PromptTokens)
+	if state.PromptTokens > 0 {
+		var tok string
+		if state.MaxContextTokens > 0 {
+			tok = FormatTokensCompact(state.PromptTokens) + "/" + FormatTokensCompact(state.MaxContextTokens)
+		} else {
+			tok = FormatTokensCompact(state.PromptTokens)
+		}
 		styledParts = append(styledParts, StyleText(pal.Muted, tok))
 		plainParts = append(plainParts, tok)
 	}
