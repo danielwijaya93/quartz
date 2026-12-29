@@ -251,7 +251,7 @@ func TestInputCompletionEngine(t *testing.T) {
 	mustWrite(".venv/bin/python")
 	mustWrite("__pycache__/mod.pyc")
 
-	eng := NewCompletionEngine(dir, nil)
+	eng := NewCompletionEngineWithHome(t.TempDir(), dir, nil)
 
 	// Slash command completions.
 	if !IsCompletionTrigger("/mo") {
@@ -310,6 +310,44 @@ func TestInputCompletionEngine(t *testing.T) {
 	pop.Suppress()
 	if pop.Visible() || !pop.IsSuppressed() {
 		t.Fatalf("expected popup closed and suppressed")
+	}
+}
+
+func TestInputCompletionEngineSkills(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+
+	writeSkill := func(root, name, desc string) {
+		p := filepath.Join(root, ".agents", "skills", name, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n# %s\n", name, desc, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkill(home, "fallacy-audit", "Audit arguments for logical fallacies")
+	writeSkill(cwd, "local-helper", "Project helper skill")
+	// Skill name matching built-in /model should not shadow built-in command.
+	writeSkill(cwd, "model", "Should not override builtin")
+
+	eng := NewCompletionEngineWithHome(home, cwd, nil)
+
+	got := eng.Complete("/fall")
+	if len(got) != 1 || got[0].Value != "/fallacy-audit" || got[0].Meta != "[skill] Audit arguments for logical fallacies" {
+		t.Fatalf("unexpected skill completion for /fall: %#v", got)
+	}
+
+	gotLocal := eng.Complete("/local")
+	if len(gotLocal) != 1 || gotLocal[0].Value != "/local-helper" || gotLocal[0].Meta != "[skill] Project helper skill" {
+		t.Fatalf("unexpected local skill completion for /local: %#v", gotLocal)
+	}
+
+	gotModel := eng.Complete("/model")
+	if len(gotModel) != 1 || strings.HasPrefix(gotModel[0].Meta, "[skill]") {
+		t.Fatalf("expected built-in /model to take precedence over skill: %#v", gotModel)
 	}
 }
 

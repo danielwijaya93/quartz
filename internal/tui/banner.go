@@ -251,10 +251,19 @@ func padBetween(leftStyled, rightStyled string, leftW, rightW, width int) string
 // FormatBanner renders the 1-line pinned bottom banner padded to width cells.
 // Left:  ~/short/path · branch (truncates left with … when narrow).
 // Right: model · effort · 12.4k/1.0M (plus · N bg when BgCount > 0).
+// Reserves a 1-column trailing margin when width >= 2 so the final visible
+// character is never clipped by terminal auto-wrap at the right edge.
 func FormatBanner(state BannerState, width int, pal Palette) string {
 	if width < 1 {
 		width = 1
 	}
+	innerWidth := width
+	trailingPad := ""
+	if width >= 2 {
+		innerWidth = width - 1
+		trailingPad = " "
+	}
+
 	cwdText := shortPath(state.Cwd)
 	branch := sanitizeBranch(state.Branch)
 	if branch == "" && state.Branch == "" {
@@ -265,20 +274,20 @@ func FormatBanner(state BannerState, width int, pal Palette) string {
 	rightStyled, rightPlain := buildBannerRight(state, pal)
 
 	if rightPlain == "" {
-		if CellWidth(leftPlain) <= width {
+		if CellWidth(leftPlain) <= innerWidth {
 			return leftStyled + strings.Repeat(" ", width-CellWidth(leftPlain))
 		}
-		return truncateLeft(leftPlain, width)
+		return truncateLeft(leftPlain, innerWidth)
 	}
 
 	leftW := CellWidth(leftPlain)
 	rightW := CellWidth(rightPlain)
-	if leftW+rightW+1 <= width {
-		return padBetween(leftStyled, rightStyled, leftW, rightW, width)
+	if leftW+rightW+1 <= innerWidth {
+		return padBetween(leftStyled, rightStyled, leftW, rightW, innerWidth) + trailingPad
 	}
 
 	// Narrow terminal: drop branch first, then left-truncate cwd with ….
-	avail := width - rightW - 1
+	avail := innerWidth - rightW - 1
 	if avail >= 1 {
 		sepW := CellWidth(bannerSep)
 		branchW := 0
@@ -295,12 +304,12 @@ func FormatBanner(state BannerState, width int, pal Palette) string {
 		}
 		leftStyled, leftPlain = buildBannerLeft(cwdText, branch, pal)
 		leftW = CellWidth(leftPlain)
-		if leftW+rightW+1 <= width {
-			return padBetween(leftStyled, rightStyled, leftW, rightW, width)
+		if leftW+rightW+1 <= innerWidth {
+			return padBetween(leftStyled, rightStyled, leftW, rightW, innerWidth) + trailingPad
 		}
 	}
 
 	// Extreme narrow fallback: preserve right side (model end).
 	joined := leftPlain + " " + rightPlain
-	return StyleText(pal.Accent, truncateLeft(joined, width))
+	return StyleText(pal.Accent, truncateLeft(joined, innerWidth))
 }

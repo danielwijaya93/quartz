@@ -28,6 +28,7 @@ const (
 type AppConfig struct {
 	Version         string
 	Cwd             string
+	HomeDir         string
 	Theme           string
 	ModelLabel      func() string
 	EffortLabel     func() string
@@ -120,6 +121,11 @@ func NewNativeDock(cfg AppConfig) *NativeDock {
 			cfg.Cwd = wd
 		}
 	}
+	if cfg.HomeDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg.HomeDir = home
+		}
+	}
 	if cfg.HistoryPath == "" {
 		cfg.HistoryPath = DefaultHistoryPath()
 	}
@@ -133,7 +139,7 @@ func NewNativeDock(cfg AppConfig) *NativeDock {
 		decoder:  NewKeyDecoder(),
 		editor:   NewTextBuffer(),
 		history:  NewHistoryNavigator(cfg.HistoryPath),
-		engine:   NewCompletionEngine(cfg.Cwd, nil),
+		engine:   NewCompletionEngineWithHome(cfg.HomeDir, cfg.Cwd, nil),
 		popup:    NewCompletionPopup(),
 		uiCh:     make(chan func(), 128),
 	}
@@ -312,6 +318,9 @@ func (d *NativeDock) runNonTTY(ctx context.Context) error {
 			}
 			if handled {
 				continue
+			}
+			if expanded, matched := core.ExpandSkillPrompt(line, d.cfg.HomeDir, d.cfg.Cwd); matched != "" {
+				line = expanded
 			}
 		}
 
@@ -560,6 +569,11 @@ func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
 			case *LoginScreen:
 				if s.Saved() {
 					d.renderer.EmitScrollback(StyleText(d.pal.Success, "Logged in to "+s.Provider()+" (saved to ~/.quartz/auth.json).") + "\n")
+				}
+			case *ThemePickerScreen:
+				if !s.Cancelled() {
+					d.SetTheme(s.SelectedTheme())
+					d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Theme set to "+d.theme) + "\n")
 				}
 			}
 		}
@@ -824,14 +838,11 @@ func (d *NativeDock) openMCPScreen() {
 }
 
 func (d *NativeDock) openThemePicker() {
-	names := ThemeNames()
-	opts := make([]PickerOption, len(names))
-	for i, name := range names {
-		opts[i] = PickerOption{ID: name, Label: name}
-	}
 	d.prevPal = d.pal
-	d.modal = NewPickerModal("Select Theme", opts, d.theme)
-	d.modalKind = modalTheme
+	d.screen = NewThemePickerScreen(d.theme, func(name string) {
+		d.pal = PaletteForName(name)
+		d.theme = d.pal.Name
+	})
 	d.popup.Close()
 }
 
@@ -1049,6 +1060,14 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 		if handled {
 			return
 		}
+	}
+	if expanded, matched := core.ExpandSkillPrompt(line, d.cfg.HomeDir, d.cfg.Cwd); matched != "" {
+		if d.cfg.RunTurn == nil {
+			d.renderer.EmitScrollback(RenderUserPrompt(line, d.termWidth(), d.pal) + "\n")
+			return
+		}
+		d.startTurn(ctx, expanded)
+		return
 	}
 	d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Unknown command: "+cmd) + "\n")
 }

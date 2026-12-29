@@ -12,6 +12,7 @@ import (
 func TestChromePalettes(t *testing.T) {
 	want := []string{
 		"quartz-ansi",
+		"quartz-ansi-light",
 		"quartz-teal",
 		"quartz-blue",
 		"quartz-violet",
@@ -19,6 +20,18 @@ func TestChromePalettes(t *testing.T) {
 		"quartz-amber",
 		"quartz-emerald",
 		"quartz-mono",
+		"ansi-dark",
+		"ansi-light",
+		"catppuccin-latte",
+		"catppuccin-mocha",
+		"dracula",
+		"gruvbox",
+		"monokai",
+		"nord",
+		"rose-pine",
+		"solarized-dark",
+		"solarized-light",
+		"tokyo-night",
 	}
 	got := ThemeNames()
 	if len(got) != len(want) {
@@ -37,6 +50,22 @@ func TestChromePalettes(t *testing.T) {
 			p.Reset == "" || p.Inverse == "" {
 			t.Errorf("PaletteForName(%q) has empty ANSI role: %+v", name, p)
 		}
+		swatch := SwatchANSI(name)
+		if !strings.Contains(swatch, "■") || !strings.Contains(swatch, p.Accent) {
+			t.Errorf("SwatchANSI(%q) = %q, want accented ■", name, swatch)
+		}
+	}
+
+	// Terminal palette classification matches Python palette.py.
+	for _, name := range []string{"quartz-ansi", "quartz-ansi-light", "ansi-dark", "ansi-light"} {
+		if !UsesTerminalPalette(name) {
+			t.Errorf("UsesTerminalPalette(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"quartz-teal", "catppuccin-mocha", "catppuccin-latte", "dracula", "tokyo-night"} {
+		if UsesTerminalPalette(name) {
+			t.Errorf("UsesTerminalPalette(%q) = true, want false", name)
+		}
 	}
 
 	// Unknown theme falls back to quartz-ansi.
@@ -49,6 +78,14 @@ func TestChromePalettes(t *testing.T) {
 	teal := PaletteForName("quartz-teal")
 	if !strings.Contains(teal.Primary, "38;2;45;212;191m") {
 		t.Errorf("quartz-teal Primary = %q, want #2dd4bf truecolor", teal.Primary)
+	}
+	mocha := PaletteForName("catppuccin-mocha")
+	if !strings.Contains(mocha.Primary, "38;2;137;180;250m") {
+		t.Errorf("catppuccin-mocha Primary = %q, want #89b4fa truecolor", mocha.Primary)
+	}
+	latte := PaletteForName("catppuccin-latte")
+	if !strings.Contains(latte.Primary, "38;2;30;102;245m") {
+		t.Errorf("catppuccin-latte Primary = %q, want #1e66f5 truecolor", latte.Primary)
 	}
 
 	// StyleText and CellWidth.
@@ -152,6 +189,12 @@ func TestChromeBannerAndGitHead(t *testing.T) {
 	if !strings.Contains(freshBanner, "muse-ember-1.1 · max") {
 		t.Errorf("fresh banner missing model · effort: %q", freshBanner)
 	}
+	if !strings.HasSuffix(freshBanner, " ") {
+		t.Errorf("fresh banner should keep 1-column trailing safety margin: %q", freshBanner)
+	}
+	if w := CellWidth(freshBanner); w > 80 {
+		t.Errorf("fresh banner width = %d > 80: %q", w, freshBanner)
+	}
 
 	// Token compact formatter.
 	if got := FormatTokensCompact(0); got != "0" {
@@ -249,8 +292,21 @@ func TestChromeComposeDockFrameVariants(t *testing.T) {
 	if !strings.Contains(joined, pal.Inverse) {
 		t.Errorf("selected completion row should contain inverse ANSI sequence")
 	}
-	if !strings.Contains(StripANSI(joined), "more") {
-		t.Errorf("completion popup with 10 items should show overflow hint")
+	// Verify selected row is full-width padded.
+	foundFullWidthSel := false
+	for _, ln := range frame.Lines {
+		if strings.Contains(ln, pal.Inverse) {
+			if CellWidth(ln) != 80 {
+				t.Errorf("selected completion row width = %d, want 80: %q", CellWidth(ln), StripANSI(ln))
+			}
+			foundFullWidthSel = true
+		}
+	}
+	if !foundFullWidthSel {
+		t.Errorf("did not find selected completion row with inverse style")
+	}
+	if !strings.Contains(StripANSI(joined), "↓ 2 more") {
+		t.Errorf("completion popup with 10 items should show '↓ 2 more' overflow hint, got:\n%s", StripANSI(joined))
 	}
 	if !strings.Contains(StripANSI(joined), "working") {
 		t.Errorf("top divider should contain 'working' when TurnRunning")
@@ -387,5 +443,99 @@ func TestChromeMarkdownAndTurnView(t *testing.T) {
 	}
 	if SpinnerFrame(0) == "" {
 		t.Errorf("SpinnerFrame(0) empty")
+	}
+}
+
+func TestThemePickerScreen(t *testing.T) {
+	var previewed []string
+	picker := NewThemePickerScreen("quartz-ansi", func(name string) {
+		previewed = append(previewed, name)
+	})
+
+	lines, _, _ := picker.RenderWithCursor(80)
+	plain := StripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Theme",
+		"› user prompt · model · effort",
+		"■ quartz-ansi",
+		"terminal palette",
+		"↓ ",
+		"more",
+		"Keyboard: ↑/↓ Preview  enter Select  esc Revert",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("ThemePickerScreen render missing %q:\n%s", want, plain)
+		}
+	}
+
+	// Move down calls live preview immediately.
+	picker.HandleEvent(KeyEvent{Key: "down"})
+	if len(previewed) != 1 || previewed[0] != "quartz-ansi-light" {
+		t.Fatalf("after down previewed = %v, want [quartz-ansi-light]", previewed)
+	}
+
+	// Jump to end shows ↑ N more indicator.
+	picker.HandleEvent(KeyEvent{Key: "end"})
+	endLines, _, _ := picker.RenderWithCursor(80)
+	endPlain := StripANSI(strings.Join(endLines, "\n"))
+	if !strings.Contains(endPlain, "↑ ") {
+		t.Errorf("ThemePickerScreen at end should show '↑ N more':\n%s", endPlain)
+	}
+
+	// Escape reverts to original theme.
+	picker.HandleEvent(KeyEvent{Key: "escape"})
+	if !picker.Done() || !picker.Cancelled() {
+		t.Fatalf("expected Done=true Cancelled=true after escape")
+	}
+	if picker.SelectedTheme() != "" {
+		t.Errorf("SelectedTheme after escape = %q, want empty", picker.SelectedTheme())
+	}
+	if previewed[len(previewed)-1] != "quartz-ansi" {
+		t.Errorf("last preview after escape = %q, want original quartz-ansi", previewed[len(previewed)-1])
+	}
+
+	// Enter confirms selected theme.
+	picker2 := NewThemePickerScreen("quartz-ansi", nil)
+	picker2.HandleEvent(KeyEvent{Key: "down"})
+	picker2.HandleEvent(KeyEvent{Key: "down"})
+	picker2.HandleEvent(KeyEvent{Key: "enter"})
+	if !picker2.Done() || picker2.Cancelled() {
+		t.Fatalf("expected Done=true Cancelled=false after enter")
+	}
+	if picker2.SelectedTheme() != "quartz-teal" {
+		t.Errorf("SelectedTheme = %q, want quartz-teal", picker2.SelectedTheme())
+	}
+}
+
+func TestThemeSettingsAgentsProfiles(t *testing.T) {
+	vals := DefaultSettingsValues()
+	vals.AgentsProfile = "default"
+	vals.AgentsProfiles = []string{"default", "frontier", "off"}
+
+	var saved SettingsValues
+	s := NewSettingsScreen(vals, func(v SettingsValues) error {
+		saved = v
+		return nil
+	}, nil)
+
+	// Move to Agents Profile row (index 1).
+	s.HandleEvent(KeyEvent{Key: "down"})
+	lines, _, _ := s.RenderWithCursor(90)
+	plain := StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off).") {
+		t.Errorf("SettingsScreen missing updated AGENTS profile description:\n%s", plain)
+	}
+
+	s.HandleEvent(KeyEvent{Key: "right"})
+	if saved.AgentsProfile != "frontier" {
+		t.Fatalf("after right AgentsProfile = %q, want frontier", saved.AgentsProfile)
+	}
+	s.HandleEvent(KeyEvent{Key: "right"})
+	if saved.AgentsProfile != "off" {
+		t.Fatalf("after 2nd right AgentsProfile = %q, want off", saved.AgentsProfile)
+	}
+	s.HandleEvent(KeyEvent{Key: "right"})
+	if saved.AgentsProfile != "default" {
+		t.Fatalf("after wrap AgentsProfile = %q, want default", saved.AgentsProfile)
 	}
 }

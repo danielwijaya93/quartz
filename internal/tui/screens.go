@@ -18,6 +18,7 @@ type InlineScreen interface {
 type SettingsValues struct {
 	Theme                string
 	AgentsProfile        string
+	AgentsProfiles       []string
 	Notifications        bool
 	CompactReserveTokens int
 	KeepRecentTokens     int
@@ -68,7 +69,7 @@ var settingsItems = []settingItem{
 	{
 		key:         "agents",
 		label:       "Agents Profile",
-		description: "Global ~/.quartz/AGENTS.md profile (default or off).",
+		description: "Global ~/.quartz/AGENTS.md profile (default, AGENTS.<name>.md, or off).",
 		kind:        settingAgents,
 	},
 	{
@@ -250,11 +251,30 @@ func (s *SettingsScreen) step(item settingItem, delta int) {
 		}
 		s.persist("Theme set to " + s.vals.Theme)
 	case settingAgents:
-		if s.vals.AgentsProfile == "off" {
-			s.vals.AgentsProfile = "default"
-		} else {
-			s.vals.AgentsProfile = "off"
+		profiles := s.vals.AgentsProfiles
+		if len(profiles) == 0 {
+			profiles = []string{"default", "off"}
 		}
+		idx := -1
+		for i, p := range profiles {
+			if p == s.vals.AgentsProfile {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			if delta < 0 {
+				idx = len(profiles) - 1
+			} else {
+				idx = 0
+			}
+		} else {
+			idx = (idx + delta) % len(profiles)
+			if idx < 0 {
+				idx += len(profiles)
+			}
+		}
+		s.vals.AgentsProfile = profiles[idx]
 		s.persist("Agents profile set to " + s.vals.AgentsProfile)
 	case settingBool:
 		s.vals.Notifications = !s.vals.Notifications
@@ -282,10 +302,12 @@ func (s *SettingsScreen) step(item settingItem, delta int) {
 		prevModel := s.vals.DefaultModel
 		prevProv := s.vals.DefaultProvider
 		prevEffort := s.vals.DefaultEffort
+		prevProfiles := s.vals.AgentsProfiles
 		s.vals = DefaultSettingsValues()
 		s.vals.DefaultModel = prevModel
 		s.vals.DefaultProvider = prevProv
 		s.vals.DefaultEffort = prevEffort
+		s.vals.AgentsProfiles = prevProfiles
 		if s.onTheme != nil {
 			s.onTheme(s.vals.Theme)
 		}
@@ -834,5 +856,171 @@ func (m *MCPScreen) RenderWithCursor(width int) (lines []string, cursorRow, curs
 		}
 	}
 	lines = append(lines, "", "  \x1b[2mKeyboard: ↑/↓ Navigate  esc Close\x1b[0m")
+	return lines, 0, 0
+}
+
+const themePickerMaxVisible = 12
+
+// ThemePickerScreen is the flat inline theme picker matching Python NativeThemePicker,
+// with colored "■" swatches, live preview line, scrollable list, and revert on cancel.
+type ThemePickerScreen struct {
+	original  string
+	names     []string
+	cursor    int
+	selected  string
+	cancelled bool
+	done      bool
+	onPreview func(string)
+}
+
+// NewThemePickerScreen creates a ThemePickerScreen starting on current.
+// onPreview is called immediately as the cursor moves and on Esc/Ctrl+C revert.
+func NewThemePickerScreen(current string, onPreview func(string)) *ThemePickerScreen {
+	names := ThemeNames()
+	if strings.TrimSpace(current) == "" {
+		current = DefaultTheme
+	}
+	cursor := 0
+	for i, n := range names {
+		if n == current {
+			cursor = i
+			break
+		}
+	}
+	return &ThemePickerScreen{
+		original:  current,
+		names:     names,
+		cursor:    cursor,
+		onPreview: onPreview,
+	}
+}
+
+// Done reports whether the picker has finished (selected or cancelled).
+func (t *ThemePickerScreen) Done() bool { return t.done }
+
+// Cancelled reports whether the user dismissed with Esc or Ctrl+C.
+func (t *ThemePickerScreen) Cancelled() bool { return t.cancelled }
+
+// SelectedTheme returns the confirmed theme name, or "" if cancelled/pending.
+func (t *ThemePickerScreen) SelectedTheme() string { return t.selected }
+
+func (t *ThemePickerScreen) preview() {
+	if t.onPreview != nil && len(t.names) > 0 {
+		t.onPreview(t.names[t.cursor])
+	}
+}
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (t *ThemePickerScreen) HandleEvent(ev InputEvent) {
+	if t.done {
+		return
+	}
+	ke, ok := ev.(KeyEvent)
+	if !ok {
+		return
+	}
+	switch ke.Key {
+	case "escape", "ctrl+c":
+		if t.onPreview != nil {
+			t.onPreview(t.original)
+		}
+		t.cancelled = true
+		t.done = true
+		return
+	}
+	if len(t.names) == 0 {
+		return
+	}
+	switch ke.Key {
+	case "up", "ctrl+p":
+		t.cursor = (t.cursor - 1 + len(t.names)) % len(t.names)
+		t.preview()
+	case "down", "ctrl+n":
+		t.cursor = (t.cursor + 1) % len(t.names)
+		t.preview()
+	case "home":
+		t.cursor = 0
+		t.preview()
+	case "end":
+		t.cursor = len(t.names) - 1
+		t.preview()
+	case "enter":
+		t.selected = t.names[t.cursor]
+		t.done = true
+	}
+}
+
+// RenderWithCursor formats the theme picker inline with live preview and swatches.
+func (t *ThemePickerScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	activeName := t.original
+	if len(t.names) > 0 {
+		activeName = t.names[t.cursor]
+	}
+	pal := PaletteForName(activeName)
+	rule := StyleText(pal.Muted, strings.Repeat("─", width))
+	lines = append(lines, rule, "  "+StyleText(pal.Brand, "Theme"))
+
+	preview := "  " +
+		StyleText(pal.Accent, "› ") +
+		StyleText(pal.Accent, "user prompt") +
+		StyleText(pal.Muted, " · ") +
+		StyleText(pal.Accent, "model · effort")
+	lines = append(lines, preview, "")
+
+	if len(t.names) == 0 {
+		lines = append(lines, "  "+StyleText(pal.Muted, "No themes available."))
+	} else {
+		total := len(t.names)
+		window := themePickerMaxVisible
+		if total < window {
+			window = total
+		}
+		half := window / 2
+		start := t.cursor - half
+		if start < 0 {
+			start = 0
+		}
+		if maxStart := total - window; start > maxStart {
+			start = maxStart
+		}
+		end := start + window
+
+		maxName := 0
+		for _, n := range t.names {
+			if len(n) > maxName {
+				maxName = len(n)
+			}
+		}
+
+		if start > 0 {
+			lines = append(lines, "  "+StyleText(pal.Muted, fmt.Sprintf("  ↑ %d more", start)))
+		}
+		for idx := start; idx < end; idx++ {
+			name := t.names[idx]
+			sel := idx == t.cursor
+			prefix := "  "
+			if sel {
+				prefix = StyleText(pal.Accent, "> ")
+			}
+			swatch := SwatchANSI(name) + " "
+			padded := fmt.Sprintf("%-*s", maxName, name)
+			if sel {
+				padded = StyleText(pal.Accent, padded)
+			}
+			suffix := ""
+			if UsesTerminalPalette(name) {
+				suffix = StyleText(pal.Muted, "  terminal palette")
+			}
+			lines = append(lines, "  "+prefix+swatch+padded+suffix)
+		}
+		if end < total {
+			lines = append(lines, "  "+StyleText(pal.Muted, fmt.Sprintf("  ↓ %d more", total-end)))
+		}
+	}
+
+	lines = append(lines, "", "  "+StyleText(pal.Muted, "Keyboard: ↑/↓ Preview  enter Select  esc Revert"))
 	return lines, 0, 0
 }

@@ -205,3 +205,105 @@ description: Deploy service safely
 		t.Errorf("expected ## Session at end of prompt")
 	}
 }
+
+func TestListGlobalAgentsProfilesAndLoadForProfile(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+
+	// Empty home still returns default and off.
+	got := ListGlobalAgentsProfiles(home)
+	if len(got) != 2 || got[0] != "default" || got[1] != "off" {
+		t.Fatalf("empty ListGlobalAgentsProfiles = %v, want [default off]", got)
+	}
+
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS.md"), "Default global rule.")
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS.frontier.md"), "Frontier global rule.")
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS.alpha.md"), "Alpha global rule.")
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS.default.md"), "Should be ignored.")
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS.off.md"), "Should be ignored.")
+	writeTestFile(t, filepath.Join(home, ".quartz", "AGENTS..md"), "Should be ignored.")
+	writeTestFile(t, filepath.Join(cwd, "AGENTS.md"), "Project local rule.")
+
+	got = ListGlobalAgentsProfiles(home)
+	want := []string{"default", "alpha", "frontier", "off"}
+	if len(got) != len(want) {
+		t.Fatalf("ListGlobalAgentsProfiles = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ListGlobalAgentsProfiles[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+
+	// Default / empty profile loads AGENTS.md + project AGENTS.md.
+	def := LoadAgentsInstructionsForProfile(home, cwd, "default")
+	if !strings.Contains(def, "Default global rule.") || !strings.Contains(def, "Project local rule.") {
+		t.Fatalf("default profile unexpected:\n%s", def)
+	}
+	if strings.Contains(def, "Frontier global rule.") {
+		t.Fatalf("default profile should not include frontier rule:\n%s", def)
+	}
+
+	// Frontier profile loads AGENTS.frontier.md + project AGENTS.md.
+	fr := LoadAgentsInstructionsForProfile(home, cwd, "frontier")
+	if !strings.Contains(fr, "Frontier global rule.") || !strings.Contains(fr, "Project local rule.") {
+		t.Fatalf("frontier profile unexpected:\n%s", fr)
+	}
+	if strings.Contains(fr, "Default global rule.") {
+		t.Fatalf("frontier profile should not include default rule:\n%s", fr)
+	}
+
+	// Off profile skips global AGENTS.md but keeps project AGENTS.md.
+	off := LoadAgentsInstructionsForProfile(home, cwd, "off")
+	if strings.Contains(off, "Default global rule.") || strings.Contains(off, "Frontier global rule.") {
+		t.Fatalf("off profile should skip global AGENTS.md:\n%s", off)
+	}
+	if !strings.Contains(off, "Project local rule.") {
+		t.Fatalf("off profile should keep project AGENTS.md:\n%s", off)
+	}
+
+	// BuildSystemPrompt respects AgentsProfile.
+	promptOff := BuildSystemPrompt(PromptOptions{
+		Cwd:           cwd,
+		HomeDir:       home,
+		AgentsProfile: "off",
+	})
+	if strings.Contains(promptOff, "Default global rule.") {
+		t.Errorf("BuildSystemPrompt(off) should skip global AGENTS.md")
+	}
+	promptFrontier := BuildSystemPrompt(PromptOptions{
+		Cwd:           cwd,
+		HomeDir:       home,
+		AgentsProfile: "frontier",
+	})
+	if !strings.Contains(promptFrontier, "Frontier global rule.") {
+		t.Errorf("BuildSystemPrompt(frontier) should include AGENTS.frontier.md")
+	}
+}
+
+func TestExpandSkillPrompt(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	skillPath := filepath.Join(home, ".agents", "skills", "my-skill", "SKILL.md")
+	writeTestFile(t, skillPath, "---\nname: my-skill\ndescription: Test skill\n---\n# Instructions\nDo the thing.\n")
+
+	expanded, name := ExpandSkillPrompt("/my-skill arg1 arg2", home, cwd)
+	if name != "my-skill" {
+		t.Fatalf("matched name = %q, want %q", name, "my-skill")
+	}
+	if !strings.Contains(expanded, "/my-skill arg1 arg2") {
+		t.Errorf("expanded prompt missing header:\n%s", expanded)
+	}
+	if !strings.Contains(expanded, `<skill name="my-skill" path="`+skillPath+`">`) {
+		t.Errorf("expanded prompt missing <skill> tag:\n%s", expanded)
+	}
+	if !strings.Contains(expanded, "Do the thing.") {
+		t.Errorf("expanded prompt missing SKILL.md body:\n%s", expanded)
+	}
+
+	// Non-matching slash command returns unchanged.
+	unchanged, none := ExpandSkillPrompt("/nonexistent foo", home, cwd)
+	if none != "" || unchanged != "/nonexistent foo" {
+		t.Fatalf("expected unchanged output for unknown skill, got (%q, %q)", unchanged, none)
+	}
+}

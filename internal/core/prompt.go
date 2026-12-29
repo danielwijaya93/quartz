@@ -17,6 +17,7 @@ type PromptOptions struct {
 	Channel         string // e.g. "email", "tui", "headless"
 	MCPToolsSummary string // optional list/summary of available MCP servers/tools
 	HomeDir         string // optional override for tests; defaults to os.UserHomeDir()
+	AgentsProfile   string // optional global AGENTS.md profile: "default" (or ""), "<name>", or "off"
 }
 
 // SkillEntry describes a discovered skill from a SKILL.md frontmatter block.
@@ -252,10 +253,90 @@ func DiscoverSkills(homeDir, cwd string) []SkillEntry {
 	return result
 }
 
+// ExpandSkillPrompt checks whether text starts with "/<skill-name> [args]" matching a
+// discovered skill. If found and its SKILL.md is readable and non-empty, it returns the
+// prompt with the skill instructions inlined in a <skill> block and the matched skill name.
+// Otherwise it returns (text, "").
+func ExpandSkillPrompt(text, homeDir, cwd string) (string, string) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return text, ""
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return text, ""
+	}
+	token := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	if token == "" {
+		return text, ""
+	}
+	for _, s := range DiscoverSkills(homeDir, cwd) {
+		if strings.ToLower(s.Name) != token {
+			continue
+		}
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			return text, ""
+		}
+		content := strings.TrimSpace(string(data))
+		if content == "" {
+			return text, ""
+		}
+		expanded := fmt.Sprintf("%s\n\n<skill name=\"%s\" path=\"%s\">\n%s\n</skill>", trimmed, s.Name, s.Path, content)
+		return expanded, s.Name
+	}
+	return text, ""
+}
+
+// ListGlobalAgentsProfiles returns selectable global AGENTS.md profiles:
+// "default", any sorted extras from <homeDir>/.quartz/AGENTS.<name>.md, and "off".
+func ListGlobalAgentsProfiles(homeDir string) []string {
+	home := resolveHomeDir(homeDir)
+	var extras []string
+	if home != "" {
+		baseDir := filepath.Join(home, ".quartz")
+		if entries, err := os.ReadDir(baseDir); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					info, err := os.Stat(filepath.Join(baseDir, entry.Name()))
+					if err != nil || info.IsDir() {
+						continue
+					}
+				}
+				name := entry.Name()
+				if strings.HasPrefix(name, "AGENTS.") && strings.HasSuffix(name, ".md") && len(name) > len("AGENTS..md") {
+					profile := name[len("AGENTS.") : len(name)-len(".md")]
+					lower := strings.ToLower(profile)
+					if lower != "default" && lower != "off" {
+						extras = append(extras, profile)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(extras)
+	profiles := make([]string, 0, len(extras)+2)
+	profiles = append(profiles, "default")
+	profiles = append(profiles, extras...)
+	profiles = append(profiles, "off")
+	return profiles
+}
+
 // LoadAgentsInstructions loads global (<homeDir>/.quartz/AGENTS.md) and project
 // (<cwd>/AGENTS.md, when distinct from global) instruction files, joining them with
 // clear markdown headers. Returns an empty string if neither file exists or has content.
 func LoadAgentsInstructions(homeDir, cwd string) string {
+	return LoadAgentsInstructionsForProfile(homeDir, cwd, "")
+}
+
+// LoadAgentsInstructionsForProfile loads global and project AGENTS.md instruction files
+// using the named global profile:
+//   - "off": skips global AGENTS.md
+//   - "" or "default": loads <homeDir>/.quartz/AGENTS.md
+//   - "<name>": loads <homeDir>/.quartz/AGENTS.<name>.md
+//
+// Project <cwd>/AGENTS.md is always loaded when present and distinct from the global file.
+func LoadAgentsInstructionsForProfile(homeDir, cwd, profile string) string {
 	home := resolveHomeDir(homeDir)
 	workDir := cwd
 	if strings.TrimSpace(workDir) == "" {
@@ -264,9 +345,14 @@ func LoadAgentsInstructions(homeDir, cwd string) string {
 		}
 	}
 
+	active := strings.TrimSpace(profile)
 	var candidates []string
-	if home != "" {
-		candidates = append(candidates, filepath.Join(home, ".quartz", "AGENTS.md"))
+	if home != "" && !strings.EqualFold(active, "off") {
+		if active == "" || strings.EqualFold(active, "default") {
+			candidates = append(candidates, filepath.Join(home, ".quartz", "AGENTS.md"))
+		} else {
+			candidates = append(candidates, filepath.Join(home, ".quartz", fmt.Sprintf("AGENTS.%s.md", active)))
+		}
 	}
 	if workDir != "" {
 		candidates = append(candidates, filepath.Join(workDir, "AGENTS.md"))
@@ -369,7 +455,7 @@ func BuildSystemPrompt(opts PromptOptions) string {
 		sections = append(sections, sb.String())
 	}
 
-	if agents := LoadAgentsInstructions(homeDir, workDir); agents != "" {
+	if agents := LoadAgentsInstructionsForProfile(homeDir, workDir, opts.AgentsProfile); agents != "" {
 		sections = append(sections, "## Project Instructions\n\n"+agents)
 	}
 

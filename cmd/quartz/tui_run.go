@@ -182,14 +182,22 @@ func runInteractiveTUI(args []string) int {
 		return sess, nil
 	}
 
-	if len(msgs) == 0 {
-		sysPrompt := core.BuildSystemPrompt(core.PromptOptions{
-			Cwd:        cwd,
-			ScratchDir: cwd,
-			Channel:    "tui",
-			HomeDir:    homeDir,
+	activeAgentsProfile := settings.AgentsProfile
+	if strings.TrimSpace(activeAgentsProfile) == "" {
+		activeAgentsProfile = "default"
+	}
+	buildTUISystemPrompt := func() string {
+		return core.BuildSystemPrompt(core.PromptOptions{
+			Cwd:           cwd,
+			ScratchDir:    cwd,
+			Channel:       "tui",
+			HomeDir:       homeDir,
+			AgentsProfile: activeAgentsProfile,
 		})
-		msgs = append(msgs, core.TextMessage(core.RoleSystem, sysPrompt))
+	}
+
+	if len(msgs) == 0 {
+		msgs = append(msgs, core.TextMessage(core.RoleSystem, buildTUISystemPrompt()))
 	}
 
 	runner := kernel.NewRunner(kernel.RunnerConfig{})
@@ -198,14 +206,15 @@ func runInteractiveTUI(args []string) int {
 
 	lastPromptTokens := 0
 	sctx := &cli.SlashContext{
-		Session:     sess,
-		Messages:    msgs,
-		Provider:    activeProvider,
-		Model:       activeModel,
-		Effort:      activeEffort,
-		Cwd:         cwd,
-		SessionsDir: sessionsDir,
-		LLM:         providerAdapter{p: prov},
+		Session:      sess,
+		Messages:     msgs,
+		Provider:     activeProvider,
+		Model:        activeModel,
+		Effort:       activeEffort,
+		Cwd:          cwd,
+		SessionsDir:  sessionsDir,
+		LLM:          providerAdapter{p: prov},
+		SystemPrompt: buildTUISystemPrompt,
 		OnModelChange: func(newProv, newModel string) {
 			if p, m, ct, err := resolveProv(newProv, newModel); err == nil {
 				prov = p
@@ -224,9 +233,14 @@ func runInteractiveTUI(args []string) int {
 		if err != nil {
 			s = auth.DefaultSettings()
 		}
+		profile := s.AgentsProfile
+		if strings.TrimSpace(profile) == "" {
+			profile = activeAgentsProfile
+		}
 		return tui.SettingsValues{
 			Theme:                loadConfiguredTheme(),
-			AgentsProfile:        s.AgentsProfile,
+			AgentsProfile:        profile,
+			AgentsProfiles:       core.ListGlobalAgentsProfiles(homeDir),
 			Notifications:        s.Notifications,
 			CompactReserveTokens: s.CompactReserveTokens,
 			KeepRecentTokens:     s.KeepRecentTokens,
@@ -252,7 +266,20 @@ func runInteractiveTUI(args []string) int {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(configPath, append(out, '\n'), 0o600)
+		if err := os.WriteFile(configPath, append(out, '\n'), 0o600); err != nil {
+			return err
+		}
+		if vals.AgentsProfile != activeAgentsProfile {
+			activeAgentsProfile = vals.AgentsProfile
+			newSys := core.TextMessage(core.RoleSystem, buildTUISystemPrompt())
+			if len(msgs) > 0 && msgs[0].Role == core.RoleSystem {
+				msgs[0] = newSys
+			} else {
+				msgs = append([]core.Message{newSys}, msgs...)
+			}
+			sctx.Messages = msgs
+		}
+		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
@@ -261,6 +288,7 @@ func runInteractiveTUI(args []string) int {
 	err = tui.Run(ctx, tui.AppConfig{
 		Version:     version,
 		Cwd:         cwd,
+		HomeDir:     homeDir,
 		Theme:       loadConfiguredTheme(),
 		ModelLabel:  func() string { return sctx.Model },
 		EffortLabel: func() string { return sctx.Effort },

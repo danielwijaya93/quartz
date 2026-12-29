@@ -36,6 +36,7 @@ const (
 
 var quartzThemeOrder = []string{
 	"quartz-ansi",
+	"quartz-ansi-light",
 	"quartz-teal",
 	"quartz-blue",
 	"quartz-violet",
@@ -43,6 +44,31 @@ var quartzThemeOrder = []string{
 	"quartz-amber",
 	"quartz-emerald",
 	"quartz-mono",
+	"ansi-dark",
+	"ansi-light",
+	"catppuccin-latte",
+	"catppuccin-mocha",
+	"dracula",
+	"gruvbox",
+	"monokai",
+	"nord",
+	"rose-pine",
+	"solarized-dark",
+	"solarized-light",
+	"tokyo-night",
+}
+
+var terminalPaletteNames = map[string]bool{
+	"quartz-ansi":       true,
+	"quartz-ansi-light": true,
+	"ansi-dark":         true,
+	"ansi-light":        true,
+}
+
+func ansiPaletteNamed(name string) Palette {
+	p := ANSIPalette
+	p.Name = name
+	return p
 }
 
 func fgRGB(r, g, b int, bold bool) string {
@@ -107,7 +133,8 @@ var ANSIPalette = Palette{
 }
 
 var namedPalettes = map[string]Palette{
-	"quartz-ansi": ANSIPalette,
+	"quartz-ansi":       ANSIPalette,
+	"quartz-ansi-light": ansiPaletteNamed("quartz-ansi-light"),
 	"quartz-teal": hexPalette(
 		"quartz-teal",
 		[3]int{0x2d, 0xd4, 0xbf}, // #2dd4bf
@@ -171,6 +198,98 @@ var namedPalettes = map[string]Palette{
 		[3]int{0xfb, 0xbf, 0x24}, // #fbbf24
 		[3]int{0xf8, 0x71, 0x71}, // #f87171
 	),
+	"ansi-dark":  ansiPaletteNamed("ansi-dark"),
+	"ansi-light": ansiPaletteNamed("ansi-light"),
+	"catppuccin-mocha": hexPalette(
+		"catppuccin-mocha",
+		[3]int{0x89, 0xb4, 0xfa}, // #89b4fa
+		[3]int{0xcb, 0xa6, 0xf7}, // #cba6f7
+		[3]int{0x94, 0xe2, 0xd5}, // #94e2d5
+		[3]int{0xa6, 0xe3, 0xa1}, // #a6e3a1
+		[3]int{0xf9, 0xe2, 0xaf}, // #f9e2af
+		[3]int{0xf3, 0x8b, 0xa8}, // #f38ba8
+	),
+	"catppuccin-latte": hexPalette(
+		"catppuccin-latte",
+		[3]int{0x1e, 0x66, 0xf5}, // #1e66f5
+		[3]int{0x88, 0x39, 0xef}, // #8839ef
+		[3]int{0x17, 0x92, 0x99}, // #179299
+		[3]int{0x40, 0xa0, 0x2b}, // #40a02b
+		[3]int{0xdf, 0x8e, 0x1d}, // #df8e1d
+		[3]int{0xd2, 0x0f, 0x39}, // #d20f39
+	),
+	"dracula": hexPalette(
+		"dracula",
+		[3]int{0xbd, 0x93, 0xf9}, // #bd93f9
+		[3]int{0xff, 0x79, 0xc6}, // #ff79c6
+		[3]int{0x8b, 0xe9, 0xfd}, // #8be9fd
+		[3]int{0x50, 0xfa, 0x7b}, // #50fa7b
+		[3]int{0xf1, 0xfa, 0x8c}, // #f1fa8c
+		[3]int{0xff, 0x55, 0x55}, // #ff5555
+	),
+	"gruvbox": hexPalette(
+		"gruvbox",
+		[3]int{0x83, 0xa5, 0x98}, // #83a598
+		[3]int{0xd3, 0x86, 0x9b}, // #d3869b
+		[3]int{0x8e, 0xc0, 0x7c}, // #8ec07c
+		[3]int{0xb8, 0xbb, 0x26}, // #b8bb26
+		[3]int{0xfa, 0xbd, 0x2f}, // #fabd2f
+		[3]int{0xfb, 0x49, 0x34}, // #fb4934
+	),
+	"monokai": hexPalette(
+		"monokai",
+		[3]int{0x66, 0xd9, 0xef}, // #66d9ef
+		[3]int{0xae, 0x81, 0xff}, // #ae81ff
+		[3]int{0xa6, 0xe2, 0x2e}, // #a6e22e
+		[3]int{0xa6, 0xe2, 0x2e}, // #a6e22e
+		[3]int{0xe6, 0xdb, 0x74}, // #e6db74
+		[3]int{0xf9, 0x26, 0x72}, // #f92672
+	),
+	"nord": hexPalette(
+		"nord",
+		[3]int{0x88, 0xc0, 0xd0}, // #88c0d0
+		[3]int{0x81, 0xa1, 0xc1}, // #81a1c1
+		[3]int{0x8f, 0xbc, 0xbb}, // #8fbcbb
+		[3]int{0xa3, 0xbe, 0x8c}, // #a3be8c
+		[3]int{0xeb, 0xcb, 0x8b}, // #ebcb8b
+		[3]int{0xbf, 0x61, 0x6a}, // #bf616a
+	),
+	"rose-pine": hexPalette(
+		"rose-pine",
+		[3]int{0x31, 0x74, 0x8f}, // #31748f
+		[3]int{0xc4, 0xa7, 0xe7}, // #c4a7e7
+		[3]int{0x9c, 0xcf, 0xd8}, // #9ccfd8
+		[3]int{0x9c, 0xcf, 0xd8}, // #9ccfd8
+		[3]int{0xf6, 0xc1, 0x77}, // #f6c177
+		[3]int{0xeb, 0x6f, 0x92}, // #eb6f92
+	),
+	"solarized-dark": hexPalette(
+		"solarized-dark",
+		[3]int{0x26, 0x8b, 0xd2}, // #268bd2
+		[3]int{0x6c, 0x71, 0xc4}, // #6c71c4
+		[3]int{0x2a, 0xa1, 0x98}, // #2aa198
+		[3]int{0x85, 0x99, 0x00}, // #859900
+		[3]int{0xb5, 0x89, 0x00}, // #b58900
+		[3]int{0xdc, 0x32, 0x2f}, // #dc322f
+	),
+	"solarized-light": hexPalette(
+		"solarized-light",
+		[3]int{0x26, 0x8b, 0xd2}, // #268bd2
+		[3]int{0x6c, 0x71, 0xc4}, // #6c71c4
+		[3]int{0x2a, 0xa1, 0x98}, // #2aa198
+		[3]int{0x85, 0x99, 0x00}, // #859900
+		[3]int{0xb5, 0x89, 0x00}, // #b58900
+		[3]int{0xdc, 0x32, 0x2f}, // #dc322f
+	),
+	"tokyo-night": hexPalette(
+		"tokyo-night",
+		[3]int{0x7a, 0xa2, 0xf7}, // #7aa2f7
+		[3]int{0xbb, 0x9a, 0xf7}, // #bb9af7
+		[3]int{0x7d, 0xcf, 0xff}, // #7dcfff
+		[3]int{0x9e, 0xce, 0x6a}, // #9ece6a
+		[3]int{0xe0, 0xaf, 0x68}, // #e0af68
+		[3]int{0xf7, 0x76, 0x8e}, // #f7768e
+	),
 }
 
 // PaletteForName resolves a theme name to a Palette, defaulting to ANSIPalette.
@@ -182,11 +301,24 @@ func PaletteForName(name string) Palette {
 	return ANSIPalette
 }
 
-// ThemeNames returns the 8 Quartz theme names in display order.
+// ThemeNames returns all selectable theme names in display order,
+// matching Python palette.py native_theme_names().
 func ThemeNames() []string {
 	out := make([]string, len(quartzThemeOrder))
 	copy(out, quartzThemeOrder)
 	return out
+}
+
+// UsesTerminalPalette reports whether name draws its colours from the
+// terminal's own 16-color palette rather than truecolor hex values.
+func UsesTerminalPalette(name string) bool {
+	key := strings.TrimSpace(strings.ToLower(name))
+	return terminalPaletteNames[key]
+}
+
+// SwatchANSI returns the colored "■" swatch for the given theme name.
+func SwatchANSI(name string) string {
+	return StyleText(PaletteForName(name).Accent, "■")
 }
 
 // StyleText wraps s in the given ANSI style prefix and resets afterward.

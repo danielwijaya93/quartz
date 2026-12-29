@@ -2,12 +2,15 @@ package tui
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/danielwijaya93/quartz/internal/core"
 )
 
 const (
@@ -65,25 +68,37 @@ type CompletionCandidate struct {
 	Start   int
 }
 
-// CompletionEngine completes leading `/commands` and `@file` mentions in cwd.
+// CompletionEngine completes leading `/commands` (including discovered skills)
+// and `@file` mentions in cwd.
 type CompletionEngine struct {
 	cwd      string
+	homeDir  string
 	commands map[string]string
 
-	mu      sync.Mutex
-	files   []string
-	filesTS time.Time
+	mu       sync.Mutex
+	files    []string
+	filesTS  time.Time
+	skills   []core.SkillEntry
+	skillsTS time.Time
 }
 
 // NewCompletionEngine creates a CompletionEngine rooted at cwd. If commands is
 // nil, DefaultSlashCommands() is used.
 func NewCompletionEngine(cwd string, commands map[string]string) *CompletionEngine {
+	home, _ := os.UserHomeDir()
+	return NewCompletionEngineWithHome(home, cwd, commands)
+}
+
+// NewCompletionEngineWithHome creates a CompletionEngine with an explicit homeDir
+// for skill discovery (useful for isolated tests).
+func NewCompletionEngineWithHome(homeDir, cwd string, commands map[string]string) *CompletionEngine {
 	cmds := commands
 	if cmds == nil {
 		cmds = DefaultSlashCommands()
 	}
 	return &CompletionEngine{
 		cwd:      cwd,
+		homeDir:  homeDir,
 		commands: cmds,
 	}
 }
@@ -101,13 +116,36 @@ func IsCompletionTrigger(textBeforeCursor string) bool {
 func (e *CompletionEngine) Complete(textBeforeCursor string) []CompletionCandidate {
 	if strings.HasPrefix(textBeforeCursor, "/") && !strings.ContainsAny(textBeforeCursor, " \t\n\r") {
 		prefix := strings.ToLower(textBeforeCursor)
+		seen := make(map[string]bool, len(e.commands))
 		var out []CompletionCandidate
 		for cmd, desc := range e.commands {
-			if strings.HasPrefix(strings.ToLower(cmd), prefix) {
+			low := strings.ToLower(cmd)
+			seen[low] = true
+			if strings.HasPrefix(low, prefix) {
 				out = append(out, CompletionCandidate{
 					Value:   cmd,
 					Display: cmd,
 					Meta:    desc,
+					Start:   0,
+				})
+			}
+		}
+		for _, skill := range e.discoveredSkills() {
+			cmd := "/" + skill.Name
+			low := strings.ToLower(cmd)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			if strings.HasPrefix(low, prefix) {
+				meta := "[skill]"
+				if desc := strings.TrimSpace(skill.Description); desc != "" {
+					meta = "[skill] " + desc
+				}
+				out = append(out, CompletionCandidate{
+					Value:   cmd,
+					Display: cmd,
+					Meta:    meta,
 					Start:   0,
 				})
 			}
@@ -158,6 +196,28 @@ func (e *CompletionEngine) Complete(textBeforeCursor string) []CompletionCandida
 		}
 	}
 	return out
+}
+
+func (e *CompletionEngine) discoveredSkills() []core.SkillEntry {
+	e.mu.Lock()
+	if e.skills != nil && time.Since(e.skillsTS) < completionCacheTTL {
+		cp := make([]core.SkillEntry, len(e.skills))
+		copy(cp, e.skills)
+		e.mu.Unlock()
+		return cp
+	}
+	e.mu.Unlock()
+
+	skills := core.DiscoverSkills(e.homeDir, e.cwd)
+	if skills == nil {
+		skills = []core.SkillEntry{}
+	}
+
+	e.mu.Lock()
+	e.skills = skills
+	e.skillsTS = time.Now()
+	e.mu.Unlock()
+	return skills
 }
 
 func (e *CompletionEngine) workspaceFiles() []string {

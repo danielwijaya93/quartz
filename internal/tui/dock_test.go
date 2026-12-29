@@ -3,6 +3,8 @@ package tui
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,23 +89,38 @@ func TestDockThemeSwitchingAndFrameRender(t *testing.T) {
 		t.Fatalf("expected theme quartz-violet, got %q (callback %q)", dock.Theme(), changed)
 	}
 
-	// Open theme picker via /theme with no arg and confirm via Enter.
+	// Open theme picker via /theme with no arg: verify ThemePickerScreen with live preview & revert on Esc.
 	dock.dispatchSlashInteractive(context.Background(), "/theme")
-	if dock.modal == nil {
-		t.Fatal("expected theme picker modal to open")
+	if _, ok := dock.screen.(*ThemePickerScreen); !ok {
+		t.Fatalf("expected ThemePickerScreen to open, got %T", dock.screen)
 	}
 	frame := dock.ComposeFrame(80)
 	if len(frame.Lines) < 5 {
-		t.Fatalf("expected modal dock frame lines, got %d", len(frame.Lines))
+		t.Fatalf("expected theme screen dock frame lines, got %d", len(frame.Lines))
 	}
 	// Move down to another theme and live-preview.
 	dock.handleEvent(context.Background(), KeyEvent{Key: "down"})
 	if dock.Theme() == "quartz-violet" {
 		t.Fatal("expected live theme preview change on Down arrow")
 	}
+	// Esc reverts live preview back to quartz-violet.
+	dock.handleEvent(context.Background(), KeyEvent{Key: "escape"})
+	if dock.screen != nil {
+		t.Fatal("expected ThemePickerScreen closed after Escape")
+	}
+	if dock.Theme() != "quartz-violet" {
+		t.Fatalf("expected Esc to revert theme to quartz-violet, got %q", dock.Theme())
+	}
+	// Re-open, move down, and confirm via Enter.
+	dock.dispatchSlashInteractive(context.Background(), "/theme")
+	dock.handleEvent(context.Background(), KeyEvent{Key: "down"})
+	previewed := dock.Theme()
 	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
-	if dock.modal != nil {
-		t.Fatal("expected modal closed after Enter")
+	if dock.screen != nil {
+		t.Fatal("expected ThemePickerScreen closed after Enter")
+	}
+	if dock.Theme() != previewed || changed != previewed {
+		t.Fatalf("expected Enter to persist theme %q, got %q (callback %q)", previewed, dock.Theme(), changed)
 	}
 
 	// Verify banner includes model, effort, and usage tokens.
@@ -111,6 +128,41 @@ func TestDockThemeSwitchingAndFrameRender(t *testing.T) {
 	joined := StripANSI(strings.Join(idleFrame.Lines, "\n"))
 	if !strings.Contains(joined, "gpt-test") || !strings.Contains(joined, "medium") {
 		t.Fatalf("expected model and effort in banner:\n%s", joined)
+	}
+}
+
+func TestDockSkillExecution(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	skillPath := filepath.Join(home, ".agents", "skills", "demo-skill", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: demo-skill\ndescription: Demo skill\n---\nFollow demo steps.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	var gotInput string
+	err := Run(context.Background(), AppConfig{
+		Version: "0.1.0",
+		Cwd:     cwd,
+		HomeDir: home,
+		RunTurn: func(ctx context.Context, input string, obs *core.TurnObserver) (string, error) {
+			gotInput = input
+			return "skill ok", nil
+		},
+		In:  strings.NewReader("/demo-skill check this\n/exit\n"),
+		Out: &out,
+		Err: &errBuf,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(gotInput, "/demo-skill check this") ||
+		!strings.Contains(gotInput, `<skill name="demo-skill"`) ||
+		!strings.Contains(gotInput, "Follow demo steps.") {
+		t.Fatalf("expected expanded skill prompt in RunTurn, got:\n%s", gotInput)
 	}
 }
 
