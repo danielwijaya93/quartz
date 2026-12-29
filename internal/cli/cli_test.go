@@ -1,0 +1,484 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/danielwijaya93/quartz/internal/core"
+)
+
+type mockLLM struct {
+	deltas    []string
+	resp      core.CompletionResponse
+	err       error
+	lastReq   core.CompletionRequest
+	callCount int
+}
+
+func (m *mockLLM) Complete(ctx context.Context, req core.CompletionRequest, onDelta func(text string)) (core.CompletionResponse, error) {
+	m.callCount++
+	m.lastReq = req
+	if m.err != nil {
+		return core.CompletionResponse{}, m.err
+	}
+	for _, d := range m.deltas {
+		if onDelta != nil {
+			onDelta(d)
+		}
+	}
+	return m.resp, nil
+}
+
+type mockACP struct {
+	text      string
+	sessionID string
+	err       error
+	lastID    string
+	lastCwd   string
+}
+
+func (m *mockACP) RunPrompt(
+	ctx context.Context,
+	acpSessionID string,
+	cwd string,
+	blocks []core.ACPBlock,
+	model string,
+	thoughtLevel string,
+	mode string,
+	onText func(string),
+	onThinking func(string),
+	onTool func(id, title, status string),
+) (core.ACPTurnResult, error) {
+	m.lastID = acpSessionID
+	m.lastCwd = cwd
+	if m.err != nil {
+		return core.ACPTurnResult{}, m.err
+	}
+	if onText != nil && m.text != "" {
+		onText(m.text)
+	}
+	return core.ACPTurnResult{
+		Text:      m.text,
+		SessionID: m.sessionID,
+		Cwd:       cwd,
+	}, nil
+}
+
+func TestRunHeadlessStreamingAndPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	settingsPath := filepath.Join(tmp, "settings.json")
+
+	llm := &mockLLM{
+		deltas: []string{"Hello, ", "world!"},
+		resp: core.CompletionResponse{
+			Text: "Hello, world!",
+			Usage: core.Usage{
+				InputTokens:  12,
+				OutputTokens: 5,
+			},
+		},
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runHeadlessWith(
+		[]string{"-p", "say hi", "--provider", "openai", "--model", "gpt-4.1", "--effort", "low", "--cwd", tmp},
+		&stdout,
+		&stderr,
+		strings.NewReader(""),
+		headlessDeps{
+			provider:     llm,
+			sessionsDir:  sessionsDir,
+			settingsPath: settingsPath,
+		},
+	)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d; stderr=%s", code, stderr.String())
+	}
+	if got := stdout.String(); got != "Hello, world!\n" {
+		t.Fatalf("unexpected stdout: %q", got)
+	}
+	stderrStr := stderr.String()
+	if !strings.HasPrefix(stderrStr, "session: ") {
+		t.Fatalf("expected session ID on stderr, got %q", stderrStr)
+	}
+	sessionID := strings.TrimSpace(strings.TrimPrefix(stderrStr, "session: "))
+	if sessionID == "" {
+		t.Fatal("empty session ID")
+	}
+
+	s, msgs, err := core.LoadSession(sessionID, sessionsDir)
+	if err != nil {
+		t.Fatalf("load persisted session: %v", err)
+	}
+	if s.Provider != "openai" || s.Model != "gpt-4.1" || s.Effort != "low" {
+		t.Fatalf("unexpected session model config: %s/%s (%s)", s.Provider, s.Model, s.Effort)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(msgs))
+	}
+	if msgs[0].Role != core.RoleUser || msgs[0].TextContent() != "say hi" {
+		t.Fatalf("unexpected user message: %+v", msgs[0])
+	}
+	if msgs[1].Role != core.RoleAssistant || msgs[1].TextContent() != "Hello, world!" {
+		t.Fatalf("unexpected assistant message: %+v", msgs[1])
+	}
+	if s.LastUsage["input_tokens"] != 12 || s.LastUsage["output_tokens"] != 5 {
+		t.Fatalf("unexpected persisted usage: %+v", s.LastUsage)
+	}
+}
+
+func TestRunHeadlessJSONAndResume(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	settingsPath := filepath.Join(tmp, "settings.json")
+
+	llm1 := &mockLLM{
+		deltas: []string{"First ", "reply"},
+		resp: core.CompletionResponse{
+			Text: "First reply",
+			Usage: core.Usage{
+				InputTokens:  10,
+				OutputTokens: 3,
+				CachedTokens: 2,
+			},
+		},
+	}
+
+	var out1, err1 bytes.Buffer
+	code := runHeadlessWith(
+		[]string{"-p", "turn one", "--json", "--model", "test-model"},
+		&out1,
+		&err1,
+		nil,
+		headlessDeps{
+			provider:     llm1,
+			sessionsDir:  sessionsDir,
+			settingsPath: settingsPath,
+		},
+	)
+	if code != 0 {
+		t.Fatalf("turn 1 exit %d; stderr=%s", code, err1.String())
+	}
+
+	var parsed HeadlessJSONOutput
+	if err := json.Unmarshal(out1.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json output %q: %v", out1.String(), err)
+	}
+	if parsed.SessionID == "" || parsed.Text != "First reply" {
+		t.Fatalf("unexpected json output: %+v", parsed)
+	}
+	if parsed.Usage.InputTokens != 10 || parsed.Usage.OutputTokens != 3 || parsed.Usage.CachedTokens != 2 {
+		t.Fatalf("unexpected json usage: %+v", parsed.Usage)
+	}
+
+	// Resume session with stdin piping via "-p -".
+	llm2 := &mockLLM{
+		resp: core.CompletionResponse{
+			Text: "Second reply",
+			Usage: core.Usage{
+				InputTokens:  20,
+				OutputTokens: 4,
+			},
+		},
+	}
+	var out2, err2 bytes.Buffer
+	code = runHeadlessWith(
+		[]string{"-p", "-", "--resume", parsed.SessionID, "--json"},
+		&out2,
+		&err2,
+		strings.NewReader("turn two\n"),
+		headlessDeps{
+			provider:     llm2,
+			sessionsDir:  sessionsDir,
+			settingsPath: settingsPath,
+		},
+	)
+	if code != 0 {
+		t.Fatalf("turn 2 exit %d; stderr=%s", code, err2.String())
+	}
+	if strings.Contains(err2.String(), "session: ") {
+		t.Fatalf("did not expect new session announcement on resume, got %q", err2.String())
+	}
+	if len(llm2.lastReq.Messages) != 3 {
+		t.Fatalf("expected 3 messages passed to resumed turn, got %d", len(llm2.lastReq.Messages))
+	}
+	var parsed2 HeadlessJSONOutput
+	if err := json.Unmarshal(out2.Bytes(), &parsed2); err != nil {
+		t.Fatalf("invalid json output 2: %v", err)
+	}
+	if parsed2.SessionID != parsed.SessionID || parsed2.Text != "Second reply" {
+		t.Fatalf("unexpected resumed json output: %+v", parsed2)
+	}
+}
+
+func TestRunHeadlessACPMode(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	settingsPath := filepath.Join(tmp, "settings.json")
+
+	acpMock := &mockACP{
+		text:      "ACP hello",
+		sessionID: "acp-sess-123",
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runHeadlessWith(
+		[]string{"-p", "hi acp", "--acp", "--json"},
+		&stdout,
+		&stderr,
+		nil,
+		headlessDeps{
+			acpRunner:    acpMock,
+			sessionsDir:  sessionsDir,
+			settingsPath: settingsPath,
+		},
+	)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d; stderr=%s", code, stderr.String())
+	}
+	var parsed HeadlessJSONOutput
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json output %q: %v", stdout.String(), err)
+	}
+	if parsed.Text != "ACP hello" {
+		t.Fatalf("unexpected acp text: %q", parsed.Text)
+	}
+	s, _, err := core.LoadSession(parsed.SessionID, sessionsDir)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if s.ACPSessionID != "acp-sess-123" {
+		t.Fatalf("expected acp_session_id acp-sess-123, got %q", s.ACPSessionID)
+	}
+}
+
+func TestRunSubcommandSessions(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	t.Setenv("SESSION_DIR", sessionsDir)
+
+	s, err := core.CreateSession(tmp, sessionsDir, core.WithSessionID("sess-alpha"), core.WithModelConfig("openai", "gpt-4.1", "medium"))
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := s.SaveMessages([]core.Message{
+		core.TextMessage(core.RoleUser, "hello there"),
+		core.TextMessage(core.RoleAssistant, "general kenobi"),
+	}, false); err != nil {
+		t.Fatalf("save messages: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := RunSubcommand("sessions", []string{"list"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sessions list failed: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "sess-alpha") || !strings.Contains(stdout.String(), "hello there") {
+		t.Fatalf("unexpected list output: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunSubcommand("sessions", []string{"show", "sess-alpha"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sessions show failed: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "general kenobi") || !strings.Contains(stdout.String(), "openai/gpt-4.1") {
+		t.Fatalf("unexpected show output: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunSubcommand("sessions", []string{"delete", "sess-alpha"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sessions delete failed: %d %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "sess-alpha.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("expected session file deleted, stat err=%v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunSubcommand("sessions", []string{"delete", "../escape"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit 2 for traversal id, got %d", code)
+	}
+}
+
+func TestRunSubcommandAuth(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	t.Setenv("QUARTZ_AUTH_FILE", authPath)
+
+	var stdout, stderr bytes.Buffer
+	if code := RunSubcommand("auth", []string{"list"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("auth list failed: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "No stored credentials") {
+		t.Fatalf("unexpected empty auth list: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	if code := RunSubcommand("auth", []string{"set", "custom", "sk-secret", "--base-url", "https://example.com/v1"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("auth set failed: %d %s", code, stderr.String())
+	}
+	info, err := os.Stat(authPath)
+	if err != nil {
+		t.Fatalf("stat auth.json: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("expected 0600 perms on auth.json, got %o", mode)
+	}
+
+	stdout.Reset()
+	if code := RunSubcommand("auth", []string{"list"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("auth list failed: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "custom") || !strings.Contains(stdout.String(), "https://example.com/v1") {
+		t.Fatalf("unexpected auth list: %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "sk-secret") {
+		t.Fatalf("auth list must not print raw api key: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	if code := RunSubcommand("auth", []string{"delete", "custom"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("auth delete failed: %d %s", code, stderr.String())
+	}
+	stdout.Reset()
+	if code := RunSubcommand("auth", []string{"delete", "custom"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected exit 1 deleting missing provider, got %d", code)
+	}
+}
+
+func TestRunSubcommandConfig(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	t.Setenv("QUARTZ_CONFIG_FILE", cfgPath)
+
+	var stdout, stderr bytes.Buffer
+	if code := RunSubcommand("config", []string{"set", "provider", "openrouter"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("config set provider failed: %d %s", code, stderr.String())
+	}
+	if code := RunSubcommand("config", []string{"set", "model", "anthropic/claude-sonnet-4"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("config set model failed: %d %s", code, stderr.String())
+	}
+	if code := RunSubcommand("config", []string{"set", "effort", "high"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("config set effort failed: %d %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	if code := RunSubcommand("config", []string{"show"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("config show failed: %d %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "provider: openrouter") ||
+		!strings.Contains(out, "model: anthropic/claude-sonnet-4") ||
+		!strings.Contains(out, "effort: high") {
+		t.Fatalf("unexpected config show: %q", out)
+	}
+
+	if code := RunSubcommand("config", []string{"set", "effort", "turbo"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit 2 for invalid effort, got %d", code)
+	}
+	if code := RunSubcommand("config", []string{"set", "unknown", "val"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit 2 for unknown key, got %d", code)
+	}
+}
+
+func TestHandleSlashCommands(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "sessions")
+	sess, err := core.CreateSession(tmp, sessionsDir, core.WithSessionID("slash-sess"))
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := sess.SaveMessages([]core.Message{core.TextMessage(core.RoleUser, "saved")}, false); err != nil {
+		t.Fatalf("save msg: %v", err)
+	}
+
+	var changed string
+	sctx := &SlashContext{
+		Session:     sess,
+		Provider:    "openai",
+		Model:       "gpt-4.1",
+		Effort:      "medium",
+		Cwd:         tmp,
+		SessionsDir: sessionsDir,
+		Messages: []core.Message{
+			core.TextMessage(core.RoleUser, "early context: "+strings.Repeat("a", 8_000)),
+			core.TextMessage(core.RoleAssistant, "recent reply: "+strings.Repeat("b", 140_000)),
+		},
+		LastUsage: core.Usage{InputTokens: 50, OutputTokens: 25},
+		LLM: &mockLLM{
+			resp: core.CompletionResponse{Text: "## Goal\nSummarized."},
+		},
+		OnModelChange: func(p, m string) {
+			changed = p + "/" + m
+		},
+	}
+
+	// Non-slash
+	if handled, _, _ := HandleSlashCommand("just a prompt", sctx); handled {
+		t.Fatal("expected non-slash not handled")
+	}
+
+	// /help
+	handled, out, exit := HandleSlashCommand("/help", sctx)
+	if !handled || exit || !strings.Contains(out, "/model") || !strings.Contains(out, "/compact") {
+		t.Fatalf("unexpected /help: handled=%v exit=%v out=%q", handled, exit, out)
+	}
+
+	// /model
+	handled, out, exit = HandleSlashCommand("/model openrouter/anthropic/claude-sonnet-4", sctx)
+	if !handled || exit || sctx.Provider != "openrouter" || sctx.Model != "anthropic/claude-sonnet-4" {
+		t.Fatalf("unexpected /model: handled=%v exit=%v p=%s m=%s out=%q", handled, exit, sctx.Provider, sctx.Model, out)
+	}
+	if changed != "openrouter/anthropic/claude-sonnet-4" {
+		t.Fatalf("OnModelChange not called: %q", changed)
+	}
+
+	// /effort
+	handled, out, exit = HandleSlashCommand("/effort max", sctx)
+	if !handled || exit || sctx.Effort != "max" {
+		t.Fatalf("unexpected /effort: handled=%v exit=%v effort=%s out=%q", handled, exit, sctx.Effort, out)
+	}
+	_, out, _ = HandleSlashCommand("/effort invalid", sctx)
+	if !strings.Contains(out, "Invalid effort") {
+		t.Fatalf("expected invalid effort message, got %q", out)
+	}
+
+	// /status
+	handled, out, exit = HandleSlashCommand("/status", sctx)
+	if !handled || exit || !strings.Contains(out, "slash-sess") || !strings.Contains(out, "in=50 out=25") {
+		t.Fatalf("unexpected /status: %q", out)
+	}
+
+	// /sessions
+	handled, out, exit = HandleSlashCommand("/sessions", sctx)
+	if !handled || exit || !strings.Contains(out, "slash-sess") {
+		t.Fatalf("unexpected /sessions: %q", out)
+	}
+
+	// /compact
+	handled, out, exit = HandleSlashCommand("/compact", sctx)
+	if !handled || exit || !strings.Contains(out, "Compacted") {
+		t.Fatalf("unexpected /compact: %q", out)
+	}
+
+	// /clear
+	handled, out, exit = HandleSlashCommand("/clear", sctx)
+	if !handled || exit || len(sctx.Messages) != 0 || sctx.LastUsage.InputTokens != 0 {
+		t.Fatalf("unexpected /clear: handled=%v msgs=%d out=%q", handled, len(sctx.Messages), out)
+	}
+
+	// /exit and /quit
+	if handled, _, exit := HandleSlashCommand("/exit", sctx); !handled || !exit {
+		t.Fatalf("expected /exit to signal exit")
+	}
+	if handled, _, exit := HandleSlashCommand("/quit", sctx); !handled || !exit {
+		t.Fatalf("expected /quit to signal exit")
+	}
+}

@@ -1,0 +1,351 @@
+package ops
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/danielwijaya93/quartz/internal/sudo"
+)
+
+// UnitOpts configures systemd unit generation for new-user installs.
+type UnitOpts struct {
+	BinaryPath   string
+	Name         string
+	User         string
+	Group        string
+	WebUser      string
+	WebGroup     string
+	Inbox        string
+	JMAPURL      string
+	PasswordFile string
+	StateDB      string
+	ProxySocket  string
+	AllowSenders []string
+	ConfigFile   string
+	NotifyFile   string
+	ReqSock      string
+	CtrlSock     string
+	WebSock      string
+	IdleTimeout  string
+	WithSocket   bool
+}
+
+func (o UnitOpts) withDefaults() UnitOpts {
+	if strings.TrimSpace(o.BinaryPath) == "" {
+		o.BinaryPath = "/usr/local/bin/quartz"
+	}
+	if strings.TrimSpace(o.Name) == "" {
+		o.Name = "email"
+	}
+	if strings.TrimSpace(o.WebUser) == "" {
+		o.WebUser = "sudobroker"
+	}
+	if strings.TrimSpace(o.WebGroup) == "" {
+		o.WebGroup = o.WebUser
+	}
+	if strings.TrimSpace(o.ConfigFile) == "" {
+		o.ConfigFile = sudo.DefaultConfigFile
+	}
+	if strings.TrimSpace(o.NotifyFile) == "" {
+		o.NotifyFile = sudo.DefaultNotifyFile
+	}
+	if strings.TrimSpace(o.ReqSock) == "" {
+		o.ReqSock = sudo.DefaultReqSock
+	}
+	if strings.TrimSpace(o.CtrlSock) == "" {
+		o.CtrlSock = sudo.DefaultCtrlSock
+	}
+	if strings.TrimSpace(o.WebSock) == "" {
+		o.WebSock = sudo.DefaultWebSock
+	}
+	if strings.TrimSpace(o.IdleTimeout) == "" {
+		o.IdleTimeout = "60s"
+	}
+	return o
+}
+
+// GenerateSystemdUnits renders systemd unit files keyed by filename for the given kind:
+// "channel-email", "channel-proxy", "sudo-broker", or "sudo-web".
+// All generated units invoke opts.BinaryPath (default /usr/local/bin/quartz).
+func GenerateSystemdUnits(kind string, opts UnitOpts) (map[string]string, error) {
+	o := opts.withDefaults()
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "channel-email":
+		return generateChannelEmailUnits(o), nil
+	case "channel-proxy":
+		return generateChannelProxyUnits(o), nil
+	case "sudo-broker":
+		return generateSudoBrokerUnits(o), nil
+	case "sudo-web":
+		return generateSudoWebUnits(o), nil
+	default:
+		return nil, fmt.Errorf("unknown systemd unit kind %q (expected channel-email, channel-proxy, sudo-broker, or sudo-web)", kind)
+	}
+}
+
+func generateChannelEmailUnits(o UnitOpts) map[string]string {
+	args := []string{o.BinaryPath, "channel", "email"}
+	if o.ProxySocket != "" {
+		args = append(args, "--proxy-socket", o.ProxySocket)
+	} else {
+		if o.JMAPURL != "" {
+			args = append(args, "--jmap-url", o.JMAPURL)
+		}
+		if o.PasswordFile != "" {
+			args = append(args, "--password-file", o.PasswordFile)
+		}
+	}
+	if o.Inbox != "" {
+		args = append(args, "--inbox", o.Inbox)
+	}
+	if o.StateDB != "" {
+		args = append(args, "--state-db", o.StateDB)
+	}
+	for _, s := range o.AllowSenders {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			args = append(args, "--allow", trimmed)
+		}
+	}
+
+	unit := fmt.Sprintf(`[Unit]
+Description=Quartz Email Channel Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+`, strings.Join(args, " "))
+
+	return map[string]string{
+		"quartz-channel-email.service": unit,
+	}
+}
+
+func generateChannelProxyUnits(o UnitOpts) map[string]string {
+	svcName := fmt.Sprintf("quartz-proxy-%s", o.Name)
+	sockPath := o.ProxySocket
+	if sockPath == "" {
+		sockPath = fmt.Sprintf("/run/quartz-proxy/%s.sock", o.Name)
+	}
+
+	args := []string{o.BinaryPath, "channel", "proxy", "--socket", sockPath, "--name", o.Name}
+	if o.Inbox != "" {
+		args = append(args, "--inbox", o.Inbox)
+	}
+	if o.JMAPURL != "" {
+		args = append(args, "--jmap-url", o.JMAPURL)
+	}
+	if o.PasswordFile != "" {
+		args = append(args, "--password-file", o.PasswordFile)
+	}
+
+	units := make(map[string]string)
+	var unitSection string
+	if o.WithSocket {
+		unitSection = fmt.Sprintf("Requires=%s.socket\nAfter=%s.socket network-online.target", svcName, svcName)
+		sockGroup := ""
+		if o.Group != "" {
+			sockGroup = fmt.Sprintf("SocketGroup=%s\n", o.Group)
+		}
+		sockUser := ""
+		if o.User != "" {
+			sockUser = fmt.Sprintf("SocketUser=%s\n", o.User)
+		}
+		units[svcName+".socket"] = fmt.Sprintf(`[Unit]
+Description=Quartz Mailbox Proxy Socket (%s)
+
+[Socket]
+ListenStream=%s
+%s%sSocketMode=0660
+Service=%s.service
+
+[Install]
+WantedBy=sockets.target
+`, o.Name, sockPath, sockUser, sockGroup, svcName)
+	} else {
+		unitSection = "After=network-online.target\nWants=network-online.target"
+	}
+
+	userLines := ""
+	if o.User != "" {
+		userLines += fmt.Sprintf("User=%s\n", o.User)
+	}
+	if o.Group != "" {
+		userLines += fmt.Sprintf("Group=%s\n", o.Group)
+	}
+
+	units[svcName+".service"] = fmt.Sprintf(`[Unit]
+Description=Quartz Mailbox Proxy Service (%s)
+%s
+
+[Service]
+Type=simple
+%sExecStart=%s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+`, o.Name, unitSection, userLines, strings.Join(args, " "))
+
+	return units
+}
+
+func generateSudoBrokerUnits(o UnitOpts) map[string]string {
+	units := make(map[string]string)
+	if o.WithSocket {
+		reqGroup := o.Group
+		if reqGroup == "" {
+			reqGroup = "root"
+		}
+		units["quartz-sudo-broker-req.socket"] = fmt.Sprintf(`[Unit]
+Description=Quartz Sudo Broker Request Socket
+
+[Socket]
+ListenStream=%s
+SocketUser=root
+SocketGroup=%s
+SocketMode=0660
+FileDescriptorName=req
+Service=quartz-sudo-broker.service
+
+[Install]
+WantedBy=sockets.target
+`, o.ReqSock, reqGroup)
+
+		units["quartz-sudo-broker-ctrl.socket"] = fmt.Sprintf(`[Unit]
+Description=Quartz Sudo Broker Control Socket
+
+[Socket]
+ListenStream=%s
+SocketUser=root
+SocketGroup=%s
+SocketMode=0660
+FileDescriptorName=ctrl
+Service=quartz-sudo-broker.service
+
+[Install]
+WantedBy=sockets.target
+`, o.CtrlSock, o.WebGroup)
+
+		units["quartz-sudo-broker.service"] = fmt.Sprintf(`[Unit]
+Description=Quartz Privileged Sudo Broker Daemon (Go, socket-activated)
+Requires=quartz-sudo-broker-req.socket quartz-sudo-broker-ctrl.socket
+After=quartz-sudo-broker-req.socket quartz-sudo-broker-ctrl.socket
+
+[Service]
+Type=simple
+User=root
+ExecStart=%s sudo broker --config %s --idle-timeout %s
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=read-only
+NoNewPrivileges=no
+Restart=on-failure
+RestartSec=2s
+`, o.BinaryPath, o.ConfigFile, o.IdleTimeout)
+		return units
+	}
+
+	units["quartz-sudo-broker.service"] = fmt.Sprintf(`[Unit]
+Description=Quartz Privileged Sudo Broker Daemon (Go)
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=%s sudo broker --config %s
+RuntimeDirectory=quartz-sudo
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=read-only
+NoNewPrivileges=no
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target
+`, o.BinaryPath, o.ConfigFile)
+	return units
+}
+
+func generateSudoWebUnits(o UnitOpts) map[string]string {
+	units := make(map[string]string)
+	if o.WithSocket {
+		units["quartz-sudo-web.socket"] = fmt.Sprintf(`[Unit]
+Description=Quartz Sudo Web Approval Socket
+
+[Socket]
+ListenStream=%s
+SocketUser=%s
+SocketGroup=%s
+SocketMode=0600
+FileDescriptorName=web
+Service=quartz-sudo-web.service
+
+[Install]
+WantedBy=sockets.target
+`, o.WebSock, o.WebUser, o.WebGroup)
+
+		units["quartz-sudo-web.service"] = fmt.Sprintf(`[Unit]
+Description=Quartz Sudo WebAuthn Approval Web UI (Go, socket-activated)
+Requires=quartz-sudo-web.socket
+After=quartz-sudo-web.socket
+
+[Service]
+Type=simple
+User=%s
+Group=%s
+ExecStart=%s sudo web --config %s --notify-config %s --idle-timeout %s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/quartz-sudo
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=2s
+`, o.WebUser, o.WebGroup, o.BinaryPath, o.ConfigFile, o.NotifyFile, o.IdleTimeout)
+		return units
+	}
+
+	units["quartz-sudo-web.service"] = fmt.Sprintf(`[Unit]
+Description=Quartz Sudo WebAuthn Approval Web UI (Go)
+After=quartz-sudo-broker.service network-online.target
+Requires=quartz-sudo-broker.service
+
+[Service]
+Type=simple
+User=%s
+Group=%s
+ExecStart=%s sudo web --config %s --notify-config %s
+RuntimeDirectory=quartz-sudo-web
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/quartz-sudo
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target
+`, o.WebUser, o.WebGroup, o.BinaryPath, o.ConfigFile, o.NotifyFile)
+	return units
+}

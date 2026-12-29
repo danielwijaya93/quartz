@@ -1,0 +1,28 @@
+GO      ?= go
+DIST    ?= dist
+PKG     ?= ./cmd/quartz
+LDFLAGS ?= -s -w
+BUILD_FLAGS := -trimpath -ldflags="$(LDFLAGS)"
+
+.PHONY: build test vet release-all clean
+
+build:
+	@mkdir -p $(DIST)
+	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go $(PKG)
+
+test:
+	$(GO) test -race ./...
+
+vet:
+	$(GO) vet ./...
+
+release-all:
+	@mkdir -p $(DIST)
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-linux-amd64   $(PKG)
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-linux-arm64   $(PKG)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-darwin-arm64  $(PKG)
+	CGO_ENABLED=0 GOOS=android GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-android-arm64 $(PKG)
+	cd $(DIST) && sha256sum quartz-linux-amd64 quartz-linux-arm64 quartz-darwin-arm64 quartz-android-arm64 > SHA256SUMS.txt
+
+clean:
+	rm -f $(DIST)/quartz-go $(DIST)/quartz-linux-amd64 $(DIST)/quartz-linux-arm64 $(DIST)/quartz-darwin-arm64 $(DIST)/quartz-android-arm64 $(DIST)/SHA256SUMS.txt

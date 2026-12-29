@@ -3,49 +3,80 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/danielwijaya93/quartz/internal/channels"
+	"github.com/danielwijaya93/quartz/internal/cli"
 	"github.com/danielwijaya93/quartz/internal/mailboxproxy"
+	"github.com/danielwijaya93/quartz/internal/ops"
 	"github.com/danielwijaya93/quartz/internal/sudo"
 )
 
-const version = "2.0.0-phase4a"
+const version = "2.0.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `quartz %s (Go)
 
 Usage:
-  quartz channel <email|send|status|mailbox-proxy> [options]
-  quartz sudo <broker|web|req|status> [options]
+  quartz [--resume <id>] [--provider <p>] [--model <m>] [--effort <e>]  Launch interactive TUI
+  quartz -p "<prompt>" [--resume <id>] [--json] [--acp]                 Run headless prompt
+  quartz sessions [list|show <id>|delete <id>]                          Manage saved sessions
+  quartz auth <list|set <provider> <key>|delete <provider>>             Manage provider credentials
+  quartz config <show|set <key> <value>>                                View/update settings
+  quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel & proxies
+  quartz sudo <broker|web|req|status|doctor|systemd>                    Biometric sudo broker
   quartz --version
 `, version)
 }
 
-func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+func hasPromptFlag(args []string) bool {
+	for _, a := range args {
+		if a == "-p" || a == "--prompt" || strings.HasPrefix(a, "-p=") || strings.HasPrefix(a, "--prompt=") {
+			return true
+		}
 	}
-	switch os.Args[1] {
+	return false
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 {
+		os.Exit(runInteractiveTUI(nil))
+	}
+
+	switch args[0] {
 	case "-v", "--version", "version":
 		fmt.Println(version)
 	case "-h", "--help", "help":
 		usage()
+	case "sessions", "auth", "config":
+		os.Exit(cli.RunSubcommand(args[0], args[1:], os.Stdout, os.Stderr))
 	case "channel":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			usage()
 			os.Exit(2)
 		}
-		switch os.Args[2] {
+		switch args[1] {
 		case "mailbox-proxy":
-			os.Exit(mailboxproxy.RunCLI(os.Args[3:]))
+			os.Exit(mailboxproxy.RunCLI(args[2:]))
+		case "doctor", "systemd":
+			os.Exit(ops.RunChannelOps(args[1], args[2:], os.Stdout, os.Stderr))
 		default:
-			os.Exit(channels.RunCLI(os.Args[2:], buildChannelDeps()))
+			os.Exit(channels.RunCLI(args[1:], buildChannelDeps()))
 		}
 	case "sudo":
-		os.Exit(sudo.RunCLI(os.Args[2:]))
+		if len(args) >= 2 && (args[1] == "doctor" || args[1] == "systemd") {
+			os.Exit(ops.RunSudoOps(args[1], args[2:], os.Stdout, os.Stderr))
+		}
+		os.Exit(sudo.RunCLI(args[1:]))
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+		if hasPromptFlag(args) {
+			os.Exit(cli.RunHeadless(args, os.Stdout, os.Stderr, os.Stdin))
+		}
+		if strings.HasPrefix(args[0], "-") {
+			os.Exit(runInteractiveTUI(args))
+		}
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 		usage()
 		os.Exit(2)
 	}
