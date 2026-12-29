@@ -7,6 +7,7 @@ through ``VT100Screen``, and asserts deterministic UI parity on the grid.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -14,7 +15,6 @@ import os
 import pty
 import re
 import select
-import shutil
 import signal
 import struct
 import subprocess
@@ -30,7 +30,7 @@ _PARITY_DIR = str(Path(__file__).resolve().parent)
 if _PARITY_DIR not in sys.path:
     sys.path.insert(0, _PARITY_DIR)
 
-from vt100 import VT100Screen
+from vt100 import VT100Screen  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GO_BINARY = REPO_ROOT / "dist" / "quartz-go"
@@ -154,10 +154,8 @@ class PTYSession:
             # Answer CPR (Device Status Report 6n) if the runtime asks.
             if b"\x1b[6n" in chunk:
                 r, c = self.screen.cursor
-                try:
+                with contextlib.suppress(OSError):
                     os.write(self.master_fd, f"\x1b[{r + 1};{c + 1}R".encode("ascii"))
-                except OSError:
-                    pass
             total += len(chunk)
             if total >= 65536:
                 continue
@@ -208,33 +206,23 @@ class PTYSession:
     def close(self) -> None:
         try:
             if self.proc.poll() is None:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(self.proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
                 try:
                     self.proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
-                    try:
+                    with contextlib.suppress(ProcessLookupError):
                         os.killpg(self.proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         self.proc.wait(timeout=1.0)
-                    except subprocess.TimeoutExpired:
-                        pass
         finally:
             if self.master_fd >= 0:
-                try:
+                with contextlib.suppress(OSError):
                     os.close(self.master_fd)
-                except OSError:
-                    pass
                 self.master_fd = -1
             if self.slave_fd >= 0:
-                try:
+                with contextlib.suppress(OSError):
                     os.close(self.slave_fd)
-                except OSError:
-                    pass
                 self.slave_fd = -1
 
     def __enter__(self) -> PTYSession:
@@ -395,7 +383,7 @@ class TestSettingsAndAgentsProfilesParity:
             )
             assert loaded, f"Settings view missing expected labels:\n{_dump(impl, sess.screen)}"
 
-            # Navigate to the "Agents Profile" row (marked by '>' or '›').
+            # Navigate to the "Agents Profile" row (marked by '>' or U+203A).
             # Step Right up to 4 times in case the cycle order is off -> default -> frontier -> ...
             found_frontier = False
             for _ in range(6):

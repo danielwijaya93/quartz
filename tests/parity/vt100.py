@@ -74,10 +74,7 @@ class VT100Screen:
 
     def feed(self, data: bytes | str) -> None:
         """Feed raw PTY output bytes (or already-decoded text) into the screen."""
-        if isinstance(data, (bytes, bytearray)):
-            text = self._decoder.decode(data, final=False)
-        else:
-            text = data
+        text = self._decoder.decode(data, final=False) if isinstance(data, (bytes, bytearray)) else data
         for ch in text:
             self._process_char(ch)
 
@@ -333,9 +330,9 @@ class VT100Screen:
                 for r in range(self._row + 1, self.rows):
                     self._buf[r] = [" "] * self.cols
             elif mode == 1:
-                for r in range(0, self._row):
+                for r in range(self._row):
                     self._buf[r] = [" "] * self.cols
-                for c in range(0, self._col + 1):
+                for c in range(self._col + 1):
                     self._buf[self._row][c] = " "
             elif mode in (2, 3):
                 self._buf = self._blank_buf()
@@ -346,7 +343,7 @@ class VT100Screen:
                 for c in range(self._col, self.cols):
                     self._buf[self._row][c] = " "
             elif mode == 1:
-                for c in range(0, self._col + 1):
+                for c in range(self._col + 1):
                     self._buf[self._row][c] = " "
             elif mode == 2:
                 self._buf[self._row] = [" "] * self.cols

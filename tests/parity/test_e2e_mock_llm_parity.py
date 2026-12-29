@@ -14,9 +14,10 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 
@@ -122,7 +123,7 @@ class _ScriptedSSEServer:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            def log_message(self, format: str, *args: Any) -> None:
                 return
 
             def do_POST(self) -> None:
@@ -300,10 +301,7 @@ def test_resume_multiturn_memory_parity(tmp_path: Path) -> None:
                 timeout=15,
             )
             assert t1.returncode == 0, f"[{label} turn 1] stderr: {t1.stderr}\nstdout: {t1.stdout}"
-            if label == "go":
-                session_id = json.loads(t1.stdout)["session_id"]
-            else:
-                session_id = _latest_session_id(sessions_dir)
+            session_id = json.loads(t1.stdout)["session_id"] if label == "go" else _latest_session_id(sessions_dir)
             assert session_id
 
             srv.reset()
