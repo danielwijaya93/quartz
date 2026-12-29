@@ -342,6 +342,109 @@ func runInteractiveTUI(args []string) int {
 			}
 			return out
 		},
+		Providers: func() []tui.ProviderOption {
+			order := []string{"openrouter", "opencode-go", "openai", "deepseek", "custom"}
+			out := make([]tui.ProviderOption, 0, len(order))
+			for _, id := range order {
+				label := id
+				if spec, ok := reg.Spec(id); ok && strings.TrimSpace(spec.Label) != "" {
+					label = spec.Label
+				}
+				apiKey, _, _ := store.ResolveAPIKey(id)
+				out = append(out, tui.ProviderOption{
+					ID:         id,
+					Label:      label,
+					Configured: strings.TrimSpace(apiKey) != "",
+					AuthLabel:  "api key",
+				})
+			}
+			return out
+		},
+		DiscoverModels: func(ctx context.Context, providerID string) ([]string, []string, error) {
+			spec, _ := reg.Spec(providerID)
+			var efforts []string
+			if providerID == "opencode-go" {
+				efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+			} else if len(spec.Efforts) > 0 {
+				efforts = append([]string(nil), spec.Efforts...)
+			}
+
+			dedupSort := func(in []string) []string {
+				seen := make(map[string]struct{}, len(in))
+				out := make([]string, 0, len(in))
+				for _, m := range in {
+					m = strings.TrimSpace(m)
+					if m == "" {
+						continue
+					}
+					if _, ok := seen[m]; ok {
+						continue
+					}
+					seen[m] = struct{}{}
+					out = append(out, m)
+				}
+				sort.Strings(out)
+				return out
+			}
+
+			var discErr error
+			if client, _, err := reg.Resolve(providerID, spec.DefaultModel); err == nil {
+				dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				listed, listErr := client.ListModels(dctx)
+				cancel()
+				if listErr == nil && len(listed) > 0 {
+					return dedupSort(listed), efforts, nil
+				}
+				discErr = listErr
+			} else {
+				discErr = err
+			}
+
+			fallback := append([]string(nil), spec.Models...)
+			if spec.DefaultModel != "" {
+				fallback = append(fallback, spec.DefaultModel)
+			}
+			if providerID == activeProvider && activeModel != "" {
+				fallback = append(fallback, activeModel)
+			}
+			return dedupSort(fallback), efforts, discErr
+		},
+		OnModelEffortSelect: func(providerID, modelID, newEffort string, saveAsDefault bool) error {
+			p, m, ct, err := resolveProv(providerID, modelID)
+			if err != nil {
+				return err
+			}
+			prov = p
+			activeProvider = providerID
+			activeModel = m
+			ctxTokens = ct
+			if strings.TrimSpace(newEffort) != "" {
+				activeEffort = strings.TrimSpace(newEffort)
+			}
+			sctx.Provider = activeProvider
+			sctx.Model = activeModel
+			sctx.Effort = activeEffort
+			sctx.LLM = providerAdapter{p: prov}
+
+			if saveAsDefault {
+				_ = os.MkdirAll(filepath.Dir(configPath), 0o700)
+				cfgMap := map[string]any{}
+				if raw, err := os.ReadFile(configPath); err == nil {
+					_ = json.Unmarshal(raw, &cfgMap)
+				}
+				cfgMap["provider"] = activeProvider
+				cfgMap["model"] = activeModel
+				cfgMap["effort"] = activeEffort
+				out, err := json.MarshalIndent(cfgMap, "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(configPath, append(out, '\n'), 0o600); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 		Models: func() []string {
 			var out []string
 			seen := map[string]bool{}

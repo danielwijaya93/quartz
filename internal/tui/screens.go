@@ -1024,3 +1024,438 @@ func (t *ThemePickerScreen) RenderWithCursor(width int) (lines []string, cursorR
 	lines = append(lines, "", "  "+StyleText(pal.Muted, "Keyboard: ↑/↓ Preview  enter Select  esc Revert"))
 	return lines, 0, 0
 }
+
+// ProviderOption describes one provider row in ProviderPickerScreen.
+type ProviderOption struct {
+	ID         string
+	Label      string
+	Configured bool
+	AuthLabel  string
+}
+
+// ProviderPickerScreen is step 1 of the 2-step /model picker, matching Python's
+// Provider picker modal.
+type ProviderPickerScreen struct {
+	options   []ProviderOption
+	cursor    int
+	selected  *ProviderOption
+	cancelled bool
+	done      bool
+	pal       Palette
+}
+
+// NewProviderPickerScreen creates a ProviderPickerScreen pre-selecting currentID when present.
+func NewProviderPickerScreen(options []ProviderOption, currentID string) *ProviderPickerScreen {
+	cp := make([]ProviderOption, len(options))
+	copy(cp, options)
+	cursor := 0
+	for i, opt := range cp {
+		if currentID != "" && opt.ID == currentID {
+			cursor = i
+			break
+		}
+	}
+	return &ProviderPickerScreen{
+		options: cp,
+		cursor:  cursor,
+		pal:     PaletteForName(DefaultTheme),
+	}
+}
+
+// SetPalette overrides the rendering palette for ProviderPickerScreen.
+func (p *ProviderPickerScreen) SetPalette(pal Palette) {
+	p.pal = pal
+}
+
+// Done reports whether the picker finished (selected or cancelled).
+func (p *ProviderPickerScreen) Done() bool { return p.done }
+
+// Cancelled reports whether the user dismissed with Esc or Ctrl+C.
+func (p *ProviderPickerScreen) Cancelled() bool { return p.cancelled }
+
+// Selected returns the confirmed ProviderOption, or nil if cancelled/pending.
+func (p *ProviderPickerScreen) Selected() *ProviderOption { return p.selected }
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (p *ProviderPickerScreen) HandleEvent(ev InputEvent) {
+	if p.done {
+		return
+	}
+	ke, ok := ev.(KeyEvent)
+	if !ok {
+		return
+	}
+	switch ke.Key {
+	case "escape", "ctrl+c":
+		p.cancelled = true
+		p.done = true
+		return
+	}
+	if len(p.options) == 0 {
+		if ke.Key == "enter" {
+			p.cancelled = true
+			p.done = true
+		}
+		return
+	}
+	switch ke.Key {
+	case "up", "ctrl+p":
+		p.cursor = (p.cursor - 1 + len(p.options)) % len(p.options)
+	case "down", "ctrl+n":
+		p.cursor = (p.cursor + 1) % len(p.options)
+	case "home":
+		p.cursor = 0
+	case "end":
+		p.cursor = len(p.options) - 1
+	case "enter":
+		sel := p.options[p.cursor]
+		p.selected = &sel
+		p.done = true
+	}
+}
+
+// RenderWithCursor formats the provider picker inline for the dock overlay.
+func (p *ProviderPickerScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	pal := p.pal
+	rule := StyleText(pal.Muted, strings.Repeat("─", width))
+	lines = append(lines, rule, "  "+StyleText(pal.Brand, "Provider"), "")
+
+	if len(p.options) == 0 {
+		lines = append(lines, "    "+StyleText(pal.Muted, "No providers available."))
+	} else {
+		labelW := 0
+		for _, opt := range p.options {
+			if w := CellWidth(opt.Label); w > labelW {
+				labelW = w
+			}
+		}
+		for i, opt := range p.options {
+			sel := i == p.cursor
+			prefix := "  "
+			if sel {
+				prefix = StyleText(pal.Accent, "> ")
+			}
+			label := opt.Label + strings.Repeat(" ", max(0, labelW-CellWidth(opt.Label)))
+			if sel {
+				label = StyleText(pal.Accent, label)
+			}
+			authLabel := strings.TrimSpace(opt.AuthLabel)
+			if authLabel == "" {
+				authLabel = "api key"
+			}
+			var status string
+			if opt.Configured {
+				status = StyleText(pal.Success, "logged in • "+authLabel)
+			} else {
+				status = StyleText(pal.Muted, "not configured • "+authLabel)
+			}
+			lines = append(lines, "  "+prefix+label+"   "+status)
+		}
+	}
+
+	lines = append(lines, "", "  "+StyleText(pal.Muted, "Keyboard: ↑/↓ Navigate  enter Select  esc Cancel"))
+	return lines, 0, 0
+}
+
+const modelPickerMaxVisible = 12
+
+// ModelEffortPickerScreen is step 2 of the 2-step /model picker, matching Python's
+// NativeModelPicker with live search filtering, custom model entry, scrollable list,
+// and inline effort pill selector.
+type ModelEffortPickerScreen struct {
+	title          string
+	models         []string
+	matches        []string
+	efforts        []string
+	currentModel   string
+	currentEffort  string
+	allowCustom    bool
+	filter         *TextBuffer
+	cursor         int
+	effortIdx      int
+	chosenEffort   map[string]string
+	selectedModel  string
+	selectedEffort string
+	cancelled      bool
+	done           bool
+	pal            Palette
+}
+
+// NewModelEffortPickerScreen creates a ModelEffortPickerScreen pre-selecting
+// currentModel and currentEffort when present.
+func NewModelEffortPickerScreen(title string, models []string, efforts []string, currentModel, currentEffort string, allowCustom bool) *ModelEffortPickerScreen {
+	mCopy := make([]string, len(models))
+	copy(mCopy, models)
+	eCopy := make([]string, len(efforts))
+	copy(eCopy, efforts)
+	s := &ModelEffortPickerScreen{
+		title:         title,
+		models:        mCopy,
+		efforts:       eCopy,
+		currentModel:  strings.TrimSpace(currentModel),
+		currentEffort: strings.TrimSpace(currentEffort),
+		allowCustom:   allowCustom,
+		filter:        NewSingleLineTextBuffer(),
+		chosenEffort:  make(map[string]string),
+		pal:           PaletteForName(DefaultTheme),
+	}
+	s.refilter()
+	return s
+}
+
+// SetPalette overrides the rendering palette for ModelEffortPickerScreen.
+func (m *ModelEffortPickerScreen) SetPalette(pal Palette) {
+	m.pal = pal
+}
+
+// SelectedModel returns the confirmed model ID, or "" if cancelled/pending.
+func (m *ModelEffortPickerScreen) SelectedModel() string { return m.selectedModel }
+
+// SelectedEffort returns the confirmed effort level, or "" if none/cancelled.
+func (m *ModelEffortPickerScreen) SelectedEffort() string { return m.selectedEffort }
+
+// Done reports whether the picker finished (selected or cancelled).
+func (m *ModelEffortPickerScreen) Done() bool { return m.done }
+
+// Cancelled reports whether the user dismissed with Esc or Ctrl+C.
+func (m *ModelEffortPickerScreen) Cancelled() bool { return m.cancelled }
+
+func (m *ModelEffortPickerScreen) activeModel() string {
+	if len(m.matches) > 0 && m.cursor >= 0 && m.cursor < len(m.matches) {
+		return m.matches[m.cursor]
+	}
+	q := strings.TrimSpace(m.filter.Text())
+	if m.allowCustom && q != "" {
+		return q
+	}
+	return ""
+}
+
+func (m *ModelEffortPickerScreen) syncEffort() {
+	if len(m.efforts) == 0 {
+		m.effortIdx = 0
+		return
+	}
+	model := m.activeModel()
+	target := m.currentEffort
+	if model != "" {
+		if chosen, ok := m.chosenEffort[model]; ok && chosen != "" {
+			target = chosen
+		}
+	}
+	m.effortIdx = 0
+	for i, eff := range m.efforts {
+		if eff == target {
+			m.effortIdx = i
+			break
+		}
+	}
+}
+
+func (m *ModelEffortPickerScreen) refilter() {
+	needle := strings.ToLower(strings.TrimSpace(m.filter.Text()))
+	if needle == "" {
+		m.matches = make([]string, len(m.models))
+		copy(m.matches, m.models)
+	} else {
+		m.matches = m.matches[:0]
+		for _, model := range m.models {
+			if strings.Contains(strings.ToLower(model), needle) {
+				m.matches = append(m.matches, model)
+			}
+		}
+	}
+	m.cursor = 0
+	if needle == "" && m.currentModel != "" {
+		for i, model := range m.matches {
+			if model == m.currentModel {
+				m.cursor = i
+				break
+			}
+		}
+	}
+	m.syncEffort()
+}
+
+func (m *ModelEffortPickerScreen) cycleEffort(delta int) {
+	if len(m.efforts) == 0 {
+		return
+	}
+	m.effortIdx = (m.effortIdx + delta) % len(m.efforts)
+	if m.effortIdx < 0 {
+		m.effortIdx += len(m.efforts)
+	}
+	if model := m.activeModel(); model != "" {
+		m.chosenEffort[model] = m.efforts[m.effortIdx]
+	}
+}
+
+func (m *ModelEffortPickerScreen) moveCursor(key string) bool {
+	n := len(m.matches)
+	if n == 0 {
+		return false
+	}
+	switch key {
+	case "up", "ctrl+p":
+		m.cursor = (m.cursor - 1 + n) % n
+	case "down", "ctrl+n":
+		m.cursor = (m.cursor + 1) % n
+	case "pageup":
+		m.cursor -= modelPickerMaxVisible
+		if m.cursor < 0 {
+			m.cursor = 0
+		}
+	case "pagedown":
+		m.cursor += modelPickerMaxVisible
+		if m.cursor >= n {
+			m.cursor = n - 1
+		}
+	default:
+		return false
+	}
+	m.syncEffort()
+	return true
+}
+
+func (m *ModelEffortPickerScreen) accept() {
+	model := m.activeModel()
+	if model == "" {
+		m.cancelled = true
+		m.done = true
+		return
+	}
+	m.selectedModel = model
+	if len(m.efforts) > 0 && m.effortIdx >= 0 && m.effortIdx < len(m.efforts) {
+		m.selectedEffort = m.efforts[m.effortIdx]
+	} else {
+		m.selectedEffort = m.currentEffort
+	}
+	m.done = true
+}
+
+// HandleEvent processes a decoded terminal InputEvent.
+func (m *ModelEffortPickerScreen) HandleEvent(ev InputEvent) {
+	if m.done {
+		return
+	}
+	if ke, ok := ev.(KeyEvent); ok {
+		switch ke.Key {
+		case "escape", "ctrl+c":
+			m.cancelled = true
+			m.done = true
+			return
+		case "enter":
+			m.accept()
+			return
+		case "tab":
+			if len(m.efforts) > 0 {
+				m.cycleEffort(1)
+				return
+			}
+		case "shift+tab":
+			if len(m.efforts) > 0 {
+				m.cycleEffort(-1)
+				return
+			}
+		case "left":
+			if len(m.efforts) > 0 && m.filter.Text() == "" {
+				m.cycleEffort(-1)
+				return
+			}
+		case "right":
+			if len(m.efforts) > 0 && m.filter.Text() == "" {
+				m.cycleEffort(1)
+				return
+			}
+		}
+		if len(m.matches) > 0 && m.moveCursor(ke.Key) {
+			return
+		}
+	}
+	if m.filter.HandleEditEvent(ev) {
+		m.refilter()
+	}
+}
+
+// RenderWithCursor formats the model & inline effort picker for the dock overlay.
+func (m *ModelEffortPickerScreen) RenderWithCursor(width int) (lines []string, cursorRow, cursorCol int) {
+	if width < 20 {
+		width = 20
+	}
+	pal := m.pal
+	rule := StyleText(pal.Muted, strings.Repeat("─", width))
+	searchPrefix := "Search: "
+	searchText := m.filter.Text()
+	lines = append(
+		lines,
+		rule,
+		"  "+StyleText(pal.Brand, m.title),
+		"  "+StyleText(pal.Muted, searchPrefix)+searchText,
+		"",
+	)
+
+	if len(m.matches) == 0 {
+		q := strings.TrimSpace(searchText)
+		if m.allowCustom && q != "" {
+			lines = append(lines, "  "+StyleText(pal.Accent, "> ")+StyleText(pal.Accent, "Use custom model: "+q))
+		} else {
+			lines = append(lines, "    "+StyleText(pal.Muted, "No matching models."))
+		}
+	} else {
+		total := len(m.matches)
+		window := modelPickerMaxVisible
+		if total < window {
+			window = total
+		}
+		start := m.cursor - window/2
+		if start < 0 {
+			start = 0
+		}
+		if maxStart := total - window; start > maxStart {
+			start = maxStart
+		}
+		end := start + window
+
+		if start > 0 {
+			lines = append(lines, "  "+StyleText(pal.Muted, fmt.Sprintf("  ↑ %d more", start)))
+		}
+		for idx := start; idx < end; idx++ {
+			model := m.matches[idx]
+			if idx == m.cursor {
+				lines = append(lines, "  "+StyleText(pal.Accent, "> ")+StyleText(pal.Accent, model))
+			} else {
+				lines = append(lines, "    "+model)
+			}
+		}
+		if end < total {
+			lines = append(lines, "  "+StyleText(pal.Muted, fmt.Sprintf("  ↓ %d more", total-end)))
+		}
+	}
+
+	if len(m.efforts) > 0 {
+		inv := pal.Inverse
+		if inv == "" {
+			inv = ansiInverse
+		}
+		var effLine strings.Builder
+		effLine.WriteString("  ")
+		effLine.WriteString(StyleText(pal.Muted, "Effort: "))
+		for i, eff := range m.efforts {
+			if i > 0 {
+				effLine.WriteString("  ")
+			}
+			if i == m.effortIdx {
+				effLine.WriteString(StyleText(inv+pal.Accent, " "+eff+" "))
+			} else {
+				effLine.WriteString(StyleText(pal.Muted, " "+eff+" "))
+			}
+		}
+		lines = append(lines, "", effLine.String())
+	}
+
+	lines = append(lines, "", "  "+StyleText(pal.Muted, "Keyboard: ↑/↓ Model  ←/→ Effort  enter Select  esc Cancel"))
+	return lines, 2, 2 + len(searchPrefix) + m.filter.Cursor()
+}

@@ -34,9 +34,12 @@ type AppConfig struct {
 	EffortLabel     func() string
 	SessionID       func() string
 	UsageInfo       func() (promptTokens, maxContextTokens int)
-	InitialMessages []core.Message
-	Models          func() []string
-	Sessions        func() []PickerOption
+	InitialMessages     []core.Message
+	Models              func() []string
+	Providers           func() []ProviderOption
+	DiscoverModels      func(ctx context.Context, providerID string) (models []string, efforts []string, err error)
+	OnModelEffortSelect func(providerID, modelID, effort string, saveAsDefault bool) error
+	Sessions            func() []PickerOption
 	OnSelectSession     func(id string) error
 	OnThemeChange       func(theme string)
 	LoadSettings        func() SettingsValues
@@ -82,6 +85,10 @@ type NativeDock struct {
 	modal     *PickerModal
 	modalKind modalKind
 	screen    InlineScreen
+
+	modelPickFromSettings bool
+	pendingProviderID     string
+	pendingProviderLabel  string
 
 	turnRunning   bool
 	aborting      bool
@@ -564,7 +571,70 @@ func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
 			switch s := finished.(type) {
 			case *SettingsScreen:
 				if s.OpenModelPicker() {
-					d.openModelPicker()
+					d.openModelPicker(true)
+				}
+			case *ProviderPickerScreen:
+				if s.Cancelled() || s.Selected() == nil {
+					if d.modelPickFromSettings {
+						d.modelPickFromSettings = false
+						d.openSettingsScreen()
+					}
+					return
+				}
+				sel := s.Selected()
+				d.pendingProviderID = sel.ID
+				d.pendingProviderLabel = sel.Label
+				d.statusLine = StyleText(d.pal.Muted, "Discovering models from "+sel.Label+"...")
+				if d.isTTY() {
+					d.paintNow()
+				}
+				var models, efforts []string
+				var discErr error
+				if d.cfg.DiscoverModels != nil {
+					models, efforts, discErr = d.cfg.DiscoverModels(ctx, sel.ID)
+				}
+				d.statusLine = ""
+				if discErr != nil {
+					d.renderer.EmitScrollback(StyleText(d.pal.Warning, "Model discovery warning: "+discErr.Error()) + "\n")
+				}
+				curModel := d.modelLabel()
+				curEffort := d.effortLabel()
+				mp := NewModelEffortPickerScreen("Model ("+sel.Label+")", models, efforts, curModel, curEffort, true)
+				mp.SetPalette(d.pal)
+				d.screen = mp
+			case *ModelEffortPickerScreen:
+				fromSettings := d.modelPickFromSettings
+				provID := d.pendingProviderID
+				d.modelPickFromSettings = false
+				d.pendingProviderID = ""
+				d.pendingProviderLabel = ""
+				d.statusLine = ""
+				if !s.Cancelled() && s.SelectedModel() != "" {
+					modelID := s.SelectedModel()
+					effort := s.SelectedEffort()
+					if d.cfg.OnModelEffortSelect != nil {
+						if err := d.cfg.OnModelEffortSelect(provID, modelID, effort, fromSettings); err != nil {
+							d.renderer.EmitScrollback(StyleText(d.pal.Error, "Model switch failed: "+err.Error()) + "\n")
+						} else {
+							msg := "Switched to " + provID + " / " + modelID
+							if effort != "" {
+								msg += " (effort: " + effort + ")"
+							}
+							if fromSettings {
+								msg += " (saved as default)"
+							}
+							d.renderer.EmitScrollback(StyleText(d.pal.Success, msg) + "\n")
+						}
+					} else {
+						target := modelID
+						if provID != "" {
+							target = provID + "/" + modelID
+						}
+						d.dispatchSlashInteractive(ctx, "/model "+target)
+					}
+				}
+				if fromSettings {
+					d.openSettingsScreen()
 				}
 			case *LoginScreen:
 				if s.Saved() {
@@ -846,7 +916,19 @@ func (d *NativeDock) openThemePicker() {
 	d.popup.Close()
 }
 
-func (d *NativeDock) openModelPicker() {
+func (d *NativeDock) openModelPicker(saveAsDefault bool) {
+	if d.cfg.Providers != nil {
+		d.modelPickFromSettings = saveAsDefault
+		currentProvider := ""
+		if d.cfg.LoadSettings != nil {
+			currentProvider = d.cfg.LoadSettings().DefaultProvider
+		}
+		p := NewProviderPickerScreen(d.cfg.Providers(), currentProvider)
+		p.SetPalette(d.pal)
+		d.screen = p
+		d.popup.Close()
+		return
+	}
 	var opts []PickerOption
 	if d.cfg.Models != nil {
 		for _, m := range d.cfg.Models() {
@@ -997,8 +1079,8 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 		d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Theme set to "+d.theme) + "\n")
 		return
 	case "/model":
-		if len(fields) == 1 && d.cfg.Models != nil {
-			d.openModelPicker()
+		if len(fields) == 1 && (d.cfg.Providers != nil || d.cfg.Models != nil) {
+			d.openModelPicker(false)
 			return
 		}
 	case "/effort":

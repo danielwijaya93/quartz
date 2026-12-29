@@ -404,3 +404,207 @@ func TestDockInteractiveScreensAndPalette(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderPickerScreen(t *testing.T) {
+	opts := []ProviderOption{
+		{ID: "openrouter", Label: "OpenRouter (API Key)", Configured: false, AuthLabel: "api key"},
+		{ID: "opencode-go", Label: "OpenCode Go (API Key)", Configured: true, AuthLabel: "api key"},
+		{ID: "openai", Label: "OpenAI (API Key)", Configured: false, AuthLabel: "api key"},
+	}
+	p := NewProviderPickerScreen(opts, "opencode-go")
+	lines, _, _ := p.RenderWithCursor(80)
+	plain := StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Provider") {
+		t.Fatalf("expected title 'Provider', got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "> OpenCode Go (API Key)") || !strings.Contains(plain, "logged in • api key") {
+		t.Fatalf("expected pre-selected configured opencode-go row, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "not configured • api key") {
+		t.Fatalf("expected unconfigured status label, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Keyboard: ↑/↓ Navigate  enter Select  esc Cancel") {
+		t.Fatalf("expected footer hints, got:\n%s", plain)
+	}
+
+	p.HandleEvent(KeyEvent{Key: "down"})
+	p.HandleEvent(KeyEvent{Key: "enter"})
+	if !p.Done() || p.Cancelled() || p.Selected() == nil || p.Selected().ID != "openai" {
+		t.Fatalf("expected openai selected, got done=%v cancelled=%v sel=%+v", p.Done(), p.Cancelled(), p.Selected())
+	}
+
+	p2 := NewProviderPickerScreen(opts, "")
+	p2.HandleEvent(KeyEvent{Key: "escape"})
+	if !p2.Done() || !p2.Cancelled() || p2.Selected() != nil {
+		t.Fatalf("expected cancelled provider picker")
+	}
+}
+
+func TestModelEffortPickerScreen(t *testing.T) {
+	models := []string{
+		"alpha-1", "alpha-2", "alpha-3", "alpha-4", "alpha-5",
+		"beta-1", "beta-2", "beta-3", "beta-4", "beta-5",
+		"gamma-1", "gamma-2", "gamma-3", "gamma-4", "gamma-5",
+	}
+	efforts := []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+	mp := NewModelEffortPickerScreen("Model (OpenCode Go (API Key))", models, efforts, "gamma-3", "medium", true)
+
+	lines, _, _ := mp.RenderWithCursor(80)
+	plain := StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Model (OpenCode Go (API Key))") {
+		t.Fatalf("expected title, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "↑ ") || !strings.Contains(plain, " more") {
+		t.Fatalf("expected scroll indicator for >12 models, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "> gamma-3") {
+		t.Fatalf("expected pre-selected gamma-3, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Effort:") || !strings.Contains(plain, " medium ") || !strings.Contains(plain, " max ") {
+		t.Fatalf("expected effort pill bar, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Keyboard: ↑/↓ Model  ←/→ Effort  enter Select  esc Cancel") {
+		t.Fatalf("expected footer hints, got:\n%s", plain)
+	}
+
+	// ←/→ cycles effort when search is empty.
+	mp.HandleEvent(KeyEvent{Key: "right"})
+	mp.HandleEvent(KeyEvent{Key: "right"})
+	// Tab cycles forward, Shift+Tab backward.
+	mp.HandleEvent(KeyEvent{Key: "tab"})
+	mp.HandleEvent(KeyEvent{Key: "shift+tab"})
+	mp.HandleEvent(KeyEvent{Key: "enter"})
+	if !mp.Done() || mp.Cancelled() || mp.SelectedModel() != "gamma-3" || mp.SelectedEffort() != "xhigh" {
+		t.Fatalf("expected gamma-3 / xhigh, got model=%q effort=%q cancelled=%v", mp.SelectedModel(), mp.SelectedEffort(), mp.Cancelled())
+	}
+
+	// Live search filtering & custom model entry.
+	mp2 := NewModelEffortPickerScreen("Model (Custom)", models, efforts, "", "low", true)
+	for _, r := range "my-custom" {
+		mp2.HandleEvent(KeyEvent{Key: string(r), Rune: r})
+	}
+	// ←/→ must NOT cycle effort while search is non-empty.
+	mp2.HandleEvent(KeyEvent{Key: "right"})
+	cLines, _, _ := mp2.RenderWithCursor(80)
+	cPlain := StripANSI(strings.Join(cLines, "\n"))
+	if !strings.Contains(cPlain, "Use custom model: my-custom") {
+		t.Fatalf("expected custom model prompt, got:\n%s", cPlain)
+	}
+	// Tab still cycles effort even when search is non-empty.
+	mp2.HandleEvent(KeyEvent{Key: "tab"})
+	mp2.HandleEvent(KeyEvent{Key: "enter"})
+	if mp2.SelectedModel() != "my-custom" || mp2.SelectedEffort() != "medium" {
+		t.Fatalf("expected my-custom / medium, got model=%q effort=%q", mp2.SelectedModel(), mp2.SelectedEffort())
+	}
+
+	// Backspace edits filter back to matching models.
+	mp3 := NewModelEffortPickerScreen("Model (Test)", models, efforts, "", "low", false)
+	for _, r := range "zzz" {
+		mp3.HandleEvent(KeyEvent{Key: string(r), Rune: r})
+	}
+	noMatch, _, _ := mp3.RenderWithCursor(80)
+	if !strings.Contains(StripANSI(strings.Join(noMatch, "\n")), "No matching models.") {
+		t.Fatalf("expected 'No matching models.' when allowCustom=false")
+	}
+	for i := 0; i < 3; i++ {
+		mp3.HandleEvent(KeyEvent{Key: "backspace"})
+	}
+	mp3.HandleEvent(KeyEvent{Key: "enter"})
+	if mp3.SelectedModel() != "alpha-1" {
+		t.Fatalf("expected alpha-1 after clearing filter, got %q", mp3.SelectedModel())
+	}
+}
+
+func TestDockTwoStepModelPickerAndSettingsFlow(t *testing.T) {
+	var out bytes.Buffer
+	var (
+		gotProvider   string
+		gotModel      string
+		gotEffort     string
+		gotSaveDef    bool
+		discoverCalls int
+		selectCalls   int
+		curProvider   = "opencode-go"
+		curModel      = "glm-5.3"
+		curEffort     = "medium"
+	)
+
+	dock := NewNativeDock(AppConfig{
+		Cwd:         t.TempDir(),
+		Theme:       "quartz-ansi",
+		ModelLabel:  func() string { return curModel },
+		EffortLabel: func() string { return curEffort },
+		LoadSettings: func() SettingsValues {
+			v := DefaultSettingsValues()
+			v.DefaultProvider = curProvider
+			v.DefaultModel = curModel
+			v.DefaultEffort = curEffort
+			return v
+		},
+		Providers: func() []ProviderOption {
+			return []ProviderOption{
+				{ID: "openrouter", Label: "OpenRouter (API Key)", Configured: false, AuthLabel: "api key"},
+				{ID: "opencode-go", Label: "OpenCode Go (API Key)", Configured: true, AuthLabel: "api key"},
+			}
+		},
+		DiscoverModels: func(ctx context.Context, providerID string) ([]string, []string, error) {
+			discoverCalls++
+			return []string{"glm-5.3", "kimi-k2.5"}, []string{"minimal", "low", "medium", "high", "xhigh", "max"}, nil
+		},
+		OnModelEffortSelect: func(providerID, modelID, effort string, saveAsDefault bool) error {
+			selectCalls++
+			gotProvider, gotModel, gotEffort, gotSaveDef = providerID, modelID, effort, saveAsDefault
+			curProvider, curModel, curEffort = providerID, modelID, effort
+			return nil
+		},
+		In:  strings.NewReader(""),
+		Out: &out,
+	})
+
+	// 1) /model opens ProviderPickerScreen -> ModelEffortPickerScreen -> OnModelEffortSelect(saveAsDefault=false).
+	dock.dispatchSlashInteractive(context.Background(), "/model")
+	if _, ok := dock.screen.(*ProviderPickerScreen); !ok {
+		t.Fatalf("expected ProviderPickerScreen, got %T", dock.screen)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if discoverCalls != 1 {
+		t.Fatalf("expected 1 DiscoverModels call, got %d", discoverCalls)
+	}
+	if _, ok := dock.screen.(*ModelEffortPickerScreen); !ok {
+		t.Fatalf("expected ModelEffortPickerScreen, got %T", dock.screen)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "down"})  // kimi-k2.5
+	dock.handleEvent(context.Background(), KeyEvent{Key: "right"}) // high
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if dock.screen != nil {
+		t.Fatalf("expected screen closed after /model selection, got %T", dock.screen)
+	}
+	if selectCalls != 1 || gotProvider != "opencode-go" || gotModel != "kimi-k2.5" || gotEffort != "high" || gotSaveDef {
+		t.Fatalf("unexpected /model select: calls=%d prov=%q model=%q effort=%q save=%v", selectCalls, gotProvider, gotModel, gotEffort, gotSaveDef)
+	}
+
+	// 2) /settings -> Default Model opens 2-step picker with saveAsDefault=true and reopens SettingsScreen.
+	dock.dispatchSlashInteractive(context.Background(), "/settings")
+	if _, ok := dock.screen.(*SettingsScreen); !ok {
+		t.Fatalf("expected SettingsScreen, got %T", dock.screen)
+	}
+	for i := 0; i < 6; i++ {
+		dock.handleEvent(context.Background(), KeyEvent{Key: "down"})
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if _, ok := dock.screen.(*ProviderPickerScreen); !ok {
+		t.Fatalf("expected ProviderPickerScreen from /settings Default Model, got %T", dock.screen)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if _, ok := dock.screen.(*ModelEffortPickerScreen); !ok {
+		t.Fatalf("expected ModelEffortPickerScreen from /settings, got %T", dock.screen)
+	}
+	dock.handleEvent(context.Background(), KeyEvent{Key: "right"}) // xhigh
+	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	if selectCalls != 2 || gotProvider != "opencode-go" || gotModel != "kimi-k2.5" || gotEffort != "xhigh" || !gotSaveDef {
+		t.Fatalf("unexpected /settings select: calls=%d prov=%q model=%q effort=%q save=%v", selectCalls, gotProvider, gotModel, gotEffort, gotSaveDef)
+	}
+	if _, ok := dock.screen.(*SettingsScreen); !ok {
+		t.Fatalf("expected SettingsScreen reopened after /settings Default Model, got %T", dock.screen)
+	}
+}
