@@ -1,0 +1,338 @@
+package tui
+
+import (
+	"io/fs"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	completionFileLimit      = 200
+	completionCacheTTL       = 5 * time.Second
+	completionSuppressWindow = 200 * time.Millisecond
+)
+
+var completionIgnoreDirs = map[string]bool{
+	".git":          true,
+	"node_modules":  true,
+	".venv":         true,
+	"__pycache__":   true,
+}
+
+// DefaultSlashCommands returns Quartz's built-in slash commands and descriptions.
+func DefaultSlashCommands() map[string]string {
+	return map[string]string{
+		"/help":     "Show available commands and shortcuts",
+		"/model":    "Switch the active model",
+		"/effort":   "Set reasoning effort level",
+		"/theme":    "Switch the TUI color theme",
+		"/sessions": "Browse and resume saved sessions",
+		"/compact":  "Compact conversation context",
+		"/clear":    "Clear the current conversation",
+		"/status":   "Show session and runtime status",
+		"/bg":       "Manage background shell jobs",
+		"/exit":     "Exit Quartz",
+	}
+}
+
+// CompletionCandidate is a single slash-command or @file completion option.
+// Named CompletionCandidate to avoid colliding with renderer types.
+type CompletionCandidate struct {
+	Value   string
+	Display string
+	Meta    string
+	Start   int
+}
+
+// CompletionEngine completes leading `/commands` and `@file` mentions in cwd.
+type CompletionEngine struct {
+	cwd      string
+	commands map[string]string
+
+	mu      sync.Mutex
+	files   []string
+	filesTS time.Time
+}
+
+// NewCompletionEngine creates a CompletionEngine rooted at cwd. If commands is
+// nil, DefaultSlashCommands() is used.
+func NewCompletionEngine(cwd string, commands map[string]string) *CompletionEngine {
+	cmds := commands
+	if cmds == nil {
+		cmds = DefaultSlashCommands()
+	}
+	return &CompletionEngine{
+		cwd:      cwd,
+		commands: cmds,
+	}
+}
+
+// IsCompletionTrigger reports whether textBeforeCursor can open completions.
+func IsCompletionTrigger(textBeforeCursor string) bool {
+	if strings.HasPrefix(textBeforeCursor, "/") && !strings.ContainsAny(textBeforeCursor, " \t\n\r") {
+		return true
+	}
+	_, word := currentWord(textBeforeCursor)
+	return strings.HasPrefix(word, "@")
+}
+
+// Complete returns ranked completion candidates for the text left of the cursor.
+func (e *CompletionEngine) Complete(textBeforeCursor string) []CompletionCandidate {
+	if strings.HasPrefix(textBeforeCursor, "/") && !strings.ContainsAny(textBeforeCursor, " \t\n\r") {
+		prefix := strings.ToLower(textBeforeCursor)
+		var out []CompletionCandidate
+		for cmd, desc := range e.commands {
+			if strings.HasPrefix(strings.ToLower(cmd), prefix) {
+				out = append(out, CompletionCandidate{
+					Value:   cmd,
+					Display: cmd,
+					Meta:    desc,
+					Start:   0,
+				})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].Value < out[j].Value
+		})
+		return out
+	}
+
+	start, word := currentWord(textBeforeCursor)
+	if !strings.HasPrefix(word, "@") {
+		return nil
+	}
+	needle := strings.ToLower(word[1:])
+	files := e.workspaceFiles()
+
+	type ranked struct {
+		score int
+		rel   string
+	}
+	var matches []ranked
+	for _, rel := range files {
+		if needle == "" {
+			matches = append(matches, ranked{score: 0, rel: rel})
+			continue
+		}
+		if s, ok := fuzzyScore(needle, strings.ToLower(rel)); ok {
+			matches = append(matches, ranked{score: s, rel: rel})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score < matches[j].score
+		}
+		if len(matches[i].rel) != len(matches[j].rel) {
+			return len(matches[i].rel) < len(matches[j].rel)
+		}
+		return matches[i].rel < matches[j].rel
+	})
+
+	out := make([]CompletionCandidate, len(matches))
+	for i, m := range matches {
+		out[i] = CompletionCandidate{
+			Value:   "@" + m.rel,
+			Display: m.rel,
+			Start:   start,
+		}
+	}
+	return out
+}
+
+func (e *CompletionEngine) workspaceFiles() []string {
+	e.mu.Lock()
+	if e.files != nil && time.Since(e.filesTS) < completionCacheTTL {
+		cp := make([]string, len(e.files))
+		copy(cp, e.files)
+		e.mu.Unlock()
+		return cp
+	}
+	e.mu.Unlock()
+
+	files := walkWorkspaceFiles(e.cwd, completionFileLimit)
+
+	e.mu.Lock()
+	e.files = files
+	e.filesTS = time.Now()
+	e.mu.Unlock()
+	return files
+}
+
+func walkWorkspaceFiles(cwd string, limit int) []string {
+	if cwd == "" {
+		return nil
+	}
+	var results []string
+	_ = filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != cwd && completionIgnoreDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(cwd, path)
+		if err != nil {
+			return nil
+		}
+		results = append(results, filepath.ToSlash(rel))
+		if len(results) >= limit {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	sort.Strings(results)
+	return results
+}
+
+func fuzzyScore(needle, candidateLow string) (int, bool) {
+	base := candidateLow
+	if idx := strings.LastIndexByte(candidateLow, '/'); idx >= 0 {
+		base = candidateLow[idx+1:]
+	}
+	if strings.HasPrefix(base, needle) {
+		return 0, true
+	}
+	if strings.Contains(base, needle) {
+		return 1, true
+	}
+	if strings.Contains(candidateLow, needle) {
+		return 2, true
+	}
+	// Subsequence match.
+	ni := 0
+	nRunes := []rune(needle)
+	for _, r := range candidateLow {
+		if r == nRunes[ni] {
+			ni++
+			if ni == len(nRunes) {
+				return 3, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func currentWord(s string) (start int, word string) {
+	if s == "" {
+		return 0, ""
+	}
+	runes := []rune(s)
+	if unicode.IsSpace(runes[len(runes)-1]) {
+		return len(runes), ""
+	}
+	i := len(runes) - 1
+	for i >= 0 && !unicode.IsSpace(runes[i]) {
+		i--
+	}
+	return i + 1, string(runes[i+1:])
+}
+
+// CompletionPopup holds open/close, selection, and brief post-accept suppression
+// state for the inline completion list.
+type CompletionPopup struct {
+	Items         []CompletionCandidate
+	Index         int
+	Prefix        string
+	suppressUntil time.Time
+}
+
+// NewCompletionPopup returns a closed CompletionPopup.
+func NewCompletionPopup() *CompletionPopup {
+	return &CompletionPopup{Index: -1}
+}
+
+// Visible reports whether the popup has candidates to display.
+func (p *CompletionPopup) Visible() bool {
+	return len(p.Items) > 0
+}
+
+// Selected returns the explicitly highlighted candidate, or nil.
+func (p *CompletionPopup) Selected() *CompletionCandidate {
+	if p.Index < 0 || p.Index >= len(p.Items) {
+		return nil
+	}
+	c := p.Items[p.Index]
+	return &c
+}
+
+// Accept returns the candidate to insert (highlighted row, or the top row if none).
+func (p *CompletionPopup) Accept() *CompletionCandidate {
+	if len(p.Items) == 0 {
+		return nil
+	}
+	if p.Index >= 0 && p.Index < len(p.Items) {
+		c := p.Items[p.Index]
+		return &c
+	}
+	c := p.Items[0]
+	return &c
+}
+
+// Update replaces the popup candidates, preserving selection only if the list is unchanged.
+func (p *CompletionPopup) Update(prefix string, items []CompletionCandidate) {
+	same := len(items) == len(p.Items)
+	if same {
+		for i := range items {
+			if items[i].Value != p.Items[i].Value {
+				same = false
+				break
+			}
+		}
+	}
+	if !same {
+		p.Index = -1
+	}
+	p.Prefix = prefix
+	p.Items = items
+}
+
+// MoveUp moves selection up by one row, wrapping around.
+func (p *CompletionPopup) MoveUp() {
+	p.Cycle(-1)
+}
+
+// MoveDown moves selection down by one row, wrapping around.
+func (p *CompletionPopup) MoveDown() {
+	p.Cycle(1)
+}
+
+// Cycle moves selection by delta, wrapping around; opens onto an end if unselected.
+func (p *CompletionPopup) Cycle(delta int) {
+	n := len(p.Items)
+	if n == 0 {
+		return
+	}
+	if p.Index < 0 {
+		if delta > 0 {
+			p.Index = 0
+		} else {
+			p.Index = n - 1
+		}
+		return
+	}
+	p.Index = ((p.Index + delta) % n + n) % n
+}
+
+// Close clears the popup items and selection.
+func (p *CompletionPopup) Close() {
+	p.Items = nil
+	p.Index = -1
+}
+
+// Suppress closes the popup and holds it shut briefly after an insertion.
+func (p *CompletionPopup) Suppress() {
+	p.suppressUntil = time.Now().Add(completionSuppressWindow)
+	p.Close()
+}
+
+// IsSuppressed reports whether the post-accept suppression window is still active.
+func (p *CompletionPopup) IsSuppressed() bool {
+	return time.Now().Before(p.suppressUntil)
+}

@@ -1,390 +1,1145 @@
-// Package tui implements Quartz's native ANSI scrollback interactive TUI.
-//
-// It deliberately avoids alternate-screen hijacking so completed output stays
-// in the terminal's native scrollback (see docs/adr/0002-native-ansi-tui.md).
 package tui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
+	"github.com/danielwijaya93/quartz/internal/background"
 	"github.com/danielwijaya93/quartz/internal/core"
 )
 
-// DefaultSlashCommands lists the standard slash commands offered for Tab completion.
-var DefaultSlashCommands = []string{
-	"/help",
-	"/model",
-	"/effort",
-	"/compact",
-	"/clear",
-	"/sessions",
-	"/status",
-	"/exit",
-}
+const (
+	doubleCtrlCWindow = 1500 * time.Millisecond
+	escFlushDelay     = 30 * time.Millisecond
+	spinnerTickRate   = 100 * time.Millisecond
+)
 
-// AppConfig wires the interactive TUI to its host agent loop and command handler
-// via decoupled callbacks so internal/tui never depends on internal/cli.
+// AppConfig configures the NativeDock interactive TUI event loop.
 type AppConfig struct {
-	PromptLabel   string
-	ModelLabel    func() string
-	SessionID     func() string
-	RunTurn       func(ctx context.Context, input string, obs *core.TurnObserver) (string, error)
-	HandleSlash   func(line string) (handled bool, output string, shouldExit bool)
-	SlashCommands []string
-	In            io.Reader
-	Out           io.Writer
-	Err           io.Writer
+	Version         string
+	Cwd             string
+	Theme           string
+	ModelLabel      func() string
+	EffortLabel     func() string
+	SessionID       func() string
+	UsageInfo       func() (promptTokens, maxContextTokens int)
+	InitialMessages []core.Message
+	Models          func() []string
+	Sessions        func() []PickerOption
+	OnSelectSession func(id string) error
+	OnThemeChange   func(theme string)
+	RunTurn         func(ctx context.Context, input string, obs *core.TurnObserver) (string, error)
+	HandleSlash     func(line string) (handled bool, output string, shouldExit bool)
+	BgManager       *background.Manager
+	HistoryPath     string
+	In              io.Reader
+	Out             io.Writer
+	Err             io.Writer
 }
 
-func (c AppConfig) normalized() AppConfig {
-	if c.PromptLabel == "" {
-		c.PromptLabel = "quartz"
-	}
-	if len(c.SlashCommands) == 0 {
-		c.SlashCommands = DefaultSlashCommands
-	}
-	if c.In == nil {
-		c.In = os.Stdin
-	}
-	if c.Out == nil {
-		c.Out = os.Stdout
-	}
-	if c.Err == nil {
-		c.Err = os.Stderr
-	}
-	return c
+type modalKind int
+
+const (
+	modalNone modalKind = iota
+	modalPalette
+	modalTheme
+	modalModel
+	modalEffort
+	modalSessions
+)
+
+// NativeDock implements Quartz's scrollback-native inline bottom dock TUI.
+type NativeDock struct {
+	cfg      AppConfig
+	pal      Palette
+	theme    string
+	prevPal  Palette
+	renderer *InlineRenderer
+	decoder  *KeyDecoder
+	editor   *TextBuffer
+	history  *HistoryNavigator
+	engine   *CompletionEngine
+	popup    *CompletionPopup
+
+	modal     *PickerModal
+	modalKind modalKind
+
+	turnRunning   bool
+	aborting      bool
+	turnStart     time.Time
+	turnCancel    context.CancelFunc
+	progressLabel string
+	statusLine    string
+	lastIdleCtrlC time.Time
+	exiting       bool
+
+	sizeFn func() (int, int)
+
+	mu   sync.Mutex
+	uiCh chan func()
 }
 
-// Run starts the interactive TUI loop and blocks until the user exits, EOF is
-// reached, or ctx is cancelled.
+// Run starts the Quartz NativeDock TUI with the provided configuration.
+// When In or Out is not a TTY, it automatically falls back to line-buffered mode.
 func Run(ctx context.Context, cfg AppConfig) error {
-	cfg = cfg.normalized()
-
-	fd, ttyIn := isTTY(cfg.In)
-	ttyOut := outIsTTY(cfg.Out)
-	color := ttyOut && os.Getenv("NO_COLOR") == ""
-
-	printHeader(cfg, color)
-
-	if !ttyIn {
-		return runNonTTY(ctx, cfg, color)
-	}
-	return runTTY(ctx, cfg, fd, ttyOut, color)
+	dock := NewNativeDock(cfg)
+	return dock.Run(ctx)
 }
 
-func printHeader(cfg AppConfig, color bool) {
-	model := ""
-	if cfg.ModelLabel != nil {
-		model = cfg.ModelLabel()
+// NewNativeDock constructs a NativeDock initialized from cfg.
+func NewNativeDock(cfg AppConfig) *NativeDock {
+	if cfg.In == nil {
+		cfg.In = os.Stdin
 	}
-	sessionID := ""
-	if cfg.SessionID != nil {
-		sessionID = cfg.SessionID()
+	if cfg.Out == nil {
+		cfg.Out = os.Stdout
 	}
-	if model == "" {
-		model = "default"
+	if cfg.Err == nil {
+		cfg.Err = os.Stderr
 	}
-	if sessionID == "" {
-		sessionID = "new"
+	if cfg.Cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cfg.Cwd = wd
+		}
+	}
+	if cfg.HistoryPath == "" {
+		cfg.HistoryPath = DefaultHistoryPath()
 	}
 
-	if color {
-		_, _ = fmt.Fprintf(cfg.Out, "%s%squartz v2 (Go)%s\n", ansiBold, ansiCyan, ansiReset)
-		_, _ = fmt.Fprintf(cfg.Out, "%smodel: %s  session: %s%s\n", ansiDim, model, sessionID, ansiReset)
-		_, _ = fmt.Fprintf(cfg.Out, "%stype /help for commands, Ctrl+C to cancel turn, Ctrl+D to exit%s\n\n", ansiDim, ansiReset)
-	} else {
-		_, _ = fmt.Fprintf(cfg.Out, "quartz v2 (Go)\n")
-		_, _ = fmt.Fprintf(cfg.Out, "model: %s  session: %s\n", model, sessionID)
-		_, _ = fmt.Fprintf(cfg.Out, "type /help for commands, Ctrl+C to cancel turn, Ctrl+D to exit\n\n")
+	pal := PaletteForName(cfg.Theme)
+	d := &NativeDock{
+		cfg:      cfg,
+		pal:      pal,
+		theme:    pal.Name,
+		renderer: NewInlineRenderer(cfg.Out),
+		decoder:  NewKeyDecoder(),
+		editor:   NewTextBuffer(),
+		history:  NewHistoryNavigator(cfg.HistoryPath),
+		engine:   NewCompletionEngine(cfg.Cwd, nil),
+		popup:    NewCompletionPopup(),
+		uiCh:     make(chan func(), 128),
+	}
+	d.sizeFn = func() (int, int) {
+		if f, ok := d.cfg.Out.(*os.File); ok {
+			return TerminalSize(int(f.Fd()))
+		}
+		if f, ok := d.cfg.In.(*os.File); ok {
+			return TerminalSize(int(f.Fd()))
+		}
+		return 80, 24
+	}
+	return d
+}
+
+// Theme returns the currently active theme name.
+func (d *NativeDock) Theme() string {
+	return d.theme
+}
+
+// SetTheme switches the active palette by name and notifies OnThemeChange.
+func (d *NativeDock) SetTheme(name string) {
+	pal := PaletteForName(name)
+	d.pal = pal
+	d.theme = pal.Name
+	if d.cfg.OnThemeChange != nil {
+		d.cfg.OnThemeChange(pal.Name)
 	}
 }
 
-func runNonTTY(ctx context.Context, cfg AppConfig, color bool) error {
-	scanner := bufio.NewScanner(cfg.In)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+func (d *NativeDock) modelLabel() string {
+	if d.cfg.ModelLabel != nil {
+		return d.cfg.ModelLabel()
+	}
+	return ""
+}
 
-	var pending strings.Builder
-	for {
+func (d *NativeDock) effortLabel() string {
+	if d.cfg.EffortLabel != nil {
+		return d.cfg.EffortLabel()
+	}
+	return ""
+}
+
+func (d *NativeDock) sessionID() string {
+	if d.cfg.SessionID != nil {
+		return d.cfg.SessionID()
+	}
+	return ""
+}
+
+func (d *NativeDock) usageInfo() (int, int) {
+	if d.cfg.UsageInfo != nil {
+		return d.cfg.UsageInfo()
+	}
+	return 0, 0
+}
+
+func (d *NativeDock) bgCount() int {
+	if d.cfg.BgManager != nil {
+		return d.cfg.BgManager.RunningCount()
+	}
+	return 0
+}
+
+func (d *NativeDock) termWidth() int {
+	cols, _ := d.sizeFn()
+	if cols < 20 {
+		return 20
+	}
+	return cols
+}
+
+func (d *NativeDock) isTTY() bool {
+	inFile, inOK := d.cfg.In.(*os.File)
+	outFile, outOK := d.cfg.Out.(*os.File)
+	if !inOK || !outOK {
+		return false
+	}
+	return IsTTY(int(inFile.Fd())) && IsTTY(int(outFile.Fd()))
+}
+
+// Run executes either the raw-TTY inline dock event loop or the non-TTY fallback.
+func (d *NativeDock) Run(ctx context.Context) error {
+	if !d.isTTY() {
+		return d.runNonTTY(ctx)
+	}
+	return d.runTTY(ctx)
+}
+
+func (d *NativeDock) postUI(fn func()) {
+	select {
+	case d.uiCh <- fn:
+	default:
+	}
+}
+
+func (d *NativeDock) renderReplayText(width int) string {
+	var b strings.Builder
+	b.WriteString(RenderWelcomeHeader(d.cfg.Version, d.modelLabel(), d.cfg.Cwd, d.sessionID(), d.pal))
+	b.WriteByte('\n')
+
+	toolOutputs := make(map[string]string)
+	for _, m := range d.cfg.InitialMessages {
+		if m.Role == core.RoleTool && m.ToolCallID != "" {
+			toolOutputs[m.ToolCallID] = messageText(m)
+		}
+	}
+
+	for _, m := range d.cfg.InitialMessages {
+		switch m.Role {
+		case core.RoleUser:
+			text := messageText(m)
+			if isHarnessNotice(text) {
+				continue
+			}
+			b.WriteString(RenderUserPrompt(text, width, d.pal))
+			b.WriteByte('\n')
+		case core.RoleAssistant:
+			if text := messageText(m); strings.TrimSpace(text) != "" {
+				b.WriteString(FormatMarkdown(text, width, d.pal))
+				b.WriteByte('\n')
+			}
+			for _, tc := range m.ToolCalls {
+				summary := tc.Function.Arguments
+				if len(summary) > 120 {
+					summary = summary[:117] + "..."
+				}
+				b.WriteString(RenderToolCall(tc.Function.Name, summary, d.pal))
+				b.WriteByte('\n')
+				if out, ok := toolOutputs[tc.ID]; ok && out != "" {
+					isErr := strings.Contains(out, "[stderr]") || strings.HasPrefix(out, "[error]")
+					b.WriteString(RenderToolResult(!isErr, firstLine(out, 100), d.pal))
+					b.WriteByte('\n')
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func (d *NativeDock) runNonTTY(ctx context.Context) error {
+	width := d.termWidth()
+	_, _ = io.WriteString(d.cfg.Out, d.renderReplayText(width))
+
+	sc := bufio.NewScanner(d.cfg.In)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	for sc.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if pending.Len() == 0 {
-			_, _ = fmt.Fprintf(cfg.Out, "%s> ", cfg.PromptLabel)
-		} else {
-			_, _ = io.WriteString(cfg.Out, "... ")
-		}
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return err
-			}
-			_, _ = io.WriteString(cfg.Out, "\n")
-			return nil
-		}
-		line := scanner.Text()
-		if strings.HasSuffix(line, "\\") {
-			pending.WriteString(strings.TrimSuffix(line, "\\"))
-			pending.WriteByte('\n')
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
 			continue
 		}
-		if pending.Len() > 0 {
-			pending.WriteString(line)
-			line = pending.String()
-			pending.Reset()
+
+		if cmd, ok := parseShellCommand(line); ok {
+			out := d.runShellSync(ctx, cmd, width)
+			_, _ = io.WriteString(d.cfg.Out, out+"\n")
+			continue
 		}
-		if shouldExit := dispatchInput(ctx, cfg, line, color, false); shouldExit {
-			return nil
+
+		if strings.HasPrefix(line, "/") {
+			handled, output, shouldExit := d.handleSlashNonInteractive(line)
+			if output != "" {
+				_, _ = io.WriteString(d.cfg.Out, output+"\n")
+			}
+			if shouldExit {
+				return nil
+			}
+			if handled {
+				continue
+			}
+		}
+
+		if d.cfg.RunTurn == nil {
+			continue
+		}
+
+		_, _ = io.WriteString(d.cfg.Out, RenderUserPrompt(line, width, d.pal)+"\n")
+		var streamed bool
+		obs := &core.TurnObserver{
+			OnTextDelta: func(text string) {
+				streamed = true
+				_, _ = io.WriteString(d.cfg.Out, text)
+			},
+			OnToolCall: func(toolCallID, input string) {
+				_, _ = io.WriteString(d.cfg.Out, RenderToolCall(toolCallID, firstLine(input, 100), d.pal)+"\n")
+			},
+			OnToolResult: func(toolCallID string, res core.CellResult) {
+				summary := res.Stdout
+				if !res.OK && res.Stderr != "" {
+					summary = res.Stderr
+				}
+				_, _ = io.WriteString(d.cfg.Out, RenderToolResult(res.OK, firstLine(summary, 100), d.pal)+"\n")
+			},
+		}
+
+		resp, err := d.cfg.RunTurn(ctx, line, obs)
+		if streamed {
+			_, _ = io.WriteString(d.cfg.Out, "\n")
+		}
+		if err != nil {
+			_, _ = io.WriteString(d.cfg.Err, StyleText(d.pal.Error, "Error: "+err.Error())+"\n")
+			continue
+		}
+		if !streamed && strings.TrimSpace(resp) != "" {
+			_, _ = io.WriteString(d.cfg.Out, FormatMarkdown(resp, width, d.pal)+"\n")
 		}
 	}
+	return sc.Err()
 }
 
-type inputMsg struct {
-	ev  KeyEvent
-	err error
-}
-
-func runTTY(ctx context.Context, cfg AppConfig, fd int, ttyOut, color bool) error {
-	restore, err := enableRawMode(fd)
-	if err != nil {
-		return runNonTTY(ctx, cfg, color)
+func (d *NativeDock) runTTY(ctx context.Context) error {
+	inFile := d.cfg.In.(*os.File)
+	term := NewTerminalSession(int(inFile.Fd()), d.cfg.Out)
+	if err := term.Enter(); err != nil {
+		return err
 	}
-	defer restore()
+	defer func() {
+		d.renderer.Clear()
+		_ = term.Close()
+	}()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigCh)
+	var prevOnComplete func(*background.Job)
+	if d.cfg.BgManager != nil {
+		prevOnComplete = d.cfg.BgManager.OnComplete
+		d.cfg.BgManager.OnComplete = func(j *background.Job) {
+			if prevOnComplete != nil {
+				prevOnComplete(j)
+			}
+			d.postUI(func() {
+				msg := fmt.Sprintf("[bg #%s %s exit:%d] %s", j.ID, j.Status, j.ExitCode, firstLine(j.Command, 60))
+				d.renderer.EmitScrollback(StyleText(d.pal.Muted, msg) + "\n")
+				d.paintNow()
+			})
+		}
+		defer func() {
+			d.cfg.BgManager.OnComplete = prevOnComplete
+		}()
+	}
 
-	keyCh := make(chan inputMsg, 16)
-	readerDone := make(chan struct{})
+	_ = d.history.Load()
+	width := d.termWidth()
+	d.renderer.EmitScrollback(d.renderReplayText(width))
+	d.paintNow()
+
+	inputCh := make(chan []byte, 32)
+	eofCh := make(chan struct{})
 	go func() {
-		defer close(readerDone)
-		br := bufio.NewReader(cfg.In)
+		buf := make([]byte, 4096)
 		for {
-			ev, err := readKey(br)
-			keyCh <- inputMsg{ev: ev, err: err}
+			n, err := inFile.Read(buf)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				inputCh <- cp
+			}
 			if err != nil {
+				close(eofCh)
 				return
 			}
 		}
 	}()
 
-	editor := NewEditor(cfg.SlashCommands)
-	prompt := fmt.Sprintf("%s> ", cfg.PromptLabel)
-	contPrompt := strings.Repeat(" ", len(cfg.PromptLabel)-1) + ".. "
-	if len(cfg.PromptLabel) == 0 {
-		contPrompt = ".. "
+	winchCh := make(chan os.Signal, 1)
+	signal.Notify(winchCh, syscall.SIGWINCH)
+	defer signal.Stop(winchCh)
+
+	ticker := time.NewTicker(spinnerTickRate)
+	defer ticker.Stop()
+
+	var escTimer *time.Timer
+	var escCh <-chan time.Time
+	stopEscTimer := func() {
+		if escTimer != nil {
+			escTimer.Stop()
+			escTimer = nil
+			escCh = nil
+		}
 	}
+	defer stopEscTimer()
 
-	renderDock := func() {
-		text := editor.Text()
-		cursor := editor.Cursor()
-		var b strings.Builder
-		if ttyOut {
-			b.WriteString(ansiSyncStart)
-		}
-		b.WriteByte('\r')
-		b.WriteString(ansiClearLine)
-		if !strings.Contains(text, "\n") {
-			if color {
-				b.WriteString(ansiBold + ansiCyan + prompt + ansiReset)
-			} else {
-				b.WriteString(prompt)
-			}
-			b.WriteString(text)
-			// Move cursor left from end to cursor position.
-			back := len([]rune(text)) - cursor
-			if back > 0 {
-				fmt.Fprintf(&b, "\x1b[%dD", back)
-			}
-		} else {
-			lines := strings.Split(text, "\n")
-			for i, ln := range lines {
-				if i > 0 {
-					b.WriteString("\n\r" + ansiClearLine)
-				}
-				p := prompt
-				if i > 0 {
-					p = contPrompt
-				}
-				if color {
-					b.WriteString(ansiBold + ansiCyan + p + ansiReset)
-				} else {
-					b.WriteString(p)
-				}
-				b.WriteString(ln)
-			}
-		}
-		if ttyOut {
-			b.WriteString(ansiSyncEnd)
-		}
-		_, _ = io.WriteString(cfg.Out, b.String())
-	}
-
-	renderDock()
-
-	for {
+	for !d.exiting {
 		select {
 		case <-ctx.Done():
-			_, _ = io.WriteString(cfg.Out, "\n")
+			d.abortTurn()
 			return ctx.Err()
-		case <-sigCh:
-			restore()
-			_, _ = io.WriteString(cfg.Out, "\n")
+		case <-eofCh:
+			d.abortTurn()
 			return nil
-		case msg := <-keyCh:
-			if msg.err != nil {
-				_, _ = io.WriteString(cfg.Out, "\n")
-				if errors.Is(msg.err, io.EOF) {
-					return nil
+		case data := <-inputCh:
+			stopEscTimer()
+			for _, ev := range d.decoder.Feed(data) {
+				d.handleEvent(ctx, ev)
+				if d.exiting {
+					break
 				}
-				return msg.err
 			}
-			res := editor.HandleKey(msg.ev)
-			if len(res.Candidates) > 1 {
-				_, _ = fmt.Fprintf(cfg.Out, "\n%s%s%s\n", ansiDim, strings.Join(res.Candidates, "  "), ansiReset)
+			if d.decoder.HasPendingEscape() {
+				escTimer = time.NewTimer(escFlushDelay)
+				escCh = escTimer.C
 			}
-			switch res.Action {
-			case ActionExit:
-				_, _ = io.WriteString(cfg.Out, "\n")
-				return nil
-			case ActionCancel:
-				renderDock()
-			case ActionSubmit:
-				_, _ = io.WriteString(cfg.Out, "\n")
-				shouldExit := runTTYSubmission(ctx, cfg, res.Text, keyCh, sigCh, restore, color, ttyOut)
-				if shouldExit {
-					return nil
+			if !d.exiting {
+				d.paintNow()
+			}
+		case <-escCh:
+			stopEscTimer()
+			for _, ev := range d.decoder.FlushEscape() {
+				d.handleEvent(ctx, ev)
+				if d.exiting {
+					break
 				}
-				renderDock()
-			default:
-				renderDock()
+			}
+			if !d.exiting {
+				d.paintNow()
+			}
+		case <-ticker.C:
+			if d.turnRunning {
+				d.paintNow()
+			}
+		case <-winchCh:
+			d.paintNow()
+		case fn := <-d.uiCh:
+			fn()
+		}
+	}
+
+	d.abortTurn()
+	return nil
+}
+
+// ComposeFrame builds the current immutable DockFrame for the given terminal width.
+func (d *NativeDock) ComposeFrame(width int) DockFrame {
+	if width < 20 {
+		width = 20
+	}
+	editorWidth := width - 2
+	if editorWidth < 1 {
+		editorWidth = 1
+	}
+
+	inputLines, cursorRow, cursorCol := d.editor.VisualLines(editorWidth)
+	promptTokens, maxContextTokens := d.usageInfo()
+	banner := BannerState{
+		Model:            d.modelLabel(),
+		Effort:           d.effortLabel(),
+		Cwd:              d.cfg.Cwd,
+		PromptTokens:     promptTokens,
+		MaxContextTokens: maxContextTokens,
+		BgCount:          d.bgCount(),
+	}
+
+	state := DockFrameState{
+		StatusLine:  d.statusLine,
+		InputLines:  inputLines,
+		CursorRow:   cursorRow,
+		CursorCol:   cursorCol,
+		Banner:      banner,
+		TurnRunning: d.turnRunning,
+		Aborting:    d.aborting,
+	}
+
+	if d.turnRunning {
+		elapsed := time.Since(d.turnStart)
+		label := d.progressLabel
+		if label == "" {
+			label = "thinking"
+		}
+		state.ProgressLine = RenderProgressLine(SpinnerFrame(elapsed), label, elapsed, d.pal)
+	}
+
+	if d.popup.Visible() {
+		items := make([]CompletionItem, len(d.popup.Items))
+		for i, c := range d.popup.Items {
+			items[i] = CompletionItem{
+				Value:   c.Value,
+				Display: c.Display,
+				Meta:    c.Meta,
+			}
+		}
+		state.Completions = items
+		state.SelectedIdx = d.popup.Index
+	}
+
+	if d.modal != nil {
+		mLines, mRow, mCol := d.modal.RenderWithCursor(width)
+		state.ModalLines = mLines
+		state.CursorRow = mRow
+		state.CursorCol = mCol
+	}
+
+	return ComposeDockFrame(state, width, d.pal)
+}
+
+func (d *NativeDock) paintNow() {
+	d.renderer.PaintDock(d.ComposeFrame(d.termWidth()))
+}
+
+func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
+	if d.modal != nil {
+		d.modal.HandleEvent(ev)
+		if d.modalKind == modalTheme && !d.modal.Done() {
+			if active := d.modal.Active(); active != nil {
+				d.pal = PaletteForName(active.ID)
+				d.theme = d.pal.Name
+			}
+		}
+		if d.modal.Done() {
+			d.finishModal(ctx)
+		}
+		return
+	}
+
+	switch e := ev.(type) {
+	case PasteEvent:
+		d.statusLine = ""
+		d.editor.InsertText(e.Text)
+		d.refreshCompletions()
+	case KeyEvent:
+		d.handleKey(ctx, e)
+	}
+}
+
+func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
+	switch ev.Key {
+	case "ctrl+p", "ctrl+shift+p":
+		d.openCommandPalette()
+		return
+	case "ctrl+j", "shift+enter", "alt+enter":
+		d.statusLine = ""
+		d.editor.InsertNewline()
+		d.refreshCompletions()
+		return
+	case "tab":
+		if d.popup.Visible() {
+			d.acceptCompletion()
+			return
+		}
+	case "up":
+		if d.popup.Visible() {
+			d.popup.MoveUp()
+			return
+		}
+		if !d.editor.MoveUp() {
+			if entry, ok := d.history.Prev(d.editor.Text()); ok {
+				d.editor.SetText(entry)
+				d.popup.Close()
+			}
+		}
+		return
+	case "down":
+		if d.popup.Visible() {
+			d.popup.MoveDown()
+			return
+		}
+		if !d.editor.MoveDown() {
+			if entry, ok := d.history.Next(); ok {
+				d.editor.SetText(entry)
+				d.popup.Close()
+			}
+		}
+		return
+	case "enter":
+		if d.popup.Visible() && d.popup.Selected() != nil {
+			d.acceptCompletion()
+			return
+		}
+		d.submitDraft(ctx)
+		return
+	case "ctrl+c":
+		d.handleCtrlC()
+		return
+	case "ctrl+d":
+		if d.editor.Text() == "" && !d.turnRunning {
+			d.exiting = true
+			return
+		}
+		d.editor.Delete()
+		d.refreshCompletions()
+		return
+	case "escape":
+		if d.popup.Visible() {
+			d.popup.Close()
+			return
+		}
+		if d.turnRunning {
+			d.abortTurn()
+			return
+		}
+		d.statusLine = ""
+		return
+	}
+
+	if d.editor.HandleEditEvent(ev) {
+		d.statusLine = ""
+		d.lastIdleCtrlC = time.Time{}
+		d.refreshCompletions()
+	}
+}
+
+func (d *NativeDock) handleCtrlC() {
+	if d.turnRunning {
+		d.abortTurn()
+		return
+	}
+	if d.editor.Text() != "" {
+		d.editor.Clear()
+		d.popup.Close()
+		d.statusLine = StyleText(d.pal.Muted, "Draft cleared.")
+		d.lastIdleCtrlC = time.Time{}
+		return
+	}
+	now := time.Now()
+	if !d.lastIdleCtrlC.IsZero() && now.Sub(d.lastIdleCtrlC) <= doubleCtrlCWindow {
+		d.exiting = true
+		return
+	}
+	d.lastIdleCtrlC = now
+	d.statusLine = StyleText(d.pal.Warning, "Press Ctrl+C again to exit")
+}
+
+func (d *NativeDock) abortTurn() {
+	d.mu.Lock()
+	cancel := d.turnCancel
+	if d.turnRunning {
+		d.aborting = true
+		d.statusLine = StyleText(d.pal.Warning, "Aborting...")
+	}
+	d.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (d *NativeDock) textBeforeCursor() string {
+	r := []rune(d.editor.Text())
+	cur := d.editor.Cursor()
+	if cur < 0 {
+		cur = 0
+	}
+	if cur > len(r) {
+		cur = len(r)
+	}
+	return string(r[:cur])
+}
+
+func (d *NativeDock) refreshCompletions() {
+	if d.popup.IsSuppressed() {
+		d.popup.Close()
+		return
+	}
+	before := d.textBeforeCursor()
+	if !IsCompletionTrigger(before) {
+		d.popup.Close()
+		return
+	}
+	d.popup.Update(before, d.engine.Complete(before))
+}
+
+func (d *NativeDock) acceptCompletion() {
+	c := d.popup.Accept()
+	if c == nil {
+		return
+	}
+	end := len([]rune(d.textBeforeCursor()))
+	if c.Start > end {
+		return
+	}
+	d.editor.ReplaceRange(c.Start, end, c.Value)
+	d.popup.Suppress()
+}
+
+func (d *NativeDock) openCommandPalette() {
+	opts := []PickerOption{
+		{ID: "/model", Label: "/model", Detail: "Switch the active model"},
+		{ID: "/theme", Label: "/theme", Detail: "Switch the TUI color theme"},
+		{ID: "/effort", Label: "/effort", Detail: "Set reasoning effort level"},
+		{ID: "/sessions", Label: "/sessions", Detail: "Browse and resume saved sessions"},
+		{ID: "/compact", Label: "/compact", Detail: "Compact conversation context"},
+		{ID: "/clear", Label: "/clear", Detail: "Clear the current conversation"},
+		{ID: "/bg", Label: "/bg", Detail: "Manage background shell jobs"},
+		{ID: "/help", Label: "/help", Detail: "Show available commands and shortcuts"},
+	}
+	d.modal = NewPickerModal("Command Palette", opts, "")
+	d.modalKind = modalPalette
+	d.popup.Close()
+}
+
+func (d *NativeDock) openThemePicker() {
+	names := ThemeNames()
+	opts := make([]PickerOption, len(names))
+	for i, name := range names {
+		opts[i] = PickerOption{ID: name, Label: name}
+	}
+	d.prevPal = d.pal
+	d.modal = NewPickerModal("Select Theme", opts, d.theme)
+	d.modalKind = modalTheme
+	d.popup.Close()
+}
+
+func (d *NativeDock) openModelPicker() {
+	var opts []PickerOption
+	if d.cfg.Models != nil {
+		for _, m := range d.cfg.Models() {
+			opts = append(opts, PickerOption{ID: m, Label: m})
+		}
+	}
+	m := NewPickerModal("Select Model", opts, d.modelLabel())
+	m.SetAllowCustom(true)
+	d.modal = m
+	d.modalKind = modalModel
+	d.popup.Close()
+}
+
+func (d *NativeDock) openEffortPicker() {
+	levels := []PickerOption{
+		{ID: "low", Label: "low", Detail: "Fastest responses"},
+		{ID: "medium", Label: "medium", Detail: "Balanced reasoning"},
+		{ID: "high", Label: "high", Detail: "Deeper reasoning"},
+		{ID: "xhigh", Label: "xhigh", Detail: "Extended reasoning"},
+		{ID: "max", Label: "max", Detail: "Maximum effort"},
+	}
+	d.modal = NewPickerModal("Select Effort", levels, d.effortLabel())
+	d.modalKind = modalEffort
+	d.popup.Close()
+}
+
+func (d *NativeDock) openSessionsPicker() {
+	var opts []PickerOption
+	if d.cfg.Sessions != nil {
+		opts = d.cfg.Sessions()
+	}
+	d.modal = NewPickerModal("Select Session", opts, d.sessionID())
+	d.modalKind = modalSessions
+	d.popup.Close()
+}
+
+func (d *NativeDock) finishModal(ctx context.Context) {
+	kind := d.modalKind
+	sel := d.modal.Selected()
+	cancelled := d.modal.Cancelled()
+	d.modal = nil
+	d.modalKind = modalNone
+
+	if cancelled || sel == nil {
+		if kind == modalTheme {
+			d.pal = d.prevPal
+			d.theme = d.prevPal.Name
+		}
+		return
+	}
+
+	switch kind {
+	case modalPalette:
+		d.dispatchSlashInteractive(ctx, sel.ID)
+	case modalTheme:
+		d.SetTheme(sel.ID)
+		d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Theme set to "+d.theme) + "\n")
+	case modalModel:
+		d.dispatchSlashInteractive(ctx, "/model "+sel.ID)
+	case modalEffort:
+		d.dispatchSlashInteractive(ctx, "/effort "+sel.ID)
+	case modalSessions:
+		if d.cfg.OnSelectSession != nil {
+			if err := d.cfg.OnSelectSession(sel.ID); err != nil {
+				d.renderer.EmitScrollback(StyleText(d.pal.Error, "Session switch failed: "+err.Error()) + "\n")
+			} else {
+				d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Switched to session "+sel.ID) + "\n")
+			}
+		} else if d.cfg.HandleSlash != nil {
+			_, out, shouldExit := d.cfg.HandleSlash("/resume " + sel.ID)
+			if out != "" {
+				d.renderer.EmitScrollback(out + "\n")
+			}
+			if shouldExit {
+				d.exiting = true
 			}
 		}
 	}
 }
 
-func runTTYSubmission(
-	ctx context.Context,
-	cfg AppConfig,
-	input string,
-	keyCh <-chan inputMsg,
-	sigCh <-chan os.Signal,
-	restore func(),
-	color, ttyOut bool,
-) bool {
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" {
-		return false
+func (d *NativeDock) submitDraft(ctx context.Context) {
+	raw := d.editor.Text()
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return
 	}
-	if strings.HasPrefix(trimmed, "/") && cfg.HandleSlash != nil {
-		handled, output, shouldExit := cfg.HandleSlash(trimmed)
+	if d.turnRunning {
+		d.statusLine = StyleText(d.pal.Warning, "Turn running — press Ctrl+C to abort")
+		return
+	}
+
+	d.editor.Clear()
+	d.popup.Close()
+	d.statusLine = ""
+	d.lastIdleCtrlC = time.Time{}
+	_ = d.history.Append(text)
+
+	if cmd, ok := parseShellCommand(text); ok {
+		d.runShellAsync(ctx, cmd)
+		return
+	}
+
+	if strings.HasPrefix(text, "/") {
+		d.dispatchSlashInteractive(ctx, text)
+		return
+	}
+
+	if d.cfg.RunTurn == nil {
+		d.renderer.EmitScrollback(RenderUserPrompt(text, d.termWidth(), d.pal) + "\n")
+		return
+	}
+
+	d.startTurn(ctx, text)
+}
+
+func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return
+	}
+	cmd := strings.ToLower(fields[0])
+	switch cmd {
+	case "/theme":
+		if len(fields) == 1 {
+			d.openThemePicker()
+			return
+		}
+		d.SetTheme(fields[1])
+		d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Theme set to "+d.theme) + "\n")
+		return
+	case "/model":
+		if len(fields) == 1 && d.cfg.Models != nil {
+			d.openModelPicker()
+			return
+		}
+	case "/effort":
+		if len(fields) == 1 {
+			d.openEffortPicker()
+			return
+		}
+	case "/sessions":
+		if len(fields) == 1 && d.cfg.Sessions != nil {
+			d.openSessionsPicker()
+			return
+		}
+	case "/bg":
+		out := d.handleBgCommand(fields[1:])
+		d.renderer.EmitScrollback(out + "\n")
+		return
+	case "/help":
+		d.renderer.EmitScrollback(d.helpText() + "\n")
+		return
+	case "/exit", "/quit":
+		d.exiting = true
+		return
+	}
+
+	if d.cfg.HandleSlash != nil {
+		handled, output, shouldExit := d.cfg.HandleSlash(line)
 		if output != "" {
-			if !strings.HasSuffix(output, "\n") {
-				output += "\n"
-			}
-			_, _ = io.WriteString(cfg.Out, output)
+			d.renderer.EmitScrollback(output + "\n")
 		}
-		if handled || shouldExit {
-			return shouldExit
+		if shouldExit {
+			d.exiting = true
+			return
+		}
+		if handled {
+			return
 		}
 	}
-	if cfg.RunTurn == nil {
-		return false
-	}
+	d.renderer.EmitScrollback(StyleText(d.pal.Muted, "Unknown command: "+cmd) + "\n")
+}
 
-	turnCtx, cancelTurn := context.WithCancel(ctx)
-	defer cancelTurn()
-
-	renderer := NewTurnRenderer(cfg.Out, color, ttyOut)
-	type turnOutcome struct {
-		text string
-		err  error
+func (d *NativeDock) handleSlashNonInteractive(line string) (handled bool, output string, shouldExit bool) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return true, "", false
 	}
-	done := make(chan turnOutcome, 1)
+	cmd := strings.ToLower(fields[0])
+	switch cmd {
+	case "/theme":
+		if len(fields) >= 2 {
+			d.SetTheme(fields[1])
+			return true, "Theme set to " + d.theme, false
+		}
+		return true, "Active theme: " + d.theme + " (available: " + strings.Join(ThemeNames(), ", ") + ")", false
+	case "/bg":
+		return true, d.handleBgCommand(fields[1:]), false
+	case "/help":
+		return true, d.helpText(), false
+	case "/exit", "/quit":
+		return true, "", true
+	}
+	if d.cfg.HandleSlash != nil {
+		return d.cfg.HandleSlash(line)
+	}
+	return false, "", false
+}
+
+func (d *NativeDock) handleBgCommand(args []string) string {
+	if d.cfg.BgManager == nil {
+		return StyleText(d.pal.Muted, "No background job manager configured.")
+	}
+	if len(args) >= 2 && args[0] == "kill" {
+		if err := d.cfg.BgManager.Kill(args[1]); err != nil {
+			return StyleText(d.pal.Error, "Kill failed: "+err.Error())
+		}
+		return StyleText(d.pal.Warning, "Killed job "+args[1])
+	}
+	jobs := d.cfg.BgManager.List()
+	if len(jobs) == 0 {
+		return StyleText(d.pal.Muted, "No background jobs.")
+	}
+	var b strings.Builder
+	for _, j := range jobs {
+		fmt.Fprintf(&b, "#%s  [%s]  pid:%d  exit:%d  %s\n", j.ID, j.Status, j.PID, j.ExitCode, firstLine(j.Command, 60))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (d *NativeDock) helpText() string {
+	return strings.Join([]string{
+		StyleText(d.pal.Primary, "Commands:"),
+		"  /help       Show available commands and shortcuts",
+		"  /model      Switch the active model",
+		"  /effort     Set reasoning effort level",
+		"  /theme      Switch the TUI color theme",
+		"  /sessions   Browse and resume saved sessions",
+		"  /compact    Compact conversation context",
+		"  /clear      Clear the current conversation",
+		"  /bg         Manage background shell jobs (/bg kill <id>)",
+		"  /exit       Exit Quartz",
+		"  !<cmd>      Run a local shell command",
+		"  @file       Attach or mention a workspace file",
+		"  Ctrl+P      Open command palette",
+		"  Ctrl+C      Abort turn / clear draft / double Ctrl+C to exit",
+	}, "\n")
+}
+
+func (d *NativeDock) runShellAsync(ctx context.Context, cmd string) {
+	width := d.termWidth()
+	d.renderer.EmitScrollback(StyleText(d.pal.Accent, "! "+cmd) + "\n")
+	d.statusLine = StyleText(d.pal.Muted, "Running !"+firstLine(cmd, 40)+"...")
 	go func() {
-		text, err := cfg.RunTurn(turnCtx, input, renderer.Observer())
-		done <- turnOutcome{text: text, err: err}
+		out := d.runShellResult(ctx, cmd, width)
+		d.postUI(func() {
+			d.statusLine = ""
+			d.renderer.EmitScrollback(out + "\n")
+			d.paintNow()
+		})
 	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			cancelTurn()
-			res := <-done
-			renderer.Finish(res.text)
-			return true
-		case <-sigCh:
-			cancelTurn()
-			restore()
-			<-done
-			return true
-		case msg := <-keyCh:
-			if msg.err != nil {
-				cancelTurn()
-				<-done
-				return true
-			}
-			if msg.ev.Kind == KeyCtrlC {
-				cancelTurn()
-			}
-		case res := <-done:
-			renderer.Finish(res.text)
-			if res.err != nil {
-				if errors.Is(res.err, context.Canceled) {
-					if color {
-						_, _ = fmt.Fprintf(cfg.Err, "%s[turn cancelled]%s\n", ansiDim, ansiReset)
-					} else {
-						_, _ = fmt.Fprintln(cfg.Err, "[turn cancelled]")
-					}
-				} else {
-					if color {
-						_, _ = fmt.Fprintf(cfg.Err, "%serror: %v%s\n", ansiRed, res.err, ansiReset)
-					} else {
-						_, _ = fmt.Fprintf(cfg.Err, "error: %v\n", res.err)
-					}
-				}
-			}
-			return false
-		}
-	}
 }
 
-func dispatchInput(ctx context.Context, cfg AppConfig, input string, color, ttyOut bool) bool {
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" {
-		return false
+func (d *NativeDock) runShellSync(ctx context.Context, cmd string, width int) string {
+	return StyleText(d.pal.Accent, "! "+cmd) + "\n" + d.runShellResult(ctx, cmd, width)
+}
+
+func (d *NativeDock) runShellResult(ctx context.Context, cmd string, _ int) string {
+	if cmd == "" {
+		return StyleText(d.pal.Muted, "Usage: !<command>")
 	}
-	if strings.HasPrefix(trimmed, "/") && cfg.HandleSlash != nil {
-		handled, output, shouldExit := cfg.HandleSlash(trimmed)
-		if output != "" {
-			if !strings.HasSuffix(output, "\n") {
-				output += "\n"
-			}
-			_, _ = io.WriteString(cfg.Out, output)
-		}
-		if handled || shouldExit {
-			return shouldExit
-		}
+	c := exec.CommandContext(ctx, "bash", "-c", cmd)
+	if d.cfg.Cwd != "" {
+		c.Dir = d.cfg.Cwd
 	}
-	if cfg.RunTurn == nil {
-		return false
-	}
-	renderer := NewTurnRenderer(cfg.Out, color, ttyOut)
-	text, err := cfg.RunTurn(ctx, input, renderer.Observer())
-	renderer.Finish(text)
+	var stdout, stderr bytes.Buffer
+	c.Stdout = &stdout
+	c.Stderr = &stderr
+	err := c.Run()
+	exitCode := 0
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			_, _ = fmt.Fprintln(cfg.Err, "[turn cancelled]")
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
 		} else {
-			_, _ = fmt.Fprintf(cfg.Err, "error: %v\n", err)
+			return StyleText(d.pal.Error, "Error: "+err.Error())
 		}
 	}
-	return false
+
+	barStyle := d.pal.Muted
+	if exitCode != 0 {
+		barStyle = d.pal.Error
+	}
+	var lines []string
+	for _, s := range splitNonEmpty(strings.TrimRight(stdout.String(), "\n")) {
+		lines = append(lines, StyleText(barStyle, "│ ")+s)
+	}
+	for _, s := range splitNonEmpty(strings.TrimRight(stderr.String(), "\n")) {
+		lines = append(lines, StyleText(barStyle, "│ ")+StyleText(d.pal.Error, s))
+	}
+	if len(lines) == 0 {
+		if exitCode == 0 {
+			return StyleText(d.pal.Muted, "(no output)")
+		}
+		return StyleText(d.pal.Error, fmt.Sprintf("Exited with code %d", exitCode))
+	}
+	if exitCode != 0 {
+		lines = append(lines, StyleText(barStyle, "│ ")+StyleText(d.pal.Error, fmt.Sprintf("exit %d", exitCode)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (d *NativeDock) startTurn(ctx context.Context, input string) {
+	width := d.termWidth()
+	d.renderer.EmitScrollback(RenderUserPrompt(input, width, d.pal) + "\n")
+
+	turnCtx, cancel := context.WithCancel(ctx)
+	d.mu.Lock()
+	d.turnRunning = true
+	d.aborting = false
+	d.turnStart = time.Now()
+	d.turnCancel = cancel
+	d.progressLabel = "thinking"
+	d.mu.Unlock()
+
+	obs := &core.TurnObserver{
+		OnStatus: func(label string) {
+			d.postUI(func() {
+				d.progressLabel = label
+			})
+		},
+		OnToolCall: func(toolCallID, input string) {
+			d.postUI(func() {
+				d.progressLabel = "running " + toolCallID
+				d.renderer.EmitScrollback(RenderToolCall(toolCallID, firstLine(input, 100), d.pal) + "\n")
+				d.paintNow()
+			})
+		},
+		OnToolResult: func(toolCallID string, res core.CellResult) {
+			summary := res.Stdout
+			if !res.OK && res.Stderr != "" {
+				summary = res.Stderr
+			}
+			d.postUI(func() {
+				d.renderer.EmitScrollback(RenderToolResult(res.OK, firstLine(summary, 100), d.pal) + "\n")
+				d.paintNow()
+			})
+		},
+	}
+
+	go func() {
+		resp, err := d.cfg.RunTurn(turnCtx, input, obs)
+		cancel()
+		elapsed := time.Since(d.turnStart)
+		d.postUI(func() {
+			d.mu.Lock()
+			wasAbort := d.aborting || turnCtx.Err() != nil
+			d.turnRunning = false
+			d.aborting = false
+			d.turnCancel = nil
+			d.progressLabel = ""
+			d.mu.Unlock()
+
+			switch {
+			case wasAbort:
+				d.renderer.EmitScrollback(StyleText(d.pal.Warning, "Aborted.") + "\n")
+			case err != nil:
+				d.renderer.EmitScrollback(StyleText(d.pal.Error, "Error: "+err.Error()) + "\n")
+			default:
+				if strings.TrimSpace(resp) != "" {
+					d.renderer.EmitScrollback(FormatMarkdown(resp, d.termWidth(), d.pal) + "\n")
+				}
+				d.renderer.EmitScrollback(StyleText(d.pal.Muted, "done in "+FormatDuration(elapsed)) + "\n")
+			}
+			d.paintNow()
+		})
+	}()
+}
+
+func parseShellCommand(line string) (string, bool) {
+	if !strings.HasPrefix(line, "!") {
+		return "", false
+	}
+	return strings.TrimSpace(line[1:]), true
+}
+
+func messageText(m core.Message) string {
+	if m.Content != "" {
+		return m.Content
+	}
+	var parts []string
+	for _, p := range m.Parts {
+		if p.Text != "" {
+			parts = append(parts, p.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func isHarnessNotice(text string) bool {
+	t := strings.TrimLeft(text, " \t\r\n")
+	return strings.HasPrefix(t, "[bash-done") ||
+		strings.HasPrefix(t, "[bash-tick") ||
+		strings.HasPrefix(t, "[bash-status") ||
+		strings.HasPrefix(t, "[cron") ||
+		strings.HasPrefix(t, "[meter")
+}
+
+func firstLine(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		s = s[:idx]
+	}
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen-3] + "..."
+	}
+	return s
+}
+
+func splitNonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
 }

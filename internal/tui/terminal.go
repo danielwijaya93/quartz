@@ -2,90 +2,111 @@ package tui
 
 import (
 	"io"
-	"os"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
 
-// ANSI escape sequences used by the native scrollback renderer.
 const (
-	ansiReset   = "\x1b[0m"
-	ansiBold    = "\x1b[1m"
-	ansiDim     = "\x1b[2m"
-	ansiItalic  = "\x1b[3m"
-	ansiRed     = "\x1b[31m"
-	ansiGreen   = "\x1b[32m"
-	ansiYellow  = "\x1b[33m"
-	ansiCyan    = "\x1b[36m"
-	ansiBrightB = "\x1b[94m"
-	ansiGray    = "\x1b[90m"
-
-	ansiClearLine = "\x1b[2K"
-	ansiSyncStart = "\x1b[?2026h"
-	ansiSyncEnd   = "\x1b[?2026l"
+	bracketedPasteOn  = "\x1b[?2004h"
+	bracketedPasteOff = "\x1b[?2004l"
+	kittyKeysOn       = "\x1b[>1u"
+	kittyKeysOff      = "\x1b[<u"
+	showCursorSeq     = "\x1b[?25h"
 )
 
-// spinnerFrames are used for the live dim/italic thinking indicator.
-var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-// isTTY reports whether r is backed by a POSIX terminal file descriptor.
-func isTTY(r io.Reader) (int, bool) {
-	f, ok := r.(*os.File)
-	if !ok || f == nil {
-		return 0, false
-	}
-	fd := int(f.Fd())
-	if _, err := unix.IoctlGetTermios(fd, unix.TCGETS); err != nil {
-		return 0, false
-	}
-	return fd, true
+// TerminalSession manages raw-mode termios state, bracketed paste, and Kitty
+// keyboard protocol on a POSIX terminal, restoring everything on Close.
+type TerminalSession struct {
+	mu      sync.Mutex
+	inFD    int
+	out     io.Writer
+	oldTerm *unix.Termios
+	raw     bool
+	pasteOn bool
 }
 
-// outIsTTY reports whether w is backed by a POSIX terminal file descriptor.
-func outIsTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok || f == nil {
-		return false
+// NewTerminalSession constructs a TerminalSession bound to input file
+// descriptor inFD and output writer out.
+func NewTerminalSession(inFD int, out io.Writer) *TerminalSession {
+	return &TerminalSession{
+		inFD: inFD,
+		out:  out,
 	}
-	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
-	return err == nil
 }
 
-// termSize returns the terminal width and height, falling back to 80x24.
-func termSize(fd int) (width, height int) {
-	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
-	if err != nil || ws.Col == 0 || ws.Row == 0 {
-		return 80, 24
+// Enter switches inFD into raw mode (if it is a TTY) and enables bracketed
+// paste and Kitty CSI-u key reporting on out.
+func (s *TerminalSession) Enter() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raw {
+		return nil
 	}
-	return int(ws.Col), int(ws.Row)
-}
-
-// enableRawMode switches fd into raw input mode (preserving OPOST so \n maps
-// cleanly when paired with \r) and returns a restore function that resets the
-// original termios state.
-func enableRawMode(fd int) (func(), error) {
-	orig, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-	if err != nil {
-		return func() {}, err
-	}
-	raw := *orig
-	// Disable canonical mode, echo, extended input processing, and signal
-	// generation so Ctrl+C / Ctrl+D are delivered directly as bytes.
-	raw.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
-	raw.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON
-	raw.Cflag &^= unix.CSIZE | unix.PARENB
-	raw.Cflag |= unix.CS8
-	raw.Cc[unix.VMIN] = 1
-	raw.Cc[unix.VTIME] = 0
-
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &raw); err != nil {
-		return func() {}, err
-	}
-	restored := false
-	return func() {
-		if !restored {
-			restored = true
-			_ = unix.IoctlSetTermios(fd, unix.TCSETS, orig)
+	if IsTTY(s.inFD) {
+		orig, err := unix.IoctlGetTermios(s.inFD, unix.TCGETS)
+		if err != nil {
+			return err
 		}
-	}, nil
+		raw := *orig
+		raw.Iflag &^= unix.ICRNL | unix.IXON
+		raw.Lflag &^= unix.ECHO | unix.ICANON | unix.ISIG | unix.IEXTEN
+		raw.Cc[unix.VMIN] = 1
+		raw.Cc[unix.VTIME] = 0
+		if err := unix.IoctlSetTermios(s.inFD, unix.TCSETSW, &raw); err != nil {
+			return err
+		}
+		s.oldTerm = orig
+		s.raw = true
+	}
+	if s.out != nil && s.raw {
+		_, _ = io.WriteString(s.out, bracketedPasteOn+kittyKeysOn)
+		s.pasteOn = true
+	}
+	return nil
+}
+
+// IsRaw reports whether the session currently holds raw terminal state.
+func (s *TerminalSession) IsRaw() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.raw
+}
+
+// Close unconditionally disables Kitty keys and bracketed paste, shows the
+// cursor, and restores the original termios settings. Safe to call multiple times.
+func (s *TerminalSession) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.out != nil && (s.pasteOn || s.raw) {
+		_, _ = io.WriteString(s.out, kittyKeysOff+bracketedPasteOff+showCursorSeq)
+		s.pasteOn = false
+	} else if s.out != nil {
+		_, _ = io.WriteString(s.out, bracketedPasteOff+showCursorSeq)
+	}
+
+	var restoreErr error
+	if s.oldTerm != nil {
+		restoreErr = unix.IoctlSetTermios(s.inFD, unix.TCSETSW, s.oldTerm)
+		s.oldTerm = nil
+	}
+	s.raw = false
+	return restoreErr
+}
+
+// TerminalSize returns the terminal size (cols, rows) for fd via TIOCGWINSZ,
+// falling back to (80, 24) if unavailable or invalid.
+func TerminalSize(fd int) (cols, rows int) {
+	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	if err == nil && ws.Col > 0 && ws.Row > 0 {
+		return int(ws.Col), int(ws.Row)
+	}
+	return 80, 24
+}
+
+// IsTTY reports whether fd refers to a terminal device.
+func IsTTY(fd int) bool {
+	_, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	return err == nil
 }

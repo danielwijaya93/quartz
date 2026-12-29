@@ -4,134 +4,301 @@ import (
 	"strings"
 )
 
-// MarkdownRenderer incrementally converts markdown text deltas into ANSI-styled
-// terminal output suitable for scrollback streaming.
-type MarkdownRenderer struct {
-	color       bool
-	inCodeBlock bool
-	lineBuf     strings.Builder
-}
-
-// NewMarkdownRenderer constructs a MarkdownRenderer. When color is false, text
-// is emitted unmodified without ANSI escape sequences.
-func NewMarkdownRenderer(color bool) *MarkdownRenderer {
-	return &MarkdownRenderer{color: color}
-}
-
-// Write processes a streaming text chunk and returns the ANSI output ready to
-// emit immediately. Incomplete trailing lines are buffered until a newline or
-// Flush is called.
-func (m *MarkdownRenderer) Write(chunk string) string {
-	if !m.color {
-		return chunk
-	}
-	var out strings.Builder
-	for i := 0; i < len(chunk); i++ {
-		ch := chunk[i]
-		if ch == '\n' {
-			out.WriteString(m.formatLine(m.lineBuf.String()))
-			out.WriteByte('\n')
-			m.lineBuf.Reset()
-		} else {
-			m.lineBuf.WriteByte(ch)
-		}
-	}
-	return out.String()
-}
-
-// Flush emits any buffered partial line.
-func (m *MarkdownRenderer) Flush() string {
-	if !m.color || m.lineBuf.Len() == 0 {
+// FormatMarkdown renders a subset of Markdown (headings, bold, italic,
+// inline code, fenced code blocks with dim borders, bullet/numbered lists,
+// blockquotes, and horizontal rules) into ANSI-styled terminal text wrapped to width.
+func FormatMarkdown(src string, width int, pal Palette) string {
+	if src == "" {
 		return ""
 	}
-	out := m.formatLine(m.lineBuf.String())
-	m.lineBuf.Reset()
-	return out
-}
-
-// Reset clears internal state between turns.
-func (m *MarkdownRenderer) Reset() {
-	m.inCodeBlock = false
-	m.lineBuf.Reset()
-}
-
-// FormatMarkdown renders a complete markdown string to ANSI.
-func FormatMarkdown(text string, color bool) string {
-	if !color {
-		return text
+	if width < 10 {
+		width = 80
 	}
-	r := NewMarkdownRenderer(true)
-	return r.Write(text) + r.Flush()
-}
+	normalized := strings.ReplaceAll(src, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
 
-func (m *MarkdownRenderer) formatLine(line string) string {
-	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "```") {
-		if m.inCodeBlock {
-			m.inCodeBlock = false
-			return ansiDim + ansiGray + "```" + ansiReset
+	var out []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceCount := 0
+
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+
+		// Fenced code block open/close.
+		if ch, count, rest, ok := parseFenceMarker(trimmed); ok {
+			if !inFence {
+				if ch != '`' || !strings.ContainsRune(rest, '`') {
+					inFence = true
+					fenceChar = ch
+					fenceCount = count
+					label := strings.TrimSpace(rest)
+					header := "┌─"
+					if label != "" {
+						header += " " + label + " "
+					}
+					if rem := width - CellWidth(header); rem > 0 {
+						header += strings.Repeat("─", rem)
+					}
+					out = append(out, StyleText(pal.Muted, header))
+					continue
+				}
+			} else if ch == fenceChar && count >= fenceCount && strings.TrimSpace(rest) == "" {
+				inFence = false
+				fenceChar = 0
+				fenceCount = 0
+				out = append(out, StyleText(pal.Muted, "└"+strings.Repeat("─", max(1, width-1))))
+				continue
+			}
 		}
-		m.inCodeBlock = true
-		lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-		if lang != "" {
-			return ansiDim + ansiGray + "``` " + lang + ansiReset
+
+		if inFence {
+			out = append(out, StyleText(pal.Muted, "│ ")+line)
+			continue
 		}
-		return ansiDim + ansiGray + "```" + ansiReset
+
+		// Horizontal rule (---, ***, ___).
+		if isHorizontalRule(trimmed) {
+			out = append(out, StyleText(pal.Muted, strings.Repeat("─", width)))
+			continue
+		}
+
+		// Headings (# .. ######).
+		if level, heading, ok := parseHeading(trimmed); ok {
+			style := pal.Brand
+			switch level {
+			case 1:
+				style = pal.Brand
+			case 2:
+				style = pal.Primary
+			default:
+				style = pal.Accent
+			}
+			styled := formatInlineMarkdown(heading, pal)
+			for _, w := range wrapANSI(styled, width) {
+				out = append(out, StyleText(style, w))
+			}
+			continue
+		}
+
+		// Blockquote (> ...).
+		if strings.HasPrefix(trimmed, ">") {
+			body := strings.TrimPrefix(trimmed, ">")
+			body = strings.TrimPrefix(body, " ")
+			styled := formatInlineMarkdown(body, pal)
+			prefix := StyleText(pal.Muted, "│ ")
+			for _, w := range wrapANSI(styled, max(8, width-2)) {
+				out = append(out, prefix+w)
+			}
+			continue
+		}
+
+		// Unordered bullet list (- / * / + ).
+		if indent, body, ok := parseBullet(line); ok {
+			bulletPrefix := indent + StyleText(pal.Accent, "• ")
+			contPrefix := indent + "  "
+			indentW := len(indent) + 2
+			styled := formatInlineMarkdown(body, pal)
+			wrapped := wrapANSI(styled, max(8, width-indentW))
+			for i, w := range wrapped {
+				if i == 0 {
+					out = append(out, bulletPrefix+w)
+				} else {
+					out = append(out, contPrefix+w)
+				}
+			}
+			continue
+		}
+
+		// Ordered list (1. ...).
+		if indent, marker, body, ok := parseOrderedItem(line); ok {
+			firstPrefix := indent + StyleText(pal.Accent, marker+" ")
+			contPrefix := indent + strings.Repeat(" ", len(marker)+1)
+			indentW := len(indent) + len(marker) + 1
+			styled := formatInlineMarkdown(body, pal)
+			wrapped := wrapANSI(styled, max(8, width-indentW))
+			for i, w := range wrapped {
+				if i == 0 {
+					out = append(out, firstPrefix+w)
+				} else {
+					out = append(out, contPrefix+w)
+				}
+			}
+			continue
+		}
+
+		if trimmed == "" {
+			out = append(out, "")
+			continue
+		}
+
+		styled := formatInlineMarkdown(line, pal)
+		out = append(out, wrapANSI(styled, width)...)
 	}
 
-	if m.inCodeBlock {
-		return ansiCyan + line + ansiReset
+	// Close an unterminated fence cleanly.
+	if inFence {
+		out = append(out, StyleText(pal.Muted, "└"+strings.Repeat("─", max(1, width-1))))
 	}
 
-	// Headings (#, ##, ###, ...)
-	if level, rest, ok := parseHeading(line); ok {
-		prefix := strings.Repeat("#", level) + " "
-		return ansiBold + ansiBrightB + prefix + formatInline(rest) + ansiReset
-	}
-
-	return formatInline(line)
+	return strings.Join(out, "\n")
 }
 
-func parseHeading(line string) (level int, rest string, ok bool) {
+func parseFenceMarker(trimmed string) (ch byte, count int, rest string, ok bool) {
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	ch = trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, "", false
+	}
+	count = 0
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, "", false
+	}
+	return ch, count, trimmed[count:], true
+}
+
+func isHorizontalRule(trimmed string) bool {
+	if len(trimmed) < 3 {
+		return false
+	}
+	var ch rune
+	count := 0
+	for _, r := range trimmed {
+		if r == ' ' || r == '\t' {
+			continue
+		}
+		if r != '-' && r != '*' && r != '_' {
+			return false
+		}
+		if ch == 0 {
+			ch = r
+		} else if r != ch {
+			return false
+		}
+		count++
+	}
+	return count >= 3
+}
+
+func parseHeading(trimmed string) (level int, text string, ok bool) {
 	i := 0
-	for i < len(line) && i < 6 && line[i] == '#' {
+	for i < len(trimmed) && i < 6 && trimmed[i] == '#' {
 		i++
 	}
-	if i == 0 || i >= len(line) || line[i] != ' ' {
+	if i == 0 || i >= len(trimmed) || trimmed[i] != ' ' {
 		return 0, "", false
 	}
-	return i, line[i+1:], true
+	return i, strings.TrimSpace(trimmed[i+1:]), true
 }
 
-// formatInline applies ANSI styling for inline `code` and **bold** spans.
-func formatInline(s string) string {
-	var out strings.Builder
+func parseBullet(line string) (indent, body string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 2 {
+		return "", "", false
+	}
+	if (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') && trimmed[1] == ' ' {
+		indent = line[:len(line)-len(trimmed)]
+		return indent, trimmed[2:], true
+	}
+	return "", "", false
+}
+
+func parseOrderedItem(line string) (indent, marker, body string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
 	i := 0
-	for i < len(s) {
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i == 0 || i+1 >= len(trimmed) {
+		return "", "", "", false
+	}
+	if trimmed[i] == '.' && trimmed[i+1] == ' ' {
+		indent = line[:len(line)-len(trimmed)]
+		return indent, trimmed[:i+1], trimmed[i+2:], true
+	}
+	return "", "", "", false
+}
+
+// formatInlineMarkdown handles inline code (`...`), bold (**...**), and italic (*...*).
+func formatInlineMarkdown(s string, pal Palette) string {
+	var b strings.Builder
+	i := 0
+	n := len(s)
+	for i < n {
+		// Inline code span.
 		if s[i] == '`' {
 			end := strings.IndexByte(s[i+1:], '`')
 			if end >= 0 {
 				code := s[i+1 : i+1+end]
-				out.WriteString(ansiCyan)
-				out.WriteString(code)
-				out.WriteString(ansiReset)
+				b.WriteString(StyleText(pal.Accent, code))
 				i += end + 2
 				continue
 			}
 		}
-		if i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
+		// Bold (**...**).
+		if i+1 < n && s[i] == '*' && s[i+1] == '*' {
 			end := strings.Index(s[i+2:], "**")
 			if end > 0 {
-				bold := s[i+2 : i+2+end]
-				out.WriteString(ansiBold)
-				out.WriteString(bold)
-				out.WriteString(ansiReset)
+				inner := s[i+2 : i+2+end]
+				b.WriteString(StyleText(ansiBold, inner))
 				i += end + 4
 				continue
 			}
 		}
-		out.WriteByte(s[i])
+		// Italic (*...*).
+		if s[i] == '*' {
+			end := strings.IndexByte(s[i+1:], '*')
+			if end > 0 {
+				inner := s[i+1 : i+1+end]
+				b.WriteString("\x1b[3m" + inner + ansiReset)
+				i += end + 2
+				continue
+			}
+		}
+		// Bold (__...__).
+		if i+1 < n && s[i] == '_' && s[i+1] == '_' {
+			end := strings.Index(s[i+2:], "__")
+			if end > 0 {
+				inner := s[i+2 : i+2+end]
+				b.WriteString(StyleText(ansiBold, inner))
+				i += end + 4
+				continue
+			}
+		}
+		b.WriteByte(s[i])
 		i++
 	}
-	return out.String()
+	return b.String()
+}
+
+// wrapANSI wraps text containing ANSI escape sequences on word boundaries to width cells.
+func wrapANSI(s string, width int) []string {
+	if width <= 0 || CellWidth(s) <= width {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	cur := words[0]
+	curW := CellWidth(cur)
+	for _, w := range words[1:] {
+		ww := CellWidth(w)
+		if curW+1+ww <= width {
+			cur += " " + w
+			curW += 1 + ww
+		} else {
+			lines = append(lines, cur)
+			cur = w
+			curW = ww
+		}
+	}
+	lines = append(lines, cur)
+	return lines
 }
