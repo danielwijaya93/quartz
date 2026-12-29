@@ -23,9 +23,6 @@ const (
 	DefaultConfigDir = "/etc/quartz-sudo"
 	DefaultStateDir  = "/var/lib/quartz-sudo"
 	DefaultLogDir    = "/var/log/quartz-sudo"
-	DefaultRunDir    = "/run/quartz-sudo"
-	DefaultWebRunDir = "/run/quartz-sudo-web"
-	DefaultExecCWD   = "/root"
 
 	DefaultReqSock          = DefaultRunDir + "/req.sock"
 	DefaultCtrlSock         = DefaultRunDir + "/ctrl.sock"

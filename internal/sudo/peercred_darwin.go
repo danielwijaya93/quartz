@@ -9,6 +9,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	DefaultRunDir    = "/var/run/quartz-sudo"
+	DefaultWebRunDir = "/var/run/quartz-sudo-web"
+	DefaultExecCWD   = "/var/root"
+)
+
 // GetPeerCred returns (pid, uid, gid) of the connected Unix domain socket peer via LOCAL_PEERCRED/LOCAL_PEERPID.
 func GetPeerCred(conn net.Conn) (int, uint32, uint32, error) {
 	uc, ok := conn.(*net.UnixConn)

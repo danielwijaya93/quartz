@@ -8,6 +8,12 @@ import (
 	"syscall"
 )
 
+const (
+	DefaultRunDir    = "/run/quartz-sudo"
+	DefaultWebRunDir = "/run/quartz-sudo-web"
+	DefaultExecCWD   = "/root"
+)
+
 // GetPeerCred returns (pid, uid, gid) of the connected Unix domain socket peer via SO_PEERCRED.
 func GetPeerCred(conn net.Conn) (int, uint32, uint32, error) {
 	uc, ok := conn.(*net.UnixConn)

@@ -336,8 +336,13 @@ func postJMAPSend(meta jmapMeta, username, toAddr, subject, body, authHeader str
 		_ = json.Unmarshal(mr[0], &name)
 		var p map[string]any
 		_ = json.Unmarshal(mr[1], &p)
-		if name == "error" || (p != nil && p["notCreated"] != nil) {
+		if name == "error" {
 			return fmt.Errorf("JMAP send failed: %s", string(raw))
+		}
+		if p != nil {
+			if nc, ok := p["notCreated"].(map[string]any); ok && len(nc) > 0 {
+				return fmt.Errorf("JMAP send failed: %s", string(raw))
+			}
 		}
 	}
 	return nil
