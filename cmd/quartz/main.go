@@ -12,7 +12,7 @@ import (
 	"github.com/danielwijaya93/quartz/internal/sudo"
 )
 
-const version = "2.0.0"
+const version = "2.0.1"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `quartz %s (Go)

@@ -44,7 +44,7 @@ func (s *TerminalSession) Enter() error {
 		return nil
 	}
 	if IsTTY(s.inFD) {
-		orig, err := unix.IoctlGetTermios(s.inFD, unix.TCGETS)
+		orig, err := unix.IoctlGetTermios(s.inFD, ioctlReadTermios)
 		if err != nil {
 			return err
 		}
@@ -53,7 +53,7 @@ func (s *TerminalSession) Enter() error {
 		raw.Lflag &^= unix.ECHO | unix.ICANON | unix.ISIG | unix.IEXTEN
 		raw.Cc[unix.VMIN] = 1
 		raw.Cc[unix.VTIME] = 0
-		if err := unix.IoctlSetTermios(s.inFD, unix.TCSETSW, &raw); err != nil {
+		if err := unix.IoctlSetTermios(s.inFD, ioctlWriteTermios, &raw); err != nil {
 			return err
 		}
 		s.oldTerm = orig
@@ -88,7 +88,7 @@ func (s *TerminalSession) Close() error {
 
 	var restoreErr error
 	if s.oldTerm != nil {
-		restoreErr = unix.IoctlSetTermios(s.inFD, unix.TCSETSW, s.oldTerm)
+		restoreErr = unix.IoctlSetTermios(s.inFD, ioctlWriteTermios, s.oldTerm)
 		s.oldTerm = nil
 	}
 	s.raw = false
@@ -107,6 +107,6 @@ func TerminalSize(fd int) (cols, rows int) {
 
 // IsTTY reports whether fd refers to a terminal device.
 func IsTTY(fd int) bool {
-	_, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	_, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
 	return err == nil
 }
