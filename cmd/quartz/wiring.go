@@ -1,0 +1,339 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/danielwijaya93/quartz/internal/acp"
+	"github.com/danielwijaya93/quartz/internal/auth"
+	"github.com/danielwijaya93/quartz/internal/channels"
+	"github.com/danielwijaya93/quartz/internal/core"
+	"github.com/danielwijaya93/quartz/internal/kernel"
+	"github.com/danielwijaya93/quartz/internal/providers"
+)
+
+type providerAdapter struct {
+	p providers.Provider
+}
+
+func (a providerAdapter) Complete(ctx context.Context, req core.CompletionRequest, onDelta func(text string)) (core.CompletionResponse, error) {
+	msgs := make([]providers.Message, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		pm := providers.Message{
+			Role:             m.Role,
+			Content:          m.Content,
+			ToolCallID:       m.ToolCallID,
+			ReasoningContent: m.ReasoningContent,
+			Reasoning:        m.Reasoning,
+		}
+		if len(m.Parts) > 0 {
+			pm.Parts = make([]providers.ContentPart, 0, len(m.Parts))
+			for _, part := range m.Parts {
+				pp := providers.ContentPart{Type: part.Type, Text: part.Text}
+				if part.ImageURL != nil {
+					pp.ImageURL = &providers.ImageURL{URL: part.ImageURL.URL}
+				}
+				pm.Parts = append(pm.Parts, pp)
+			}
+		}
+		if len(m.ToolCalls) > 0 {
+			pm.ToolCalls = make([]providers.ToolCall, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				pm.ToolCalls = append(pm.ToolCalls, providers.ToolCall{
+					ID:               tc.ID,
+					Type:             tc.Type,
+					ThoughtSignature: tc.ThoughtSignature,
+					Function: providers.ToolCallFunction{
+						Name:      tc.Function.Name,
+						Arguments: tc.Function.Arguments,
+					},
+				})
+			}
+		}
+		msgs = append(msgs, pm)
+	}
+
+	tools := make([]providers.ToolDef, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		tools = append(tools, providers.ToolDef{
+			Type: t.Type,
+			Function: providers.ToolFunctionSchema{
+				Name:        t.Function.Name,
+				Description: t.Function.Description,
+				Parameters:  t.Function.Parameters,
+			},
+		})
+	}
+
+	preq := providers.CompletionRequest{
+		Model:    req.Model,
+		Messages: msgs,
+		Tools:    tools,
+		Effort:   req.Effort,
+	}
+	var handler providers.StreamHandler
+	if onDelta != nil {
+		handler = func(d providers.StreamDelta) error {
+			if d.Text != "" {
+				onDelta(d.Text)
+			}
+			return nil
+		}
+	}
+	resp, err := a.p.Stream(ctx, preq, handler)
+	if err != nil {
+		return core.CompletionResponse{}, err
+	}
+	tcs := make([]core.ToolCall, 0, len(resp.ToolCalls))
+	for _, tc := range resp.ToolCalls {
+		tcs = append(tcs, core.ToolCall{
+			ID:               tc.ID,
+			Type:             tc.Type,
+			ThoughtSignature: tc.ThoughtSignature,
+			Function: core.ToolFunction{
+				Name:      tc.Function.Name,
+				Arguments: tc.Function.Arguments,
+			},
+		})
+	}
+	return core.CompletionResponse{
+		Text:             resp.Text,
+		ReasoningContent: resp.ReasoningContent,
+		ToolCalls:        tcs,
+		Usage: core.Usage{
+			InputTokens:  resp.Usage.InputTokens,
+			OutputTokens: resp.Usage.OutputTokens,
+			CachedTokens: resp.Usage.CachedTokens,
+		},
+	}, nil
+}
+
+type kernelAdapter struct {
+	r          *kernel.Runner
+	cwd        string
+	scratchDir string
+	sessionID  string
+}
+
+func (a kernelAdapter) ExecPython(ctx context.Context, code string, timeout time.Duration) (core.CellResult, error) {
+	res, err := a.r.ExecCell(ctx, code, kernel.ExecOptions{
+		CWD:        a.cwd,
+		ScratchDir: a.scratchDir,
+		Timeout:    timeout,
+		Env:        []string{"QUARTZ_SESSION_ID=" + a.sessionID},
+	})
+	if err != nil {
+		return core.CellResult{OK: false, Stderr: err.Error()}, err
+	}
+	return core.CellResult{
+		OK:     res.OK,
+		Stdout: res.Stdout,
+		Stderr: res.Stderr,
+	}, nil
+}
+
+func (a kernelAdapter) ExecBash(ctx context.Context, cmd string, timeout time.Duration) (core.CellResult, error) {
+	res, err := a.r.ExecBash(ctx, cmd, a.cwd, timeout)
+	if err != nil {
+		return core.CellResult{OK: false, Stderr: err.Error()}, err
+	}
+	return core.CellResult{
+		OK:     res.OK,
+		Stdout: res.Stdout,
+		Stderr: res.Stderr,
+	}, nil
+}
+
+type acpAdapter struct {
+	mgr *acp.Manager
+}
+
+func (a acpAdapter) RunPrompt(
+	ctx context.Context,
+	acpSessionID string,
+	cwd string,
+	blocks []core.ACPBlock,
+	model string,
+	thoughtLevel string,
+	mode string,
+	onText func(string),
+	onThinking func(string),
+	onTool func(id, title, status string),
+) (core.ACPTurnResult, error) {
+	rawBlocks := make([]map[string]any, 0, len(blocks))
+	for _, b := range blocks {
+		m := map[string]any{"type": b.Type}
+		if b.Text != "" {
+			m["text"] = b.Text
+		}
+		if b.MimeType != "" {
+			m["mimeType"] = b.MimeType
+		}
+		if b.Data != "" {
+			m["data"] = b.Data
+		}
+		rawBlocks = append(rawBlocks, m)
+	}
+	var settings *acp.SessionSettings
+	if model != "" || thoughtLevel != "" || mode != "" {
+		settings = &acp.SessionSettings{
+			Model:        model,
+			ThoughtLevel: thoughtLevel,
+			Mode:         mode,
+		}
+	}
+	var sink acp.UpdateSink
+	if onText != nil || onThinking != nil || onTool != nil {
+		sink = func(update map[string]any) {
+			kind, _ := update["sessionUpdate"].(string)
+			switch kind {
+			case "agent_message_chunk":
+				if c, ok := update["content"].(map[string]any); ok {
+					if t, _ := c["text"].(string); t != "" && onText != nil {
+						onText(t)
+					}
+				}
+			case "agent_thought_chunk":
+				if c, ok := update["content"].(map[string]any); ok {
+					if t, _ := c["text"].(string); t != "" && onThinking != nil {
+						onThinking(t)
+					}
+				}
+			case "tool_call", "tool_call_update":
+				if onTool != nil {
+					id, _ := update["toolCallId"].(string)
+					title, _ := update["title"].(string)
+					status, _ := update["status"].(string)
+					onTool(id, title, status)
+				}
+			}
+		}
+	}
+	res, err := a.mgr.RunPrompt(ctx, acpSessionID, cwd, rawBlocks, settings, sink)
+	if err != nil {
+		return core.ACPTurnResult{}, err
+	}
+	return core.ACPTurnResult{
+		Text:         res.Text,
+		StopReason:   res.StopReason,
+		SessionID:    res.SessionID,
+		Cwd:          cwd,
+		Model:        model,
+		ThoughtLevel: thoughtLevel,
+		Mode:         mode,
+		Warnings:     res.Warnings,
+	}, nil
+}
+
+func loadOrCreateSession(sessionID, cwd, sessionsDir string) (*core.Session, []core.Message, error) {
+	if sessionID != "" {
+		sess, msgs, err := core.LoadSession(sessionID, sessionsDir)
+		if err == nil {
+			return sess, msgs, nil
+		}
+	}
+	sess, err := core.CreateSession(cwd, sessionsDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sess, nil, nil
+}
+
+func buildChannelDeps() channels.CLIDeps {
+	return channels.CLIDeps{
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		Stdin:  os.Stdin,
+		BuildHandler: func(cfg channels.GatewayConfig) (channels.TurnHandler, error) {
+			settings, err := auth.LoadSettings("")
+			if err != nil {
+				settings = auth.DefaultSettings()
+			}
+			store := auth.NewStore("")
+			reg := providers.NewRegistry(settings, store)
+			prov, modelID, err := reg.Resolve(cfg.Provider, cfg.Model)
+			if err != nil {
+				return nil, fmt.Errorf("resolve provider: %w", err)
+			}
+			effort := reg.ResolveEffort(cfg.Provider, cfg.Effort)
+			ctxTokens := reg.ResolveContextTokens(cfg.Provider, modelID)
+			runner := kernel.NewRunner(kernel.RunnerConfig{})
+			sessionsDir, _ := core.DefaultSessionsDir()
+			cwd := cfg.Cwd
+			if cwd == "" {
+				cwd, _ = os.Getwd()
+			}
+
+			return func(ctx context.Context, req channels.TurnRequest) (channels.TurnResponse, error) {
+				sess, msgs, err := loadOrCreateSession(req.SessionID, cwd, sessionsDir)
+				if err != nil {
+					return channels.TurnResponse{}, err
+				}
+				if len(msgs) == 0 {
+					msgs = append(msgs, core.TextMessage(core.RoleSystem,
+						"You are Quartz, a concise, capable coding and operations assistant replying via email. Use python or bash tools when needed."))
+				}
+				msgs = append(msgs, core.TextMessage(core.RoleUser, req.Prompt))
+				res, err := core.AgentLoop(ctx, providerAdapter{p: prov}, kernelAdapter{
+					r:          runner,
+					cwd:        cwd,
+					scratchDir: req.ScratchDir,
+					sessionID:  sess.ID,
+				}, msgs, core.LoopConfig{
+					Model:            modelID,
+					Effort:           effort,
+					MaxContextTokens: ctxTokens,
+				})
+				if err != nil {
+					return channels.TurnResponse{}, err
+				}
+				_ = sess.SaveMessages(res.Messages, false)
+				return channels.TurnResponse{
+					SessionID: sess.ID,
+					Text:      strings.TrimSpace(res.Text),
+				}, nil
+			}, nil
+		},
+		BuildACPHandler: func(cfg channels.GatewayConfig) (channels.TurnHandler, error) {
+			cwd := cfg.Cwd
+			if cwd == "" {
+				cwd, _ = os.Getwd()
+			}
+			acpCfg := acp.LoadConfig("")
+			var opts []acp.ManagerOption
+			if strings.TrimSpace(cfg.ACPAgent) != "" {
+				opts = append(opts, acp.WithCommandArgv(strings.Fields(cfg.ACPAgent)))
+			}
+			mgr := acp.NewManager(cwd, &acpCfg, opts...)
+			sessionsDir, _ := core.DefaultSessionsDir()
+			if sessionsDir == "" {
+				home, _ := os.UserHomeDir()
+				sessionsDir = filepath.Join(home, ".quartz", "sessions")
+			}
+
+			return func(ctx context.Context, req channels.TurnRequest) (channels.TurnResponse, error) {
+				sess, msgs, err := loadOrCreateSession(req.SessionID, cwd, sessionsDir)
+				if err != nil {
+					return channels.TurnResponse{}, err
+				}
+				msgs = append(msgs, core.TextMessage(core.RoleUser, req.Prompt))
+				replyText, updatedMsgs, err := core.ACPLoop(ctx, acpAdapter{mgr: mgr}, sess, msgs, core.ACPLoopConfig{
+					Cwd:  cwd,
+					Mode: acpCfg.Mode,
+				})
+				if err != nil {
+					return channels.TurnResponse{}, err
+				}
+				_ = sess.SaveMessages(updatedMsgs, false)
+				return channels.TurnResponse{
+					SessionID: sess.ID,
+					Text:      strings.TrimSpace(replyText),
+				}, nil
+			}, nil
+		},
+	}
+}

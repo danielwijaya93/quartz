@@ -1,0 +1,548 @@
+package channels
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielwijaya93/quartz/internal/jmap"
+)
+
+// MailboxTransport is satisfied by both *jmap.Client and *mailboxproxy.Client.
+type MailboxTransport interface {
+	Name() string
+	SelfAddress() string
+	SetKnownCheck(fn func(string) bool)
+	SetUnknownFilter(fn func([]string) []string)
+	DiscoverSession(ctx context.Context) (*jmap.Session, error)
+	CatchUp(ctx context.Context, onMessage jmap.MessageHandler) (int, error)
+	Start(ctx context.Context, onMessage jmap.MessageHandler) error
+	SendReply(ctx context.Context, reply jmap.OutboundReply) (*string, error)
+	SendNewThread(ctx context.Context, msg jmap.OutboundMessage) (jmap.OutboundSent, error)
+	SetKeywords(ctx context.Context, messageID string, keywords map[string]*bool) error
+	MarkProcessed(ctx context.Context, msg jmap.InboundMessage) error
+	DownloadAttachment(ctx context.Context, msg jmap.InboundMessage, att jmap.InboundAttachment, destDir string) (string, error)
+	Close() error
+}
+
+// Compile-time check that *jmap.Client satisfies MailboxTransport.
+var _ MailboxTransport = (*jmap.Client)(nil)
+
+// TurnRequest is passed to TurnHandler for each inbound message turn.
+type TurnRequest struct {
+	Channel            string
+	ThreadID           string
+	SessionID          string
+	Subject            string
+	Prompt             string
+	Message            jmap.InboundMessage
+	DownloadedFiles    []string
+	SkippedAttachments []string
+	IsFirstTurn        bool
+	ScratchDir         string
+}
+
+// TurnResponse is returned by TurnHandler after processing a turn.
+type TurnResponse struct {
+	SessionID   string
+	Text        string
+	Attachments []jmap.OutboundAttachment
+	NoReply     bool
+}
+
+// TurnHandler processes a single serialized channel turn.
+type TurnHandler func(ctx context.Context, req TurnRequest) (TurnResponse, error)
+
+// GatewayConfig configures ChannelGateway.
+type GatewayConfig struct {
+	Cwd                 string
+	Channel             string
+	Provider            string
+	Model               string
+	Effort              string
+	ACPDirect           bool
+	ACPAgent            string
+	IdleTimeout         time.Duration
+	CatchupInterval     time.Duration
+	MaxRepliesPerWindow int
+	RateLimitWindow     time.Duration
+	ProcessBacklog      bool
+	MaxAttachmentBytes  int64
+}
+
+type threadQueue struct {
+	mu      sync.Mutex
+	pending []jmap.InboundMessage
+	running bool
+	notice  bool // whether rate-limit notice has already been sent in this burst
+}
+
+// ChannelGateway routes inbound messages from a MailboxTransport to serialized per-thread turns.
+type ChannelGateway struct {
+	transport MailboxTransport
+	store     *Store
+	guard     *InboundGuard
+	handler   TurnHandler
+	cfg       GatewayConfig
+	channel   string
+
+	mu      sync.Mutex
+	threads map[string]*threadQueue
+	wg      sync.WaitGroup
+}
+
+// NewGateway constructs a ChannelGateway.
+func NewGateway(
+	transport MailboxTransport,
+	store *Store,
+	guard *InboundGuard,
+	handler TurnHandler,
+	cfg GatewayConfig,
+) *ChannelGateway {
+	ch := strings.TrimSpace(cfg.Channel)
+	if ch == "" && transport != nil {
+		ch = strings.TrimSpace(transport.Name())
+	}
+	if ch == "" {
+		ch = "email"
+	}
+	if cfg.Cwd == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cfg.Cwd = home
+		} else {
+			cfg.Cwd = "."
+		}
+	}
+	if cfg.CatchupInterval <= 0 {
+		cfg.CatchupInterval = 5 * time.Minute
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 30 * time.Minute
+	}
+	if cfg.MaxRepliesPerWindow <= 0 {
+		cfg.MaxRepliesPerWindow = DefaultRateLimitReplies
+	}
+	if cfg.RateLimitWindow <= 0 {
+		cfg.RateLimitWindow = DefaultRateLimitWindow
+	}
+	return &ChannelGateway{
+		transport: transport,
+		store:     store,
+		guard:     guard,
+		handler:   handler,
+		cfg:       cfg,
+		channel:   ch,
+		threads:   make(map[string]*threadQueue),
+	}
+}
+
+// Channel returns the gateway channel name.
+func (g *ChannelGateway) Channel() string { return g.channel }
+
+// Run executes the full gateway lifecycle:
+// DiscoverSession -> CatchUp -> live Start loop + periodic catch-up -> clean shutdown on ctx cancellation.
+func (g *ChannelGateway) Run(ctx context.Context) error {
+	if g.transport == nil {
+		return fmt.Errorf("gateway transport is nil")
+	}
+	if g.store == nil {
+		return fmt.Errorf("gateway store is nil")
+	}
+	if g.guard == nil {
+		return fmt.Errorf("gateway guard is nil")
+	}
+	if g.handler == nil {
+		return fmt.Errorf("gateway turn handler is nil")
+	}
+
+	g.transport.SetKnownCheck(func(messageID string) bool {
+		known, err := g.store.IsInboundKnown(g.channel, messageID)
+		return err == nil && known
+	})
+	g.transport.SetUnknownFilter(func(ids []string) []string {
+		unknown, err := g.store.FilterUnknownInbound(g.channel, ids)
+		if err != nil {
+			return ids
+		}
+		return unknown
+	})
+
+	if _, err := g.store.ResetStaleWorkingThreads(g.channel); err != nil {
+		log.Printf("channels: reset stale working threads failed: %v", err)
+	}
+	if _, err := g.store.ResetQueuedInbound(g.channel); err != nil {
+		log.Printf("channels: reset queued inbound failed: %v", err)
+	}
+
+	if _, err := g.transport.DiscoverSession(ctx); err != nil {
+		return fmt.Errorf("discover session: %w", err)
+	}
+
+	if err := g.initialCatchUp(ctx); err != nil {
+		return err
+	}
+
+	// Start periodic catch-up loop alongside live push stream.
+	catchupCtx, cancelCatchup := context.WithCancel(ctx)
+	var catchupWG sync.WaitGroup
+	catchupWG.Add(1)
+	go func() {
+		defer catchupWG.Done()
+		g.periodicCatchUp(catchupCtx)
+	}()
+
+	startErr := g.transport.Start(ctx, g.HandleInbound)
+	cancelCatchup()
+	catchupWG.Wait()
+	g.Wait()
+	_ = g.transport.Close()
+
+	if ctx.Err() != nil {
+		return nil
+	}
+	return startErr
+}
+
+func (g *ChannelGateway) initialCatchUp(ctx context.Context) error {
+	initialized, err := g.store.IsChannelInitialized(g.channel)
+	if err != nil {
+		return fmt.Errorf("check channel initialized: %w", err)
+	}
+	if !initialized && !g.cfg.ProcessBacklog {
+		// Record baseline inbox messages as skipped so first startup does not reply to history.
+		_, err := g.transport.CatchUp(ctx, func(_ context.Context, msg jmap.InboundMessage) error {
+			ch := msg.Channel
+			if ch == "" {
+				ch = g.channel
+			}
+			_, _ = g.store.ClaimInbound(ch, msg.MessageID, msg.ThreadID, ExtractEmailAddress(msg.Sender), "skipped")
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("baseline catch-up: %w", err)
+		}
+		if err := g.store.MarkChannelInitialized(g.channel); err != nil {
+			return fmt.Errorf("mark channel initialized: %w", err)
+		}
+		return nil
+	}
+	if _, err := g.transport.CatchUp(ctx, g.HandleInbound); err != nil {
+		return fmt.Errorf("catch-up: %w", err)
+	}
+	if !initialized {
+		if err := g.store.MarkChannelInitialized(g.channel); err != nil {
+			return fmt.Errorf("mark channel initialized: %w", err)
+		}
+	}
+	return nil
+}
+
+func (g *ChannelGateway) periodicCatchUp(ctx context.Context) {
+	ticker := time.NewTicker(g.cfg.CatchupInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := g.transport.CatchUp(ctx, g.HandleInbound); err != nil && ctx.Err() == nil {
+				log.Printf("channels: periodic catch-up failed: %v", err)
+			}
+		}
+	}
+}
+
+// HandleInbound validates, deduplicates, and enqueues an inbound message onto its thread worker.
+func (g *ChannelGateway) HandleInbound(ctx context.Context, msg jmap.InboundMessage) error {
+	if msg.Channel == "" {
+		msg.Channel = g.channel
+	}
+	sender := ExtractEmailAddress(msg.Sender)
+	decision := g.guard.CheckInbound(msg)
+	if !decision.Allowed() {
+		log.Printf("channels: dropping message %s (%s): %s", msg.MessageID, decision.Action, decision.Reason)
+		if decision.Action == ActionIgnoreSelf || decision.Action == ActionIgnoreAuto {
+			_, _ = g.store.ClaimInbound(msg.Channel, msg.MessageID, msg.ThreadID, sender, "ignored")
+		} else {
+			_, _ = g.store.ClaimInbound(msg.Channel, msg.MessageID, msg.ThreadID, sender, "rejected")
+		}
+		return nil
+	}
+
+	claimed, err := g.store.ClaimInbound(msg.Channel, msg.MessageID, msg.ThreadID, sender, "queued")
+	if err != nil {
+		return fmt.Errorf("claim inbound %s: %w", msg.MessageID, err)
+	}
+	if !claimed {
+		return nil
+	}
+
+	g.enqueue(ctx, msg)
+	return nil
+}
+
+func (g *ChannelGateway) enqueue(ctx context.Context, msg jmap.InboundMessage) {
+	g.mu.Lock()
+	tq, ok := g.threads[msg.ThreadID]
+	if !ok {
+		tq = &threadQueue{}
+		g.threads[msg.ThreadID] = tq
+	}
+	g.mu.Unlock()
+
+	tq.mu.Lock()
+	tq.pending = append(tq.pending, msg)
+	shouldStart := !tq.running
+	if shouldStart {
+		tq.running = true
+		g.wg.Add(1)
+	}
+	tq.mu.Unlock()
+
+	if shouldStart {
+		go g.runThreadWorker(ctx, msg.ThreadID, tq)
+	}
+}
+
+func (g *ChannelGateway) runThreadWorker(ctx context.Context, threadID string, tq *threadQueue) {
+	defer g.wg.Done()
+	for {
+		tq.mu.Lock()
+		if len(tq.pending) == 0 {
+			tq.running = false
+			tq.mu.Unlock()
+			return
+		}
+		msg := tq.pending[0]
+		tq.pending = tq.pending[1:]
+		tq.mu.Unlock()
+
+		g.processMessage(ctx, threadID, tq, msg)
+	}
+}
+
+// Wait blocks until all currently queued per-thread worker goroutines finish.
+func (g *ChannelGateway) Wait() {
+	g.wg.Wait()
+}
+
+func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq *threadQueue, msg jmap.InboundMessage) {
+	ch := msg.Channel
+	if ch == "" {
+		ch = g.channel
+	}
+	sender := ExtractEmailAddress(msg.Sender)
+	subject := strings.TrimSpace(msg.Subject)
+
+	// Check outbound rate limit before running turn.
+	recent, err := g.store.CountRecentOutbound(ch, threadID, g.guard.RateLimitWindow(), time.Time{})
+	if err != nil {
+		log.Printf("channels: rate count failed for thread %s: %v", threadID, err)
+	} else {
+		rateDecision := g.guard.CheckOutboundRate(recent)
+		if !rateDecision.Allowed() {
+			log.Printf("channels: skipping turn for rate-limited thread %s: %s", threadID, rateDecision.Reason)
+			g.sendRateLimitNoticeOnce(ctx, tq, threadID, msg.MessageID, sender, subject)
+			_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+			return
+		}
+		tq.mu.Lock()
+		tq.notice = false
+		tq.mu.Unlock()
+	}
+
+	existing, err := g.store.GetThread(ch, threadID)
+	if err != nil {
+		log.Printf("channels: get thread %s failed: %v", threadID, err)
+	}
+	isFirstTurn := existing == nil
+	sessionID := ""
+	if existing != nil {
+		sessionID = existing.SessionID
+		if subject == "" {
+			subject = existing.Subject
+		}
+	}
+
+	title := NormalizeSessionTitle(subject, 60)
+	if existing != nil {
+		_ = g.store.SetThreadStatus(ch, threadID, "working", msg.MessageID, sender)
+	}
+
+	scratchDir := g.threadScratchDir(threadID)
+	downloaded, skipped := g.downloadAttachments(ctx, msg, scratchDir)
+
+	prompt := FormatInboundPrompt(msg, downloaded, skipped, isFirstTurn)
+	start := time.Now()
+	resp, turnErr := g.handler(ctx, TurnRequest{
+		Channel:            ch,
+		ThreadID:           threadID,
+		SessionID:          sessionID,
+		Subject:            subject,
+		Prompt:             prompt,
+		Message:            msg,
+		DownloadedFiles:    downloaded,
+		SkippedAttachments: skipped,
+		IsFirstTurn:        isFirstTurn,
+		ScratchDir:         scratchDir,
+	})
+	elapsed := time.Since(start)
+
+	if turnErr != nil {
+		log.Printf("channels: turn failed for thread %s message %s: %v", threadID, msg.MessageID, turnErr)
+		_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+		if existing != nil {
+			_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+		}
+		return
+	}
+
+	newSessionID := strings.TrimSpace(resp.SessionID)
+	if newSessionID == "" {
+		newSessionID = sessionID
+	}
+
+	// Send reply unless suppressed by NO_REPLY sentinel.
+	if !resp.NoReply && !IsNoReply(resp.Text) {
+		footer := formatTurnFooter(newSessionID, elapsed, g.cfg.ACPDirect)
+		htmlBody := RenderMarkdownHTML(resp.Text, footer)
+		inReplyTo := msg.MessageID
+		reply := jmap.OutboundReply{
+			ThreadID:    threadID,
+			InReplyTo:   &inReplyTo,
+			Text:        resp.Text,
+			HTML:        &htmlBody,
+			Attachments: resp.Attachments,
+		}
+		if subject != "" {
+			s := subject
+			reply.Subject = &s
+		}
+		if sender != "" {
+			r := sender
+			reply.Recipient = &r
+		}
+		sentID, sendErr := g.transport.SendReply(ctx, reply)
+		if sendErr != nil {
+			log.Printf("channels: send_reply failed for thread %s: %v", threadID, sendErr)
+			_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+			if existing != nil {
+				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+			}
+			return
+		}
+		providerID := ""
+		if sentID != nil {
+			providerID = *sentID
+		}
+		_ = g.store.RecordOutbound(ch, threadID, msg.MessageID, providerID)
+	}
+
+	if err := g.transport.MarkProcessed(ctx, msg); err != nil {
+		log.Printf("channels: mark_processed failed for %s: %v", msg.MessageID, err)
+	}
+	_ = g.store.MarkProcessed(ch, msg.MessageID)
+
+	if newSessionID != "" || isFirstTurn {
+		_, _ = g.store.UpsertThread(ch, threadID, newSessionID, title, msg.MessageID, sender, "idle")
+	} else {
+		_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+	}
+}
+
+func (g *ChannelGateway) sendRateLimitNoticeOnce(
+	ctx context.Context,
+	tq *threadQueue,
+	threadID, inReplyTo, recipient, subject string,
+) {
+	tq.mu.Lock()
+	if tq.notice {
+		tq.mu.Unlock()
+		return
+	}
+	tq.notice = true
+	tq.mu.Unlock()
+
+	limit := g.guard.MaxRepliesPerWindow()
+	win := FormatRateLimitWindow(g.guard.RateLimitWindow())
+	text := fmt.Sprintf(
+		"Reply circuit breaker tripped (%d replies in %s) — pausing replies on this thread until the window resets.",
+		limit, win,
+	)
+	htmlBody := RenderMarkdownHTML(text, "")
+	reply := jmap.OutboundReply{
+		ThreadID:  threadID,
+		InReplyTo: &inReplyTo,
+		Text:      text,
+		HTML:      &htmlBody,
+	}
+	if subject != "" {
+		reply.Subject = &subject
+	}
+	if recipient != "" {
+		reply.Recipient = &recipient
+	}
+	_, _ = g.transport.SendReply(ctx, reply)
+}
+
+func (g *ChannelGateway) threadScratchDir(threadID string) string {
+	safe := SanitizeFilename(threadID)
+	if safe == "" || safe == "attachment" {
+		safe = "thread"
+	}
+	return filepath.Join(g.cfg.Cwd, ".quartz_inbound", safe)
+}
+
+func (g *ChannelGateway) downloadAttachments(ctx context.Context, msg jmap.InboundMessage, destDir string) ([]string, []string) {
+	if len(msg.Attachments) == 0 {
+		return nil, nil
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		var skipped []string
+		for _, att := range msg.Attachments {
+			skipped = append(skipped, fmt.Sprintf("%s (mkdir failed: %v)", att.Filename, err))
+		}
+		return nil, skipped
+	}
+	var downloaded []string
+	var skipped []string
+	for _, att := range msg.Attachments {
+		if g.cfg.MaxAttachmentBytes > 0 && att.Size != nil && *att.Size > g.cfg.MaxAttachmentBytes {
+			limitMB := float64(g.cfg.MaxAttachmentBytes) / (1024 * 1024)
+			skipped = append(skipped, fmt.Sprintf("%s (exceeds %.0f MB limit)", att.Filename, limitMB))
+			continue
+		}
+		saved, err := g.transport.DownloadAttachment(ctx, msg, att, destDir)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (download failed: %v)", att.Filename, err))
+			continue
+		}
+		if saved == "" {
+			skipped = append(skipped, fmt.Sprintf("%s (skipped or exceeds size limit)", att.Filename))
+			continue
+		}
+		downloaded = append(downloaded, saved)
+	}
+	return downloaded, skipped
+}
+
+func formatTurnFooter(sessionID string, elapsed time.Duration, acpDirect bool) string {
+	if sessionID == "" {
+		return ""
+	}
+	var dur string
+	if elapsed < 10*time.Second {
+		dur = fmt.Sprintf("%.1fs", elapsed.Seconds())
+	} else {
+		dur = fmt.Sprintf("%ds", int(elapsed.Round(time.Second).Seconds()))
+	}
+	if acpDirect {
+		return fmt.Sprintf("session: %s · %s · agy -r %s", sessionID, dur, sessionID)
+	}
+	return fmt.Sprintf("session: %s · %s · quartz -r %s", sessionID, dur, sessionID)
+}

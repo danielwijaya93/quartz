@@ -1,0 +1,666 @@
+package channels
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/danielwijaya93/quartz/internal/jmap"
+	"github.com/danielwijaya93/quartz/internal/mailboxproxy"
+)
+
+// Compile-time check that both transports satisfy MailboxTransport.
+var (
+	_ MailboxTransport = (*jmap.Client)(nil)
+	_ MailboxTransport = (*mailboxproxy.Client)(nil)
+)
+
+func TestStoreSchemaCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+
+	// Seed database using the exact Python ChannelStore schema + sample rows.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(schemaSQL); err != nil {
+		t.Fatalf("exec python schema: %v", err)
+	}
+	if _, err := rawDB.Exec(`
+		INSERT INTO channel_meta (channel, initialized_at)
+		VALUES ('email', '2026-12-01T00:00:00+00:00');
+		INSERT INTO threads (channel, thread_id, session_id, subject, last_message_id, last_sender, status, created_at, updated_at)
+		VALUES ('email', 'T1', 'sess-abc', 'Hello Quartz', 'M1', 'daniel@example.com', 'working', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
+		INSERT INTO inbound_messages (channel, message_id, thread_id, sender, status, received_at, processed_at)
+		VALUES ('email', 'M1', 'T1', 'daniel@example.com', 'processed', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
+		INSERT INTO outbox (channel, thread_id, in_reply_to, provider_message_id, sent_at)
+		VALUES ('email', 'T1', 'M1', 'OUT1', ?);
+	`, unixSeconds(time.Now().Add(-2*time.Minute))); err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+	_ = rawDB.Close()
+
+	// Re-open with Go Store and verify zero-migration read/write compatibility.
+	s, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer s.Close()
+
+	initd, err := s.IsChannelInitialized("email")
+	if err != nil || !initd {
+		t.Fatalf("expected email initialized=true, got %v, err=%v", initd, err)
+	}
+	rec, err := s.GetThread("email", "T1")
+	if err != nil || rec == nil {
+		t.Fatalf("GetThread(T1) failed: %v %v", rec, err)
+	}
+	if rec.SessionID != "sess-abc" || rec.LastSender != "daniel@example.com" || rec.Subject != "Hello Quartz" {
+		t.Fatalf("unexpected thread record: %+v", rec)
+	}
+	bySess, err := s.GetThreadBySessionID("sess-abc")
+	if err != nil || bySess == nil || bySess.ThreadID != "T1" {
+		t.Fatalf("GetThreadBySessionID failed: %+v %v", bySess, err)
+	}
+
+	known, err := s.IsInboundKnown("email", "M1")
+	if err != nil || !known {
+		t.Fatalf("expected M1 known, got %v %v", known, err)
+	}
+	claimed, err := s.ClaimInbound("email", "M1", "T1", "daniel@example.com", "queued")
+	if err != nil || claimed {
+		t.Fatalf("expected duplicate claim M1 to return false, got %v %v", claimed, err)
+	}
+	unknown, err := s.FilterUnknownInbound("email", []string{"M1", "M2", "M3"})
+	if err != nil || len(unknown) != 2 || unknown[0] != "M2" || unknown[1] != "M3" {
+		t.Fatalf("unexpected unknown filter result: %v %v", unknown, err)
+	}
+
+	cnt, err := s.CountRecentOutbound("email", "T1", 5*time.Minute, time.Time{})
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 recent outbound, got %d %v", cnt, err)
+	}
+
+	reset, err := s.ResetStaleWorkingThreads("email")
+	if err != nil || reset != 1 {
+		t.Fatalf("expected 1 stale working thread reset, got %d %v", reset, err)
+	}
+	rec, _ = s.GetThread("email", "T1")
+	if rec.Status != "idle" {
+		t.Fatalf("expected thread status idle after reset, got %q", rec.Status)
+	}
+}
+
+func TestStoreLegacyMissingLastSenderAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "legacy.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(`
+		CREATE TABLE threads (
+			channel TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			last_message_id TEXT,
+			status TEXT NOT NULL DEFAULT 'idle',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (channel, thread_id)
+		);
+	`); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	_ = rawDB.Close()
+
+	s, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore on legacy db: %v", err)
+	}
+	defer s.Close()
+
+	now := time.Now()
+	_ = s.RecordOutboundAt("email", "T1", "M0", "OLD", now.Add(-8*24*time.Hour))
+	_ = s.RecordOutboundAt("email", "T1", "M1", "NEW", now.Add(-1*time.Minute))
+
+	pruned, err := s.PruneOldOutbox(7*24*time.Hour, now)
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected 1 pruned outbox row, got %d %v", pruned, err)
+	}
+	cnt, err := s.CountRecentOutbound("email", "T1", time.Hour, now)
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 remaining outbox row, got %d %v", cnt, err)
+	}
+
+	// BindOutboundThread
+	rec, err := s.BindOutboundThread("email", "T-out", "sess-out", "Status Report", "Alice@Example.com", "MID-1")
+	if err != nil {
+		t.Fatalf("BindOutboundThread: %v", err)
+	}
+	if rec.LastSender != "alice@example.com" || rec.SessionID != "sess-out" || rec.Status != "idle" {
+		t.Fatalf("unexpected bound thread: %+v", rec)
+	}
+	// ResetQueuedInbound
+	_, _ = s.ClaimInbound("email", "Q1", "T1", "a@b.com", "queued")
+	_, _ = s.ClaimInbound("email", "P1", "T1", "a@b.com", "processed")
+	n, err := s.ResetQueuedInbound("email")
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 queued reset, got %d %v", n, err)
+	}
+	if k, _ := s.IsInboundKnown("email", "Q1"); k {
+		t.Fatalf("Q1 should have been removed")
+	}
+	if k, _ := s.IsInboundKnown("email", "P1"); !k {
+		t.Fatalf("P1 should remain")
+	}
+}
+
+func TestInboundGuard(t *testing.T) {
+	g := NewInboundGuard(GuardConfig{
+		SelfAddress:         "Quartz@Example.Internal",
+		Allowlist:           []string{"Daniel@Example.com", "Ops@Example.Internal"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 3,
+		RateLimitWindow:     5 * time.Minute,
+		InternalDomains:     []string{"example.internal"},
+	})
+
+	base := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T1",
+		MessageID:       "M1",
+		Sender:          "Daniel Wijaya <daniel@example.com>",
+		Subject:         "hi",
+		Text:            "hello",
+		IsAuthenticated: true,
+		Headers:         map[string]string{},
+	}
+
+	if d := g.CheckInbound(base); !d.Allowed() {
+		t.Fatalf("expected allowed, got %+v", d)
+	}
+
+	// Self-loop
+	selfMsg := base
+	selfMsg.Sender = "quartz@example.internal"
+	if d := g.CheckInbound(selfMsg); d.Action != ActionIgnoreSelf {
+		t.Fatalf("expected IGNORE_SELF, got %+v", d)
+	}
+
+	// Auto messages
+	autoMsg := base
+	autoMsg.Sender = "noreply@example.com"
+	if d := g.CheckInbound(autoMsg); d.Action != ActionIgnoreAuto {
+		t.Fatalf("expected IGNORE_AUTO for noreply, got %+v", d)
+	}
+	autoHdr := base
+	autoHdr.Headers = map[string]string{"Auto-Submitted": "auto-replied"}
+	if d := g.CheckInbound(autoHdr); d.Action != ActionIgnoreAuto {
+		t.Fatalf("expected IGNORE_AUTO for header, got %+v", d)
+	}
+
+	// Spam
+	spamMsg := base
+	spamMsg.IsSpam = true
+	if d := g.CheckInbound(spamMsg); d.Action != ActionRejectSpam {
+		t.Fatalf("expected REJECT_SPAM, got %+v", d)
+	}
+
+	// Unauthenticated external sender
+	unauth := base
+	unauth.IsAuthenticated = false
+	if d := g.CheckInbound(unauth); d.Action != ActionRejectUnauthenticated {
+		t.Fatalf("expected REJECT_UNAUTHENTICATED, got %+v", d)
+	}
+
+	// Internal domain exception (no Authentication-Results header)
+	internalNoHdr := base
+	internalNoHdr.Sender = "ops@example.internal"
+	internalNoHdr.IsAuthenticated = false
+	internalNoHdr.Headers = map[string]string{}
+	if d := g.CheckInbound(internalNoHdr); !d.Allowed() {
+		t.Fatalf("expected internal domain exception allowed, got %+v", d)
+	}
+
+	// Internal domain with explicit failed Authentication-Results is NOT excused
+	internalFailHdr := internalNoHdr
+	internalFailHdr.Headers = map[string]string{"Authentication-Results": "spf=fail"}
+	if d := g.CheckInbound(internalFailHdr); d.Action != ActionRejectUnauthenticated {
+		t.Fatalf("expected REJECT_UNAUTHENTICATED when auth header present, got %+v", d)
+	}
+
+	// Untrusted sender
+	untrusted := base
+	untrusted.Sender = "mallory@evil.com"
+	if d := g.CheckInbound(untrusted); d.Action != ActionRejectUntrusted {
+		t.Fatalf("expected REJECT_UNTRUSTED, got %+v", d)
+	}
+
+	// Untrusted Reply-To
+	badRT := base
+	badRT.Headers = map[string]string{"Reply-To": "mallory@evil.com"}
+	if d := g.CheckInbound(badRT); d.Action != ActionRejectUntrusted {
+		t.Fatalf("expected REJECT_UNTRUSTED for Reply-To, got %+v", d)
+	}
+
+	// Rate limiting
+	if d := g.CheckOutboundRate(2); !d.Allowed() {
+		t.Fatalf("expected allowed under limit, got %+v", d)
+	}
+	if d := g.CheckOutboundRate(3); d.Action != ActionRateLimited {
+		t.Fatalf("expected RATE_LIMITED at limit, got %+v", d)
+	}
+	if FormatRateLimitWindow(5*time.Minute) != "5m" || FormatRateLimitWindow(time.Hour) != "1h" {
+		t.Fatalf("unexpected rate limit window formatting")
+	}
+
+	// Mid-turn abort classification
+	if g.ClassifyMidTurn("STOP!\n\n-- \nSent from my iPhone") != IntentAbort {
+		t.Fatalf("expected IntentAbort")
+	}
+	if g.ClassifyMidTurn("please check the logs too") != IntentNormal {
+		t.Fatalf("expected IntentNormal")
+	}
+}
+
+func TestFormatHelpers(t *testing.T) {
+	if got := NormalizeSessionTitle("Re: Fwd: Re:  Deploy   status  ", 60); got != "Deploy status" {
+		t.Fatalf("unexpected title: %q", got)
+	}
+	if got := NormalizeSessionTitle("Re: ", 60); got != "Email thread" {
+		t.Fatalf("unexpected empty title: %q", got)
+	}
+	if got := NormalizeSessionTitle("123456789012345", 10); got != "123456789…" {
+		t.Fatalf("unexpected truncated title: %q", got)
+	}
+	if !IsNoReply("") || !IsNoReply("  `NO_REPLY` ") || IsNoReply("hello") {
+		t.Fatalf("IsNoReply check failed")
+	}
+
+	msg := jmap.InboundMessage{
+		Channel: "email",
+		Sender:  "Daniel <Daniel@Example.com>",
+		Subject: `Check "build"`,
+		Text:    "Please fix it",
+	}
+	prompt := FormatInboundPrompt(msg, []string{"/tmp/a.png"}, []string{"big.zip (too large)"}, true)
+	if !strings.HasPrefix(prompt, `[channel:email from:daniel@example.com subject:"Check 'build'"]`+"\n\nPlease fix it") {
+		t.Fatalf("unexpected prompt:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "[attachments saved]\n- /tmp/a.png") {
+		t.Fatalf("missing attachment section:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "[Note: Attachment(s) skipped: big.zip (too large)]") {
+		t.Fatalf("missing skipped section:\n%s", prompt)
+	}
+
+	htmlOut := RenderMarkdownHTML("# Title\n\n**bold** and `code` <script>x</script>\n\n```diff\n+add\n-del\n@@ -1 +1 @@\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |", "session: s1 · 1.2s")
+	for _, want := range []string{
+		"<h1>Title</h1>",
+		"<strong>bold</strong>",
+		"&lt;script&gt;x&lt;/script&gt;",
+		"diff-add",
+		"diff-del",
+		"diff-hunk",
+		"<th",
+		"<td",
+		"session: s1 · 1.2s",
+		"prefers-color-scheme: dark",
+	} {
+		if !strings.Contains(htmlOut, want) {
+			t.Fatalf("expected HTML to contain %q, got:\n%s", want, htmlOut)
+		}
+	}
+}
+
+type mockTransport struct {
+	mu            sync.Mutex
+	name          string
+	selfAddress   string
+	isKnown       func(string) bool
+	filterUnknown func([]string) []string
+	catchupMsgs   []jmap.InboundMessage
+	liveCh        chan jmap.InboundMessage
+	sentReplies   []jmap.OutboundReply
+	sentNew       []jmap.OutboundMessage
+	processed     []string
+	discovered    bool
+	closed        bool
+	dlData        map[string][]byte
+}
+
+func newMockTransport(self string) *mockTransport {
+	return &mockTransport{
+		name:        "email",
+		selfAddress: self,
+		liveCh:      make(chan jmap.InboundMessage, 16),
+		dlData:      make(map[string][]byte),
+	}
+}
+
+func (m *mockTransport) Name() string        { return m.name }
+func (m *mockTransport) SelfAddress() string { return m.selfAddress }
+func (m *mockTransport) SetKnownCheck(fn func(string) bool) {
+	m.mu.Lock()
+	m.isKnown = fn
+	m.mu.Unlock()
+}
+func (m *mockTransport) SetUnknownFilter(fn func([]string) []string) {
+	m.mu.Lock()
+	m.filterUnknown = fn
+	m.mu.Unlock()
+}
+func (m *mockTransport) DiscoverSession(_ context.Context) (*jmap.Session, error) {
+	m.mu.Lock()
+	m.discovered = true
+	m.mu.Unlock()
+	return &jmap.Session{AccountID: "acct1"}, nil
+}
+func (m *mockTransport) CatchUp(ctx context.Context, onMessage jmap.MessageHandler) (int, error) {
+	m.mu.Lock()
+	msgs := append([]jmap.InboundMessage(nil), m.catchupMsgs...)
+	isKnown := m.isKnown
+	m.mu.Unlock()
+	count := 0
+	for _, msg := range msgs {
+		if isKnown != nil && isKnown(msg.MessageID) {
+			continue
+		}
+		if err := onMessage(ctx, msg); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+func (m *mockTransport) Start(ctx context.Context, onMessage jmap.MessageHandler) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case msg := <-m.liveCh:
+			if err := onMessage(ctx, msg); err != nil {
+				return err
+			}
+		}
+	}
+}
+func (m *mockTransport) SendReply(_ context.Context, reply jmap.OutboundReply) (*string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sentReplies = append(m.sentReplies, reply)
+	id := fmt.Sprintf("reply-%d", len(m.sentReplies))
+	return &id, nil
+}
+func (m *mockTransport) SendNewThread(_ context.Context, msg jmap.OutboundMessage) (jmap.OutboundSent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sentNew = append(m.sentNew, msg)
+	id := fmt.Sprintf("new-%d", len(m.sentNew))
+	return jmap.OutboundSent{ThreadID: "T-new", MessageID: &id}, nil
+}
+func (m *mockTransport) SetKeywords(_ context.Context, _ string, _ map[string]*bool) error {
+	return nil
+}
+func (m *mockTransport) MarkProcessed(_ context.Context, msg jmap.InboundMessage) error {
+	m.mu.Lock()
+	m.processed = append(m.processed, msg.MessageID)
+	m.mu.Unlock()
+	return nil
+}
+func (m *mockTransport) DownloadAttachment(_ context.Context, _ jmap.InboundMessage, att jmap.InboundAttachment, destDir string) (string, error) {
+	m.mu.Lock()
+	data, ok := m.dlData[att.AttachmentID]
+	m.mu.Unlock()
+	if !ok {
+		return "", nil
+	}
+	dest := filepath.Join(destDir, SanitizeFilename(att.Filename))
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+func (m *mockTransport) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	return nil
+}
+
+func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	// Existing baseline message that should be skipped on first startup when ProcessBacklog=false.
+	mt.catchupMsgs = []jmap.InboundMessage{
+		{
+			Channel:         "email",
+			ThreadID:        "T-old",
+			MessageID:       "M-old",
+			Sender:          "daniel@example.com",
+			Subject:         "Old history",
+			Text:            "ignore me",
+			IsAuthenticated: true,
+		},
+	}
+	mt.dlData["att-1"] = []byte("hello attachment")
+
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress:         "quartz@example.internal",
+		Allowlist:           []string{"daniel@example.com"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 10,
+		RateLimitWindow:     5 * time.Minute,
+	})
+
+	var activeInThread int32
+	var maxActive int32
+	var mu sync.Mutex
+	var seenReqs []TurnRequest
+
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		cur := atomic.AddInt32(&activeInThread, 1)
+		for {
+			prev := atomic.LoadInt32(&maxActive)
+			if cur <= prev || atomic.CompareAndSwapInt32(&maxActive, prev, cur) {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+		atomic.AddInt32(&activeInThread, -1)
+
+		mu.Lock()
+		seenReqs = append(seenReqs, req)
+		mu.Unlock()
+
+		if strings.Contains(req.Prompt, "quiet") {
+			return TurnResponse{SessionID: "sess-1", Text: "NO_REPLY"}, nil
+		}
+		return TurnResponse{
+			SessionID: "sess-1",
+			Text:      "Reply to: " + req.Message.Text,
+		}, nil
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
+		Cwd:             dir,
+		CatchupInterval: 10 * time.Second,
+		ProcessBacklog:  false,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- gw.Run(ctx)
+	}()
+
+	// Wait for discovery + baseline catch-up.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if initd, _ := store.IsChannelInitialized("email"); initd {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if initd, _ := store.IsChannelInitialized("email"); !initd {
+		t.Fatalf("channel was not initialized")
+	}
+	if known, _ := store.IsInboundKnown("email", "M-old"); !known {
+		t.Fatalf("expected M-old recorded as skipped")
+	}
+
+	// Send two concurrent messages on the same thread (M1 with attachment, M2 normal) + M3 NO_REPLY.
+	size := int64(len("hello attachment"))
+	mt.liveCh <- jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-live",
+		MessageID:       "M-1",
+		Sender:          "daniel@example.com",
+		Subject:         "Deploy",
+		Text:            "first",
+		IsAuthenticated: true,
+		Attachments: []jmap.InboundAttachment{
+			{AttachmentID: "att-1", Filename: "note.txt", ContentType: "text/plain", Size: &size},
+		},
+	}
+	mt.liveCh <- jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-live",
+		MessageID:       "M-2",
+		Sender:          "daniel@example.com",
+		Subject:         "Re: Deploy",
+		Text:            "second",
+		IsAuthenticated: true,
+	}
+	mt.liveCh <- jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-live",
+		MessageID:       "M-3",
+		Sender:          "daniel@example.com",
+		Subject:         "Re: Deploy",
+		Text:            "quiet",
+		IsAuthenticated: true,
+	}
+
+	// Wait until all 3 messages are marked processed in store.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mt.mu.Lock()
+		n := len(mt.processed)
+		mt.mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("gateway Run exited with error: %v", err)
+	}
+
+	if got := atomic.LoadInt32(&maxActive); got != 1 {
+		t.Fatalf("expected serialized per-thread execution (maxActive=1), got %d", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenReqs) != 3 {
+		t.Fatalf("expected 3 handled requests, got %d", len(seenReqs))
+	}
+	if !seenReqs[0].IsFirstTurn || len(seenReqs[0].DownloadedFiles) != 1 {
+		t.Fatalf("expected first turn with 1 downloaded attachment, got isFirst=%v files=%v", seenReqs[0].IsFirstTurn, seenReqs[0].DownloadedFiles)
+	}
+	if seenReqs[1].IsFirstTurn || seenReqs[1].SessionID != "sess-1" {
+		t.Fatalf("expected second turn to resume sess-1, got isFirst=%v session=%q", seenReqs[1].IsFirstTurn, seenReqs[1].SessionID)
+	}
+
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if len(mt.sentReplies) != 2 {
+		t.Fatalf("expected 2 outbound replies (3rd was NO_REPLY), got %d", len(mt.sentReplies))
+	}
+	if mt.sentReplies[0].InReplyTo == nil || *mt.sentReplies[0].InReplyTo != "M-1" {
+		t.Fatalf("expected InReplyTo=M-1, got %v", mt.sentReplies[0].InReplyTo)
+	}
+	if mt.sentReplies[0].Recipient == nil || *mt.sentReplies[0].Recipient != "daniel@example.com" {
+		t.Fatalf("expected Recipient=daniel@example.com, got %v", mt.sentReplies[0].Recipient)
+	}
+	if !mt.closed {
+		t.Fatalf("expected transport Close() called on shutdown")
+	}
+}
+
+func TestCLIStatusAndFlags(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	store, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_, _ = store.UpsertThread("email", "T-42", "sess-42", "Quarterly Update", "M-42", "daniel@example.com", "idle")
+	_ = store.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := RunCLI([]string{"status", "--state-db", dbPath}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
+	if code != 0 {
+		t.Fatalf("status exited %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "T-42") || !strings.Contains(stdout.String(), "sess-42") || !strings.Contains(stdout.String(), "Quarterly Update") {
+		t.Fatalf("unexpected status output:\n%s", stdout.String())
+	}
+
+	// Missing --inbox fails cleanly with code 2.
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{"email", "--transport", "mailbox-proxy", "--proxy-socket", "/tmp/none.sock"}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
+	if code != 2 || !strings.Contains(stderr.String(), "--inbox is required") {
+		t.Fatalf("expected exit 2 for missing --inbox, got %d: %s", code, stderr.String())
+	}
+
+	// Missing --allow fails cleanly with code 2.
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{
+		"email",
+		"--transport", "mailbox-proxy",
+		"--proxy-socket", "/tmp/none.sock",
+		"--inbox", "quartz@example.internal",
+		"--acp-direct",
+		"--acp-agent", "agy",
+		"--provider", "anthropic",
+		"--model", "claude",
+		"--effort", "high",
+		"--max-replies-per-hour", "5",
+		"--require-auth=true",
+	}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
+	if code != 2 || !strings.Contains(stderr.String(), "--allow") {
+		t.Fatalf("expected exit 2 for missing --allow, got %d: %s", code, stderr.String())
+	}
+
+	// send missing --subject fails cleanly with code 2.
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{"send", "--inbox", "quartz@example.internal", "--to", "daniel@example.com"}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
+	if code != 2 || !strings.Contains(stderr.String(), "--subject is required") {
+		t.Fatalf("expected exit 2 for missing --subject, got %d: %s", code, stderr.String())
+	}
+}
