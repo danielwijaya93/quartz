@@ -151,7 +151,28 @@ func (e *CompletionEngine) Complete(textBeforeCursor string) []CompletionCandida
 			}
 		}
 		sort.Slice(out, func(i, j int) bool {
-			return out[i].Value < out[j].Value
+			li := strings.ToLower(out[i].Value)
+			lj := strings.ToLower(out[j].Value)
+			if prefix != "/" {
+				iExact := li == prefix
+				jExact := lj == prefix
+				if iExact != jExact {
+					return iExact
+				}
+			}
+			iSkill := strings.HasPrefix(out[i].Meta, "[skill]")
+			jSkill := strings.HasPrefix(out[j].Meta, "[skill]")
+			if iSkill != jSkill {
+				return !iSkill // built-in commands always above skills
+			}
+			if !iSkill {
+				ri := slashCommandRank(li)
+				rj := slashCommandRank(lj)
+				if ri != rj {
+					return ri < rj
+				}
+			}
+			return li < lj
 		})
 		return out
 	}
@@ -196,6 +217,33 @@ func (e *CompletionEngine) Complete(textBeforeCursor string) []CompletionCandida
 		}
 	}
 	return out
+}
+
+// slashCommandOrder defines the ergonomic tier ordering for built-in slash commands:
+// 1) Daily controls, 2) Workspace & tools, 3) Inspect, auth & meta.
+// Skills are always grouped after all built-in commands (sorted A-Z).
+var slashCommandOrder = []string{
+	// Tier 1: Daily controls
+	"/model", "/effort", "/settings", "/theme", "/continue", "/session", "/compact", "/reset",
+	// Tier 2: Workspace & tools
+	"/diff", "/attach", "/jobs", "/schedule", "/cron", "/mcp", "/todo", "/scratch",
+	// Tier 3: Inspect, auth & meta
+	"/usage", "/rename", "/prompt", "/helpers", "/verbose", "/trace", "/login", "/logout", "/help", "/exit", "/quit",
+}
+
+var slashCommandRankMap = func() map[string]int {
+	m := make(map[string]int, len(slashCommandOrder))
+	for i, cmd := range slashCommandOrder {
+		m[cmd] = i
+	}
+	return m
+}()
+
+func slashCommandRank(cmd string) int {
+	if r, ok := slashCommandRankMap[cmd]; ok {
+		return r
+	}
+	return len(slashCommandOrder)
 }
 
 func (e *CompletionEngine) discoveredSkills() []core.SkillEntry {

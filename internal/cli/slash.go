@@ -858,32 +858,39 @@ func formatModel(provider, model string) string {
 }
 
 func helpText() string {
-	return strings.TrimSpace(`Available commands:
-  /login [prov]              Log in to a provider (OAuth or API key)
-  /logout [prov]             Log out and remove stored provider credentials
+	return strings.TrimSpace(`Daily Controls:
   /model [model] [effort]    Choose provider, model, and reasoning effort
   /effort [level]            Set reasoning effort for the current model
   /settings [...]            Show or update user preferences (~/.quartz/config.json)
   /theme [name]              Switch the colour theme
-  /mcp [...]                 List, add, remove, enable, or disable MCP servers
-  /session                   Show active session ID and file paths
   /continue [id | name]      Pick and resume a previous session in this directory
-  /rename <name | clear>     Name or rename the current session
-  /usage                     Show session token & cost usage
+  /session                   Show active session ID and file paths
   /compact [focus]           Summarize older conversation messages to free context
-  /prompt                    Show the assembled system prompt
   /reset                     Clear history, start a new session, and restart the kernel
-  /scratch [clear]           Show or clear the active session's scratch folder
+
+Workspace & Tools:
+  /diff [--staged | <path>]  Show git diff for the current workspace
   /attach [path]             Attach an image, audio, video, or PDF file
-  /helpers                   List available REPL helper functions
   /jobs                      List, tail, or kill background jobs
   /schedule [...]            Schedule or cancel recurring prompts (alias: /cron)
+  /mcp [...]                 List, add, remove, enable, or disable MCP servers
   /todo [clear]              Show or clear the active task checklist
-  /trace [...]               Inspect or toggle turn tracing
+  /scratch [clear]           Show or clear the active session's scratch folder
+
+Inspect, Auth & Meta:
+  /usage                     Show session token & cost usage
+  /rename <name | clear>     Name or rename the current session
+  /prompt                    Show the assembled system prompt
+  /helpers                   List available REPL helper functions
   /verbose [on | off]        Toggle verbose cell code/output panels
-  /diff [--staged | <path>]  Show git diff for the current workspace
+  /trace [...]               Inspect or toggle turn tracing
+  /login [prov]              Log in to a provider (OAuth or API key)
+  /logout [prov]             Log out and remove stored provider credentials
   /help                      Show available slash commands
   /exit, /quit               Exit the agent
+
+Skills:
+  /<skill-name> [args]       Run any skill from ~/.agents/skills (type / to browse)
 
 Keybindings:
   Enter            Submit prompt or steer running turn
