@@ -19,6 +19,7 @@ type ServerConfig struct {
 	Command   string            `json:"command,omitempty"`
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
 	URL       string            `json:"url,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	Disabled  bool              `json:"disabled,omitempty"`
@@ -34,6 +35,7 @@ type rawServerConfig struct {
 	Command   string            `json:"command,omitempty"`
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
 	URL       string            `json:"url,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	Enabled   *bool             `json:"enabled,omitempty"`
@@ -135,6 +137,7 @@ func loadConfigFile(path string) (map[string]ServerConfig, error) {
 			Command:   cmd,
 			Args:      expandSlice(entry.Args),
 			Env:       expandMap(entry.Env),
+			Cwd:       expandEnvVars(entry.Cwd),
 			URL:       url,
 			Headers:   expandMap(entry.Headers),
 			Disabled:  disabled,

@@ -30,8 +30,12 @@ func RunSubcommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		return runAuthCmd(args, stdout, stderr, "")
 	case "config":
 		return runConfigCmd(args, stdout, stderr, "")
+	case "mcp":
+		return runMCPCmd(args, stdout, stderr, "")
+	case "acp":
+		return runACPCmd(args, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "Error: unknown subcommand %q (expected sessions, auth, or config)\n", cmd)
+		fmt.Fprintf(stderr, "Error: unknown subcommand %q (expected sessions, auth, config, mcp, or acp)\n", cmd)
 		return 2
 	}
 }
@@ -211,7 +215,7 @@ func runSessionsCmd(args []string, stdout, stderr io.Writer, sessionsDir string)
 		}
 		return 0
 
-	case "delete":
+	case "delete", "logout":
 		if len(rest) < 1 {
 			fmt.Fprintln(stderr, "Usage: quartz sessions delete <id>")
 			return 2
@@ -246,7 +250,7 @@ func runSessionsCmd(args []string, stdout, stderr io.Writer, sessionsDir string)
 
 func runAuthCmd(args []string, stdout, stderr io.Writer, authPath string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: quartz auth <list|set <provider> <api-key> [--base-url <url>]|delete <provider>>")
+		fmt.Fprintln(stderr, "Usage: quartz auth <list|status|set <provider> <api-key> [--base-url <url>]|login <provider> <api-key>|delete|logout <provider>>")
 		return 2
 	}
 	store := auth.NewStore(authPath)
@@ -254,7 +258,7 @@ func runAuthCmd(args []string, stdout, stderr io.Writer, authPath string) int {
 	rest := args[1:]
 
 	switch action {
-	case "list":
+	case "list", "status":
 		all, err := store.LoadAll()
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: load auth: %v\n", err)
@@ -279,7 +283,7 @@ func runAuthCmd(args []string, stdout, stderr io.Writer, authPath string) int {
 		}
 		return 0
 
-	case "set":
+	case "set", "login":
 		var (
 			baseURL    string
 			positional []string
@@ -316,7 +320,7 @@ func runAuthCmd(args []string, stdout, stderr io.Writer, authPath string) int {
 		fmt.Fprintf(stdout, "Saved credentials for %s\n", provider)
 		return 0
 
-	case "delete":
+	case "delete", "logout":
 		if len(rest) < 1 {
 			fmt.Fprintln(stderr, "Usage: quartz auth delete <provider>")
 			return 2
@@ -335,7 +339,7 @@ func runAuthCmd(args []string, stdout, stderr io.Writer, authPath string) int {
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "Error: unknown auth action %q (expected list, set, or delete)\n", action)
+		fmt.Fprintf(stderr, "Error: unknown auth action %q (expected list, status, set, login, delete, or logout)\n", action)
 		return 2
 	}
 }
@@ -420,7 +424,7 @@ func writeConfigMap(path string, m map[string]any) error {
 
 func isValidEffort(e string) bool {
 	switch strings.ToLower(strings.TrimSpace(e)) {
-	case "low", "medium", "high", "max":
+	case "low", "medium", "high", "xhigh", "max":
 		return true
 	default:
 		return false
@@ -455,6 +459,23 @@ func runConfigCmd(args []string, stdout, stderr io.Writer, configPath string) in
 		}
 		return 0
 
+	case "get":
+		if len(rest) < 1 {
+			fmt.Fprintln(stderr, "Usage: quartz config get <key>")
+			return 2
+		}
+		m, err := readConfigMap(configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: read config %s: %v\n", configPath, err)
+			return 1
+		}
+		key := strings.TrimSpace(rest[0])
+		if v, ok := m[key]; ok {
+			fmt.Fprintln(stdout, v)
+			return 0
+		}
+		return 1
+
 	case "set":
 		if len(rest) < 2 {
 			fmt.Fprintln(stderr, "Usage: quartz config set <provider|model|effort> <value>")
@@ -471,7 +492,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer, configPath string) in
 		case "effort":
 			val = strings.ToLower(val)
 			if !isValidEffort(val) {
-				fmt.Fprintf(stderr, "Error: invalid effort %q (expected low, medium, high, or max)\n", val)
+				fmt.Fprintf(stderr, "Error: invalid effort %q (expected low, medium, high, xhigh, or max)\n", val)
 				return 2
 			}
 		default:

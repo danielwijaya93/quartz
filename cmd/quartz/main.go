@@ -12,7 +12,7 @@ import (
 	"github.com/danielwijaya93/quartz/internal/sudo"
 )
 
-const version = "2.0.1"
+var version = "2.0.2"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `quartz %s (Go)
@@ -20,12 +20,14 @@ func usage() {
 Usage:
   quartz [--resume <id>] [--provider <p>] [--model <m>] [--effort <e>]  Launch interactive TUI
   quartz -p "<prompt>" [--resume <id>] [--json] [--acp]                 Run headless prompt
+  quartz mcp <list|show|add|remove|enable|disable|logout>               Manage MCP servers
+  quartz acp doctor [--cwd <dir>] [--json]                              Check external ACP agent
   quartz sessions [list|show <id>|delete <id>]                          Manage saved sessions
-  quartz auth <list|set <provider> <key>|delete <provider>>             Manage provider credentials
-  quartz config <show|set <key> <value>>                                View/update settings
+  quartz auth <list|status|set|login|delete|logout>                     Manage provider credentials
+  quartz config <show|get <key>|set <key> <value>>                      View/update settings
   quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel & proxies
   quartz sudo <broker|web|req|status|doctor|systemd>                    Biometric sudo broker
-  quartz --version
+  quartz --version | -V
 `, version)
 }
 
@@ -45,11 +47,11 @@ func main() {
 	}
 
 	switch args[0] {
-	case "-v", "--version", "version":
+	case "-v", "-V", "--version", "version":
 		fmt.Println(version)
 	case "-h", "--help", "help":
 		usage()
-	case "sessions", "auth", "config":
+	case "sessions", "auth", "config", "mcp", "acp":
 		os.Exit(cli.RunSubcommand(args[0], args[1:], os.Stdout, os.Stderr))
 	case "channel":
 		if len(args) < 2 {
