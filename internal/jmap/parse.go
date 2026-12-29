@@ -117,7 +117,10 @@ func resolveSessionFieldURL(baseURL string, rawValue any) string {
 	if err != nil {
 		return value
 	}
-	return base.ResolveReference(ref).String()
+	resolved := base.ResolveReference(ref).String()
+	// Restore RFC 6570 template braces percent-encoded by url.URL.String().
+	r := strings.NewReplacer("%7B", "{", "%7b", "{", "%7D", "}", "%7d", "}")
+	return r.Replace(resolved)
 }
 
 func expandURLTemplate(tmpl string, vars map[string]string) string {
@@ -764,6 +767,10 @@ func truthy(v any) bool {
 		return x != ""
 	case float64:
 		return x != 0
+	case map[string]any:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
 	case nil:
 		return false
 	default:
