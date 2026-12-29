@@ -87,6 +87,9 @@ type LoopConfig struct {
 	Stream               bool
 	Effort               string
 	Observer             *TurnObserver
+	// ExtraToolHandler optionally handles non-builtin tools (e.g. MCP tools).
+	// Return handled=false to fall through to the unknown-tool error.
+	ExtraToolHandler func(ctx context.Context, name, rawArgs string) (CellResult, bool, error)
 }
 
 // LoopResult summarizes the outcome of AgentLoop.
@@ -247,7 +250,7 @@ func AgentLoop(
 				return LoopResult{Messages: msgs, Turns: turn, LastPromptTokens: lastPromptTokens, Usage: totalUsage}, err
 			}
 
-			res, inputLabel, callErr := execToolCall(ctx, exec, tc, cfg.DefaultCellTimeout, cfg.MaxCellTimeout)
+			res, inputLabel, callErr := execToolCall(ctx, exec, tc, cfg.DefaultCellTimeout, cfg.MaxCellTimeout, cfg.ExtraToolHandler)
 			if inputLabel != "" {
 				obs.toolCall(tc.ID, inputLabel)
 			}
@@ -292,6 +295,7 @@ func execToolCall(
 	tc ToolCall,
 	defaultTimeout time.Duration,
 	maxTimeout time.Duration,
+	extraHandler func(ctx context.Context, name, rawArgs string) (CellResult, bool, error),
 ) (CellResult, string, error) {
 	if exec == nil {
 		return CellResult{OK: false, Stderr: "no executor configured"}, "", nil
@@ -338,6 +342,12 @@ func execToolCall(
 		return res, command, err
 
 	default:
+		if extraHandler != nil {
+			res, handled, err := extraHandler(ctx, tc.Function.Name, rawArgs)
+			if handled {
+				return res, rawArgs, err
+			}
+		}
 		return CellResult{
 			OK:     false,
 			Stderr: fmt.Sprintf("Unknown tool: %s. Available tools: python, bash.", tc.Function.Name),

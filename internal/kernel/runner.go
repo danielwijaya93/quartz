@@ -1,12 +1,15 @@
 package kernel
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,15 +45,24 @@ type ExecOptions struct {
 	Env            []string
 }
 
+// ImageOutput holds an image emitted by view_image() during a Python cell.
+type ImageOutput struct {
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_b64"`
+	Label      string `json:"label"`
+}
+
 // ExecResult holds the outcome and bounded output of a cell or bash execution.
 type ExecResult struct {
-	OK        bool          `json:"ok"`
-	ExitCode  int           `json:"exit_code"`
-	Stdout    string        `json:"stdout"`
-	Stderr    string        `json:"stderr"`
-	TimedOut  bool          `json:"timed_out"`
-	Truncated bool          `json:"truncated"`
-	Duration  time.Duration `json:"duration"`
+	OK          bool          `json:"ok"`
+	ExitCode    int           `json:"exit_code"`
+	Stdout      string        `json:"stdout"`
+	Stderr      string        `json:"stderr"`
+	TimedOut    bool          `json:"timed_out"`
+	Truncated   bool          `json:"truncated"`
+	Duration    time.Duration `json:"duration"`
+	Attachments []string      `json:"attachments,omitempty"`
+	Images      []ImageOutput `json:"images,omitempty"`
 }
 
 // FormatForModel formats execution output concisely for an LLM tool result.
@@ -113,13 +125,87 @@ func (r *Runner) ExecCell(ctx context.Context, code string, opts ExecOptions) (*
 		scratchDir = r.cfg.ScratchDir
 	}
 
+	helpersRoot, err := EnsureHelpersDir()
+	if err != nil {
+		return nil, err
+	}
+
+	sidecarDir, err := os.MkdirTemp("", "quartz-cell-sidecar-*")
+	if err != nil {
+		return nil, fmt.Errorf("kernel: create sidecar dir: %w", err)
+	}
+	defer os.RemoveAll(sidecarDir)
+
+	attachFile := filepath.Join(sidecarDir, "attach.jsonl")
+	imageFile := filepath.Join(sidecarDir, "images.jsonl")
+
 	argv := append([]string(nil), r.cfg.PythonCmd...)
 	argv = append(argv, "-")
 
 	env := r.buildEnv(scratchDir, opts.Env)
-	env = append(env, "PYTHONUNBUFFERED=1")
+	env = prependPythonPath(env, helpersRoot)
+	env = append(env,
+		"PYTHONUNBUFFERED=1",
+		"QUARTZ_CELL_ATTACH_FILE="+attachFile,
+		"QUARTZ_CELL_IMAGE_FILE="+imageFile,
+	)
 
-	return r.runSubprocess(ctx, argv, strings.NewReader(code), cwd, env, timeout, maxBytes)
+	script := buildCellScript(code)
+	res, err := r.runSubprocess(ctx, argv, strings.NewReader(script), cwd, env, timeout, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	res.Attachments = readAttachmentSidecar(attachFile)
+	res.Images = readImageSidecar(imageFile)
+	return res, nil
+}
+
+func readAttachmentSidecar(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var out []string
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err == nil && entry.Path != "" {
+			out = append(out, entry.Path)
+		}
+	}
+	return out
+}
+
+func readImageSidecar(path string) []ImageOutput {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var out []ImageOutput
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var img ImageOutput
+		if err := json.Unmarshal([]byte(line), &img); err == nil && img.DataBase64 != "" {
+			out = append(out, img)
+		}
+	}
+	return out
 }
 
 // ExecBash runs a shell command in its own process group with timeout kill and

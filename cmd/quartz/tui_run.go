@@ -108,7 +108,7 @@ func runInteractiveTUI(args []string) int {
 		},
 		RunTurn: func(turnCtx context.Context, input string, obs *core.TurnObserver) (string, error) {
 			msgs = append(msgs, core.TextMessage(core.RoleUser, input))
-			res, err := core.AgentLoop(turnCtx, providerAdapter{p: prov}, kernelAdapter{
+			res, err := core.AgentLoop(turnCtx, providerAdapter{p: prov}, &kernelAdapter{
 				r:          runner,
 				cwd:        cwd,
 				scratchDir: cwd,

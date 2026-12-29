@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -188,6 +189,28 @@ func RunCLI(args []string, deps CLIDeps) int {
 	}
 }
 
+func loadDefaultAckAfterSeconds() float64 {
+	const fallback = 300.0
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fallback
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".quartz", "config.json"))
+	if err != nil {
+		return fallback
+	}
+	var cfg struct {
+		EmailAckAfterSeconds *float64 `json:"email_ack_after_seconds"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil || cfg.EmailAckAfterSeconds == nil {
+		return fallback
+	}
+	if *cfg.EmailAckAfterSeconds < 0 {
+		return 0
+	}
+	return *cfg.EmailAckAfterSeconds
+}
+
 func runEmailCmd(args []string, deps CLIDeps) int {
 	fs := flag.NewFlagSet("channel email", flag.ContinueOnError)
 	fs.SetOutput(deps.Stderr)
@@ -210,9 +233,11 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 		allowUnauth     bool
 		idleMinutes     float64
 		catchupSeconds  float64
+		ackAfterSeconds float64
 		processBacklog  bool
 	)
 	home, _ := os.UserHomeDir()
+	defaultAckAfter := loadDefaultAckAfterSeconds()
 	fs.Var(&allow, "allow", "Allowed sender email address (repeatable)")
 	fs.Var(&internalDomains, "internal-domain", "Internal domain whose mail may lack Authentication-Results (repeatable)")
 	fs.StringVar(&cwd, "cwd", home, "Working directory for sessions")
@@ -228,6 +253,7 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 	fs.BoolVar(&allowUnauth, "allow-unauthenticated", false, "Allow messages lacking authentication checks (UNSAFE)")
 	fs.Float64Var(&idleMinutes, "idle-minutes", 30.0, "Idle timeout in minutes")
 	fs.Float64Var(&catchupSeconds, "catchup-seconds", 300.0, "Periodic catch-up poll interval in seconds")
+	fs.Float64Var(&ackAfterSeconds, "ack-after", defaultAckAfter, "Send an interim ack email after N seconds if a turn is still running (0 disables)")
 	fs.BoolVar(&processBacklog, "process-backlog", false, "Process existing inbox history on first startup")
 
 	if err := fs.Parse(args); err != nil {
@@ -262,6 +288,11 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 		maxAttBytes = max(1, int64(tf.maxAttachmentMB*1024*1024))
 	}
 
+	var ackAfter time.Duration
+	if ackAfterSeconds > 0 && !math.IsNaN(ackAfterSeconds) && !math.IsInf(ackAfterSeconds, 0) {
+		ackAfter = time.Duration(ackAfterSeconds * float64(time.Second))
+	}
+
 	cfg := GatewayConfig{
 		Cwd:                 cwd,
 		Channel:             "email",
@@ -272,6 +303,7 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 		ACPAgent:            acpAgent,
 		IdleTimeout:         time.Duration(idleMinutes * float64(time.Minute)),
 		CatchupInterval:     time.Duration(catchupSeconds * float64(time.Second)),
+		AckAfter:            ackAfter,
 		MaxRepliesPerWindow: maxReplies,
 		RateLimitWindow:     time.Duration(rateWindowSecs * float64(time.Second)),
 		ProcessBacklog:      processBacklog,

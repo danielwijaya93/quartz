@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -662,5 +663,222 @@ func TestCLIStatusAndFlags(t *testing.T) {
 	code = RunCLI([]string{"send", "--inbox", "quartz@example.internal", "--to", "daniel@example.com"}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
 	if code != 2 || !strings.Contains(stderr.String(), "--subject is required") {
 		t.Fatalf("expected exit 2 for missing --subject, got %d: %s", code, stderr.String())
+	}
+}
+
+func TestGatewayInterimAckTimerFiresOnce(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress:         "quartz@example.internal",
+		Allowlist:           []string{"daniel@example.com"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 10,
+		RateLimitWindow:     5 * time.Minute,
+	})
+
+	handler := func(_ context.Context, _ TurnRequest) (TurnResponse, error) {
+		time.Sleep(150 * time.Millisecond)
+		return TurnResponse{SessionID: "sess-ack", Text: "Final answer"}, nil
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
+		Cwd:             dir,
+		AckAfter:        50 * time.Millisecond,
+		CatchupInterval: 10 * time.Second,
+	})
+
+	msg := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-ack-slow",
+		MessageID:       "M-ack-1",
+		Sender:          "daniel@example.com",
+		Subject:         "Slow job",
+		Text:            "run something slow",
+		IsAuthenticated: true,
+	}
+	if err := gw.HandleInbound(context.Background(), msg); err != nil {
+		t.Fatalf("HandleInbound: %v", err)
+	}
+	gw.Wait()
+
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if len(mt.sentReplies) != 2 {
+		t.Fatalf("expected 2 replies (1 interim ack + 1 final), got %d: %+v", len(mt.sentReplies), mt.sentReplies)
+	}
+	ack := mt.sentReplies[0]
+	if !strings.Contains(ack.Text, "Still working") {
+		t.Fatalf("expected interim ack text, got %q", ack.Text)
+	}
+	if ack.ThreadID != "T-ack-slow" || ack.InReplyTo == nil || *ack.InReplyTo != "M-ack-1" {
+		t.Fatalf("unexpected ack threading: thread=%q inReplyTo=%v", ack.ThreadID, ack.InReplyTo)
+	}
+	if mt.sentReplies[1].Text != "Final answer" {
+		t.Fatalf("expected final answer second, got %q", mt.sentReplies[1].Text)
+	}
+}
+
+func TestGatewayInterimAckCancelledOnFastTurn(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress:         "quartz@example.internal",
+		Allowlist:           []string{"daniel@example.com"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 10,
+		RateLimitWindow:     5 * time.Minute,
+	})
+
+	handler := func(_ context.Context, _ TurnRequest) (TurnResponse, error) {
+		time.Sleep(10 * time.Millisecond)
+		return TurnResponse{SessionID: "sess-fast", Text: "Quick answer"}, nil
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
+		Cwd:             dir,
+		AckAfter:        200 * time.Millisecond,
+		CatchupInterval: 10 * time.Second,
+	})
+
+	msg := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-ack-fast",
+		MessageID:       "M-ack-2",
+		Sender:          "daniel@example.com",
+		Subject:         "Fast job",
+		Text:            "ping",
+		IsAuthenticated: true,
+	}
+	if err := gw.HandleInbound(context.Background(), msg); err != nil {
+		t.Fatalf("HandleInbound: %v", err)
+	}
+	gw.Wait()
+
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if len(mt.sentReplies) != 1 {
+		t.Fatalf("expected exactly 1 reply (0 interim acks), got %d", len(mt.sentReplies))
+	}
+	if mt.sentReplies[0].Text != "Quick answer" {
+		t.Fatalf("unexpected reply text: %q", mt.sentReplies[0].Text)
+	}
+}
+
+func TestGatewayInboundImageAndOutboundAttachments(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	// Minimal valid 1x1 PNG bytes.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	outPath := filepath.Join(dir, "report.png")
+	if err := os.WriteFile(outPath, pngBytes, 0o600); err != nil {
+		t.Fatalf("write outPath: %v", err)
+	}
+
+	mt := newMockTransport("quartz@example.internal")
+	mt.dlData["img-1"] = pngBytes
+	mt.dlData["txt-1"] = []byte("plain notes")
+
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress:         "quartz@example.internal",
+		Allowlist:           []string{"daniel@example.com"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 10,
+		RateLimitWindow:     5 * time.Minute,
+	})
+
+	var gotReq TurnRequest
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		gotReq = req
+		return TurnResponse{
+			SessionID: "sess-att",
+			Text:      "Here is the chart",
+			Attachments: []jmap.OutboundAttachment{
+				{Path: outPath}, // ContentType and Filename intentionally empty
+			},
+		}, nil
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
+		Cwd:             dir,
+		CatchupInterval: 10 * time.Second,
+	})
+
+	imgSize := int64(len(pngBytes))
+	txtSize := int64(len("plain notes"))
+	msg := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-img",
+		MessageID:       "M-img-1",
+		Sender:          "daniel@example.com",
+		Subject:         "Image test",
+		Text:            "see attached",
+		IsAuthenticated: true,
+		Attachments: []jmap.InboundAttachment{
+			{AttachmentID: "img-1", Filename: "shot.png", ContentType: "image/png", Size: &imgSize},
+			{AttachmentID: "txt-1", Filename: "notes.txt", ContentType: "text/plain", Size: &txtSize},
+		},
+	}
+	if err := gw.HandleInbound(context.Background(), msg); err != nil {
+		t.Fatalf("HandleInbound: %v", err)
+	}
+	gw.Wait()
+
+	if len(gotReq.DownloadedFiles) != 2 {
+		t.Fatalf("expected 2 downloaded files saved in scratch dir, got %v", gotReq.DownloadedFiles)
+	}
+	if len(gotReq.Images) != 1 {
+		t.Fatalf("expected 1 InboundImage, got %d", len(gotReq.Images))
+	}
+	img := gotReq.Images[0]
+	if img.Filename != "shot.png" || img.MimeType != "image/png" {
+		t.Fatalf("unexpected image metadata: %+v", img)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(img.DataBase64)
+	if err != nil {
+		t.Fatalf("invalid base64: %v", err)
+	}
+	if !bytes.Equal(decoded, pngBytes) {
+		t.Fatalf("decoded PNG bytes mismatch")
+	}
+
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if len(mt.sentReplies) != 1 {
+		t.Fatalf("expected 1 reply, got %d", len(mt.sentReplies))
+	}
+	atts := mt.sentReplies[0].Attachments
+	if len(atts) != 1 {
+		t.Fatalf("expected 1 outbound attachment, got %d", len(atts))
+	}
+	if atts[0].Path != outPath || atts[0].Filename != "report.png" || atts[0].ContentType != "image/png" {
+		t.Fatalf("unexpected normalized outbound attachment: %+v", atts[0])
 	}
 }

@@ -2,8 +2,10 @@ package channels
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,20 @@ type MailboxTransport interface {
 // Compile-time check that *jmap.Client satisfies MailboxTransport.
 var _ MailboxTransport = (*jmap.Client)(nil)
 
+// MaxInboundImageBytes is the maximum size of an inbound raster image attachment
+// encoded into TurnRequest.Images (10 MiB).
+const MaxInboundImageBytes = 10 * 1024 * 1024
+
+// DefaultAckAfter is the default delay before sending an interim ack email.
+const DefaultAckAfter = 300 * time.Second
+
+// InboundImage holds a base64-encoded raster image attachment from an inbound message.
+type InboundImage struct {
+	Filename   string
+	MimeType   string
+	DataBase64 string
+}
+
 // TurnRequest is passed to TurnHandler for each inbound message turn.
 type TurnRequest struct {
 	Channel            string
@@ -43,6 +59,7 @@ type TurnRequest struct {
 	Message            jmap.InboundMessage
 	DownloadedFiles    []string
 	SkippedAttachments []string
+	Images             []InboundImage
 	IsFirstTurn        bool
 	ScratchDir         string
 }
@@ -69,6 +86,7 @@ type GatewayConfig struct {
 	ACPAgent            string
 	IdleTimeout         time.Duration
 	CatchupInterval     time.Duration
+	AckAfter            time.Duration
 	MaxRepliesPerWindow int
 	RateLimitWindow     time.Duration
 	ProcessBacklog      bool
@@ -375,10 +393,12 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	}
 
 	scratchDir := g.threadScratchDir(threadID)
-	downloaded, skipped := g.downloadAttachments(ctx, msg, scratchDir)
+	downloaded, skipped, images := g.downloadAttachments(ctx, msg, scratchDir)
 
 	prompt := FormatInboundPrompt(msg, downloaded, skipped, isFirstTurn)
 	start := time.Now()
+
+	stopAck := g.startAckTimer(ctx, threadID, msg.MessageID, sender, subject, sessionID)
 	resp, turnErr := g.handler(ctx, TurnRequest{
 		Channel:            ch,
 		ThreadID:           threadID,
@@ -388,9 +408,11 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		Message:            msg,
 		DownloadedFiles:    downloaded,
 		SkippedAttachments: skipped,
+		Images:             images,
 		IsFirstTurn:        isFirstTurn,
 		ScratchDir:         scratchDir,
 	})
+	stopAck()
 	elapsed := time.Since(start)
 
 	if turnErr != nil {
@@ -417,7 +439,7 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			InReplyTo:   &inReplyTo,
 			Text:        resp.Text,
 			HTML:        &htmlBody,
-			Attachments: resp.Attachments,
+			Attachments: normalizeOutboundAttachments(resp.Attachments),
 		}
 		if subject != "" {
 			s := subject
@@ -498,19 +520,125 @@ func (g *ChannelGateway) threadScratchDir(threadID string) string {
 	return filepath.Join(g.cfg.Cwd, ".quartz_inbound", safe)
 }
 
-func (g *ChannelGateway) downloadAttachments(ctx context.Context, msg jmap.InboundMessage, destDir string) ([]string, []string) {
+func (g *ChannelGateway) startAckTimer(
+	ctx context.Context,
+	threadID, inReplyTo, recipient, subject, sessionID string,
+) func() {
+	if g.cfg.AckAfter <= 0 || (inReplyTo == "" && recipient == "") {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		timer := time.NewTimer(g.cfg.AckAfter)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		ackText := "Still working on this — I'll send the full reply once it finishes."
+		if sessionID != "" {
+			ackText = fmt.Sprintf("Still working on this (session %s) — I'll send the full reply once it finishes.", sessionID)
+		}
+		htmlBody := RenderMarkdownHTML(ackText, "")
+		reply := jmap.OutboundReply{
+			ThreadID: threadID,
+			Text:     ackText,
+			HTML:     &htmlBody,
+		}
+		if inReplyTo != "" {
+			id := inReplyTo
+			reply.InReplyTo = &id
+		}
+		if subject != "" {
+			s := subject
+			reply.Subject = &s
+		}
+		if recipient != "" {
+			r := recipient
+			reply.Recipient = &r
+		}
+		if _, err := g.transport.SendReply(ctx, reply); err != nil {
+			log.Printf("channels: interim ack email failed for thread %s: %v", threadID, err)
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+func isAllowedImageMIME(mt string) bool {
+	switch mt {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveAttachmentMIME(contentType, pathOrName string) string {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	if ct != "" && ct != "application/octet-stream" {
+		return ct
+	}
+	if ext := filepath.Ext(pathOrName); ext != "" {
+		if guessed := mime.TypeByExtension(ext); guessed != "" {
+			if idx := strings.IndexByte(guessed, ';'); idx >= 0 {
+				guessed = strings.TrimSpace(guessed[:idx])
+			}
+			return strings.ToLower(guessed)
+		}
+	}
+	if ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+func normalizeOutboundAttachments(atts []jmap.OutboundAttachment) []jmap.OutboundAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]jmap.OutboundAttachment, len(atts))
+	for i, att := range atts {
+		if att.Filename == "" && att.Path != "" {
+			att.Filename = filepath.Base(att.Path)
+		}
+		if strings.TrimSpace(att.ContentType) == "" {
+			name := att.Filename
+			if name == "" {
+				name = att.Path
+			}
+			att.ContentType = resolveAttachmentMIME("", name)
+		}
+		out[i] = att
+	}
+	return out
+}
+
+func (g *ChannelGateway) downloadAttachments(ctx context.Context, msg jmap.InboundMessage, destDir string) ([]string, []string, []InboundImage) {
 	if len(msg.Attachments) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		var skipped []string
 		for _, att := range msg.Attachments {
 			skipped = append(skipped, fmt.Sprintf("%s (mkdir failed: %v)", att.Filename, err))
 		}
-		return nil, skipped
+		return nil, skipped, nil
 	}
 	var downloaded []string
 	var skipped []string
+	var images []InboundImage
 	for _, att := range msg.Attachments {
 		if g.cfg.MaxAttachmentBytes > 0 && att.Size != nil && *att.Size > g.cfg.MaxAttachmentBytes {
 			limitMB := float64(g.cfg.MaxAttachmentBytes) / (1024 * 1024)
@@ -527,8 +655,22 @@ func (g *ChannelGateway) downloadAttachments(ctx context.Context, msg jmap.Inbou
 			continue
 		}
 		downloaded = append(downloaded, saved)
+
+		imgMIME := resolveAttachmentMIME(att.ContentType, saved)
+		if isAllowedImageMIME(imgMIME) {
+			info, statErr := os.Stat(saved)
+			if statErr == nil && !info.IsDir() && info.Size() <= MaxInboundImageBytes {
+				if data, readErr := os.ReadFile(saved); readErr == nil && len(data) <= MaxInboundImageBytes {
+					images = append(images, InboundImage{
+						Filename:   filepath.Base(saved),
+						MimeType:   imgMIME,
+						DataBase64: base64.StdEncoding.EncodeToString(data),
+					})
+				}
+			}
+		}
 	}
-	return downloaded, skipped
+	return downloaded, skipped, images
 }
 
 func formatTurnFooter(sessionID string, elapsed time.Duration, acpDirect bool) string {

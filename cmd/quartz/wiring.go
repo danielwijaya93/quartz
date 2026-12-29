@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielwijaya93/quartz/internal/acp"
 	"github.com/danielwijaya93/quartz/internal/auth"
 	"github.com/danielwijaya93/quartz/internal/channels"
 	"github.com/danielwijaya93/quartz/internal/core"
+	"github.com/danielwijaya93/quartz/internal/jmap"
 	"github.com/danielwijaya93/quartz/internal/kernel"
+	"github.com/danielwijaya93/quartz/internal/mcp"
 	"github.com/danielwijaya93/quartz/internal/providers"
 )
 
@@ -113,13 +117,23 @@ func (a providerAdapter) Complete(ctx context.Context, req core.CompletionReques
 }
 
 type kernelAdapter struct {
-	r          *kernel.Runner
-	cwd        string
-	scratchDir string
-	sessionID  string
+	r           *kernel.Runner
+	cwd         string
+	scratchDir  string
+	sessionID   string
+	mu          sync.Mutex
+	attachments []string
 }
 
-func (a kernelAdapter) ExecPython(ctx context.Context, code string, timeout time.Duration) (core.CellResult, error) {
+func (a *kernelAdapter) DrainAttachments() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := append([]string(nil), a.attachments...)
+	a.attachments = nil
+	return out
+}
+
+func (a *kernelAdapter) ExecPython(ctx context.Context, code string, timeout time.Duration) (core.CellResult, error) {
 	res, err := a.r.ExecCell(ctx, code, kernel.ExecOptions{
 		CWD:        a.cwd,
 		ScratchDir: a.scratchDir,
@@ -129,14 +143,28 @@ func (a kernelAdapter) ExecPython(ctx context.Context, code string, timeout time
 	if err != nil {
 		return core.CellResult{OK: false, Stderr: err.Error()}, err
 	}
+	if len(res.Attachments) > 0 {
+		a.mu.Lock()
+		a.attachments = append(a.attachments, res.Attachments...)
+		a.mu.Unlock()
+	}
+	imgs := make([]core.ImageAttachment, 0, len(res.Images))
+	for _, im := range res.Images {
+		imgs = append(imgs, core.ImageAttachment{
+			MimeType: im.MimeType,
+			Data:     im.DataBase64,
+			Label:    im.Label,
+		})
+	}
 	return core.CellResult{
 		OK:     res.OK,
 		Stdout: res.Stdout,
 		Stderr: res.Stderr,
+		Images: imgs,
 	}, nil
 }
 
-func (a kernelAdapter) ExecBash(ctx context.Context, cmd string, timeout time.Duration) (core.CellResult, error) {
+func (a *kernelAdapter) ExecBash(ctx context.Context, cmd string, timeout time.Duration) (core.CellResult, error) {
 	res, err := a.r.ExecBash(ctx, cmd, a.cwd, timeout)
 	if err != nil {
 		return core.CellResult{OK: false, Stderr: err.Error()}, err
@@ -243,6 +271,42 @@ func loadOrCreateSession(sessionID, cwd, sessionsDir string) (*core.Session, []c
 	return sess, nil, nil
 }
 
+func buildUserMessage(prompt string, images []channels.InboundImage) core.Message {
+	if len(images) == 0 {
+		return core.TextMessage(core.RoleUser, prompt)
+	}
+	parts := make([]core.ContentPart, 0, 1+len(images))
+	if prompt != "" {
+		parts = append(parts, core.ContentPart{Type: "text", Text: prompt})
+	}
+	for _, im := range images {
+		mime := im.MimeType
+		if mime == "" {
+			mime = "image/png"
+		}
+		parts = append(parts, core.ContentPart{
+			Type:     "image_url",
+			ImageURL: &core.ImageURL{URL: fmt.Sprintf("data:%s;base64,%s", mime, im.DataBase64)},
+		})
+	}
+	return core.MultimodalMessage(core.RoleUser, parts)
+}
+
+func mcpToolName(server, tool string) string {
+	clean := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	return "mcp__" + clean(server) + "__" + clean(tool)
+}
+
 func buildChannelDeps() channels.CLIDeps {
 	return channels.CLIDeps{
 		Stdout: os.Stdout,
@@ -267,34 +331,111 @@ func buildChannelDeps() channels.CLIDeps {
 			if cwd == "" {
 				cwd, _ = os.Getwd()
 			}
+			homeDir, _ := os.UserHomeDir()
+
+			var mcpPool *mcp.Pool
+			if mcpCfgs, err := mcp.LoadConfig(homeDir, cwd); err == nil && len(mcpCfgs) > 0 {
+				mcpPool = mcp.NewPool(mcpCfgs)
+			}
 
 			return func(ctx context.Context, req channels.TurnRequest) (channels.TurnResponse, error) {
 				sess, msgs, err := loadOrCreateSession(req.SessionID, cwd, sessionsDir)
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}
-				if len(msgs) == 0 {
-					msgs = append(msgs, core.TextMessage(core.RoleSystem,
-						"You are Quartz, a concise, capable coding and operations assistant replying via email. Use python or bash tools when needed."))
+
+				tools := core.DefaultTools()
+				mcpSummary := ""
+				mcpRoute := make(map[string]mcp.ToolSpec)
+				if mcpPool != nil {
+					listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					mcpTools, _ := mcpPool.ListAllTools(listCtx)
+					cancel()
+					if len(mcpTools) > 0 {
+						mcpSummary = mcp.FormatToolsSummary(mcpTools)
+						for _, t := range mcpTools {
+							alias := mcpToolName(t.Server, t.Name)
+							mcpRoute[alias] = t
+							params := t.InputSchema
+							if params == nil {
+								params = map[string]any{"type": "object", "properties": map[string]any{}}
+							}
+							tools = append(tools, core.ToolDef{
+								Type: "function",
+								Function: core.ToolFunctionDef{
+									Name:        alias,
+									Description: fmt.Sprintf("[MCP %s] %s", t.Server, t.Description),
+									Parameters:  params,
+								},
+							})
+						}
+					}
 				}
-				msgs = append(msgs, core.TextMessage(core.RoleUser, req.Prompt))
-				res, err := core.AgentLoop(ctx, providerAdapter{p: prov}, kernelAdapter{
+
+				if len(msgs) == 0 {
+					sysPrompt := core.BuildSystemPrompt(core.PromptOptions{
+						Cwd:             cwd,
+						ScratchDir:      req.ScratchDir,
+						Channel:         "email",
+						MCPToolsSummary: mcpSummary,
+						HomeDir:         homeDir,
+					})
+					msgs = append(msgs, core.TextMessage(core.RoleSystem, sysPrompt))
+				}
+				msgs = append(msgs, buildUserMessage(req.Prompt, req.Images))
+
+				ka := &kernelAdapter{
 					r:          runner,
 					cwd:        cwd,
 					scratchDir: req.ScratchDir,
 					sessionID:  sess.ID,
-				}, msgs, core.LoopConfig{
+				}
+				var extraHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
+				if len(mcpRoute) > 0 && mcpPool != nil {
+					extraHandler = func(tctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
+						spec, ok := mcpRoute[name]
+						if !ok {
+							return core.CellResult{}, false, nil
+						}
+						var args map[string]any
+						if strings.TrimSpace(rawArgs) != "" {
+							if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+								return core.CellResult{OK: false, Stderr: "invalid JSON args: " + err.Error()}, true, nil
+							}
+						}
+						res, err := mcpPool.CallTool(tctx, spec.Server, spec.Name, args)
+						if err != nil {
+							return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+						}
+						if res.IsError {
+							return core.CellResult{OK: false, Stderr: res.Text}, true, nil
+						}
+						return core.CellResult{OK: true, Stdout: res.Text}, true, nil
+					}
+				}
+
+				res, err := core.AgentLoop(ctx, providerAdapter{p: prov}, ka, msgs, core.LoopConfig{
 					Model:            modelID,
+					Tools:            tools,
 					Effort:           effort,
 					MaxContextTokens: ctxTokens,
+					ExtraToolHandler: extraHandler,
 				})
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}
 				_ = sess.SaveMessages(res.Messages, false)
+
+				var outAtts []jmap.OutboundAttachment
+				for _, p := range ka.DrainAttachments() {
+					outAtts = append(outAtts, jmap.OutboundAttachment{Path: p})
+				}
+				replyText := strings.TrimSpace(res.Text)
 				return channels.TurnResponse{
-					SessionID: sess.ID,
-					Text:      strings.TrimSpace(res.Text),
+					SessionID:   sess.ID,
+					Text:        replyText,
+					Attachments: outAtts,
+					NoReply:     replyText == "NO_REPLY",
 				}, nil
 			}, nil
 		},
@@ -320,7 +461,7 @@ func buildChannelDeps() channels.CLIDeps {
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}
-				msgs = append(msgs, core.TextMessage(core.RoleUser, req.Prompt))
+				msgs = append(msgs, buildUserMessage(req.Prompt, req.Images))
 				replyText, updatedMsgs, err := core.ACPLoop(ctx, acpAdapter{mgr: mgr}, sess, msgs, core.ACPLoopConfig{
 					Cwd:  cwd,
 					Mode: acpCfg.Mode,
