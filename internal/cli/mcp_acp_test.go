@@ -135,3 +135,28 @@ func TestACPDoctorMissingBinaryJSON(t *testing.T) {
 		t.Fatalf("expected found=false, got %+v", report)
 	}
 }
+
+func TestHeadlessFlagsParity(t *testing.T) {
+	var errBuf bytes.Buffer
+	f, err := parseHeadlessFlags([]string{
+		"-p", "hello",
+		"-r", "my-session",
+		"-c",
+		"--fork",
+		"--image", "a.png",
+		"--attach", "b.jpg",
+		"--verbose",
+		"--no-meter",
+		"--progress-every", "3",
+		"--effort", "xhigh",
+	}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseHeadlessFlags failed: %v (stderr=%q)", err, errBuf.String())
+	}
+	if f.prompt != "hello" || f.resume != "my-session" || !f.cont || !f.fork || !f.verbose || !f.noMeter || f.progressEvery != 3 || f.effort != "xhigh" {
+		t.Fatalf("unexpected parsed flags: %+v", f)
+	}
+	if len(f.images) != 2 || f.images[0] != "a.png" || f.images[1] != "b.jpg" {
+		t.Fatalf("unexpected images: %+v", f.images)
+	}
+}

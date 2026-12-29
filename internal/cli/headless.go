@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,16 +39,30 @@ type headlessDeps struct {
 	authPath     string
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
 type headlessFlags struct {
-	prompt   string
-	resume   string
-	provider string
-	model    string
-	effort   string
-	cwd      string
-	jsonOut  bool
-	useACP   bool
-	maxTurns int
+	prompt        string
+	resume        string
+	cont          bool
+	fork          bool
+	images        stringSliceFlag
+	provider      string
+	model         string
+	effort        string
+	cwd           string
+	jsonOut       bool
+	useACP        bool
+	verbose       bool
+	noMeter       bool
+	progressEvery int
+	maxTurns      int
 }
 
 // RunHeadless runs a single headless prompt turn (`quartz -p "<prompt>"`),
@@ -64,13 +80,22 @@ func parseHeadlessFlags(args []string, stderr io.Writer) (headlessFlags, error) 
 
 	fs.StringVar(&f.prompt, "p", "", "Prompt text (use '-' to read from stdin)")
 	fs.StringVar(&f.prompt, "prompt", "", "Prompt text (use '-' to read from stdin)")
-	fs.StringVar(&f.resume, "resume", "", "Resume an existing session ID")
+	fs.StringVar(&f.resume, "r", "", "Resume an existing session by ID or name")
+	fs.StringVar(&f.resume, "resume", "", "Resume an existing session by ID or name")
+	fs.BoolVar(&f.cont, "c", false, "Resume the most recent session")
+	fs.BoolVar(&f.cont, "continue", false, "Resume the most recent session")
+	fs.BoolVar(&f.fork, "fork", false, "Fork the resumed session into a new session ID")
+	fs.Var(&f.images, "image", "Attach an image file to the prompt (repeatable)")
+	fs.Var(&f.images, "attach", "Attach an image file to the prompt (repeatable)")
 	fs.StringVar(&f.provider, "provider", "", "LLM provider override")
 	fs.StringVar(&f.model, "model", "", "Model ID override")
-	fs.StringVar(&f.effort, "effort", "", "Reasoning effort override (low|medium|high|max)")
+	fs.StringVar(&f.effort, "effort", "", "Reasoning effort override (low|medium|high|xhigh|max)")
 	fs.StringVar(&f.cwd, "cwd", "", "Working directory override")
 	fs.BoolVar(&f.jsonOut, "json", false, "Output JSON {session_id, text, usage}")
 	fs.BoolVar(&f.useACP, "acp", false, "Route turn through ACP agent manager")
+	fs.BoolVar(&f.verbose, "verbose", false, "Show verbose output")
+	fs.BoolVar(&f.noMeter, "no-meter", false, "Disable the per-turn status meter")
+	fs.IntVar(&f.progressEvery, "progress-every", -1, "Ask model to update every N calls")
 	fs.IntVar(&f.maxTurns, "max-turns", 0, "Maximum number of LLM turns")
 
 	if err := fs.Parse(args); err != nil {
@@ -162,16 +187,47 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 		}
 	}
 
+	if flags.fork && strings.TrimSpace(flags.resume) == "" && !flags.cont {
+		fmt.Fprintln(stderr, "Error: --fork requires -r/--resume <id> or -c/--continue")
+		return 2
+	}
+
 	var (
 		session   *core.Session
 		messages  []core.Message
 		isResumed bool
 	)
 	if resumeID := strings.TrimSpace(flags.resume); resumeID != "" {
-		session, messages, err = core.LoadSession(resumeID, sessionsDir)
+		session, messages, err = core.ResolveSession(resumeID, cwd, sessionsDir)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: resume session %q: %v\n", resumeID, err)
 			return 1
+		}
+		if flags.fork {
+			session, messages, err = core.ForkSession(session, messages, cwd, sessionsDir)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: fork session %q: %v\n", resumeID, err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "session: %s\n", session.ID)
+		}
+		isResumed = true
+		if flags.cwd == "" && session.Cwd != "" {
+			cwd = session.Cwd
+		}
+	} else if flags.cont {
+		session, messages, err = core.LatestSession(cwd, sessionsDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: continue session: %v\n", err)
+			return 1
+		}
+		if flags.fork {
+			session, messages, err = core.ForkSession(session, messages, cwd, sessionsDir)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: fork latest session: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "session: %s\n", session.ID)
 		}
 		isResumed = true
 		if flags.cwd == "" && session.Cwd != "" {
@@ -196,14 +252,19 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 	modelName := firstNonEmpty(flags.model, session.Model, settings.DefaultModel)
 	effort := firstNonEmpty(flags.effort, session.Effort, settings.DefaultEffort)
 	if effort != "" && !isValidEffort(effort) {
-		fmt.Fprintf(stderr, "Error: invalid effort %q (expected low, medium, high, or max)\n", effort)
+		fmt.Fprintf(stderr, "Error: invalid effort %q (expected low, medium, high, xhigh, or max)\n", effort)
 		return 2
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	messages = append(messages, core.TextMessage(core.RoleUser, prompt))
+	userMsg, err := buildHeadlessUserMessage(prompt, flags.images, cwd)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	messages = append(messages, userMsg)
 
 	var streamed strings.Builder
 	endsWithNewline := true
@@ -377,4 +438,39 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func buildHeadlessUserMessage(prompt string, imagePaths []string, cwd string) (core.Message, error) {
+	if len(imagePaths) == 0 {
+		return core.TextMessage(core.RoleUser, prompt), nil
+	}
+	parts := []core.ContentPart{{Type: "text", Text: prompt}}
+	for _, raw := range imagePaths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+		if !filepath.IsAbs(p) && cwd != "" {
+			p = filepath.Join(cwd, p)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return core.Message{}, fmt.Errorf("read attachment %s: %w", raw, err)
+		}
+		mt := mime.TypeByExtension(filepath.Ext(p))
+		if mt == "" {
+			mt = "application/octet-stream"
+		}
+		dataURI := "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(data)
+		parts = append(parts, core.ContentPart{
+			Type:     "image_url",
+			ImageURL: &core.ImageURL{URL: dataURI},
+		})
+	}
+	return core.Message{Role: core.RoleUser, Parts: parts}, nil
 }

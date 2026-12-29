@@ -15,19 +15,40 @@ import (
 var version = "2.0.2"
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `quartz %s (Go)
+	fmt.Fprintf(os.Stderr, `quartz %s (Go) — minimal coding agent with a stateless Python execution tool.
 
 Usage:
-  quartz [--resume <id>] [--provider <p>] [--model <m>] [--effort <e>]  Launch interactive TUI
-  quartz -p "<prompt>" [--resume <id>] [--json] [--acp]                 Run headless prompt
-  quartz mcp <list|show|add|remove|enable|disable|logout>               Manage MCP servers
-  quartz acp doctor [--cwd <dir>] [--json]                              Check external ACP agent
-  quartz sessions [list|show <id>|delete <id>]                          Manage saved sessions
-  quartz auth <list|status|set|login|delete|logout>                     Manage provider credentials
+  quartz [options]
+  quartz -p "<prompt>" [options]
+  quartz <subcommand> [args...]
+
+Options:
+  -h, --help                 Show this help message and exit
+  -V, -v, --version          Show version and exit
+  -p, --prompt <text>        Run a single prompt in headless mode and exit (use '-' for stdin)
+  --image, --attach <path>   Attach an image file to the -p prompt (repeatable)
+  --cwd <dir>                Working directory for the agent (default: current directory)
+  -c, --continue             Resume the most recent session (prefers current directory)
+  -r, --resume <id-or-name>  Resume a specific session by ID, unique prefix, or name
+  --fork                     Fork the resumed session (-r or -c) into a new session ID
+  --provider <name>          LLM provider override (default: from config / auto)
+  --model <id>               Model ID override
+  --effort <level>           Reasoning effort override (low|medium|high|xhigh|max)
+  --verbose                  Always show full code and output panels
+  --no-meter                 Disable the per-turn [harness] status meter
+  --progress-every <N>       Ask the model to update the user every N tool calls (0 disables)
+  --json                     Headless: emit JSON {session_id, text, usage}
+  --acp                      Headless: route turn through external ACP agent
+  --max-turns <N>            Headless: maximum number of LLM turns
+
+Subcommands:
+  quartz auth <list|status|set|login|delete|logout>                     Manage provider API keys
   quartz config <show|get <key>|set <key> <value>>                      View/update settings
-  quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel & proxies
-  quartz sudo <broker|web|req|status|doctor|systemd>                    Biometric sudo broker
-  quartz --version | -V
+  quartz sessions [list|show <id>|delete <id>]                          Manage saved sessions
+  quartz mcp <list|show|add|remove|enable|disable|logout>               Manage MCP servers (~/.quartz/mcp.json)
+  quartz acp doctor [--cwd <dir>] [--json]                              Check external ACP agent health
+  quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel gateway & proxies
+  quartz sudo <broker|web|req|status|doctor|systemd>                    Biometric mobile sudo approval
 `, version)
 }
 

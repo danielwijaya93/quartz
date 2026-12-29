@@ -105,13 +105,30 @@ func listSessionPickerOptions(sessionsDir string) []tui.PickerOption {
 func runInteractiveTUI(args []string) int {
 	fs := flag.NewFlagSet("quartz", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	fs.Usage = usage
 	var resumeID, providerName, modelName, effort, cwd string
-	fs.StringVar(&resumeID, "resume", "", "Resume an existing session ID")
+	var cont, fork, verbose, noMeter bool
+	var progressEvery int
+	fs.StringVar(&resumeID, "r", "", "Resume a specific session by ID or name")
+	fs.StringVar(&resumeID, "resume", "", "Resume a specific session by ID or name")
+	fs.BoolVar(&cont, "c", false, "Resume the most recent session")
+	fs.BoolVar(&cont, "continue", false, "Resume the most recent session")
+	fs.BoolVar(&fork, "fork", false, "Fork the resumed session into a new session ID")
 	fs.StringVar(&providerName, "provider", "", "LLM provider override")
 	fs.StringVar(&modelName, "model", "", "Model override")
 	fs.StringVar(&effort, "effort", "", "Reasoning effort override")
 	fs.StringVar(&cwd, "cwd", "", "Working directory")
+	fs.BoolVar(&verbose, "verbose", false, "Always show full code and output panels")
+	fs.BoolVar(&noMeter, "no-meter", false, "Disable the per-turn status meter")
+	fs.IntVar(&progressEvery, "progress-every", -1, "Ask the model to update every N tool calls")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fork && strings.TrimSpace(resumeID) == "" && !cont {
+		fmt.Fprintln(os.Stderr, "Error: --fork requires -r/--resume <id> or -c/--continue")
 		return 2
 	}
 	if cwd == "" {
@@ -150,15 +167,40 @@ func runInteractiveTUI(args []string) int {
 	var msgs []core.Message
 	var initialReplay []core.Message
 	if strings.TrimSpace(resumeID) != "" {
-		loaded, loadedMsgs, err := core.LoadSession(resumeID, sessionsDir)
+		loaded, loadedMsgs, err := core.ResolveSession(resumeID, cwd, sessionsDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error loading session %s: %v\n", resumeID, err)
 			return 1
+		}
+		if fork {
+			loaded, loadedMsgs, err = core.ForkSession(loaded, loadedMsgs, cwd, sessionsDir)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error forking session %s: %v\n", resumeID, err)
+				return 1
+			}
+		}
+		sess = loaded
+		msgs = loadedMsgs
+		initialReplay = append([]core.Message(nil), msgs...)
+	} else if cont {
+		loaded, loadedMsgs, err := core.LatestSession(cwd, sessionsDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v. Start a new session with `quartz`.\n", err)
+			return 1
+		}
+		if fork {
+			loaded, loadedMsgs, err = core.ForkSession(loaded, loadedMsgs, cwd, sessionsDir)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error forking latest session: %v\n", err)
+				return 1
+			}
 		}
 		sess = loaded
 		msgs = loadedMsgs
 		initialReplay = append([]core.Message(nil), msgs...)
 	}
+	_ = noMeter
+	_ = progressEvery
 
 	var mcpCfgs map[string]mcp.ServerConfig
 	var mcpPool *mcp.Pool
@@ -213,6 +255,7 @@ func runInteractiveTUI(args []string) int {
 		Effort:       activeEffort,
 		Cwd:          cwd,
 		SessionsDir:  sessionsDir,
+		Verbose:      &verbose,
 		LLM:          providerAdapter{p: prov},
 		SystemPrompt: buildTUISystemPrompt,
 		OnModelChange: func(newProv, newModel string) {
