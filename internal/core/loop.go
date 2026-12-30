@@ -398,6 +398,12 @@ func AgentLoop(
 			)
 			if len(msgs) > 0 && msgs[len(msgs)-1].Role == RoleUser && len(msgs[len(msgs)-1].Parts) > 0 {
 				msgs[len(msgs)-1].Parts = append(msgs[len(msgs)-1].Parts, ContentPart{Type: "text", Text: meterText})
+			} else if len(msgs) > 0 && msgs[len(msgs)-1].Role == RoleTool {
+				if msgs[len(msgs)-1].Content != "" {
+					msgs[len(msgs)-1].Content += "\n" + meterText
+				} else {
+					msgs[len(msgs)-1].Content = meterText
+				}
 			} else {
 				msgs = append(msgs, TextMessage(RoleUser, meterText))
 			}

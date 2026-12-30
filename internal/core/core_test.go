@@ -162,11 +162,9 @@ func TestAgentLoopMultiTurnToolsAndCallbacks(t *testing.T) {
 					Usage: Usage{InputTokens: 100, OutputTokens: 20},
 				}, nil
 			case 2:
-				if got := req.Messages[len(req.Messages)-2].Content; got != "42" {
-					t.Fatalf("turn 2 expected tool result '42', got %q", got)
-				}
-				if got := req.Messages[len(req.Messages)-1].Content; !strings.HasPrefix(got, "[harness] step 1") {
-					t.Fatalf("turn 2 expected harness meter, got %q", got)
+				got := req.Messages[len(req.Messages)-1].Content
+				if !strings.HasPrefix(got, "42\n[harness] step 1") {
+					t.Fatalf("turn 2 expected tool result '42' with trailing harness meter, got %q", got)
 				}
 				return CompletionResponse{
 					ToolCalls: []ToolCall{
