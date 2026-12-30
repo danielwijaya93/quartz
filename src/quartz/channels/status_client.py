@@ -464,7 +464,8 @@ class ProgressTracker:
 def format_sudo_resolution_prompt(req_id: str, res: dict[str, Any]) -> str:
     """Build the automatic continuation prompt when a post-turn quartz sudo request resolves."""
     status = str(res.get("status") or "resolved")
-    result_map = res.get("result") if isinstance(res.get("result"), dict) else res
+    raw_result = res.get("result")
+    result_map: dict[str, Any] = raw_result if isinstance(raw_result, dict) else res
     ec = result_map.get("exit_code")
     header = f"[quartz-sudo] Request {req_id} resolved with status: {status}"
     if ec is not None:

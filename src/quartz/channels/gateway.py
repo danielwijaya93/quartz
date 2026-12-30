@@ -1212,6 +1212,7 @@ class ThreadActor:
                         thread_id=self.thread_id,
                         message_id=in_reply_to or "",
                         sender=recipient or self._last_sender or "",
+                        sender_name=None,
                         subject=subject or self._subject,
                         text=prompt,
                         raw_text=prompt,
