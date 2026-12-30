@@ -235,6 +235,7 @@ func runInteractiveTUI(args []string) int {
 			Channel:       "tui",
 			HomeDir:       homeDir,
 			AgentsProfile: activeAgentsProfile,
+			NoMeter:       noMeter,
 		})
 	}
 

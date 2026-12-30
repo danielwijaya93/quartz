@@ -99,6 +99,11 @@ type NativeDock struct {
 	lastIdleCtrlC time.Time
 	exiting       bool
 
+	commandOutputLines  []string
+	commandOutputScroll int
+	lastCmdWindow       *CommandOutputWindow
+	lastTurnSummary     string
+
 	sizeFn func() (int, int)
 
 	mu   sync.Mutex
@@ -512,13 +517,16 @@ func (d *NativeDock) ComposeFrame(width int) DockFrame {
 	}
 
 	state := DockFrameState{
-		StatusLine:  d.statusLine,
-		InputLines:  inputLines,
-		CursorRow:   cursorRow,
-		CursorCol:   cursorCol,
-		Banner:      banner,
-		TurnRunning: d.turnRunning,
-		Aborting:    d.aborting,
+		StatusLine:          d.statusLine,
+		InputLines:          inputLines,
+		CursorRow:           cursorRow,
+		CursorCol:           cursorCol,
+		Banner:              banner,
+		TurnRunning:         d.turnRunning,
+		Aborting:            d.aborting,
+		CommandOutputLines:  d.commandOutputLines,
+		CommandOutputScroll: d.commandOutputScroll,
+		MaxHeight:           d.termHeight(),
 	}
 
 	if d.turnRunning {
@@ -555,7 +563,38 @@ func (d *NativeDock) ComposeFrame(width int) DockFrame {
 		state.CursorCol = mCol
 	}
 
-	return ComposeDockFrame(state, width, d.pal)
+	frame := ComposeDockFrame(state, width, d.pal)
+	d.lastCmdWindow = frame.CommandOutputWindow
+	if frame.CommandOutputWindow != nil {
+		d.commandOutputScroll = frame.CommandOutputWindow.ScrollOffset
+	}
+	return frame
+}
+
+func (d *NativeDock) termHeight() int {
+	if d.sizeFn != nil {
+		_, h := d.sizeFn()
+		if h > 0 {
+			return h
+		}
+	}
+	return 24
+}
+
+func (d *NativeDock) setCommandOutput(text string) {
+	trimmed := strings.TrimRight(text, "\n")
+	if strings.TrimSpace(trimmed) == "" {
+		d.clearCommandOutput()
+		return
+	}
+	d.commandOutputLines = strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	d.commandOutputScroll = 0
+}
+
+func (d *NativeDock) clearCommandOutput() {
+	d.commandOutputLines = nil
+	d.commandOutputScroll = 0
+	d.lastCmdWindow = nil
 }
 
 func (d *NativeDock) paintNow() {
@@ -676,8 +715,23 @@ func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
 func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
 	switch ev.Key {
 	case "ctrl+p", "ctrl+shift+p":
+		d.clearCommandOutput()
 		d.openCommandPalette()
 		return
+	case "ctrl+o":
+		if d.lastTurnSummary != "" {
+			d.setCommandOutput(d.lastTurnSummary)
+		} else {
+			d.setCommandOutput(StyleText(d.pal.Muted, "No completed turn to inspect yet."))
+		}
+		return
+	case "pageup", "pagedown", "home", "end":
+		if len(d.commandOutputLines) > 0 && d.lastCmdWindow != nil {
+			if next, ok := d.lastCmdWindow.Scrolled(ev.Key); ok {
+				d.commandOutputScroll = next
+				return
+			}
+		}
 	case "ctrl+j", "shift+enter", "alt+enter":
 		d.statusLine = ""
 		d.editor.InsertNewline()
@@ -693,6 +747,12 @@ func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
 			d.popup.MoveUp()
 			return
 		}
+		if d.editor.Text() == "" && len(d.commandOutputLines) > 0 && d.lastCmdWindow != nil && d.lastCmdWindow.MaxOffset() > 0 {
+			if next, ok := d.lastCmdWindow.Scrolled("up"); ok {
+				d.commandOutputScroll = next
+				return
+			}
+		}
 		if !d.editor.MoveUp() {
 			if entry, ok := d.history.Prev(d.editor.Text()); ok {
 				d.editor.SetText(entry)
@@ -704,6 +764,12 @@ func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
 		if d.popup.Visible() {
 			d.popup.MoveDown()
 			return
+		}
+		if d.editor.Text() == "" && len(d.commandOutputLines) > 0 && d.lastCmdWindow != nil && d.lastCmdWindow.MaxOffset() > 0 {
+			if next, ok := d.lastCmdWindow.Scrolled("down"); ok {
+				d.commandOutputScroll = next
+				return
+			}
 		}
 		if !d.editor.MoveDown() {
 			if entry, ok := d.history.Next(); ok {
@@ -733,6 +799,10 @@ func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
 	case "escape":
 		if d.popup.Visible() {
 			d.popup.Close()
+			return
+		}
+		if len(d.commandOutputLines) > 0 {
+			d.clearCommandOutput()
 			return
 		}
 		if d.turnRunning {
@@ -1055,6 +1125,7 @@ func (d *NativeDock) submitDraft(ctx context.Context) {
 		return
 	}
 
+	d.clearCommandOutput()
 	if d.cfg.RunTurn == nil {
 		d.renderer.EmitScrollback(RenderUserPrompt(text, d.termWidth(), d.pal) + "\n")
 		return
@@ -1120,10 +1191,10 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 		}
 	case "/bg":
 		out := d.handleBgCommand(fields[1:])
-		d.renderer.EmitScrollback(out + "\n")
+		d.setCommandOutput(out)
 		return
-	case "/help":
-		d.renderer.EmitScrollback(d.helpText() + "\n")
+	case "/help", "/?":
+		d.setCommandOutput(d.helpText())
 		return
 	case "/exit", "/quit":
 		d.exiting = true
@@ -1133,7 +1204,12 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 	if d.cfg.HandleSlash != nil {
 		handled, output, shouldExit := d.cfg.HandleSlash(line)
 		if output != "" {
-			d.renderer.EmitScrollback(output + "\n")
+			if isBelowDockSlashCommand(cmd) {
+				d.setCommandOutput(output)
+			} else {
+				d.clearCommandOutput()
+				d.renderer.EmitScrollback(output + "\n")
+			}
 		}
 		if shouldExit {
 			d.exiting = true
@@ -1201,6 +1277,15 @@ func (d *NativeDock) handleBgCommand(args []string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+func isBelowDockSlashCommand(cmd string) bool {
+	switch cmd {
+	case "/helpers", "/prompt", "/help", "/?", "/usage", "/status", "/todo", "/diff", "/trace", "/bg", "/scratch", "/schedule", "/cron":
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *NativeDock) helpText() string {
 	return strings.Join([]string{
 		StyleText(d.pal.Primary, "Commands:"),
@@ -1214,17 +1299,27 @@ func (d *NativeDock) helpText() string {
 		"  /continue   Browse and resume saved sessions",
 		"  /session    Switch or inspect the current session",
 		"  /sessions   Browse and resume saved sessions",
+		"  /rename     Rename the current session",
 		"  /mcp        Inspect configured MCP servers",
 		"  /jobs       View and manage background jobs",
+		"  /helpers    Inspect built-in & custom REPL helpers",
+		"  /prompt     Inspect the assembled system prompt",
 		"  /usage      Show token usage and cost",
+		"  /status     Show session & runtime status",
+		"  /todo       Show or update task checklist",
 		"  /compact    Compact conversation context",
 		"  /reset      Start a fresh conversation",
 		"  /diff       Show git diff summary",
+		"  /trace      Inspect recent tool calls",
+		"  /verbose    Toggle verbose tool output",
+		"  /scratch    Show session scratch directory",
+		"  /attach     Attach a file to the next prompt",
 		"  /bg         Manage background shell jobs (/bg kill <id>)",
 		"  /exit       Exit Quartz",
 		"  !<cmd>      Run a local shell command",
 		"  @file       Attach or mention a workspace file",
 		"  Ctrl+P      Open command palette",
+		"  Ctrl+O      Inspect last completed turn",
 		"  Ctrl+C      Abort turn / clear draft / double Ctrl+C to exit",
 	}, "\n")
 }
@@ -1352,6 +1447,12 @@ func (d *NativeDock) startTurn(ctx context.Context, input string) {
 					d.renderer.EmitScrollback(FormatMarkdown(resp, d.termWidth(), d.pal) + "\n")
 				}
 				d.renderer.EmitScrollback(StyleText(d.pal.Muted, "done in "+FormatDuration(elapsed)) + "\n")
+				d.lastTurnSummary = fmt.Sprintf(
+					"Last turn (%s)\nPrompt: %s\n\nResponse:\n%s",
+					FormatDuration(elapsed),
+					firstLine(input, 120),
+					strings.TrimSpace(resp),
+				)
 			}
 			d.paintNow()
 		})

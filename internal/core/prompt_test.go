@@ -152,30 +152,29 @@ description: Deploy service safely
 	})
 
 	required := []string{
-		"You are Quartz",
-		"view(",
-		"edit(",
-		"multi_edit(",
-		"search_history(",
+		"You are Quartz, a minimal coding agent.",
+		"After each tool step the harness appends one `[harness]` line",
+		"## REPL Functions",
+		"read(*paths",
+		"edit(path, edits=",
+		"write(path, content)",
 		"scratch()",
-		"attach(",
-		"view_image(",
-		"load_skill(",
-		"todo(",
-		"## Bash Tool Guidance",
+		"attach_file(path",
+		"view_image(path)",
+		"find_skills(query='')",
+		"update_todo(todos)",
+		"bash(command, timeout=120",
 		cwd,
 		scratch,
-		"Date:",
 		"## MCP Servers",
 		"`docs` (4 tools)",
-		"<skills>",
-		"deploy",
-		"Deploy service safely",
-		"</skills>",
+		"## Skills",
+		"`deploy`",
 		"## Project Instructions",
 		"Use concise Go.",
 		"Run race detector.",
-		"## Channel Mode (Email)",
+		"## Channel Mode",
+		"sudo-req --async",
 		"NO_REPLY",
 	}
 	for _, needle := range required {
@@ -183,25 +182,28 @@ description: Deploy service safely
 			t.Errorf("prompt missing %q", needle)
 		}
 	}
+	if strings.Contains(prompt, "Date:") {
+		t.Errorf("prompt should not contain volatile Date: timestamp (breaks KV cache)")
+	}
 
-	// Non-email channel should omit email-specific formatting note.
+	// Non-email channel should omit email-specific channel mode note.
 	tuiPrompt := BuildSystemPrompt(PromptOptions{
 		Cwd:     cwd,
 		Channel: "tui",
 		HomeDir: home,
 	})
-	if strings.Contains(tuiPrompt, "## Channel Mode (Email)") {
+	if strings.Contains(tuiPrompt, "## Channel Mode") {
 		t.Errorf("tui prompt should not contain email channel note")
 	}
 	if strings.Contains(tuiPrompt, "## MCP Servers") {
-		t.Errorf("prompt should omit MCP section when MCPToolsSummary is empty")
+		t.Errorf("prompt should omit MCP section when no MCP servers configured")
 	}
 	if strings.Contains(tuiPrompt, "## Session") {
 		t.Errorf("prompt should omit Session section when ScratchDir is empty")
 	}
 
 	// Scratch section should remain last for KV-cache friendliness.
-	if idx := strings.Index(prompt, "## Session"); idx < strings.Index(prompt, "## Channel Mode (Email)") {
+	if idx := strings.Index(prompt, "## Session"); idx < strings.Index(prompt, "## Channel Mode") {
 		t.Errorf("expected ## Session at end of prompt")
 	}
 }
@@ -305,5 +307,21 @@ func TestExpandSkillPrompt(t *testing.T) {
 	unchanged, none := ExpandSkillPrompt("/nonexistent foo", home, cwd)
 	if none != "" || unchanged != "/nonexistent foo" {
 		t.Fatalf("expected unchanged output for unknown skill, got (%q, %q)", unchanged, none)
+	}
+}
+
+func TestDumpSystemPromptForParity(t *testing.T) {
+	if os.Getenv("QUARTZ_DUMP_PROMPT") != "1" {
+		t.Skip("set QUARTZ_DUMP_PROMPT=1 to dump system prompt for parity comparison")
+	}
+	outPath := os.Getenv("QUARTZ_DUMP_PROMPT_OUT")
+	prompt := BuildSystemPrompt(PromptOptions{
+		Cwd:        os.Getenv("TEST_CWD"),
+		HomeDir:    os.Getenv("TEST_HOME"),
+		Channel:    os.Getenv("TEST_CHANNEL"),
+		ScratchDir: os.Getenv("TEST_SCRATCH"),
+	})
+	if err := os.WriteFile(outPath, []byte(prompt), 0o600); err != nil {
+		t.Fatalf("write prompt dump: %v", err)
 	}
 }

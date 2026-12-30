@@ -118,7 +118,7 @@ func HandleSlashCommand(line string, sctx *SlashContext) (handled bool, output s
 		return true, handleAttach(arg, sctx), false
 
 	case "/helpers":
-		return true, handleHelpers(), false
+		return true, handleHelpers(sctx), false
 
 	case "/jobs":
 		return true, handleJobs(sctx), false
@@ -726,16 +726,12 @@ func handleAttach(arg string, sctx *SlashContext) string {
 	return fmt.Sprintf("Attached: %s", path)
 }
 
-func handleHelpers() string {
-	return strings.TrimSpace(`Built-in REPL helpers:
-  bash(cmd, cwd=None, timeout=60)   Run a shell command
-  read(path, offset=0, limit=0)     Read file contents
-  write(path, content)              Write file contents
-  edit(path, old, new)              Replace text in a file
-  glob(pattern)                     Find files by glob pattern
-  grep(pattern, path=".")           Search files by regex
-  mcp                               Call configured MCP server tools
-  attach(path)                      Attach a file or image`)
+func handleHelpers(sctx *SlashContext) string {
+	cwd := ""
+	if sctx != nil {
+		cwd = sctx.Cwd
+	}
+	return core.FormatHelpersForPrompt(false, "", cwd)
 }
 
 func handleJobs(sctx *SlashContext) string {

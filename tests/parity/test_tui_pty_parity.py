@@ -467,7 +467,8 @@ class TestPromptCommandParity:
             loaded = sess.wait_for(
                 lambda s: "PARITY_GLOBAL_AGENTS_MARKER" in s.text()
                 or "No system prompt configured." in s.text()
-                or "System Prompt" in s.text(),
+                or "System Prompt" in s.text()
+                or "Esc to dismiss" in s.text(),
                 timeout=4.0,
             )
             assert loaded, f"/prompt did not render prompt output:\n{_dump(impl, sess.screen)}"
@@ -489,5 +490,43 @@ class TestPromptCommandParity:
             assert "PARITY_GLOBAL_AGENTS_MARKER" in text, (
                 f"[{impl}] /prompt missing PARITY_GLOBAL_AGENTS_MARKER:\n{_dump(impl, sess.screen)}"
             )
+            # Esc must dismiss the below-dock /prompt output cleanly.
+            sess.send(b"\x1b")
+            dismissed = sess.wait_for(
+                lambda s: "Esc to dismiss" not in s.text(),
+                timeout=3.0,
+            )
+            assert dismissed, f"[{impl}] Esc did not dismiss /prompt below-dock panel:\n{_dump(impl, sess.screen)}"
+            sess.send(b"\x04")
+            sess.wait_exit(timeout=2.0)
+
+    def test_helpers_below_dock_scrollable_and_esc_dismissable(
+        self, impl: str, isolated_env: tuple[Path, Path, dict[str, str]]
+    ) -> None:
+        _, workdir, env = isolated_env
+        cmd = _runtime_cmd(impl)
+        with PTYSession(cmd, cwd=workdir, env=env) as sess:
+            assert sess.wait_for(_is_startup_ready, timeout=8.0), _dump(impl, sess.screen)
+            sess.send("/helpers\r")
+            loaded = sess.wait_for(
+                lambda s: "Esc to dismiss" in s.text() and ("read(" in s.text() or "REPL" in s.text() or "Helpers" in s.text()),
+                timeout=4.0,
+            )
+            assert loaded, f"[{impl}] /helpers did not render below-dock panel with 'Esc to dismiss':\n{_dump(impl, sess.screen)}"
+            # Verify 'Esc to dismiss' appears BELOW the composer prompt row.
+            lines = sess.screen.lines
+            prompt_rows = [i for i, ln in enumerate(lines) if "›" in ln or "❯" in ln]
+            dismiss_rows = [i for i, ln in enumerate(lines) if "Esc to dismiss" in ln]
+            assert prompt_rows and dismiss_rows and max(dismiss_rows) > max(prompt_rows), (
+                f"[{impl}] expected /helpers below composer dock (prompt={prompt_rows}, dismiss={dismiss_rows}):\n"
+                f"{_dump(impl, sess.screen)}"
+            )
+            # Esc must dismiss the panel cleanly.
+            sess.send(b"\x1b")
+            dismissed = sess.wait_for(
+                lambda s: "Esc to dismiss" not in s.text(),
+                timeout=3.0,
+            )
+            assert dismissed, f"[{impl}] Esc did not dismiss /helpers below-dock panel:\n{_dump(impl, sess.screen)}"
             sess.send(b"\x04")
             sess.wait_exit(timeout=2.0)

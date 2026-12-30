@@ -25,32 +25,83 @@ type CompletionItem struct {
 	Meta    string
 }
 
-// DockFrameState is the immutable snapshot passed to ComposeDockFrame.
-type DockFrameState struct {
-	ProgressLine string
-	StatusLine   string
-	ModalLines   []string
-	Completions  []CompletionItem
-	SelectedIdx  int
-	DividerLabel string
-	InputLines   []string
-	CursorRow    int
-	CursorCol    int
-	Banner       BannerState
-	TurnRunning  bool
-	QueuedCount  int
-	SubmitMode   string
-	Aborting     bool
+// CommandOutputWindow tracks the visible slice of a below-dock scrollable command output panel.
+type CommandOutputWindow struct {
+	TotalLines    int
+	ContentBudget int
+	ScrollOffset  int
 }
 
-// DockFrame holds rendered ANSI lines and hardware cursor coordinates for one dock frame.
+// MaxOffset returns the largest valid scroll offset.
+func (w CommandOutputWindow) MaxOffset() int {
+	if w.TotalLines <= w.ContentBudget {
+		return 0
+	}
+	return w.TotalLines - w.ContentBudget
+}
+
+// Scrolled computes the next clamped scroll offset for a navigation key.
+func (w CommandOutputWindow) Scrolled(key string) (int, bool) {
+	page := w.ContentBudget
+	if page <= 0 {
+		page = 10
+	}
+	var target int
+	switch key {
+	case "up":
+		target = w.ScrollOffset - 1
+	case "down":
+		target = w.ScrollOffset + 1
+	case "pageup":
+		target = w.ScrollOffset - page
+	case "pagedown":
+		target = w.ScrollOffset + page
+	case "home":
+		target = 0
+	case "end":
+		target = w.MaxOffset()
+	default:
+		return w.ScrollOffset, false
+	}
+	if target < 0 {
+		target = 0
+	}
+	if maxOff := w.MaxOffset(); target > maxOff {
+		target = maxOff
+	}
+	return target, true
+}
+
+// DockFrameState is the immutable snapshot passed to ComposeDockFrame.
+type DockFrameState struct {
+	ProgressLine        string
+	StatusLine          string
+	ModalLines          []string
+	Completions         []CompletionItem
+	SelectedIdx         int
+	DividerLabel        string
+	InputLines          []string
+	CursorRow           int
+	CursorCol           int
+	Banner              BannerState
+	TurnRunning         bool
+	QueuedCount         int
+	SubmitMode          string
+	Aborting            bool
+	CommandOutputLines  []string
+	CommandOutputScroll int
+	MaxHeight           int
+}
+
+// DockFrame holds rendered ANSI lines and hardware cursor coordinates for one frame.
 type DockFrame struct {
-	Lines      []string
-	CursorRow  int
-	CursorCol  int
-	Width      int
-	EditorTop  int
-	EditorRows int
+	Lines               []string
+	CursorRow           int
+	CursorCol           int
+	Width               int
+	EditorTop           int
+	EditorRows          int
+	CommandOutputWindow *CommandOutputWindow
 }
 
 // FormatDivider renders a full-width horizontal rule with optional right-aligned label.
@@ -231,14 +282,97 @@ func ComposeDockFrame(state DockFrameState, width int, pal Palette) DockFrame {
 	// 1-line pinned bottom banner.
 	lines = append(lines, FormatBanner(state.Banner, width, pal))
 
-	return DockFrame{
-		Lines:      lines,
-		CursorRow:  cursorRow,
-		CursorCol:  cursorCol,
-		Width:      width,
-		EditorTop:  editorTop,
-		EditorRows: editorRows,
+	// Optional below-dock scrollable & Esc-dismissable command output panel
+	// (used for /helpers, /prompt, /help, /usage, /status, /diff, /todo, etc.).
+	var cmdWin *CommandOutputWindow
+	if len(state.CommandOutputLines) > 0 {
+		wrapped := wrapCommandOutputLines(state.CommandOutputLines, width)
+		maxH := state.MaxHeight
+		if maxH <= 0 {
+			maxH = 24
+		}
+		// Reserve space for the dock lines above plus 1 footer line.
+		avail := maxH - len(lines) - 1
+		if avail < 3 {
+			avail = 3
+		}
+		if avail > 20 {
+			avail = 20
+		}
+		total := len(wrapped)
+		contentBudget := avail
+		maxOff := 0
+		if total > contentBudget {
+			maxOff = total - contentBudget
+		}
+		clamped := state.CommandOutputScroll
+		if clamped < 0 {
+			clamped = 0
+		}
+		if clamped > maxOff {
+			clamped = maxOff
+		}
+		end := clamped + contentBudget
+		if end > total {
+			end = total
+		}
+		lines = append(lines, wrapped[clamped:end]...)
+		var footerText string
+		if total > contentBudget {
+			footerText = fmt.Sprintf("↑/↓ scroll · PgUp/PgDn · lines %d–%d/%d · Esc to dismiss", clamped+1, end, total)
+		} else {
+			footerText = "Esc to dismiss"
+		}
+		lines = append(lines, StyleText(pal.Muted, ClipCells(footerText, width)))
+		cmdWin = &CommandOutputWindow{
+			TotalLines:    total,
+			ContentBudget: contentBudget,
+			ScrollOffset:  clamped,
+		}
 	}
+
+	return DockFrame{
+		Lines:               lines,
+		CursorRow:           cursorRow,
+		CursorCol:           cursorCol,
+		Width:               width,
+		EditorTop:           editorTop,
+		EditorRows:          editorRows,
+		CommandOutputWindow: cmdWin,
+	}
+}
+
+func wrapCommandOutputLines(rawLines []string, width int) []string {
+	if width < 10 {
+		width = 10
+	}
+	out := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		// Split embedded newlines first.
+		for _, part := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+			if CellWidth(part) <= width {
+				out = append(out, part)
+				continue
+			}
+			// Soft-wrap long lines to width so the below-dock panel never wraps unpredictably.
+			rem := part
+			for CellWidth(rem) > width {
+				chunk := ClipCells(rem, width)
+				if chunk == "" {
+					break
+				}
+				out = append(out, chunk)
+				rem = strings.TrimPrefix(rem, chunk)
+			}
+			if rem != "" {
+				out = append(out, rem)
+			}
+		}
+	}
+	for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+		out = out[:len(out)-1]
+	}
+	return out
 }
 
 // InlineRenderer owns the bottom inline terminal region and real scrollback emission above it.
