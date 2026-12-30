@@ -58,7 +58,12 @@ func buildChannelDeps() channels.CLIDeps {
 					blocks = append(blocks, map[string]any{"type": "text", "text": ""})
 				}
 
-				res, err := mgr.RunPrompt(ctx, req.SessionID, cwd, blocks, settings, nil)
+				var onUpdate acp.UpdateSink
+				if req.Progress != nil {
+					onUpdate = req.Progress.HandleACPUpdate
+				}
+
+				res, err := mgr.RunPrompt(ctx, req.SessionID, cwd, blocks, settings, onUpdate)
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}

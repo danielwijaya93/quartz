@@ -564,6 +564,7 @@ func (b *SudoBroker) GetStatus(requestID string) map[string]any {
 	b.expireLocked(time.Now())
 	if req, ok := b.pending[requestID]; ok {
 		view := req.publicView()
+		view["url"] = fmt.Sprintf("%s/r/%s", b.cfg.Origin, requestID)
 		view["ok"] = true
 		return view
 	}
@@ -576,6 +577,23 @@ func (b *SudoBroker) GetStatus(requestID string) map[string]any {
 		return cp
 	}
 	return map[string]any{"ok": false, "error": "Unknown request_id"}
+}
+
+// ListPendingForUID returns active pending requests submitted by callerUID.
+func (b *SudoBroker) ListPendingForUID(callerUID uint32) map[string]any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expireLocked(time.Now())
+	items := make([]map[string]any, 0, len(b.pendingOrder))
+	for _, rid := range b.pendingOrder {
+		req := b.pending[rid]
+		if req != nil && req.callerUID == callerUID && req.status == "pending" {
+			view := req.publicView()
+			view["url"] = fmt.Sprintf("%s/r/%s", b.cfg.Origin, rid)
+			items = append(items, view)
+		}
+	}
+	return map[string]any{"ok": true, "requests": items}
 }
 
 func (b *SudoBroker) CtrlListPending() map[string]any {
@@ -1483,6 +1501,12 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 					} else {
 						rid, _ := msg["request_id"].(string)
 						resp = broker.GetStatus(rid)
+					}
+				case "list_pending":
+					if !broker.uidAllowed(uid) {
+						resp = map[string]any{"ok": false, "error": fmt.Sprintf("UID %d is not allowed to list pending sudo requests", uid)}
+					} else {
+						resp = broker.ListPendingForUID(uid)
 					}
 				case "ping":
 					resp = map[string]any{"ok": true, "service": "quartz-sudo-broker"}

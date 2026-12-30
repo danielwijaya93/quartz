@@ -191,7 +191,7 @@ func RunCLI(args []string, deps CLIDeps) int {
 }
 
 func loadDefaultAckAfterSeconds() float64 {
-	const fallback = 300.0
+	const fallback = 0.0
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return fallback
@@ -360,26 +360,20 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 
 // SendOptions configures SendProactiveEmail.
 type SendOptions struct {
-	Recipient   string
-	Subject     string
-	Text        string
-	Attachments []string
-	SessionID   string
-	RenderHTML  bool
-	Channel     string
+	Recipient      string
+	Subject        string
+	Text           string
+	Attachments    []string
+	SessionID      string
+	ReplyToSession string
+	ReplyToThread  string
+	RenderHTML     bool
+	Channel        string
 }
 
-// SendProactiveEmail initiates a brand-new email thread via transport and records it in store.
+// SendProactiveEmail initiates a brand-new email thread (or replies in-thread when
+// ReplyToSession / ReplyToThread is set) via transport and records it in store.
 func SendProactiveEmail(ctx context.Context, transport MailboxTransport, store *Store, opts SendOptions) (jmap.OutboundSent, error) {
-	recipient := strings.TrimSpace(opts.Recipient)
-	if recipient == "" {
-		return jmap.OutboundSent{}, fmt.Errorf("recipient email address must not be empty")
-	}
-	subject := strings.TrimSpace(opts.Subject)
-	if subject == "" {
-		subject = "Quartz update"
-	}
-
 	atts := make([]jmap.OutboundAttachment, 0, len(opts.Attachments))
 	for _, rawPath := range opts.Attachments {
 		abs, err := filepath.Abs(expandHome(rawPath))
@@ -407,6 +401,79 @@ func SendProactiveEmail(ctx context.Context, transport MailboxTransport, store *
 		htmlPtr = &rendered
 	}
 
+	ch := strings.TrimSpace(opts.Channel)
+	if ch == "" {
+		ch = transport.Name()
+	}
+	if ch == "" {
+		ch = "email"
+	}
+
+	// In-thread reply path (keeps attachments & follow-ups in the same conversation)
+	replySess := strings.TrimSpace(opts.ReplyToSession)
+	replyThread := strings.TrimSpace(opts.ReplyToThread)
+	if replySess != "" || replyThread != "" {
+		if store == nil {
+			return jmap.OutboundSent{}, fmt.Errorf("state-db is required for --reply-to-session / --reply-to-thread")
+		}
+		var rec *ThreadRecord
+		var lookupErr error
+		if replyThread != "" {
+			rec, lookupErr = store.GetThread(ch, replyThread)
+		} else {
+			rec, lookupErr = store.GetThreadBySessionID(replySess)
+		}
+		if lookupErr != nil {
+			return jmap.OutboundSent{}, fmt.Errorf("lookup thread: %w", lookupErr)
+		}
+		if rec == nil {
+			return jmap.OutboundSent{}, fmt.Errorf("no existing thread found for session=%q thread=%q", replySess, replyThread)
+		}
+		reply := jmap.OutboundReply{
+			ThreadID:    rec.ThreadID,
+			Text:        opts.Text,
+			HTML:        htmlPtr,
+			Attachments: atts,
+		}
+		if rec.LastMessageID != "" {
+			id := rec.LastMessageID
+			reply.InReplyTo = &id
+		}
+		subj := strings.TrimSpace(opts.Subject)
+		if subj == "" {
+			subj = rec.Subject
+		}
+		if subj != "" {
+			reply.Subject = &subj
+		}
+		rcpt := strings.TrimSpace(opts.Recipient)
+		if rcpt == "" {
+			rcpt = rec.LastSender
+		}
+		if rcpt != "" {
+			reply.Recipient = &rcpt
+		}
+		sentID, err := transport.SendReply(ctx, reply)
+		if err != nil {
+			return jmap.OutboundSent{}, err
+		}
+		msgID := ""
+		if sentID != nil {
+			msgID = *sentID
+		}
+		_ = store.RecordOutbound(ch, rec.ThreadID, rec.LastMessageID, msgID)
+		return jmap.OutboundSent{ThreadID: rec.ThreadID, MessageID: sentID}, nil
+	}
+
+	recipient := strings.TrimSpace(opts.Recipient)
+	if recipient == "" {
+		return jmap.OutboundSent{}, fmt.Errorf("recipient email address must not be empty")
+	}
+	subject := strings.TrimSpace(opts.Subject)
+	if subject == "" {
+		subject = "Quartz update"
+	}
+
 	sent, err := transport.SendNewThread(ctx, jmap.OutboundMessage{
 		Recipient:   recipient,
 		Subject:     subject,
@@ -419,13 +486,6 @@ func SendProactiveEmail(ctx context.Context, transport MailboxTransport, store *
 	}
 
 	if store != nil {
-		ch := strings.TrimSpace(opts.Channel)
-		if ch == "" {
-			ch = transport.Name()
-		}
-		if ch == "" {
-			ch = "email"
-		}
 		msgID := ""
 		if sent.MessageID != nil {
 			msgID = *sent.MessageID
@@ -448,17 +508,21 @@ func runSendCmd(args []string, deps CLIDeps) int {
 	registerTransportFlags(fs, &tf, DefaultStorePath())
 
 	var (
-		to        string
-		subject   string
-		body      string
-		attach    stringSliceFlag
-		sessionID string
+		to             string
+		subject        string
+		body           string
+		attach         stringSliceFlag
+		sessionID      string
+		replyToSession string
+		replyToThread  string
 	)
 	fs.StringVar(&to, "to", "", "Recipient email address")
-	fs.StringVar(&subject, "subject", "", "Subject line for the new email thread")
+	fs.StringVar(&subject, "subject", "", "Subject line for the new email thread (optional when replying in-thread)")
 	fs.StringVar(&body, "body", "", "Plain-text/Markdown body (omit or '-' to read from stdin)")
 	fs.Var(&attach, "attach", "Local file path to attach (repeatable)")
 	fs.StringVar(&sessionID, "session-id", "", "Bind the new thread to this session ID in state.db")
+	fs.StringVar(&replyToSession, "reply-to-session", "", "Reply in-thread to an existing session ID from state.db")
+	fs.StringVar(&replyToThread, "reply-to-thread", "", "Reply in-thread to an existing thread ID from state.db")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -469,8 +533,9 @@ func runSendCmd(args []string, deps CLIDeps) int {
 		fmt.Fprintln(deps.Stderr, "error: --inbox is required (or set QUARTZ_CHANNEL_INBOX)")
 		return 2
 	}
-	if strings.TrimSpace(subject) == "" {
-		fmt.Fprintln(deps.Stderr, "error: --subject is required")
+	isInThread := strings.TrimSpace(replyToSession) != "" || strings.TrimSpace(replyToThread) != ""
+	if !isInThread && strings.TrimSpace(subject) == "" {
+		fmt.Fprintln(deps.Stderr, "error: --subject is required (or pass --reply-to-session / --reply-to-thread)")
 		return 2
 	}
 
@@ -519,13 +584,15 @@ func runSendCmd(args []string, deps CLIDeps) int {
 	defer stop()
 
 	sent, err := SendProactiveEmail(ctx, transport, store, SendOptions{
-		Recipient:   recipient,
-		Subject:     subject,
-		Text:        text,
-		Attachments: attach,
-		SessionID:   sessionID,
-		RenderHTML:  true,
-		Channel:     "email",
+		Recipient:      recipient,
+		Subject:        subject,
+		Text:           text,
+		Attachments:    attach,
+		SessionID:      sessionID,
+		ReplyToSession: replyToSession,
+		ReplyToThread:  replyToThread,
+		RenderHTML:     true,
+		Channel:        "email",
 	})
 	if err != nil {
 		fmt.Fprintf(deps.Stderr, "error: send email: %v\n", err)

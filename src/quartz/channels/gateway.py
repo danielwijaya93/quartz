@@ -27,6 +27,11 @@ from quartz.channels.guard import (
     InboundGuard,
     format_rate_limit_window,
 )
+from quartz.channels.status_client import (
+    ProgressTracker,
+    StatusClient,
+    spawn_post_turn_approval_watcher,
+)
 from quartz.channels.store import ChannelStore
 from quartz.channels.types import (
     ChannelAdapter,
@@ -185,8 +190,9 @@ def _file_entry_to_attachment(entry: Any) -> OutboundAttachment | None:
 class ChannelTurnView(TurnView):
     """Captures only the final assistant text and attached files produced during a turn."""
 
-    def __init__(self) -> None:
+    def __init__(self, progress: ProgressTracker | None = None) -> None:
         super().__init__()
+        self._progress = progress
         self._turn_text_parts: list[str] = []
         self._attached_paths: list[OutboundAttachment] = []
         self._seen_paths: set[Path] = set()
@@ -212,7 +218,8 @@ class ChannelTurnView(TurnView):
                 self.streamed_any[0] = True
 
     def on_tool_call(self, tool_call_id: str, code: str) -> None:
-        del tool_call_id, code
+        if self._progress is not None:
+            self._progress.record_tool_call(tool_call_id, code)
         # Narration before an ipython tool call is intermediate, not the final reply.
         self._turn_text_parts.clear()
         self.streamed_any[0] = False
@@ -230,7 +237,15 @@ class ChannelTurnView(TurnView):
         self._generation += 1
 
     def on_tool_result(self, tool_call_id: str, cell: CellResult) -> None:
-        del tool_call_id
+        if self._progress is not None:
+            out_parts = [
+                str(getattr(cell, "stdout", "") or ""),
+                str(getattr(cell, "stderr", "") or ""),
+                str(getattr(cell, "result", "") or ""),
+            ]
+            combined = "\n".join(p for p in out_parts if p)
+            ok = not bool(getattr(cell, "error", None))
+            self._progress.record_tool_result(tool_call_id, ok=ok, output=combined)
         for entry in getattr(cell, "files", None) or ():
             att = _file_entry_to_attachment(entry)
             if att is not None and att.path not in self._seen_paths:
@@ -397,6 +412,8 @@ class ThreadActor:
         self._task: asyncio.Task[None] | None = None
         self._last_reply_to: str | None = last_reply_to
         self._last_sender: str | None = last_sender
+        self._last_rfc_message_id: str = ""
+        self._status_client = StatusClient()
         self._subject = subject
         self._last_activity = time.monotonic()
         self._steered_records: list[tuple[str, InboundMessage]] = []
@@ -840,11 +857,15 @@ class ThreadActor:
                 is_first_turn=is_first_turn,
             )
             rt.messages.append({"role": "user", "content": build_user_content(prompt_text, media_atts)})
+            rfc_msg_id = str((msg.headers or {}).get("message-id") or "").strip()
+            if rfc_msg_id:
+                self._last_rfc_message_id = rfc_msg_id
             status = await self._execute_turn(
                 rt,
                 in_reply_to=msg.message_id,
                 recipient=msg.sender,
                 subject=msg.subject or self._subject,
+                rfc_message_id=rfc_msg_id or self._last_rfc_message_id,
             )
             self._last_session_mtime_ns = await asyncio.to_thread(_session_file_mtime_ns, rt)
             if status in (TurnStatus.OK, TurnStatus.ABORTED):
@@ -1056,8 +1077,21 @@ class ThreadActor:
         in_reply_to: str | None,
         recipient: str | None,
         subject: str,
+        rfc_message_id: str = "",
     ) -> TurnStatus:
-        view = ChannelTurnView()
+        rfc_id = (rfc_message_id or self._last_rfc_message_id).strip()
+        progress: ProgressTracker | None = None
+        if rfc_id and self._status_client.available():
+            self_addr = str(getattr(self.adapter, "self_address", "") or "")
+            agent_name = "Agy" if self_addr.lower().startswith("agy@") else "Quartz"
+            progress = ProgressTracker(
+                self._status_client,
+                rfc_message_id=rfc_id,
+                agent_name=agent_name,
+                agent_email=self_addr,
+            )
+            progress.start()
+        view = ChannelTurnView(progress=progress)
         abort = AbortSignal()
         steering = SteeringQueue()
         self._abort = abort
@@ -1148,6 +1182,10 @@ class ThreadActor:
             )
 
         elapsed_s = time.monotonic() - turn_started
+        pending_approval_req_id = ""
+        if progress is not None:
+            pending_approval_req_id = progress.pending_approval_req_id
+            await progress.close()
         await self._deliver_outcome(
             outcome.status,
             outcome.error,
@@ -1161,6 +1199,27 @@ class ThreadActor:
             elapsed_s=elapsed_s,
             sent_interims=tuple(sent_interims),
         )
+        if rfc_id and self._status_client.available():
+            if outcome.status is TurnStatus.OK and pending_approval_req_id:
+                spawn_post_turn_approval_watcher(
+                    self._status_client,
+                    rfc_message_id=rfc_id,
+                    req_id=pending_approval_req_id,
+                )
+            else:
+                next_kw = (
+                    "qz-done"
+                    if outcome.status is TurnStatus.OK
+                    else ("qz-error" if outcome.status is TurnStatus.ERROR else "")
+                )
+                try:
+                    await self._status_client.delete_progress(rfc_id)
+                except Exception:
+                    logger.warning("channels: delete_progress failed for %s", rfc_id, exc_info=True)
+                try:
+                    await self._status_client.set_status(rfc_id, next_kw)
+                except Exception:
+                    logger.warning("channels: set_status %s failed for %s", next_kw, rfc_id, exc_info=True)
         return outcome.status
 
     async def _deliver_outcome(

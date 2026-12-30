@@ -63,6 +63,7 @@ type TurnRequest struct {
 	Images             []InboundImage
 	IsFirstTurn        bool
 	ScratchDir         string
+	Progress           *ProgressTracker
 }
 
 // TurnResponse is returned by TurnHandler after processing a turn.
@@ -92,6 +93,7 @@ type GatewayConfig struct {
 	RateLimitWindow     time.Duration
 	ProcessBacklog      bool
 	MaxAttachmentBytes  int64
+	StatusSocket        string
 }
 
 type threadQueue struct {
@@ -104,12 +106,13 @@ type threadQueue struct {
 
 // ChannelGateway routes inbound messages from a MailboxTransport to serialized per-thread turns.
 type ChannelGateway struct {
-	transport MailboxTransport
-	store     *Store
-	guard     *InboundGuard
-	handler   TurnHandler
-	cfg       GatewayConfig
-	channel   string
+	transport    MailboxTransport
+	store        *Store
+	guard        *InboundGuard
+	handler      TurnHandler
+	statusClient *StatusClient
+	cfg          GatewayConfig
+	channel      string
 
 	mu      sync.Mutex
 	threads map[string]*threadQueue
@@ -150,14 +153,19 @@ func NewGateway(
 	if cfg.RateLimitWindow <= 0 {
 		cfg.RateLimitWindow = DefaultRateLimitWindow
 	}
+	statusSock := strings.TrimSpace(cfg.StatusSocket)
+	if statusSock == "" {
+		statusSock = DefaultStatusSocketPath()
+	}
 	return &ChannelGateway{
-		transport: transport,
-		store:     store,
-		guard:     guard,
-		handler:   handler,
-		cfg:       cfg,
-		channel:   ch,
-		threads:   make(map[string]*threadQueue),
+		transport:    transport,
+		store:        store,
+		guard:        guard,
+		handler:      handler,
+		statusClient: NewStatusClient(statusSock),
+		cfg:          cfg,
+		channel:      ch,
+		threads:      make(map[string]*threadQueue),
 	}
 }
 
@@ -420,6 +428,15 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 
 	prompt := FormatInboundPrompt(msg, downloaded, skipped, isFirstTurn)
 	start := time.Now()
+	rfcMsgID := strings.TrimSpace(msg.Headers["message-id"])
+	agentName := "Quartz"
+	agentEmail := ""
+	if g.transport != nil {
+		agentEmail = g.transport.SelfAddress()
+	}
+	if g.cfg.ACPDirect || strings.HasPrefix(strings.ToLower(agentEmail), "agy@") {
+		agentName = "Agy"
+	}
 
 	turnCtx, turnCancel := context.WithCancel(ctx)
 	tq.mu.Lock()
@@ -431,6 +448,15 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		tq.mu.Unlock()
 		turnCancel()
 	}()
+
+	progress := NewProgressTracker(turnCtx, g.statusClient, ProgressTrackerConfig{
+		RFCMessageID: rfcMsgID,
+		AgentName:    agentName,
+		AgentEmail:   agentEmail,
+	})
+	if progress != nil {
+		progress.Start()
+	}
 
 	stopAck := g.startAckTimer(turnCtx, threadID, msg.MessageID, sender, subject, sessionID)
 	resp, turnErr := g.handler(turnCtx, TurnRequest{
@@ -445,8 +471,14 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		Images:             images,
 		IsFirstTurn:        isFirstTurn,
 		ScratchDir:         scratchDir,
+		Progress:           progress,
 	})
 	stopAck()
+	pendingApprovalReqID := ""
+	if progress != nil {
+		pendingApprovalReqID = progress.PendingApprovalReqID()
+		progress.Close()
+	}
 	elapsed := time.Since(start)
 
 	if turnErr != nil {
@@ -455,6 +487,10 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			log.Printf("channels: turn canceled during shutdown for thread %s message %s; keeping queued", threadID, msg.MessageID)
 			if existing != nil {
 				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+			}
+			if g.statusClient != nil && rfcMsgID != "" {
+				_ = g.statusClient.DeleteProgress(context.Background(), rfcMsgID)
+				_ = g.statusClient.SetStatus(context.Background(), rfcMsgID, "")
 			}
 			return
 		}
@@ -465,12 +501,20 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			if existing != nil {
 				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
 			}
+			if g.statusClient != nil && rfcMsgID != "" {
+				_ = g.statusClient.DeleteProgress(context.Background(), rfcMsgID)
+				_ = g.statusClient.SetStatus(context.Background(), rfcMsgID, "")
+			}
 			return
 		}
 		log.Printf("channels: turn failed for thread %s message %s: %v", threadID, msg.MessageID, turnErr)
 		_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
 		if existing != nil {
 			_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+		}
+		if g.statusClient != nil && rfcMsgID != "" {
+			_ = g.statusClient.DeleteProgress(context.Background(), rfcMsgID)
+			_ = g.statusClient.SetStatus(context.Background(), rfcMsgID, "qz-error")
 		}
 		return
 	}
@@ -507,6 +551,14 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			if existing != nil {
 				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
 			}
+			if g.statusClient != nil && rfcMsgID != "" {
+				if err := g.statusClient.DeleteProgress(context.Background(), rfcMsgID); err != nil {
+					log.Printf("channels: delete progress failed for %s: %v", rfcMsgID, err)
+				}
+				if err := g.statusClient.SetStatus(context.Background(), rfcMsgID, "qz-error"); err != nil {
+					log.Printf("channels: set status qz-error failed for %s: %v", rfcMsgID, err)
+				}
+			}
 			return
 		}
 		providerID := ""
@@ -514,6 +566,22 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			providerID = *sentID
 		}
 		_ = g.store.RecordOutbound(ch, threadID, msg.MessageID, providerID)
+	}
+
+	// Solidify: if the turn ended with an unresolved quartz sudo approval, keep the
+	// qz-needs-approval badge + Approve/Deny card alive and watch until resolved;
+	// otherwise remove the temporary progress card and mark the thread qz-done.
+	if g.statusClient != nil && rfcMsgID != "" {
+		if pendingApprovalReqID != "" {
+			WatchApprovalAfterTurn(ctx, g.statusClient, rfcMsgID, pendingApprovalReqID, nil)
+		} else {
+			if err := g.statusClient.DeleteProgress(ctx, rfcMsgID); err != nil {
+				log.Printf("channels: delete progress failed for %s: %v", rfcMsgID, err)
+			}
+			if err := g.statusClient.SetStatus(ctx, rfcMsgID, "qz-done"); err != nil {
+				log.Printf("channels: set status qz-done failed for %s: %v", rfcMsgID, err)
+			}
+		}
 	}
 
 	// Commit processed state locally before best-effort JMAP mark_processed to avoid
