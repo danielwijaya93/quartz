@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	defaultReadEndLines = 200
-	maxReadBudgetBytes  = 16 * 1024
+	defaultReadEndLines = 120
+	maxReadBudgetBytes  = 12 * 1024
 )
 
 type readTool struct {
@@ -27,7 +27,7 @@ func (t *readTool) Def() core.ToolDef {
 		Type: "function",
 		Function: core.ToolFunctionDef{
 			Name:        "read",
-			Description: "Read 1-based inclusive line ranges from one or more files (16 KiB budget; raw=true omits line numbers for edit).",
+			Description: "Read 1-based inclusive line ranges from one or more files (12 KiB budget; raw=true omits line numbers for edit).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -46,7 +46,7 @@ func (t *readTool) Def() core.ToolDef {
 					},
 					"end": map[string]any{
 						"type":        "integer",
-						"description": "1-based inclusive ending line number (default 200; 0 reads to EOF).",
+						"description": "1-based inclusive ending line number (default 120; 0 reads to EOF).",
 					},
 					"raw": map[string]any{
 						"type":        "boolean",

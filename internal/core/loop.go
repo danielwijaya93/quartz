@@ -13,7 +13,7 @@ import (
 
 const (
 	// DefaultMaxTurns is the default safety limit on LLM turns per AgentLoop call.
-	DefaultMaxTurns = 64
+	DefaultMaxTurns = 200
 	// DefaultMaxContextTokens is the default context window size.
 	DefaultMaxContextTokens = 128000
 	// DefaultCompactReserveTokens is the default reserve triggering compaction.
@@ -97,6 +97,10 @@ type LoopConfig struct {
 	// ToolRegistry, when non-nil, supplies Go-native tool definitions,
 	// read-only metadata for parallel execution, and tool dispatch.
 	ToolRegistry ToolRegistry
+	// OnUsage, when non-nil, is called after each LLM completion with that turn's usage.
+	OnUsage func(Usage)
+	// DisableMeter suppresses the per-step `[harness]` status footer when true.
+	DisableMeter bool
 }
 
 // LoopResult summarizes the outcome of AgentLoop.
@@ -242,6 +246,9 @@ func AgentLoop(
 		totalUsage.OutputTokens += resp.Usage.OutputTokens
 		totalUsage.CachedTokens += resp.Usage.CachedTokens
 		totalUsage.CostUSD += resp.Usage.CostUSD
+		if cfg.OnUsage != nil {
+			cfg.OnUsage(resp.Usage)
+		}
 
 		assistantMsg := Message{
 			Role:             RoleAssistant,
@@ -373,6 +380,27 @@ func AgentLoop(
 				msgs = append(msgs, MultimodalMessage(RoleUser, imageParts))
 			}
 			idx = batchEnd
+		}
+
+		if !cfg.DisableMeter {
+			ctxTokens := sysTokens + EstimateContextTokens(msgs)
+			if lastPromptTokens > 0 {
+				ctxTokens = lastPromptTokens + EstimateContextTokens(msgs[measuredCount:])
+			}
+			meterText := FormatMeter(
+				turn,
+				ctxTokens,
+				cfg.MaxContextTokens,
+				totalUsage.InputTokens,
+				totalUsage.CachedTokens,
+				totalUsage.OutputTokens,
+				totalUsage.CostUSD,
+			)
+			if len(msgs) > 0 && msgs[len(msgs)-1].Role == RoleUser && len(msgs[len(msgs)-1].Parts) > 0 {
+				msgs[len(msgs)-1].Parts = append(msgs[len(msgs)-1].Parts, ContentPart{Type: "text", Text: meterText})
+			} else {
+				msgs = append(msgs, TextMessage(RoleUser, meterText))
+			}
 		}
 	}
 

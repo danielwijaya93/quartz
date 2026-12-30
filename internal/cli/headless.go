@@ -21,6 +21,7 @@ import (
 	"github.com/danielwijaya93/quartz/internal/kernel"
 	"github.com/danielwijaya93/quartz/internal/mcp"
 	"github.com/danielwijaya93/quartz/internal/providers"
+	"github.com/danielwijaya93/quartz/internal/storage"
 	"github.com/danielwijaya93/quartz/internal/tools"
 )
 
@@ -500,6 +501,25 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 	if maxTurns <= 0 {
 		maxTurns = core.DefaultMaxTurns
 	}
+
+	var onUsage func(core.Usage)
+	if deps.provider == nil || strings.TrimSpace(os.Getenv("QUARTZ_DB_PATH")) != "" {
+		if qdb, dbErr := storage.Open(""); dbErr == nil {
+			defer func() { _ = qdb.Close() }()
+			onUsage = func(u core.Usage) {
+				_ = qdb.RecordUsage(ctx, storage.UsageRecord{
+					SessionID:       session.ID,
+					Provider:        providerName,
+					Model:           modelName,
+					InputTokens:     u.InputTokens,
+					OutputTokens:    u.OutputTokens,
+					CacheReadTokens: u.CachedTokens,
+					CostUSD:         u.CostUSD,
+				})
+			}
+		}
+	}
+
 	loopCfg := core.LoopConfig{
 		Model:                modelName,
 		SystemPrompt:         systemPrompt,
@@ -513,6 +533,8 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 		Effort:               effort,
 		Observer:             observer,
 		ExtraToolHandler:     extraToolHandler,
+		OnUsage:              onUsage,
+		DisableMeter:         flags.noMeter,
 	}
 
 	res, runErr := core.AgentLoop(ctx, llm, exec, messages, loopCfg)

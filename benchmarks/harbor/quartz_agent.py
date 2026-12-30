@@ -56,6 +56,10 @@ class QuartzOptions(InstalledAgentOptions):
         default=None,
         description="Optional local .whl path to upload and install instead of PyPI.",
     )
+    binary_path: str | None = Field(
+        default=None,
+        description="Optional local static Go quartz binary to upload into ~/.local/bin/quartz.",
+    )
 
 
 class QuartzAgent(BaseInstalledAgent):
@@ -109,6 +113,24 @@ class QuartzAgent(BaseInstalledAgent):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
+        if self.options.binary_path:
+            from pathlib import Path
+
+            local_bin = Path(self.options.binary_path).expanduser().resolve()
+            remote_tmp = f"/tmp/{local_bin.name}"
+            await environment.upload_file(local_bin, remote_tmp)
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    "set -euo pipefail; "
+                    'mkdir -p "$HOME/.local/bin"; '
+                    f'mv {shlex.quote(remote_tmp)} "$HOME/.local/bin/quartz"; '
+                    'chmod 0755 "$HOME/.local/bin/quartz"; '
+                    'export PATH="$HOME/.local/bin:$PATH"; '
+                    "quartz --version"
+                ),
+            )
+            return
         if self.options.wheel_path:
             from pathlib import Path
 

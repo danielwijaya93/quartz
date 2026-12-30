@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	defaultRGMaxHits = 100
-	maxRGOutputBytes = 32 * 1024
+	defaultRGMaxHits = 50
+	maxRGOutputBytes = 12 * 1024
 )
 
 type rgTool struct {
@@ -59,7 +59,7 @@ func (t *rgTool) Def() core.ToolDef {
 					},
 					"max_hits": map[string]any{
 						"type":        "integer",
-						"description": "Maximum number of matching lines (default 100).",
+						"description": "Maximum number of matching lines (default 50).",
 					},
 				},
 				"required": []string{"pattern"},

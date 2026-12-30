@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 
+	_ "golang.org/x/crypto/x509roots/fallback"
+
 	"github.com/danielwijaya93/quartz/internal/channels"
 	"github.com/danielwijaya93/quartz/internal/cli"
 	"github.com/danielwijaya93/quartz/internal/mailboxproxy"
