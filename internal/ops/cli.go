@@ -47,7 +47,7 @@ func RunChannelOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 		var opts UnitOpts
 		var allows stringSliceFlag
 		fs.StringVar(&kind, "kind", kind, "Unit kind: channel-email or channel-proxy")
-		fs.StringVar(&opts.BinaryPath, "binary", "/usr/local/bin/quartz", "Path to quartz binary")
+		fs.StringVar(&opts.BinaryPath, "binary", "/usr/local/bin/quartz-go", "Path to quartz-go binary")
 		fs.StringVar(&opts.Name, "name", "email", "Proxy/channel instance name")
 		fs.StringVar(&opts.User, "user", "", "Service user")
 		fs.StringVar(&opts.Group, "group", "", "Service/socket group")
@@ -58,6 +58,7 @@ func RunChannelOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&opts.ProxySocket, "proxy-socket", "", "Path to mailbox proxy socket")
 		fs.Var(&allows, "allow", "Allowed sender email (repeatable)")
 		fs.BoolVar(&opts.WithSocket, "socket", false, "Include systemd .socket unit")
+		fs.BoolVar(&opts.ACPDirect, "acp-direct", false, "Forward email channel directly to an ACP agent (required for quartz-go)")
 		if err := fs.Parse(args); err != nil {
 			return 2
 		}
@@ -101,7 +102,7 @@ func RunSudoOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 		kind := "sudo-broker"
 		var opts UnitOpts
 		fs.StringVar(&kind, "kind", kind, "Unit kind: sudo-broker or sudo-web")
-		fs.StringVar(&opts.BinaryPath, "binary", "/usr/local/bin/quartz", "Path to quartz binary")
+		fs.StringVar(&opts.BinaryPath, "binary", "/usr/local/bin/quartz-go", "Path to quartz-go binary")
 		fs.StringVar(&opts.Group, "group", "", "Group allowed to access req.sock")
 		fs.StringVar(&opts.WebUser, "web-user", "sudobroker", "Unprivileged user for sudo-web")
 		fs.StringVar(&opts.WebGroup, "web-group", "", "Group for sudo-web and ctrl.sock")

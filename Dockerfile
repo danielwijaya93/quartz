@@ -1,29 +1,30 @@
-# Multi-stage build for the standalone Go Quartz binary.
-FROM golang:1.27-alpine AS builder
+FROM python:3.14-slim
 
-WORKDIR /src
+COPY --from=ghcr.io/astral-sh/uv:0.11.15 /uv /uvx /usr/local/bin/
 
-# Download dependencies first for better layer caching.
-COPY go.mod go.sum ./
-RUN go mod download
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_DEV=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/app/.venv/bin:${PATH}"
 
-COPY cmd ./cmd
-COPY internal ./internal
+WORKDIR /app
+
+# Install runtime dependencies first for better layer caching.
+COPY pyproject.toml uv.lock README.md LICENSE SECURITY.md ./
+RUN uv sync --frozen --no-install-project --no-dev --no-cache
+
+# Copy package source and bundled docs, then install quartz-agent (non-editable).
+COPY src ./src
 COPY docs ./docs
-COPY README.md ./
+RUN uv sync --frozen --no-dev --no-editable --no-cache
 
-ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/quartz ./cmd/quartz
-
-# Minimal runtime image.
-FROM alpine:3.21
-
-RUN apk add --no-cache ca-certificates bash \
-    && adduser -D -h /home/quartz -s /bin/bash quartz \
+# Run as a dedicated non-root user with a writable workspace and config dir.
+RUN useradd --create-home --shell /bin/bash quartz \
     && mkdir -p /workspace /home/quartz/.quartz \
     && chown -R quartz:quartz /workspace /home/quartz/.quartz
-
-COPY --from=builder /out/quartz /usr/local/bin/quartz
 
 USER quartz
 WORKDIR /workspace

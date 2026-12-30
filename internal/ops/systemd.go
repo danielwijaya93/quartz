@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -31,11 +32,12 @@ type UnitOpts struct {
 	WebSock      string
 	IdleTimeout  string
 	WithSocket   bool
+	ACPDirect    bool
 }
 
 func (o UnitOpts) withDefaults() UnitOpts {
 	if strings.TrimSpace(o.BinaryPath) == "" {
-		o.BinaryPath = "/usr/local/bin/quartz"
+		o.BinaryPath = "/usr/local/bin/quartz-go"
 	}
 	if strings.TrimSpace(o.Name) == "" {
 		o.Name = "email"
@@ -69,12 +71,12 @@ func (o UnitOpts) withDefaults() UnitOpts {
 
 // GenerateSystemdUnits renders systemd unit files keyed by filename for the given kind:
 // "channel-email", "channel-proxy", "sudo-broker", or "sudo-web".
-// All generated units invoke opts.BinaryPath (default /usr/local/bin/quartz).
+// All generated units invoke opts.BinaryPath (default /usr/local/bin/quartz-go).
 func GenerateSystemdUnits(kind string, opts UnitOpts) (map[string]string, error) {
 	o := opts.withDefaults()
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "channel-email":
-		return generateChannelEmailUnits(o), nil
+		return generateChannelEmailUnits(o)
 	case "channel-proxy":
 		return generateChannelProxyUnits(o), nil
 	case "sudo-broker":
@@ -86,8 +88,20 @@ func GenerateSystemdUnits(kind string, opts UnitOpts) (map[string]string, error)
 	}
 }
 
-func generateChannelEmailUnits(o UnitOpts) map[string]string {
+func isQuartzGoBinary(binaryPath string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(binaryPath)))
+	return base == "quartz-go" || base == "quartz-go.exe"
+}
+
+func generateChannelEmailUnits(o UnitOpts) (map[string]string, error) {
+	if isQuartzGoBinary(o.BinaryPath) && !o.ACPDirect {
+		return nil, fmt.Errorf("quartz-go only supports --acp-direct email relays; set ACPDirect (--acp-direct) or use the Python 'quartz' CLI binary")
+	}
+
 	args := []string{o.BinaryPath, "channel", "email"}
+	if o.ACPDirect {
+		args = append(args, "--acp-direct")
+	}
 	if o.ProxySocket != "" {
 		args = append(args, "--transport", "mailbox-proxy", "--proxy-socket", o.ProxySocket)
 	} else {
@@ -127,7 +141,7 @@ WantedBy=default.target
 
 	return map[string]string{
 		"quartz-channel-email.service": unit,
-	}
+	}, nil
 }
 
 func generateChannelProxyUnits(o UnitOpts) map[string]string {

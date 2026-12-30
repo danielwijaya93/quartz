@@ -28,7 +28,6 @@ Screenshot_*.jpg
 # Non-runtime directories
 android/
 benchmarks/
-docs/
 scripts/
 tests/
 
@@ -39,5 +38,5 @@ tests/
 keystore.properties
 
 # Docker files
-Dockerfile
+Dockerfile*
 .dockerignore

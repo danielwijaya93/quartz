@@ -301,21 +301,52 @@ func TestSudoDoctorFailures(t *testing.T) {
 }
 
 func TestGenerateSystemdUnits(t *testing.T) {
-	t.Run("channel-email", func(t *testing.T) {
+	t.Run("channel-email acp-direct", func(t *testing.T) {
 		units, err := GenerateSystemdUnits("channel-email", UnitOpts{
 			Inbox:        "bot@example.com",
 			JMAPURL:      "https://mail.example.com",
 			AllowSenders: []string{"me@example.com"},
+			ACPDirect:    true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		svc := units["quartz-channel-email.service"]
+		if !strings.Contains(svc, "/usr/local/bin/quartz-go channel email --acp-direct") {
+			t.Fatalf("missing default quartz-go --acp-direct exec in:\n%s", svc)
+		}
+		if !strings.Contains(svc, "--allow me@example.com") {
+			t.Fatalf("missing --allow flag in:\n%s", svc)
+		}
+	})
+
+	t.Run("channel-email rejects non-acp quartz-go", func(t *testing.T) {
+		_, err := GenerateSystemdUnits("channel-email", UnitOpts{
+			Inbox:   "bot@example.com",
+			JMAPURL: "https://mail.example.com",
+		})
+		if err == nil {
+			t.Fatal("expected error for non-ACP quartz-go channel-email unit")
+		}
+		if !strings.Contains(err.Error(), "--acp-direct") {
+			t.Fatalf("expected error mentioning --acp-direct, got: %v", err)
+		}
+	})
+
+	t.Run("channel-email allows non-acp python quartz binary", func(t *testing.T) {
+		units, err := GenerateSystemdUnits("channel-email", UnitOpts{
+			BinaryPath: "/usr/local/bin/quartz",
+			Inbox:      "bot@example.com",
 		})
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
 		svc := units["quartz-channel-email.service"]
 		if !strings.Contains(svc, "/usr/local/bin/quartz channel email") {
-			t.Fatalf("missing default binary path in:\n%s", svc)
+			t.Fatalf("expected python quartz binary in:\n%s", svc)
 		}
-		if !strings.Contains(svc, "--allow me@example.com") {
-			t.Fatalf("missing --allow flag in:\n%s", svc)
+		if strings.Contains(svc, "--acp-direct") {
+			t.Fatalf("did not expect --acp-direct in:\n%s", svc)
 		}
 	})
 
@@ -323,13 +354,14 @@ func TestGenerateSystemdUnits(t *testing.T) {
 		units, err := GenerateSystemdUnits("channel-email", UnitOpts{
 			Inbox:       "bot@example.com",
 			ProxySocket: "/run/quartz-proxy/work.sock",
+			ACPDirect:   true,
 		})
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
 		svc := units["quartz-channel-email.service"]
-		if !strings.Contains(svc, "--transport mailbox-proxy --proxy-socket /run/quartz-proxy/work.sock") {
-			t.Fatalf("expected --transport mailbox-proxy --proxy-socket in:\n%s", svc)
+		if !strings.Contains(svc, "/usr/local/bin/quartz-go channel email --acp-direct --transport mailbox-proxy --proxy-socket /run/quartz-proxy/work.sock") {
+			t.Fatalf("expected quartz-go --acp-direct --transport mailbox-proxy --proxy-socket in:\n%s", svc)
 		}
 	})
 
@@ -348,7 +380,7 @@ func TestGenerateSystemdUnits(t *testing.T) {
 			t.Fatalf("expected .socket unit, got keys: %v", units)
 		}
 		svc := units["quartz-proxy-work.service"]
-		if !strings.Contains(svc, "/usr/local/bin/quartz channel mailbox-proxy") {
+		if !strings.Contains(svc, "/usr/local/bin/quartz-go channel mailbox-proxy") {
 			t.Fatalf("expected channel mailbox-proxy in:\n%s", svc)
 		}
 		if !strings.Contains(svc, "--allowed-uid 1000") {
@@ -372,8 +404,8 @@ func TestGenerateSystemdUnits(t *testing.T) {
 				t.Fatalf("missing unit %s", k)
 			}
 		}
-		if !strings.Contains(units["quartz-sudo-broker.service"], "/usr/local/bin/quartz sudo broker") {
-			t.Fatalf("missing /usr/local/bin/quartz in broker service")
+		if !strings.Contains(units["quartz-sudo-broker.service"], "/usr/local/bin/quartz-go sudo broker") {
+			t.Fatalf("missing /usr/local/bin/quartz-go in broker service")
 		}
 	})
 
@@ -387,8 +419,8 @@ func TestGenerateSystemdUnits(t *testing.T) {
 				t.Fatalf("missing unit %s", k)
 			}
 		}
-		if !strings.Contains(units["quartz-sudo-web.service"], "/usr/local/bin/quartz sudo web") {
-			t.Fatalf("missing /usr/local/bin/quartz in web service")
+		if !strings.Contains(units["quartz-sudo-web.service"], "/usr/local/bin/quartz-go sudo web") {
+			t.Fatalf("missing /usr/local/bin/quartz-go in web service")
 		}
 	})
 
@@ -401,10 +433,16 @@ func TestGenerateSystemdUnits(t *testing.T) {
 
 func TestRunOpsCLI(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := RunChannelOps("systemd", []string{"--kind", "channel-email", "--inbox", "a@b.com"}, &stdout, &stderr); code != 0 {
+	if code := RunChannelOps("systemd", []string{"--kind", "channel-email", "--inbox", "a@b.com"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected exit 1 without --acp-direct, got %d (stderr: %s)", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunChannelOps("systemd", []string{"--kind", "channel-email", "--acp-direct", "--inbox", "a@b.com"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("RunChannelOps systemd failed (%d): %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "quartz-channel-email.service") {
+	if !strings.Contains(stdout.String(), "quartz-channel-email.service") || !strings.Contains(stdout.String(), "/usr/local/bin/quartz-go channel email --acp-direct") {
 		t.Fatalf("unexpected stdout:\n%s", stdout.String())
 	}
 

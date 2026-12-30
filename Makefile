@@ -23,11 +23,11 @@ parity-test:
 
 release-all:
 	@mkdir -p $(DIST)
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-linux-amd64   $(PKG)
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-linux-arm64   $(PKG)
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-darwin-arm64  $(PKG)
-	CGO_ENABLED=0 GOOS=android GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-android-arm64 $(PKG)
-	cd $(DIST) && sha256sum quartz-linux-amd64 quartz-linux-arm64 quartz-darwin-arm64 quartz-android-arm64 > SHA256SUMS.txt
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go-linux-amd64   $(PKG)
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go-linux-arm64   $(PKG)
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go-darwin-arm64  $(PKG)
+	CGO_ENABLED=0 GOOS=android GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go-android-arm64 $(PKG)
+	cd $(DIST) && sha256sum quartz-go-linux-amd64 quartz-go-linux-arm64 quartz-go-darwin-arm64 quartz-go-android-arm64 > SHA256SUMS.txt
 
 clean:
-	rm -f $(DIST)/quartz-go $(DIST)/quartz-linux-amd64 $(DIST)/quartz-linux-arm64 $(DIST)/quartz-darwin-arm64 $(DIST)/quartz-android-arm64 $(DIST)/SHA256SUMS.txt
+	rm -f $(DIST)/quartz-go $(DIST)/quartz-go-linux-amd64 $(DIST)/quartz-go-linux-arm64 $(DIST)/quartz-go-darwin-arm64 $(DIST)/quartz-go-android-arm64 $(DIST)/SHA256SUMS.txt

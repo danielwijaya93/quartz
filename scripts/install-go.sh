@@ -1,11 +1,12 @@
 #!/bin/sh
-# Install or upgrade the standalone Quartz Go binary from GitHub Releases.
+# Install or upgrade the standalone Quartz Go companion daemon binary (quartz-go)
+# from GitHub Releases. Leaves the Python `quartz` CLI untouched.
 # Supports Linux (amd64/arm64), macOS (arm64), and Termux on Android (arm64).
 # Verifies SHA-256 against SHA256SUMS.txt before installing.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | sudo sh
-#   # Or on Termux (installs to $PREFIX/bin/quartz):
+#   # Or on Termux (installs to $PREFIX/bin/quartz-go):
 #   curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | sh
 #   # Pin a specific release tag:
 #   curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | VERSION=v2.0.0 sudo -E sh
@@ -35,7 +36,7 @@ ARCH="$(uname -m)"
 
 if [ "$IS_TERMUX" -eq 1 ]; then
   case "${ARCH}" in
-    aarch64|arm64) ARTIFACT="quartz-android-arm64" ;;
+    aarch64|arm64) ARTIFACT="quartz-go-android-arm64" ;;
     *)
       echo "ERROR: unsupported Termux architecture ${ARCH}" >&2
       exit 1
@@ -43,10 +44,10 @@ if [ "$IS_TERMUX" -eq 1 ]; then
   esac
 else
   case "${OS}/${ARCH}" in
-    linux/x86_64|linux/amd64)    ARTIFACT="quartz-linux-amd64" ;;
-    linux/aarch64|linux/arm64)   ARTIFACT="quartz-linux-arm64" ;;
-    darwin/arm64|darwin/aarch64) ARTIFACT="quartz-darwin-arm64" ;;
-    android/aarch64|android/arm64) ARTIFACT="quartz-android-arm64" ;;
+    linux/x86_64|linux/amd64)    ARTIFACT="quartz-go-linux-amd64" ;;
+    linux/aarch64|linux/arm64)   ARTIFACT="quartz-go-linux-arm64" ;;
+    darwin/arm64|darwin/aarch64) ARTIFACT="quartz-go-darwin-arm64" ;;
+    android/aarch64|android/arm64) ARTIFACT="quartz-go-android-arm64" ;;
     *)
       echo "ERROR: unsupported platform ${OS}/${ARCH}" >&2
       exit 1
@@ -97,10 +98,10 @@ fi
 echo "==> Checksum verified (${ACTUAL})"
 
 mkdir -p "${INSTALL_DIR}"
-STAGE_PATH="${INSTALL_DIR}/.quartz.new.$$"
+STAGE_PATH="${INSTALL_DIR}/.quartz-go.new.$$"
 install -m 0755 "${TMP_DIR}/${ARTIFACT}" "${STAGE_PATH}"
-if ! mv -f "${STAGE_PATH}" "${INSTALL_DIR}/quartz"; then
+if ! mv -f "${STAGE_PATH}" "${INSTALL_DIR}/quartz-go"; then
   rm -f "${STAGE_PATH}"
   exit 1
 fi
-echo "==> Installed $("${INSTALL_DIR}/quartz" --version 2>/dev/null || echo quartz) to ${INSTALL_DIR}/quartz"
+echo "==> Installed $("${INSTALL_DIR}/quartz-go" --version 2>/dev/null || echo quartz-go) to ${INSTALL_DIR}/quartz-go"
