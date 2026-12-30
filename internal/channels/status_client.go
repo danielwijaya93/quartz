@@ -47,22 +47,38 @@ type ProgressDraftPayload struct {
 	Approval     *ProgressApproval `json:"approval,omitempty"`
 }
 
-// StatusClient talks to quartz-mail's scoped local Unix socket to update qz-*
-// workflow keywords and $draft+qz-progress drafts on the user's threads.
+// StatusClient talks to quartz-mail's scoped local Unix socket or remote
+// token-authenticated HTTP API to update qz-* workflow keywords and $draft+qz-progress drafts.
 type StatusClient struct {
-	socketPath string
-	httpClient *http.Client
+	socketPath  string
+	remoteURL   string
+	bearerToken string
+	httpClient  *http.Client
+	remoteHTTP  *http.Client
 }
 
-// NewStatusClient creates a StatusClient targeting socketPath.
+func loadStatusTokenFromEnv() string {
+	if fp := strings.TrimSpace(os.Getenv("QUARTZ_MAIL_STATUS_TOKEN_FILE")); fp != "" {
+		if raw, err := os.ReadFile(fp); err == nil {
+			return strings.TrimSpace(string(raw))
+		}
+	}
+	return strings.TrimSpace(os.Getenv("QUARTZ_MAIL_STATUS_TOKEN"))
+}
+
+// NewStatusClient creates a StatusClient targeting socketPath (or QUARTZ_MAIL_STATUS_URL when set).
 func NewStatusClient(socketPath string) *StatusClient {
 	p := strings.TrimSpace(socketPath)
-	if p == "" {
+	remoteURL := strings.TrimRight(strings.TrimSpace(os.Getenv("QUARTZ_MAIL_STATUS_URL")), "/")
+	token := loadStatusTokenFromEnv()
+	if p == "" && (remoteURL == "" || token == "") {
 		return nil
 	}
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	return &StatusClient{
-		socketPath: p,
+		socketPath:  p,
+		remoteURL:   remoteURL,
+		bearerToken: token,
 		httpClient: &http.Client{
 			Timeout: 6 * time.Second,
 			Transport: &http.Transport{
@@ -71,11 +87,18 @@ func NewStatusClient(socketPath string) *StatusClient {
 				},
 			},
 		},
+		remoteHTTP: &http.Client{Timeout: 8 * time.Second},
 	}
 }
 
 func (c *StatusClient) available() bool {
-	if c == nil || c.socketPath == "" {
+	if c == nil {
+		return false
+	}
+	if c.remoteURL != "" && c.bearerToken != "" {
+		return true
+	}
+	if c.socketPath == "" {
 		return false
 	}
 	_, err := os.Stat(c.socketPath)
@@ -90,20 +113,36 @@ func (c *StatusClient) doJSON(ctx context.Context, method, path string, payload 
 	if err != nil {
 		return err
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, method, "http://unix"+path, bytes.NewReader(body))
-	if err != nil {
-		return err
+
+	var (
+		req    *http.Request
+		client *http.Client
+	)
+	if c.remoteURL != "" && c.bearerToken != "" {
+		subpath := strings.TrimPrefix(path, "/v1")
+		req, err = http.NewRequestWithContext(reqCtx, method, c.remoteURL+subpath, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+		client = c.remoteHTTP
+	} else {
+		req, err = http.NewRequestWithContext(reqCtx, method, "http://unix"+path, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		client = c.httpClient
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("status socket %s %s HTTP %d", method, path, resp.StatusCode)
+		return fmt.Errorf("status api %s %s HTTP %d", method, path, resp.StatusCode)
 	}
 	return nil
 }

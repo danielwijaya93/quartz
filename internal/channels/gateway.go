@@ -434,8 +434,11 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	if g.transport != nil {
 		agentEmail = g.transport.SelfAddress()
 	}
-	if g.cfg.ACPDirect || strings.HasPrefix(strings.ToLower(agentEmail), "agy@") {
+	lowerEmail := strings.ToLower(agentEmail)
+	if g.cfg.ACPDirect || strings.HasPrefix(lowerEmail, "agy@") {
 		agentName = "Agy"
+	} else if strings.HasPrefix(lowerEmail, "macmini@") {
+		agentName = "Mac Mini"
 	}
 
 	turnCtx, turnCancel := context.WithCancel(ctx)

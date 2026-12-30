@@ -10,7 +10,10 @@ import logging
 import os
 import re
 import socket
+import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +22,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 DEFAULT_STATUS_SOCKET = "/run/quartz-mail/status.sock"
-DEFAULT_SUDO_REQ_SOCK = "/run/quartz-sudo/req.sock"
+DEFAULT_SUDO_REQ_SOCK = "/var/run/quartz-sudo/req.sock" if sys.platform == "darwin" else "/run/quartz-sudo/req.sock"
 DEFAULT_FLUSH_INTERVAL_S = 1.5
 DEFAULT_SUDO_POLL_INTERVAL_S = 2.0
 MAX_VISIBLE_STEPS = 12
@@ -32,6 +35,31 @@ _APPROVE_URL_RE = re.compile(r"(https?://[^\s\"'<>]+/r/([a-zA-Z0-9_-]{8,}))")
 def default_status_socket_path() -> str:
     env = os.environ.get("QUARTZ_MAIL_STATUS_SOCKET", "").strip()
     return env or DEFAULT_STATUS_SOCKET
+
+
+def default_status_url() -> str:
+    return os.environ.get("QUARTZ_MAIL_STATUS_URL", "").strip().rstrip("/")
+
+
+def load_status_token() -> str:
+    token_file = os.environ.get("QUARTZ_MAIL_STATUS_TOKEN_FILE", "").strip()
+    if token_file:
+        try:
+            return Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return os.environ.get("QUARTZ_MAIL_STATUS_TOKEN", "").strip()
+
+
+def format_agent_display_name(self_address: str, *, acp_direct: bool = False) -> str:
+    local = self_address.strip().split("@", 1)[0].lower()
+    if local == "agy" or acp_direct:
+        return "Agy"
+    if local == "macmini":
+        return "Mac Mini"
+    if local == "quartz" or not local:
+        return "Quartz"
+    return local.replace("-", " ").replace("_", " ").title()
 
 
 def _is_safe_sudo_url(raw: str) -> bool:
@@ -76,18 +104,48 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
 
 class StatusClient:
-    """Talks to quartz-mail's scoped local Unix socket for qz-* statuses and progress drafts."""
+    """Talks to quartz-mail's scoped local Unix socket or remote token-authenticated HTTP API."""
 
-    def __init__(self, socket_path: str | None = None) -> None:
+    def __init__(
+        self,
+        socket_path: str | None = None,
+        *,
+        remote_url: str | None = None,
+        bearer_token: str | None = None,
+    ) -> None:
         self.socket_path = (socket_path if socket_path is not None else default_status_socket_path()).strip()
+        self.remote_url = (remote_url if remote_url is not None else default_status_url()).strip().rstrip("/")
+        self.bearer_token = (bearer_token if bearer_token is not None else load_status_token()).strip()
 
     def available(self) -> bool:
+        if self.remote_url and self.bearer_token:
+            return True
         return bool(self.socket_path) and Path(self.socket_path).exists()
 
     def _request_sync(self, method: str, path: str, payload: dict[str, Any]) -> None:
         if not self.available():
             return
         body = json.dumps(payload).encode("utf-8")
+        if self.remote_url and self.bearer_token:
+            subpath = path.removeprefix("/v1")
+            url = f"{self.remote_url}{subpath}"
+            req = urllib.request.Request(
+                url,
+                data=body,
+                method=method,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.bearer_token}",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    resp.read()
+                    if resp.status >= 400:
+                        raise RuntimeError(f"status API {method} {url} HTTP {resp.status}")
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError(f"status API {method} {url} HTTP {exc.code}") from exc
+            return
         conn = _UnixHTTPConnection(self.socket_path, timeout=5.0)
         try:
             conn.request(method, path, body=body, headers={"Content-Type": "application/json"})

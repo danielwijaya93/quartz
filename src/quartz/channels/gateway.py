@@ -30,6 +30,7 @@ from quartz.channels.guard import (
 from quartz.channels.status_client import (
     ProgressTracker,
     StatusClient,
+    format_agent_display_name,
     format_sudo_resolution_prompt,
     spawn_post_turn_approval_watcher,
 )
@@ -1084,7 +1085,7 @@ class ThreadActor:
         progress: ProgressTracker | None = None
         if rfc_id and self._status_client.available():
             self_addr = str(getattr(self.adapter, "self_address", "") or "")
-            agent_name = "Agy" if self_addr.lower().startswith("agy@") else "Quartz"
+            agent_name = format_agent_display_name(self_addr)
             progress = ProgressTracker(
                 self._status_client,
                 rfc_message_id=rfc_id,
