@@ -46,7 +46,7 @@ def test_render_acp_skill_mailbox_proxy_and_conditional_sudo() -> None:
     assert "--transport jmap" in md_sudo
     assert "--jmap-url https://host.example.ts.net" in md_sudo
     assert "--password-file /tmp/jmap.password" in md_sudo
-    assert "quartz sudo req --async" in md_sudo
+    assert "sudo req --reason" in md_sudo
 
 
 def test_install_acp_skill_writes_only_target_skill(tmp_path: Path) -> None:
