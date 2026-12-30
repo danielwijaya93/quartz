@@ -383,7 +383,7 @@ func TestProxyEventHandlerCanCallRPCWithoutDeadlock(t *testing.T) {
 func TestParseCLIFlags(t *testing.T) {
 	cfg, err := parseCLIFlags([]string{
 		"--socket", "/run/quartz-mail-agy/agy.sock",
-		"--inbox", "agy@q.systems",
+		"--inbox", "agy@example.com",
 		"--jmap-url", "https://host.example.ts.net",
 		"--password-file", "/etc/quartz-channels/agy.password",
 		"--allowed-uid", "1000",
@@ -393,8 +393,8 @@ func TestParseCLIFlags(t *testing.T) {
 		t.Fatalf("parseCLIFlags: %v", err)
 	}
 	if cfg.SocketPath != "/run/quartz-mail-agy/agy.sock" ||
-		cfg.Inbox != "agy@q.systems" ||
-		cfg.JmapUsername != "agy@q.systems" ||
+		cfg.Inbox != "agy@example.com" ||
+		cfg.JmapUsername != "agy@example.com" ||
 		cfg.JmapURL != "https://host.example.ts.net" ||
 		cfg.PasswordFile != "/etc/quartz-channels/agy.password" ||
 		!slices.Equal(cfg.AllowedUIDs, []int{1000, 1001}) {

@@ -264,7 +264,7 @@ def build_system_prompt(
             "- If a `[cron]` or background wake has nothing worth reporting to the user, end your turn with the exact "
             "token `NO_REPLY` (nothing will be sent).\n"
             "- Call `attach_file(path)` inside `ipython` to attach generated files to your reply.\n"
-            "- Workspace rule: unless the user explicitly names a project directory (e.g., `~/itl-experiment`), "
+            "- Workspace rule: unless the user explicitly names a project directory (e.g., `~/my-project`), "
             "write new/temporary files inside `scratch()`. If the user names a directory that does not exist, tell "
             "them rather than inventing one.\n"
             "- When working inside a specific repository or project directory (especially when the session started "

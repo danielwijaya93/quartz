@@ -198,7 +198,7 @@ func newMockJMAP(t *testing.T) *mockJMAP {
 	})
 	mux.HandleFunc("/jmap/session", func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
-		if !ok || u != "agent@q.systems" || p != "test-pass" {
+		if !ok || u != "agent@example.com" || p != "test-pass" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -247,7 +247,7 @@ func newMockJMAP(t *testing.T) *mockJMAP {
 			case "Identity/get":
 				responses = append(responses, []any{name, map[string]any{
 					"list": []any{
-						map[string]any{"id": "id-1", "email": "agent@q.systems", "name": "Agent"},
+						map[string]any{"id": "id-1", "email": "agent@example.com", "name": "Agent"},
 					},
 				}, cid})
 			case "Email/query":
@@ -359,9 +359,9 @@ func TestClientDiscoverCatchUpSendDownloadAndSSE(t *testing.T) {
 	mock := newMockJMAP(t)
 	c := New(Config{
 		ServerURL:     mock.server.URL,
-		Username:      "agent@q.systems",
+		Username:      "agent@example.com",
 		Password:      "test-pass",
-		SelfAddress:   "agent@q.systems",
+		SelfAddress:   "agent@example.com",
 		ReconnectBase: 50 * time.Millisecond,
 	})
 	defer c.Close()
