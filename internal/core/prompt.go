@@ -222,39 +222,14 @@ func FormatHelpersForPrompt(headless bool, homeDir, workDir string) string {
 	return strings.Join(lines, "\n")
 }
 
-// formatQuartzDocsSection locates Quartz's own README.md and docs/ directory.
-func formatQuartzDocsSection(overrideBase, homeDir string) string {
-	var candidates []string
-	if strings.TrimSpace(overrideBase) != "" {
-		candidates = append(candidates, overrideBase)
-	}
-	if envDir := strings.TrimSpace(os.Getenv("QUARTZ_DOCS_DIR")); envDir != "" {
-		candidates = append(candidates, envDir)
-	}
-	if homeDir != "" {
-		candidates = append(candidates, filepath.Join(homeDir, "quartz"))
-	}
-	for _, base := range candidates {
-		readme := filepath.Join(base, "README.md")
-		docsDir := filepath.Join(base, "docs")
-		hasReadme := fileExists(readme)
-		hasDocs := dirExists(docsDir)
-		if !hasReadme && !hasDocs {
-			continue
-		}
-		var parts []string
-		if hasReadme {
-			parts = append(parts, fmt.Sprintf("README: `%s`", resolveAbsPath(readme)))
-		}
-		if hasDocs {
-			parts = append(parts, fmt.Sprintf("docs: `%s`", resolveAbsPath(docsDir)))
-		}
-		return "## Quartz Docs\n\n" +
-			fmt.Sprintf("Read only when asked about Quartz itself (%s; resolve `docs/...` under docs, not `cwd`): ", strings.Join(parts, ", ")) +
-			"email/Stalwart JMAP (`CHANNEL_MAINTENANCE.md`, `quartz channel doctor`), mobile sudo (`quartz sudo doctor`, `sudo-req`), " +
-			"`quartz auth`, `quartz mcp`, `CODEBASE_MAP.md`."
-	}
-	return ""
+// formatQuartzDocsSection returns the self-contained Quartz Docs instructions
+// backed by docs embedded directly in the Go binary (`quartz docs`).
+func formatQuartzDocsSection(_, _ string) string {
+	return "## Quartz Docs\n\n" +
+		"Read only when asked about Quartz itself: run `quartz docs list`, `quartz docs <topic>`, or `quartz docs search <query>` " +
+		"(embedded in the `quartz` binary — works on any machine without a repo checkout). " +
+		"Topics: `README` (overview, CLI, TUI, `quartz auth`, `quartz mcp`, mobile sudo `quartz sudo doctor`/`restart`), " +
+		"`CHANNEL_MAINTENANCE` (email/Stalwart JMAP, `quartz channel doctor`), `STALWART_SETUP`, `SECURITY_MODEL`."
 }
 
 func fileExists(p string) bool {

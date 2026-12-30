@@ -160,3 +160,18 @@ func TestHeadlessFlagsParity(t *testing.T) {
 		t.Fatalf("unexpected images: %+v", f.images)
 	}
 }
+
+func TestDocsCLISubcommand(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := RunSubcommand("docs", []string{"list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "CHANNEL_MAINTENANCE") {
+		t.Fatalf("docs list failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := RunSubcommand("docs", []string{"readme"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "quartz sudo restart") {
+		t.Fatalf("docs readme failed: code=%d err=%q", code, errBuf.String())
+	}
+	out.Reset()
+	if code := RunSubcommand("docs", []string{"search", "sudo restart"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "README:") {
+		t.Fatalf("docs search failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}

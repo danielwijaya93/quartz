@@ -34,8 +34,10 @@ func RunSubcommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		return runMCPCmd(args, stdout, stderr, "")
 	case "acp":
 		return runACPCmd(args, stdout, stderr)
+	case "docs":
+		return runDocsCmd(args, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "Error: unknown subcommand %q (expected sessions, auth, config, mcp, or acp)\n", cmd)
+		fmt.Fprintf(stderr, "Error: unknown subcommand %q (expected sessions, auth, config, mcp, acp, or docs)\n", cmd)
 		return 2
 	}
 }

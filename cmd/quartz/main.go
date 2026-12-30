@@ -47,6 +47,7 @@ Subcommands:
   quartz sessions [list|show <id>|delete <id>]                          Manage saved sessions
   quartz mcp <list|show|add|remove|enable|disable|logout>               Manage MCP servers (~/.quartz/mcp.json)
   quartz acp doctor [--cwd <dir>] [--json]                              Check external ACP agent health
+  quartz docs [list|<topic>|search <query>]                             Read embedded Quartz documentation
   quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel gateway & proxies
   quartz sudo <broker|web|req|status|doctor|restart|systemd>            Biometric mobile sudo approval
 `, version)
@@ -72,7 +73,7 @@ func main() {
 		fmt.Println(version)
 	case "-h", "--help", "help":
 		usage()
-	case "sessions", "auth", "config", "mcp", "acp":
+	case "sessions", "auth", "config", "mcp", "acp", "docs":
 		os.Exit(cli.RunSubcommand(args[0], args[1:], os.Stdout, os.Stderr))
 	case "channel":
 		if len(args) < 2 {
