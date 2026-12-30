@@ -1202,6 +1202,7 @@ class ThreadActor:
         )
         if rfc_id and self._status_client.available():
             if outcome.status is TurnStatus.OK and pending_approval_req_id:
+
                 async def _resume_after_sudo(req_id: str, res: dict[str, Any]) -> None:
                     if self._shutting_down:
                         return

@@ -508,7 +508,9 @@ def spawn_post_turn_approval_watcher(
                 try:
                     await sink.delete_progress(rfc_message_id)
                 except Exception:
-                    logger.warning("channels: post-approval delete_progress failed for %s", rfc_message_id, exc_info=True)
+                    logger.warning(
+                        "channels: post-approval delete_progress failed for %s", rfc_message_id, exc_info=True
+                    )
                 if on_resolved is not None:
                     try:
                         await on_resolved(req_id, res)
