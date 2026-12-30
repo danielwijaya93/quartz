@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -615,61 +616,122 @@ func runInteractiveTUI(args []string) int {
 			}
 			turnMsgs = append(turnMsgs, core.TextMessage(core.RoleUser, userPrompt))
 			scratchDir := sessionScratchDir(curSess)
+
+			var noticeMu sync.Mutex
+			var pendingNotices []string
+			pushNotice := func(msg string) {
+				if strings.TrimSpace(msg) == "" {
+					return
+				}
+				noticeMu.Lock()
+				pendingNotices = append(pendingNotices, msg)
+				noticeMu.Unlock()
+			}
+			drainNotices := func() []string {
+				noticeMu.Lock()
+				defer noticeMu.Unlock()
+				if len(pendingNotices) == 0 {
+					return nil
+				}
+				out := pendingNotices
+				pendingNotices = nil
+				return out
+			}
+			bgMgr.OnComplete = func(j *background.Job) {
+				if j != nil {
+					pushNotice(j.FormatNotice())
+				}
+			}
+			cronMgr := background.NewCronManager(func(ev background.CronEvent) {
+				pushNotice(ev.FormatNotice())
+			})
+			defer cronMgr.Close()
+
+			_, pyErr := exec.LookPath("python3")
+			codeMode := pyErr == nil
+			turnRunner := runner
+			if codeMode {
+				if bridge, bErr := kernel.NewBridge(kernel.BridgeConfig{
+					CWD:        cwd,
+					Runner:     runner,
+					Background: bgMgr,
+					Cron:       cronMgr,
+					MCP:        mcpPool,
+				}); bErr == nil {
+					defer bridge.Close()
+					turnRunner = kernel.NewRunner(kernel.RunnerConfig{
+						CWD:        cwd,
+						ScratchDir: scratchDir,
+						SessionID:  curSess.ID,
+						BridgeSock: bridge.SocketPath(),
+					})
+				}
+			}
+
 			ka := &kernelAdapter{
-				r:          runner,
+				r:          turnRunner,
 				cwd:        cwd,
 				scratchDir: scratchDir,
 				sessionID:  curSess.ID,
 			}
-			toolReg := tools.DefaultRegistry(tools.Options{
-				Cwd:        cwd,
-				ScratchDir: scratchDir,
-				Kernel:     runner,
-				Background: bgMgr,
-			})
-			toolDefs := toolReg.Defs()
-			var extraHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
-			if mcpPool != nil {
-				listCtx, cancel := context.WithTimeout(turnCtx, 10*time.Second)
-				mcpTools, _ := mcpPool.ListAllTools(listCtx)
-				cancel()
-				if len(mcpTools) > 0 {
-					mcpRoute := make(map[string]mcp.ToolSpec, len(mcpTools))
-					for _, t := range mcpTools {
-						alias := mcpToolName(t.Server, t.Name)
-						mcpRoute[alias] = t
-						params := t.InputSchema
-						if params == nil {
-							params = map[string]any{"type": "object", "properties": map[string]any{}}
-						}
-						toolDefs = append(toolDefs, core.ToolDef{
-							Type: "function",
-							Function: core.ToolFunctionDef{
-								Name:        alias,
-								Description: fmt.Sprintf("[MCP %s] %s", t.Server, t.Description),
-								Parameters:  params,
-							},
-						})
-					}
-					extraHandler = func(tctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
-						spec, ok := mcpRoute[name]
-						if !ok {
-							return core.CellResult{}, false, nil
-						}
-						var args map[string]any
-						if strings.TrimSpace(rawArgs) != "" {
-							if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
-								return core.CellResult{OK: false, Stderr: "invalid JSON args: " + err.Error()}, true, nil
+			var (
+				toolReg      core.ToolRegistry
+				toolDefs     []core.ToolDef
+				extraHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
+			)
+			if codeMode {
+				toolDefs = core.CodeModeTools()
+			} else {
+				reg := tools.DefaultRegistry(tools.Options{
+					Cwd:        cwd,
+					ScratchDir: scratchDir,
+					Kernel:     turnRunner,
+					Background: bgMgr,
+				})
+				toolReg = reg
+				toolDefs = reg.Defs()
+				if mcpPool != nil {
+					listCtx, cancel := context.WithTimeout(turnCtx, 10*time.Second)
+					mcpTools, _ := mcpPool.ListAllTools(listCtx)
+					cancel()
+					if len(mcpTools) > 0 {
+						mcpRoute := make(map[string]mcp.ToolSpec, len(mcpTools))
+						for _, t := range mcpTools {
+							alias := mcpToolName(t.Server, t.Name)
+							mcpRoute[alias] = t
+							params := t.InputSchema
+							if params == nil {
+								params = map[string]any{"type": "object", "properties": map[string]any{}}
 							}
+							toolDefs = append(toolDefs, core.ToolDef{
+								Type: "function",
+								Function: core.ToolFunctionDef{
+									Name:        alias,
+									Description: fmt.Sprintf("[MCP %s] %s", t.Server, t.Description),
+									Parameters:  params,
+								},
+							})
 						}
-						res, err := mcpPool.CallTool(tctx, spec.Server, spec.Name, args)
-						if err != nil {
-							return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+						extraHandler = func(tctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
+							spec, ok := mcpRoute[name]
+							if !ok {
+								return core.CellResult{}, false, nil
+							}
+							var args map[string]any
+							if strings.TrimSpace(rawArgs) != "" {
+								if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+									return core.CellResult{OK: false, Stderr: "invalid JSON args: " + err.Error()}, true, nil
+								}
+							}
+							res, err := mcpPool.CallTool(tctx, spec.Server, spec.Name, args)
+							if err != nil {
+								return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+							}
+							if res.IsError {
+								return core.CellResult{OK: false, Stderr: res.Text}, true, nil
+							}
+							return core.CellResult{OK: true, Stdout: res.Text}, true, nil
 						}
-						if res.IsError {
-							return core.CellResult{OK: false, Stderr: res.Text}, true, nil
-						}
-						return core.CellResult{OK: true, Stdout: res.Text}, true, nil
 					}
 				}
 			}
@@ -691,6 +753,7 @@ func runInteractiveTUI(args []string) int {
 				Stream:               true,
 				Observer:             obs,
 				ExtraToolHandler:     extraHandler,
+				DrainNotices:         drainNotices,
 			})
 			if len(res.Messages) > 0 {
 				stateMu.Lock()

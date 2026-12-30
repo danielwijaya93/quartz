@@ -32,7 +32,8 @@ type RunnerConfig struct {
 	ScratchDir     string
 	PythonCmd      []string // defaults to ["python3"]; can be ["uv", "run", "python"]
 	SessionID      string
-	MaxOutputBytes int // defaults to 64 KiB
+	BridgeSock     string // optional Unix socket path for Go↔Python RPC bridge
+	MaxOutputBytes int    // defaults to 64 KiB
 	Env            []string
 }
 
@@ -149,6 +150,9 @@ func (r *Runner) ExecCell(ctx context.Context, code string, opts ExecOptions) (*
 		"QUARTZ_CELL_ATTACH_FILE="+attachFile,
 		"QUARTZ_CELL_IMAGE_FILE="+imageFile,
 	)
+	if r.cfg.BridgeSock != "" {
+		env = append(env, "QUARTZ_BRIDGE_SOCK="+r.cfg.BridgeSock)
+	}
 
 	script := buildCellScript(code)
 	res, err := r.runSubprocess(ctx, argv, strings.NewReader(script), cwd, env, timeout, maxBytes)

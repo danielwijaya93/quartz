@@ -10,13 +10,16 @@ import (
 	"io"
 	"mime"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/danielwijaya93/quartz/internal/acp"
 	"github.com/danielwijaya93/quartz/internal/auth"
+	"github.com/danielwijaya93/quartz/internal/background"
 	"github.com/danielwijaya93/quartz/internal/core"
 	"github.com/danielwijaya93/quartz/internal/kernel"
 	"github.com/danielwijaya93/quartz/internal/mcp"
@@ -408,25 +411,11 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 
 	exec := deps.exec
 	var (
-		toolReg  core.ToolRegistry
-		toolDefs []core.ToolDef
+		toolReg      core.ToolRegistry
+		toolDefs     []core.ToolDef
+		drainNotices func() []string
+		codeMode     bool
 	)
-	if exec == nil {
-		runner := kernel.NewRunner(kernel.RunnerConfig{
-			CWD:        cwd,
-			ScratchDir: scratchDir,
-			SessionID:  session.ID,
-			PythonCmd:  settings.PythonBin,
-		})
-		exec = &kernelAdapter{runner: runner, cwd: cwd}
-		reg := tools.DefaultRegistry(tools.Options{
-			Cwd:        cwd,
-			ScratchDir: scratchDir,
-			Kernel:     runner,
-		})
-		toolReg = reg
-		toolDefs = reg.Defs()
-	}
 
 	mcpPool := deps.mcpPool
 	if mcpPool == nil && deps.provider == nil && homeDir != "" {
@@ -435,54 +424,137 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 			defer func() { _ = mcpPool.Close() }()
 		}
 	}
+
+	if exec == nil {
+		var noticeMu sync.Mutex
+		var pendingNotices []string
+		pushNotice := func(msg string) {
+			if strings.TrimSpace(msg) == "" {
+				return
+			}
+			noticeMu.Lock()
+			pendingNotices = append(pendingNotices, msg)
+			noticeMu.Unlock()
+		}
+		drainNotices = func() []string {
+			noticeMu.Lock()
+			defer noticeMu.Unlock()
+			if len(pendingNotices) == 0 {
+				return nil
+			}
+			out := pendingNotices
+			pendingNotices = nil
+			return out
+		}
+
+		bgMgr := background.NewManager()
+		bgMgr.OnComplete = func(j *background.Job) {
+			if j != nil {
+				pushNotice(j.FormatNotice())
+			}
+		}
+		defer bgMgr.Close()
+
+		cronMgr := background.NewCronManager(func(ev background.CronEvent) {
+			pushNotice(ev.FormatNotice())
+		})
+		defer cronMgr.Close()
+
+		pyBin := "python3"
+		if len(settings.PythonBin) > 0 && strings.TrimSpace(settings.PythonBin[0]) != "" {
+			pyBin = settings.PythonBin[0]
+		}
+		_, pyErr := execLookPath(pyBin)
+		codeMode = pyErr == nil
+
+		var bridgeSock string
+		if codeMode {
+			bridge, bErr := kernel.NewBridge(kernel.BridgeConfig{
+				CWD:        cwd,
+				Background: bgMgr,
+				Cron:       cronMgr,
+				MCP:        mcpPool,
+			})
+			if bErr == nil {
+				bridgeSock = bridge.SocketPath()
+				defer bridge.Close()
+			}
+		}
+
+		runner := kernel.NewRunner(kernel.RunnerConfig{
+			CWD:        cwd,
+			ScratchDir: scratchDir,
+			SessionID:  session.ID,
+			PythonCmd:  settings.PythonBin,
+			BridgeSock: bridgeSock,
+		})
+		exec = &kernelAdapter{runner: runner, cwd: cwd}
+		if codeMode {
+			toolDefs = core.CodeModeTools()
+		} else {
+			reg := tools.DefaultRegistry(tools.Options{
+				Cwd:        cwd,
+				ScratchDir: scratchDir,
+				Kernel:     runner,
+				Background: bgMgr,
+			})
+			toolReg = reg
+			toolDefs = reg.Defs()
+		}
+	}
+
 	var (
 		extraToolHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
 		mcpSummary       string
 	)
 	if mcpPool != nil {
 		if specs, listErr := mcpPool.ListAllTools(ctx); listErr == nil && len(specs) > 0 {
-			if len(toolDefs) == 0 {
-				toolDefs = append([]core.ToolDef{}, core.DefaultTools()...)
-			}
-			toolMap := make(map[string]mcp.ToolSpec, len(specs))
-			var summaryLines []string
-			for _, sp := range specs {
-				safeName := mcpToolName(sp.Server, sp.Name)
-				toolMap[safeName] = sp
-				params := sp.InputSchema
-				if params == nil {
-					params = map[string]any{"type": "object", "properties": map[string]any{}}
+			if codeMode {
+				mcpSummary = mcp.FormatToolsSummary(specs)
+			} else {
+				if len(toolDefs) == 0 {
+					toolDefs = append([]core.ToolDef{}, core.DefaultTools()...)
 				}
-				toolDefs = append(toolDefs, core.ToolDef{
-					Type: "function",
-					Function: core.ToolFunctionDef{
-						Name:        safeName,
-						Description: sp.Description,
-						Parameters:  params,
-					},
-				})
-				summaryLines = append(summaryLines, fmt.Sprintf("- `%s` (%s/%s): %s", safeName, sp.Server, sp.Name, sp.Description))
-			}
-			mcpSummary = strings.Join(summaryLines, "\n")
-			extraToolHandler = func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
-				sp, ok := toolMap[name]
-				if !ok {
-					return core.CellResult{}, false, nil
-				}
-				var parsed map[string]any
-				if strings.TrimSpace(rawArgs) != "" {
-					if err := json.Unmarshal([]byte(rawArgs), &parsed); err != nil {
-						return core.CellResult{OK: false, Stderr: "invalid JSON arguments: " + err.Error()}, true, nil
+				toolMap := make(map[string]mcp.ToolSpec, len(specs))
+				var summaryLines []string
+				for _, sp := range specs {
+					safeName := mcpToolName(sp.Server, sp.Name)
+					toolMap[safeName] = sp
+					params := sp.InputSchema
+					if params == nil {
+						params = map[string]any{"type": "object", "properties": map[string]any{}}
 					}
+					toolDefs = append(toolDefs, core.ToolDef{
+						Type: "function",
+						Function: core.ToolFunctionDef{
+							Name:        safeName,
+							Description: sp.Description,
+							Parameters:  params,
+						},
+					})
+					summaryLines = append(summaryLines, fmt.Sprintf("- `%s` (%s/%s): %s", safeName, sp.Server, sp.Name, sp.Description))
 				}
-				callRes, err := mcpPool.CallTool(ctx, sp.Server, sp.Name, parsed)
-				if err != nil {
-					return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+				mcpSummary = strings.Join(summaryLines, "\n")
+				extraToolHandler = func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
+					sp, ok := toolMap[name]
+					if !ok {
+						return core.CellResult{}, false, nil
+					}
+					var parsed map[string]any
+					if strings.TrimSpace(rawArgs) != "" {
+						if err := json.Unmarshal([]byte(rawArgs), &parsed); err != nil {
+							return core.CellResult{OK: false, Stderr: "invalid JSON arguments: " + err.Error()}, true, nil
+						}
+					}
+					callRes, err := mcpPool.CallTool(ctx, sp.Server, sp.Name, parsed)
+					if err != nil {
+						return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+					}
+					if callRes.IsError {
+						return core.CellResult{OK: false, Stderr: callRes.Text}, true, nil
+					}
+					return core.CellResult{OK: true, Stdout: callRes.Text}, true, nil
 				}
-				if callRes.IsError {
-					return core.CellResult{OK: false, Stderr: callRes.Text}, true, nil
-				}
-				return core.CellResult{OK: true, Stdout: callRes.Text}, true, nil
 			}
 		}
 	}
@@ -535,6 +607,7 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 		ExtraToolHandler:     extraToolHandler,
 		OnUsage:              onUsage,
 		DisableMeter:         flags.noMeter,
+		DrainNotices:         drainNotices,
 	}
 
 	res, runErr := core.AgentLoop(ctx, llm, exec, messages, loopCfg)
@@ -597,6 +670,8 @@ func mcpToolName(server, tool string) string {
 	}
 	return "mcp__" + clean(server) + "__" + clean(tool)
 }
+
+var execLookPath = exec.LookPath
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {

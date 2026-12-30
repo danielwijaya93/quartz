@@ -29,6 +29,41 @@ const (
 // ErrMaxTurnsExceeded is returned when AgentLoop hits LoopConfig.MaxTurns.
 var ErrMaxTurnsExceeded = errors.New("core: max turns exceeded")
 
+// CodeModeTools returns Quartz's faithful 1-tool Code Mode definition (`ipython`),
+// matching original Python Quartz's single stateless Python REPL tool.
+func CodeModeTools() []ToolDef {
+	return []ToolDef{
+		{
+			Type: "function",
+			Function: ToolFunctionDef{
+				Name: "ipython",
+				Description: "Execute Python code in a fresh stateless CPython process with top-level `await`. " +
+					"Variables do not persist across calls; batch related steps in one cell. " +
+					"Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for " +
+					"known long work (builds, tests, installs). On timeout the cell is killed: re-call " +
+					"with a larger `timeout`, split the work, or run long commands via `bash(..., background=True)` " +
+					"(never poll).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"code": map[string]any{
+							"type":        "string",
+							"description": "Python code to execute in a stateless CPython cell.",
+						},
+						"timeout": map[string]any{
+							"type": "number",
+							"description": "Optional cell execution timeout in seconds (default 120, max 3600). " +
+								"Set higher upfront for known long work. On timeout the cell is killed; " +
+								"the result says to re-call with a larger timeout or split the work.",
+						},
+					},
+					"required": []string{"code"},
+				},
+			},
+		},
+	}
+}
+
 // DefaultTools returns the tool definitions exposed by AgentLoop: python and bash.
 func DefaultTools() []ToolDef {
 	return []ToolDef{
@@ -101,6 +136,9 @@ type LoopConfig struct {
 	OnUsage func(Usage)
 	// DisableMeter suppresses the per-step `[harness]` status footer when true.
 	DisableMeter bool
+	// DrainNotices, when non-nil, returns pending async harness notices
+	// (e.g. `[bash-done ...]`, `[cron ...]`) to inject before the next LLM call.
+	DrainNotices func() []string
 }
 
 // LoopResult summarizes the outcome of AgentLoop.
@@ -174,6 +212,13 @@ func AgentLoop(
 	for turn := 1; turn <= cfg.MaxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			return LoopResult{Messages: msgs, Turns: turn - 1, LastPromptTokens: lastPromptTokens, Usage: totalUsage, Compacted: everCompacted}, err
+		}
+		if cfg.DrainNotices != nil {
+			for _, notice := range cfg.DrainNotices() {
+				if strings.TrimSpace(notice) != "" {
+					msgs = append(msgs, TextMessage(RoleUser, notice))
+				}
+			}
 		}
 
 		estMsgs := EstimateContextTokens(msgs)
