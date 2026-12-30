@@ -265,6 +265,7 @@ class ProgressTracker:
         self._dirty = False
         self._closed = False
         self._flush_task: asyncio.Task[None] | None = None
+        self._flush_lock = asyncio.Lock()
         self._in_flight: set[asyncio.Task[None]] = set()
         self._watcher_tasks: set[asyncio.Task[None]] = set()
 
@@ -434,10 +435,11 @@ class ProgressTracker:
         task.add_done_callback(self._in_flight.discard)
 
     async def _do_flush(self, payload: dict[str, Any]) -> None:
-        try:
-            await self._sink.upsert_progress(payload)
-        except Exception:
-            logger.warning("channels: progress upsert failed for %s", self._rfc_message_id, exc_info=True)
+        async with self._flush_lock:
+            try:
+                await self._sink.upsert_progress(payload)
+            except Exception:
+                logger.warning("channels: progress upsert failed for %s", self._rfc_message_id, exc_info=True)
 
     async def close(self) -> None:
         if self._closed:

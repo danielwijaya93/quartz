@@ -239,6 +239,7 @@ Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) 
 - **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz --resume <session-id>`).
 - **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
 - **Rich deliverables:** Markdown-rendered HTML replies + file attachments (50 MB+ on self-hosted JMAP).
+- **Live agent status & progress cards (with Quartz Mail):** Streams individual tool-call steps into an in-thread `$draft · qz-progress` card and updates JMAP workflow keywords (`qz-running` → `qz-needs-approval` → `qz-done` / `qz-error`) over a peer-UID-checked local status socket (`/run/quartz-mail/status.sock`), with zero mailbox credential sharing. Works for both Python `quartz` and `quartz-go --acp-direct`.
 - **Live control:** Reply `/stop` to abort a running turn; email in plain English to update default model/effort (`~/.quartz/config.json`) or non-OAuth MCP servers (`~/.quartz/mcp.json`, hot-reloaded automatically). Keep raw API keys and interactive OAuth in local terminal or SSH.
 
 ### Option 1: Private Self-Hosted Stalwart over Tailscale *(Recommended — Unlimited)*
@@ -393,6 +394,7 @@ quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.serv
 Let Quartz request one-off privileged commands while you are away from your keyboard, and approve or deny each command from your phone using **phone biometrics (WebAuthn / Passkey)** over **Tailscale HTTPS**:
 
 - **Zero password sharing & zero shell:** Commands execute via `execve` with absolute root-owned binary paths, `/root` cwd, minimal environment, bounded 64 KiB output tails, and process-group timeouts.
+- **In-thread email approval & automatic resume:** When triggered during an email turn, the thread automatically flips to `qz-needs-approval` with an inline **Approve / Deny** card and Web Push notification. Blocking calls (`quartz-go sudo req --reason '...' -- <cmd>`) await approval and return directly in the same turn; `--async` calls automatically resume the agent once approved or denied.
 - **Cryptographic command binding & TOCTOU protection:** Each biometric approval signs a challenge bound to the exact `argv` and SHA-256 hashes of any non-root file arguments, which are re-verified right before execution.
 - **Privilege-separated:** The root broker accepts no network connections and runs commands without a shell; the unprivileged web UI (`sudobroker` on Linux, `_www` on macOS) serves over a `0600` Unix socket in its own `0700` runtime directory, exposed exclusively to your tailnet via `tailscale serve` on a dedicated origin (`:9443`). Outbound wake-up emails carry only a link and hold zero approval power.
 

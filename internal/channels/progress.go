@@ -73,6 +73,7 @@ type ProgressTracker struct {
 	lastFlush   time.Time
 	flushTimer  *time.Timer
 	closed      bool
+	flushMu     sync.Mutex
 	inFlightWG  sync.WaitGroup
 	watcherWG   sync.WaitGroup
 	syntheticID int
@@ -633,6 +634,8 @@ func (t *ProgressTracker) flushNow() {
 	t.mu.Unlock()
 
 	defer t.inFlightWG.Done()
+	t.flushMu.Lock()
+	defer t.flushMu.Unlock()
 	if err := t.sink.UpsertProgress(t.ctx, payload); err != nil {
 		log.Printf("channels: progress upsert failed for %s: %v", t.rfcMessageID, err)
 	}
