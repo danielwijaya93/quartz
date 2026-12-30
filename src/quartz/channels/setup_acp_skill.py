@@ -123,13 +123,15 @@ def render_acp_skill_markdown(
                 "",
                 "## Mobile Sudo Approval",
                 "",
-                "If a command requires root while the user is away from the keyboard, request mobile passkey approval instead of failing:",
+                "If a command requires root while the user is away from the keyboard, request mobile passkey approval instead of failing.",
+                "",
+                "Preferred (await in-turn): omit `--async` so the command blocks like `await` while the thread automatically flips to `qz-needs-approval` with an inline **Approve / Deny** card and mobile push notification:",
                 "",
                 "```bash",
-                "quartz sudo req --async --reason '<short reason>' -- <absolute-root-cmd>",
+                f"{send_bin} sudo req --reason '<short reason>' -- <absolute-root-cmd>",
                 "```",
                 "",
-                "Then poll `quartz sudo req --status <request_id>` before proceeding.",
+                "If you use `--async`, the channel gateway keeps the approval card alive and automatically resumes your session once the user approves or denies.",
             ]
         )
     sections.append("")
