@@ -78,6 +78,30 @@ print(loaded)
     assert res.stdout.strip() == "[]"
 
 
+@pytest.mark.parametrize("flag", ["--version", "--help"])
+def test_cli_version_and_help_avoid_heavy_imports(flag: str) -> None:
+    code = f"""
+import contextlib, io, sys
+import quartz.cli.app as app
+sys.argv = ["quartz", {flag!r}]
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    try:
+        app.main()
+    except SystemExit as exc:
+        assert exc.code in (0, None), f"unexpected exit code: {{exc.code}}"
+forbidden = ("rich", "httpx2", "mcp")
+loaded = sorted(m for m in sys.modules if m in forbidden or m.startswith(tuple(f"{{f}}." for f in forbidden)))
+print(loaded)
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.stdout.strip() == "[]"
+
+
 def test_dotenv_double_quoted_backslash_escapes(tmp_path: Path, monkeypatch: Any) -> None:
     import os
 
