@@ -61,6 +61,12 @@ class BashResult:
         self.timed_out = bool(timed_out)
         self.duration = float(duration)
 
+    @property
+    def output(self) -> str:
+        if self.stdout and self.stderr:
+            return self.stdout.rstrip("\n") + "\n" + self.stderr
+        return self.stdout or self.stderr
+
     def __str__(self) -> str:
         parts: list[str] = []
         if self.stdout:

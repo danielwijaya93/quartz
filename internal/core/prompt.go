@@ -142,31 +142,18 @@ func scanCustomHelpersFile(path, source string) []customHelperInfo {
 // FormatHelpersForPrompt assembles the `## Tools` markdown block documenting
 // Quartz's Go-native tool surface and stateless Python escape hatch.
 func FormatHelpersForPrompt(headless bool, homeDir, workDir string) string {
-	bashLine := "- `bash(command, timeout=120, background=false, action, id)`: run shell commands in foreground, " +
-		"or detach with `background: true` (`action: \"jobs\" | \"kill\" | \"wait\"`, `id`). "
-	if headless {
-		bashLine += "Never `sleep`; use `background: true` for long jobs (completion emits `[bash-done]`)."
-	} else {
-		bashLine += "Never poll or `sleep`; completed background jobs emit `[bash-done]`."
-	}
-
 	lines := []string{
-		"## Tools",
-		"### Read-only (consecutive calls execute in parallel)",
-		"- `ls(path='.')`: sorted directory listing (`/` suffix for dirs).",
-		"- `find(pattern='*', path='.', limit=200)`: walk files matching a glob, skipping `.git`/`.venv`/`node_modules`.",
-		"- `rg(pattern, path='.', glob, fixed=false, context=0, max_hits=100)`: regex/literal search (ripgrep with pure-Go fallback).",
-		"- `read(path|paths, start=1, end=200, raw=false)`: 1-based line ranges, 16 KiB budget (`raw=true` omits line numbers for `edit`).",
-		"- `view_image(path)`: attach an image (<=10 MiB) so the model can inspect it on the next turn.",
-		"- `attach_file(path, label)`: attach a file for user download in the reply.",
-		"### Mutating & Execution",
-		"- `edit(path, edits=[{old, new}, ...])`: atomic multi-span replacements matched against original file text, with overlap check and unified diff.",
-		"- `write(path, content)`: atomic temp+rename write with parent directory creation.",
-		"- `update_todo(todos=[{text, status}])`: update the user-visible task checklist (`pending`|`in_progress`|`completed`, or `[]` to clear).",
-		bashLine,
-		"- `python(code, timeout=60)`: stateless computation/scripting escape hatch (0 MB idle RAM; variables do not persist between calls).",
+		"## REPL Functions",
+		"### Sync helpers (never `await` or `gather`)",
+		"- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` (r'...' regex, fixed=True for literal search, context=3; keep outputs lean)",
+		"- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), `edit(path, edits=[(old, new), ...])` (batch one file's disjoint changes in a single call; short non-overlapping matches), `write(path, content)`, `view_image(path)`, `attach_file(path, label=None)`, `find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, `scratch()`, `update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
+		"- `bash(command, timeout=120, cwd=None, background=False, detach=False)` -> `BashResult(.exit_code, .returncode, .stdout, .stderr, .output, .duration)` or `BashHandle(.id, .pid, .status, .output(), .wait(), .kill())`. For long jobs pass `background=True` (or `detach=True`) and end your turn — `[bash-done]` wakes you (never poll, never `sleep`). Later: `bash_jobs()`, `job_output(id)`, `wait_job(id)`, `kill_job(id)`.",
+		"- `cron(schedule, prompt='', max_runs=0, once=False)` (5-field `'*/10 * * * *'`, interval `'30s'`/`'10m'`/`'1h'`, or one-shot `'in 10m'`; wakes you on schedule with `[cron]`—never `sleep` or poll), `cron_list()`, `cron_cancel(id)`",
+		"### Async primitives (`await` / `await gather(...)` only here)",
+		"- `await mcp.<server>.<tool>(...)` or `await mcp['server-name'].tool(...)`; `await mcp.list_tools()`",
+		"- `gather(*coros)` (parallel `mcp.*` calls)",
+		"- Stdlib auto-imports in `ipython` (`os`, `sys`, `json`, `re`, `Path`, `asyncio`, `time`, `shutil`); use explicit imports in `.py` files.",
 	}
-
 	return strings.Join(lines, "\n")
 }
 

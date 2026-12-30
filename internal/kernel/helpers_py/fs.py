@@ -297,9 +297,12 @@ def edit(path: str, edits: list[tuple[str, str]]) -> str:
         raise ValueError("edit() requires at least one (old, new) pair in edits")
     pairs: list[tuple[str, str]] = []
     for i, item in enumerate(edits):
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
+        if isinstance(item, dict) and "old" in item and "new" in item:
+            old_i, new_i = item["old"], item["new"]
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            old_i, new_i = item
+        else:
             raise TypeError(f"edits[{i}] must be an (old, new) pair, got {item!r}")
-        old_i, new_i = item
         if not isinstance(old_i, str) or not isinstance(new_i, str):
             raise TypeError(f"edits[{i}] old and new must both be str")
         if not old_i:
