@@ -11,7 +11,7 @@ import os
 import re
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -250,6 +250,7 @@ class ProgressTracker:
         self._sudo_status_fn = sudo_status_fn or (
             lambda req_id: _sudo_ipc_call_sync(DEFAULT_SUDO_REQ_SOCK, {"action": "status", "request_id": req_id})
         )
+        self._sudo_list_pending_fn = lambda: _sudo_ipc_call_sync(DEFAULT_SUDO_REQ_SOCK, {"action": "list_pending"})
 
         self._steps: list[ProgressStep] = []
         self._step_index: dict[str, int] = {}
@@ -258,6 +259,7 @@ class ProgressTracker:
         self._approval_req_id = ""
         self._seen_sudo: set[str] = set()
         self._resolved_sudo: set[str] = set()
+        self._sync_watcher_on = False
 
         self._last_flush = 0.0
         self._dirty = False
@@ -289,6 +291,34 @@ class ProgressTracker:
             self._steps.append(ProgressStep(state="active", text=title))
         self._dirty = True
         self._schedule_flush(immediate=False)
+        lower = code.lower()
+        if not self._sync_watcher_on and "sudo req" in lower and "--async" not in lower:
+            self._sync_watcher_on = True
+            task = asyncio.create_task(self._watch_sync_sudo())
+            self._watcher_tasks.add(task)
+            task.add_done_callback(self._watcher_tasks.discard)
+
+    async def _watch_sync_sudo(self) -> None:
+        try:
+            await asyncio.sleep(0.35)
+            while not self._closed:
+                res = await asyncio.to_thread(self._sudo_list_pending_fn)
+                if res and res.get("ok"):
+                    for item in res.get("requests") or ():
+                        if not isinstance(item, dict):
+                            continue
+                        rid = str(item.get("request_id") or "").strip()
+                        url = str(item.get("url") or "").strip()
+                        if rid and _is_safe_sudo_url(url):
+                            app = ProgressApproval(url=url)
+                            _enrich_approval(app, item)
+                            self._activate_sudo_approval(rid, app)
+                            return
+                if not any(s.state == "active" for s in self._steps):
+                    return
+                await asyncio.sleep(self._sudo_poll_interval_s)
+        finally:
+            self._sync_watcher_on = False
 
     def record_tool_result(self, tool_call_id: str, *, ok: bool, output: str = "") -> None:
         if self._closed or not self._rfc_message_id:
@@ -429,6 +459,28 @@ class ProgressTracker:
                 await task
 
 
+def format_sudo_resolution_prompt(req_id: str, res: dict[str, Any]) -> str:
+    """Build the automatic continuation prompt when a post-turn quartz sudo request resolves."""
+    status = str(res.get("status") or "resolved")
+    result_map = res.get("result") if isinstance(res.get("result"), dict) else res
+    ec = result_map.get("exit_code")
+    header = f"[quartz-sudo] Request {req_id} resolved with status: {status}"
+    if ec is not None:
+        header += f" (exit_code={ec})"
+    lines = [header]
+    stdout = str(result_map.get("stdout") or "").strip()
+    stderr = str(result_map.get("stderr") or "").strip()
+    err = str(result_map.get("error") or "").strip()
+    if stdout:
+        lines.append(f"stdout:\n{stdout}")
+    if stderr:
+        lines.append(f"stderr:\n{stderr}")
+    if err:
+        lines.append(f"error: {err}")
+    lines.append("\nContinue automatically with any remaining steps or report the final result.")
+    return "\n".join(lines)
+
+
 def spawn_post_turn_approval_watcher(
     sink: StatusClient,
     *,
@@ -437,6 +489,7 @@ def spawn_post_turn_approval_watcher(
     poll_interval_s: float = DEFAULT_SUDO_POLL_INTERVAL_S,
     timeout_s: float = 360.0,
     sudo_status_fn: Callable[[str], dict[str, Any] | None] | None = None,
+    on_resolved: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> asyncio.Task[None]:
     """Keep qz-needs-approval alive after a turn ends until approved/denied/expired."""
     status_fn = sudo_status_fn or (
@@ -452,11 +505,17 @@ def spawn_post_turn_approval_watcher(
                 continue
             st = str(res.get("status") or "")
             if (st and st != "pending") or (res.get("ok") is False):
-                next_status = "qz-error" if st in ("denied", "expired", "failed") else "qz-done"
                 try:
                     await sink.delete_progress(rfc_message_id)
                 except Exception:
                     logger.warning("channels: post-approval delete_progress failed for %s", rfc_message_id, exc_info=True)
+                if on_resolved is not None:
+                    try:
+                        await on_resolved(req_id, res)
+                    except Exception:
+                        logger.warning("channels: post-approval auto-resume failed for %s", req_id, exc_info=True)
+                    return
+                next_status = "qz-error" if st in ("denied", "expired", "failed") else "qz-done"
                 try:
                     await sink.set_status(rfc_message_id, next_status)
                 except Exception:

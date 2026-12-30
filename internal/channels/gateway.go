@@ -569,11 +569,21 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	}
 
 	// Solidify: if the turn ended with an unresolved quartz sudo approval, keep the
-	// qz-needs-approval badge + Approve/Deny card alive and watch until resolved;
-	// otherwise remove the temporary progress card and mark the thread qz-done.
+	// qz-needs-approval badge + Approve/Deny card alive and automatically resume the
+	// agent as soon as the user approves/denies; otherwise delete the card and mark qz-done.
 	if g.statusClient != nil && rfcMsgID != "" {
 		if pendingApprovalReqID != "" {
-			WatchApprovalAfterTurn(ctx, g.statusClient, rfcMsgID, pendingApprovalReqID, nil)
+			origMsg := msg
+			WatchApprovalAfterTurn(ctx, g.statusClient, rfcMsgID, pendingApprovalReqID, nil, func(reqID string, res map[string]any) {
+				if ctx.Err() != nil {
+					return
+				}
+				resumeMsg := origMsg
+				resumeMsg.Text = FormatSudoResolutionPrompt(reqID, res)
+				resumeMsg.RawText = resumeMsg.Text
+				resumeMsg.Attachments = nil
+				g.enqueue(ctx, resumeMsg)
+			})
 		} else {
 			if err := g.statusClient.DeleteProgress(ctx, rfcMsgID); err != nil {
 				log.Printf("channels: delete progress failed for %s: %v", rfcMsgID, err)

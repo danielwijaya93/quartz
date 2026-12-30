@@ -30,6 +30,7 @@ from quartz.channels.guard import (
 from quartz.channels.status_client import (
     ProgressTracker,
     StatusClient,
+    format_sudo_resolution_prompt,
     spawn_post_turn_approval_watcher,
 )
 from quartz.channels.store import ChannelStore
@@ -1201,10 +1202,28 @@ class ThreadActor:
         )
         if rfc_id and self._status_client.available():
             if outcome.status is TurnStatus.OK and pending_approval_req_id:
+                async def _resume_after_sudo(req_id: str, res: dict[str, Any]) -> None:
+                    if self._shutting_down:
+                        return
+                    prompt = format_sudo_resolution_prompt(req_id, res)
+                    synthetic = InboundMessage(
+                        channel=self.channel,
+                        thread_id=self.thread_id,
+                        message_id=in_reply_to or "",
+                        sender=recipient or self._last_sender or "",
+                        subject=subject or self._subject,
+                        text=prompt,
+                        raw_text=prompt,
+                        timestamp="",
+                        headers={"message-id": rfc_id},
+                    )
+                    await self.enqueue(synthetic)
+
                 spawn_post_turn_approval_watcher(
                     self._status_client,
                     rfc_message_id=rfc_id,
                     req_id=pending_approval_req_id,
+                    on_resolved=_resume_after_sudo,
                 )
             else:
                 next_kw = (

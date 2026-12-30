@@ -160,15 +160,48 @@ func (t *ProgressTracker) PendingApprovalReqID() string {
 	return t.approvalReqID
 }
 
+// FormatSudoResolutionPrompt builds the automatic continuation prompt delivered
+// to the agent when a post-turn quartz sudo request is approved, denied, or expired.
+func FormatSudoResolutionPrompt(reqID string, res map[string]any) string {
+	status, _ := res["status"].(string)
+	if status == "" {
+		status = "resolved"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[quartz-sudo] Request %s resolved with status: %s", reqID, status)
+
+	resultMap, _ := res["result"].(map[string]any)
+	if resultMap == nil {
+		resultMap = res
+	}
+	if ec, ok := resultMap["exit_code"]; ok && ec != nil {
+		fmt.Fprintf(&b, " (exit_code=%v)", ec)
+	}
+	b.WriteByte('\n')
+	if out, _ := resultMap["stdout"].(string); strings.TrimSpace(out) != "" {
+		fmt.Fprintf(&b, "stdout:\n%s\n", strings.TrimSpace(out))
+	}
+	if errOut, _ := resultMap["stderr"].(string); strings.TrimSpace(errOut) != "" {
+		fmt.Fprintf(&b, "stderr:\n%s\n", strings.TrimSpace(errOut))
+	}
+	if errMsg, _ := resultMap["error"].(string); strings.TrimSpace(errMsg) != "" {
+		fmt.Fprintf(&b, "error: %s\n", strings.TrimSpace(errMsg))
+	}
+	b.WriteString("\nContinue automatically with any remaining steps or report the final result.")
+	return b.String()
+}
+
 // WatchApprovalAfterTurn spawns a bounded background watcher (up to 6 minutes)
 // that polls quartz sudo status after a turn ends with a pending approval;
-// once approved, denied, or expired, it removes the progress card and marks the thread qz-done.
+// once approved, denied, or expired, it removes the progress card and either
+// invokes onResolved (to auto-resume the agent) or marks the thread qz-done/qz-error.
 func WatchApprovalAfterTurn(
 	ctx context.Context,
 	statusClient *StatusClient,
 	rfcMsgID string,
 	reqID string,
 	sudoStatusFn func(string) (map[string]any, error),
+	onResolved func(reqID string, res map[string]any),
 ) {
 	if statusClient == nil || strings.TrimSpace(rfcMsgID) == "" || strings.TrimSpace(reqID) == "" {
 		return
@@ -200,6 +233,10 @@ func WatchApprovalAfterTurn(
 				if (st != "" && st != "pending") || (hasOK && !ok) {
 					if err := statusClient.DeleteProgress(context.Background(), rfcMsgID); err != nil {
 						log.Printf("channels: post-approval delete progress failed for %s: %v", rfcMsgID, err)
+					}
+					if onResolved != nil {
+						onResolved(reqID, res)
+						return
 					}
 					nextStatus := "qz-done"
 					if st == "denied" || st == "expired" || st == "failed" {
