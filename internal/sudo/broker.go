@@ -1075,7 +1075,7 @@ func (b *SudoBroker) executeCommand(req *pendingRequest) map[string]any {
 	cmd.Stdin = nil // /dev/null
 	env := make([]string, 0, len(fixedEnv))
 	for k, v := range fixedEnv {
-		if k == "HOME" {
+		if k == "HOME" && b.cfg.ExecCWD != "" && b.cfg.ExecCWD != "/" {
 			v = b.cfg.ExecCWD
 		}
 		env = append(env, k+"="+v)
@@ -1147,8 +1147,23 @@ func (b *SudoBroker) executeCommand(req *pendingRequest) map[string]any {
 		timedOut = true
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
 		}
-		<-pipesDone
+		grace := time.NewTimer(2 * time.Second)
+		select {
+		case <-pipesDone:
+			grace.Stop()
+		case <-grace.C:
+			// A detached grandchild may still hold stdout/stderr open.
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			drainGrace := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-pipesDone:
+				drainGrace.Stop()
+			case <-drainGrace.C:
+			}
+		}
 	}
 	waitErr := cmd.Wait()
 
@@ -1337,7 +1352,11 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 			return errors.New("systemd activation missing required 'req' or 'ctrl' socket")
 		}
 	} else {
-		reqLn, err = bindUnixSocket(cfg.ReqSock, 0o660, cfg.ReqGroup)
+		reqMode := os.FileMode(0o660)
+		if cfg.ReqGroup == "" {
+			reqMode = 0o666
+		}
+		reqLn, err = bindUnixSocket(cfg.ReqSock, reqMode, cfg.ReqGroup)
 		if err != nil {
 			return err
 		}
@@ -1374,13 +1393,18 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 	var lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
 	var activeConns atomic.Int64
-	connSem := make(chan struct{}, 32)
+	reqSem := make(chan struct{}, 16)
+	ctrlSem := make(chan struct{}, 32)
 
 	touch := func() {
 		lastActivity.Store(time.Now().UnixNano())
 	}
 
 	acceptLoop := func(ln net.Listener, isCtrl bool) {
+		sem := reqSem
+		if isCtrl {
+			sem = ctrlSem
+		}
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -1390,14 +1414,14 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 				return
 			}
 			select {
-			case connSem <- struct{}{}:
+			case sem <- struct{}{}:
 			default:
 				_ = conn.Close()
 				continue
 			}
 			go func(c net.Conn) {
 				defer func() {
-					<-connSem
+					<-sem
 					_ = c.Close()
 				}()
 				pid, uid, _, err := GetPeerCred(c)
@@ -1406,12 +1430,13 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 					return
 				}
 				if isCtrl {
-					_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+					_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 					msg, err := RecvJSONLine(c, MaxIPCMessageBytes)
 					if err != nil {
 						_ = SendJSONLine(c, map[string]any{"ok": false, "error": err.Error()})
 						return
 					}
+					_ = c.SetReadDeadline(time.Time{})
 					action, _ := msg["action"].(string)
 					if action != "wait_notify" {
 						touch()

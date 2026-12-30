@@ -350,22 +350,59 @@ func CellWidth(s string) int {
 	return width
 }
 
-// ClipCells truncates a plain string to at most maxCells terminal display cells.
+// ClipCells truncates a string (preserving ANSI CSI/OSC sequences at 0 cell width)
+// to at most maxCells terminal display cells. If clipping cuts off trailing text
+// after an ANSI escape sequence was seen, it appends "\x1b[0m" so styles do not bleed.
 func ClipCells(s string, maxCells int) string {
+	head, _, _ := splitANSICells(s, maxCells)
+	return head
+}
+
+// splitANSICells splits s at maxCells display columns while treating ANSI escape
+// sequences as 0-width. When clipped after an ANSI escape, head ends with "\x1b[0m"
+// and clipped is true.
+func splitANSICells(s string, maxCells int) (head, tail string, clipped bool) {
 	if maxCells <= 0 {
-		return ""
+		return "", s, s != ""
 	}
 	var b strings.Builder
 	used := 0
-	for _, r := range s {
+	sawANSI := false
+	i := 0
+	n := len(s)
+	for i < n {
+		if s[i] == '\x1b' {
+			if loc := ansiEscapeRe.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
+				b.WriteString(s[i : i+loc[1]])
+				sawANSI = true
+				i += loc[1]
+				continue
+			}
+		}
+		r, size := decodeRuneAt(s, i)
 		w := runeWidth(r)
 		if used+w > maxCells {
-			break
+			out := b.String()
+			if sawANSI {
+				out += ansiReset
+			}
+			return out, s[i:], true
 		}
-		b.WriteRune(r)
+		b.WriteString(s[i : i+size])
 		used += w
+		i += size
 	}
-	return b.String()
+	return b.String(), "", false
+}
+
+func decodeRuneAt(s string, i int) (rune, int) {
+	if s[i] < 0x80 {
+		return rune(s[i]), 1
+	}
+	for _, r := range s[i:] {
+		return r, len(string(r))
+	}
+	return 0, 1
 }
 
 // runeWidth returns the approximate wcwidth for terminal layout (0, 1, or 2).

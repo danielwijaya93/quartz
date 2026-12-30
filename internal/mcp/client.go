@@ -197,6 +197,9 @@ func (c *Client) startStdioLocked() error {
 		return fmt.Errorf("mcp server %q: empty command", c.cfg.Name)
 	}
 	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	if c.cfg.Cwd != "" {
+		cmd.Dir = c.cfg.Cwd
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if len(c.cfg.Env) > 0 {
@@ -319,17 +322,25 @@ func (c *Client) callStdioLocked(ctx context.Context, req rpcRequest) (json.RawM
 		select {
 		case <-ctx.Done():
 			// Abort pending scan by tearing down the subprocess on timeout/cancel.
+			err := c.annotateStderr(ctx.Err())
 			_ = c.closeStdioLocked()
-			<-resCh
-			return nil, c.annotateStderr(ctx.Err())
+			select {
+			case <-resCh:
+			case <-time.After(1 * time.Second):
+			}
+			return nil, err
 		case sr = <-resCh:
 		}
 
 		if !sr.ok {
+			var err error
 			if sr.err != nil {
-				return nil, c.annotateStderr(fmt.Errorf("read stdout: %w", sr.err))
+				err = c.annotateStderr(fmt.Errorf("read stdout: %w", sr.err))
+			} else {
+				err = c.annotateStderr(io.EOF)
 			}
-			return nil, c.annotateStderr(io.EOF)
+			_ = c.closeStdioLocked()
+			return nil, err
 		}
 
 		trimmed := bytes.TrimSpace(sr.line)
@@ -363,7 +374,7 @@ func (c *Client) annotateStderr(err error) error {
 	return err
 }
 
-func (c *Client) newHTTPRequest(ctx context.Context, method string, body []byte) (*http.Request, error) {
+func (c *Client) newHTTPRequest(ctx context.Context, method string, body []byte, sessionID string) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -379,8 +390,8 @@ func (c *Client) newHTTPRequest(ctx context.Context, method string, body []byte)
 	for k, v := range c.cfg.Headers {
 		req.Header.Set(k, v)
 	}
-	if c.sessionID != "" {
-		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
 	}
 	return req, nil
 }
@@ -392,20 +403,31 @@ func (c *Client) captureSessionID(resp *http.Response) {
 }
 
 func (c *Client) notifyHTTPLocked(ctx context.Context, req rpcRequest) error {
+	sid := c.sessionID
+	httpClient := c.httpClient
+	c.mu.Unlock()
+	err := c.doNotifyHTTP(ctx, httpClient, sid, req)
+	c.mu.Lock()
+	return err
+}
+
+func (c *Client) doNotifyHTTP(ctx context.Context, httpClient *http.Client, sessionID string, req rpcRequest) error {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
-	httpReq, err := c.newHTTPRequest(ctx, http.MethodPost, body)
+	httpReq, err := c.newHTTPRequest(ctx, http.MethodPost, body, sessionID)
 	if err != nil {
 		return err
 	}
-	httpResp, err := c.httpClient.Do(httpReq)
+	httpResp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
 	defer httpResp.Body.Close()
+	c.mu.Lock()
 	c.captureSessionID(httpResp)
+	c.mu.Unlock()
 	_, _ = io.Copy(io.Discard, io.LimitReader(httpResp.Body, maxStderrTail))
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
@@ -415,20 +437,31 @@ func (c *Client) notifyHTTPLocked(ctx context.Context, req rpcRequest) error {
 }
 
 func (c *Client) callHTTPLocked(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
+	sid := c.sessionID
+	httpClient := c.httpClient
+	c.mu.Unlock()
+	res, err := c.doCallHTTP(ctx, httpClient, sid, req)
+	c.mu.Lock()
+	return res, err
+}
+
+func (c *Client) doCallHTTP(ctx context.Context, httpClient *http.Client, sessionID string, req rpcRequest) (json.RawMessage, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := c.newHTTPRequest(ctx, http.MethodPost, body)
+	httpReq, err := c.newHTTPRequest(ctx, http.MethodPost, body, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	httpResp, err := c.httpClient.Do(httpReq)
+	httpResp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer httpResp.Body.Close()
+	c.mu.Lock()
 	c.captureSessionID(httpResp)
+	c.mu.Unlock()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxStderrTail))
@@ -446,9 +479,12 @@ func (c *Client) callHTTPLocked(ctx context.Context, req rpcRequest) (json.RawMe
 		return parseSSEResponse(httpResp.Body, wantID)
 	}
 
-	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxScannerBuffer))
+	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxScannerBuffer+1))
 	if err != nil {
 		return nil, fmt.Errorf("read http body: %w", err)
+	}
+	if len(respBody) > maxScannerBuffer {
+		return nil, fmt.Errorf("http response exceeded %d bytes", maxScannerBuffer)
 	}
 	var rpcResp rpcResponse
 	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
@@ -645,14 +681,19 @@ func (c *Client) closeStdioLocked() error {
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
 		pid := c.cmd.Process.Pid
-		// Kill the entire process group.
+		// Kill the entire process group and fallback to the direct PID.
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		_ = syscall.Kill(pid, syscall.SIGTERM)
 		select {
 		case <-c.waitCh:
 		case <-time.After(closeGracePeriod):
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 			if c.waitCh != nil {
-				<-c.waitCh
+				select {
+				case <-c.waitCh:
+				case <-time.After(1 * time.Second):
+				}
 			}
 		}
 	}
@@ -677,22 +718,25 @@ func (c *Client) Close() error {
 	}
 
 	if c.cfg.Transport == "http" {
-		var err error
-		if c.sessionID != "" && c.httpClient != nil {
+		sid := c.sessionID
+		httpClient := c.httpClient
+		c.initialized = false
+		c.mu.Unlock()
+		if sid != "" && httpClient != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			if req, reqErr := c.newHTTPRequest(ctx, http.MethodDelete, nil); reqErr == nil {
-				if resp, doErr := c.httpClient.Do(req); doErr == nil {
+			if req, reqErr := c.newHTTPRequest(ctx, http.MethodDelete, nil, sid); reqErr == nil {
+				if resp, doErr := httpClient.Do(req); doErr == nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 					_ = resp.Body.Close()
 				}
 			}
 		}
-		if c.httpClient != nil {
-			c.httpClient.CloseIdleConnections()
+		if httpClient != nil {
+			httpClient.CloseIdleConnections()
 		}
-		c.initialized = false
-		return err
+		c.mu.Lock()
+		return nil
 	}
 	return nil
 }

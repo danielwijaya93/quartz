@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -989,5 +990,87 @@ func TestRunCLIArgValidation(t *testing.T) {
 	}
 	if code := RunCLI([]string{"status"}); code != 2 {
 		t.Fatalf("expected exit 2 for status missing id, got %d", code)
+	}
+}
+
+func TestSnapshotFileArgumentsKeyValueAbsentAndBrokenSymlink(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "cfg.conf")
+	if err := os.WriteFile(existing, []byte("ok=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.conf")
+
+	snaps, err := SnapshotFileArguments([]string{"/usr/bin/env", "CONF=" + existing, missing}, 0, 0)
+	if err != nil {
+		t.Fatalf("SnapshotFileArguments failed: %v", err)
+	}
+	if _, ok := snaps[existing]; !ok {
+		t.Fatalf("expected key=/path argument %s to be snapshotted", existing)
+	}
+	mSnap, ok := snaps[missing]
+	if !ok || !mSnap.Absent {
+		t.Fatalf("expected absent sentinel for %s, got %+v (ok=%v)", missing, mSnap, ok)
+	}
+	if err := VerifyFileSnapshots(snaps); err != nil {
+		t.Fatalf("VerifyFileSnapshots should succeed while missing stays absent: %v", err)
+	}
+	if err := os.WriteFile(missing, []byte("surprise"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyFileSnapshots(snaps); err == nil || !strings.Contains(err.Error(), "TOCTOU") {
+		t.Fatalf("expected TOCTOU error when absent file appears, got %v", err)
+	}
+
+	broken := filepath.Join(dir, "broken.link")
+	if err := os.Symlink(filepath.Join(dir, "does-not-exist"), broken); err == nil {
+		if _, err := SnapshotFileArguments([]string{"/usr/bin/cat", broken}, 0, 0); err == nil || !strings.Contains(err.Error(), "Broken symlink") {
+			t.Fatalf("expected broken symlink rejection, got %v", err)
+		}
+	}
+}
+
+func TestCBOROverflowAndRSABounds(t *testing.T) {
+	// CBOR uint64 with high bit set (major 0, ai 27).
+	uintOverflow := make([]byte, 9)
+	uintOverflow[0] = 0x1b
+	binary.BigEndian.PutUint64(uintOverflow[1:], uint64(math.MaxInt64)+1)
+	if _, err := CBORDecode(uintOverflow); err == nil {
+		t.Fatal("expected error for CBOR uint64 overflowing int64")
+	}
+
+	// CBOR negative int with high bit set (major 1, ai 27).
+	negOverflow := make([]byte, 9)
+	negOverflow[0] = 0x3b
+	binary.BigEndian.PutUint64(negOverflow[1:], uint64(math.MaxInt64)+1)
+	if _, err := CBORDecode(negOverflow); err == nil {
+		t.Fatal("expected error for CBOR negative int underflowing int64")
+	}
+
+	// RSA modulus > 8192 bits.
+	bigMod := make([]byte, 1025) // 8200 bits
+	bigMod[0] = 0x80
+	_, _, err := CoseKeyToPEM(map[any]any{
+		int64(1):  int64(3),
+		int64(3):  int64(CoseAlgRS256),
+		int64(-1): bigMod,
+		int64(-2): []byte{0x01, 0x00, 0x01},
+	})
+	if err == nil {
+		t.Fatal("expected error for RS256 modulus > 8192 bits")
+	}
+
+	// RSA exponent > MaxInt32.
+	mod2048 := make([]byte, 256)
+	mod2048[0] = 0x80
+	bigExp := big.NewInt(int64(math.MaxInt32) + 2) // odd and > MaxInt32
+	_, _, err = CoseKeyToPEM(map[any]any{
+		int64(1):  int64(3),
+		int64(3):  int64(CoseAlgRS256),
+		int64(-1): mod2048,
+		int64(-2): bigExp.Bytes(),
+	})
+	if err == nil {
+		t.Fatal("expected error for RS256 exponent > MaxInt32")
 	}
 }

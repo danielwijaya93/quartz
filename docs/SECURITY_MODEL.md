@@ -1,48 +1,59 @@
 # Security Model — Email Channel and Mailbox Proxy
 
-## Trust boundaries
+## Trust Boundaries
 
 | Domain | Runs as | Holds | Can do |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Human mailbox (`you@<domain>`) | `quartzmail` service account (Quartz Mail BFF only) | Human mailbox password in `/etc/quartz-mail/webmail.password` | Read/send as the human via Quartz Mail |
-| Agent mailbox (`quartz@…`, `agy@…`) | One proxy service account per mailbox (`quartzsvc`, `agysvc`, …) | That mailbox's password in `/etc/quartz-channels/<slug>.password` | JMAP poll/send for that mailbox only |
+| Agent mailbox (`quartz@…`, `agy@…`) | One proxy service account per mailbox (`quartzsvc`, `agysvc`, …) | That mailbox's password in `/etc/quartz-channels/<slug>.password` | JMAP poll/send for that mailbox only via `quartz channel mailbox-proxy` |
 | Agent worker | Your normal user account | No mailbox passwords | Drive proxies over peer-UID-checked Unix sockets; normal project/config access |
-| Sudo notifier | `sudobroker` service account | Read ACL on the Quartz credential file (legacy direct send) | Send approval wake-up email as `quartz@…` |
+| Sudo broker | `root` (`quartz sudo broker`) | Root execution privileges; no network listener | Execute approved `execve` commands with exact `argv` and SHA-256 file-argument checks |
+| Sudo web UI | `sudobroker` (Linux) / `_www` (macOS) (`quartz sudo web`) | Read-only `/etc/quartz-sudo` config and WebAuthn credentials | Serve passkey approval UI over a Unix socket exposed via `tailscale serve` |
 | Stalwart administration | `admin@<domain>` principal | Password only in root-only `/etc/stalwart-admin/` files | Server administration via the Admin UI/API |
 
-The worker-to-proxy socket is mode `0666` for connectability across UIDs; the
-actual authorization is the kernel peer credential (`SO_PEERCRED`) checked
-against the proxy's `--allowed-uid` list. A process running as a different
-UID cannot use the socket productively, and no proxy exists for the human
-mailbox, so agent tool calls cannot impersonate the human account.
+The worker-to-proxy Unix socket is connectable across UIDs; actual
+authorization is enforced using the kernel peer credential (`SO_PEERCRED` on
+Linux, `LOCAL_PEERCRED` on macOS) checked against the proxy's `--allowed-uid`
+list. A process running as a different UID cannot use the socket, and no proxy
+exists for the human mailbox, so agent tool calls cannot impersonate the human
+account.
 
-## Why this shape
+## Why This Shape
 
-The previous layout kept every mailbox password in `~/.quartz/channels/`
-readable by any agent tool call running as the same OS user. A prompt-injected
-or curious agent could read the human password and sign in as the human.
-Secure-proxy installs remove that entire class: credentials are generated
-root-side by the apply script, live only in service-owned `/etc` files, and
-the home staging copies are shredded during apply.
+Keeping mailbox passwords in `~/.quartz/channels/` makes them readable by any
+agent tool call running as the same OS user. A prompt-injected or curious tool
+call could read the human password and sign in as the human.
 
-## Applying it
+The `quartz channel mailbox-proxy` split removes that exposure class:
 
-- Fresh Linux installs: `quartz channel setup --secure-proxy --reset …`, then
-  `sudo ~/.quartz/channels/apply-stalwart.sh`.
-- Existing installs: `quartz channel setup --secure-proxy …`, then
-  `sudo ~/.quartz/channels/apply-secure-proxy.sh`.
-- Admin repair + password rotation:
-  `quartz channel setup --repair-admin-rotate …`, then
-  `sudo ~/.quartz/channels/apply-admin-repair-rotate.sh`.
-- Verify any state with `quartz channel doctor` (proxy transport is detected
-  from the worker unit and checked through the socket).
+- Each agent mailbox password lives in a service-owned file under `/etc/quartz-channels/<slug>.password` (`0600`).
+- Each worker process connects only to its own Unix socket (e.g. `/run/quartz-mail-quartz/quartz.sock`).
+- API keys (`~/.quartz/auth.json`) and MCP OAuth tokens (`~/.quartz/mcp_auth.json`) remain user-owned `0600` files managed locally via `quartz auth` and `quartz mcp` — never sent over email.
 
-## Limitations (current release)
+## Verification & Operations
 
-- Secure-proxy setup supports Linux/systemd hosts and macOS remote nodes. Docker installs still use the legacy direct-JMAP flow until its secure variant lands.
-  still use the legacy direct-JMAP flow; their secure variants are planned.
-- Remote-node machines still use direct JMAP with a home password file until
-  remote-node secure proxy support lands.
-- Rate limits are provisioned generously for private tailnet servers
-  (5000/hour on the built-in local throttles); public-facing deployments
-  should revisit them.
+- Check mailbox-proxy/JMAP connectivity and `state.db`:
+  ```bash
+  quartz channel doctor --transport mailbox-proxy --proxy-socket /run/quartz-mail-quartz/quartz.sock --inbox quartz@example.internal
+  ```
+- Generate hardened systemd unit files for proxies, workers, and sudo daemons:
+  ```bash
+  quartz channel systemd --kind channel-proxy ...
+  quartz channel systemd --kind channel-email ...
+  quartz sudo systemd --kind sudo-broker ...
+  quartz sudo systemd --kind sudo-web ...
+  ```
+- Check mobile sudo runtime, sockets, and passkey configuration:
+  ```bash
+  quartz sudo doctor
+  ```
+- Recreate runtime directories and restart mobile sudo daemons (Linux `systemd` or macOS `launchd`):
+  ```bash
+  sudo quartz sudo restart
+  ```
+
+## Limitations (v2.1.0)
+
+- Secure `mailbox-proxy` isolation works on Linux (`systemd`) and macOS (`launchd`) hosts where dedicated service accounts are available. Docker single-user containers and Termux/Android installs typically use direct JMAP with a `0600` password file.
+- `quartz sudo` runs on Linux (`systemd`) and macOS (`launchd`); Android/Termux does not run the root sudo broker.
+- Rate limits on private tailnet deployments should be reviewed before exposing any service beyond a private Tailscale network.

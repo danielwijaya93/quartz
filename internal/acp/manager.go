@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -197,9 +199,11 @@ type Manager struct {
 	subscribers  map[string][]subscriber
 	nextSubID    uint64
 
-	activeOps int
-	idleTimer *time.Timer
-	closed    bool
+	activeOps     int
+	idleTimer     *time.Timer
+	idleGen       uint64
+	nextEphemeral atomic.Int64
+	closed        bool
 }
 
 // NewManager creates a Manager rooted at cwd. If cfg is nil, LoadConfig("") is used.
@@ -302,6 +306,10 @@ func (m *Manager) EnsureSession(ctx context.Context, sessionKey, cwd string, set
 	release := m.beginOp()
 	defer release()
 
+	lock := m.sessionLock(sessionKey)
+	lock.Lock()
+	defer lock.Unlock()
+
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 	return m.ensureSessionLocked(ctx, sessionKey, cwd, settings, resumeSessionID)
@@ -321,13 +329,22 @@ func (m *Manager) RunPrompt(
 	defer release()
 
 	sessionKey := sessionID
+	ephemeral := false
 	if sessionKey == "" {
-		sessionKey = "__default__"
+		sessionKey = fmt.Sprintf("__ephemeral_%d__", m.nextEphemeral.Add(1))
+		ephemeral = true
 	}
 
 	lock := m.sessionLock(sessionKey)
 	lock.Lock()
-	defer lock.Unlock()
+	defer func() {
+		lock.Unlock()
+		if ephemeral {
+			m.stateMu.Lock()
+			delete(m.sessionLocks, sessionKey)
+			m.stateMu.Unlock()
+		}
+	}()
 
 	m.stateMu.Lock()
 	handle, err := m.ensureSessionLocked(ctx, sessionKey, cwd, settings, sessionID)
@@ -415,6 +432,7 @@ func (m *Manager) beginOp() func() {
 }
 
 func (m *Manager) stopIdleTimerLocked() {
+	m.idleGen++
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 		m.idleTimer = nil
@@ -426,10 +444,11 @@ func (m *Manager) scheduleIdleTimerLocked() {
 	if m.closed || m.activeOps > 0 || m.client == nil || m.config.IdleProcessTimeoutS <= 0 {
 		return
 	}
+	gen := m.idleGen
 	d := time.Duration(m.config.IdleProcessTimeoutS * float64(time.Second))
 	m.idleTimer = time.AfterFunc(d, func() {
 		m.stateMu.Lock()
-		if m.closed || m.activeOps > 0 || m.client == nil {
+		if gen != m.idleGen || m.closed || m.activeOps > 0 || m.client == nil {
 			m.stateMu.Unlock()
 			return
 		}
@@ -517,10 +536,7 @@ func (m *Manager) ensureClient(ctx context.Context) (*Client, error) {
 	if _, err := client.Initialize(ctx); err != nil {
 		tail := strings.TrimSpace(client.StderrTail())
 		_ = client.Close()
-		hint := tail
-		if len(hint) > 300 {
-			hint = hint[:300]
-		}
+		hint, _ := truncateRunes(tail, 300)
 		if strings.Contains(strings.ToLower(err.Error()), "auth") {
 			hint = "run `agy acp --login` in a local terminal first"
 		}
@@ -712,8 +728,12 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 	if mode == "" {
 		mode = "auto"
 	}
+	storedKey := sessionKey
+	if strings.HasPrefix(sessionKey, "__ephemeral_") && res.SessionID != "" {
+		storedKey = res.SessionID
+	}
 	handle := &SessionHandle{
-		Key:             sessionKey,
+		Key:             storedKey,
 		SessionID:       res.SessionID,
 		Cwd:             cwdStr,
 		Model:           effective.Model,
@@ -726,7 +746,7 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 		AvailableModes:  modes,
 		clientRef:       client,
 	}
-	m.sessions[sessionKey] = handle
+	m.sessions[storedKey] = handle
 	m.bySessionID[handle.SessionID] = handle
 	m.evictOverCapacityLocked(ctx, handle)
 	return handle, nil
@@ -873,18 +893,19 @@ func (m *Manager) executePromptLocked(ctx context.Context, handle *SessionHandle
 				_ = stale.Close()
 			}
 		}
-		return PromptResult{}, err
+		return PromptResult{StopReason: stopReason, SessionID: handle.SessionID}, err
 	}
 	elapsed := time.Since(started).Seconds()
 
 	m.stateMu.Lock()
 	handle.LastUsed = time.Now()
+	warnings := append([]string(nil), handle.Warnings...)
 	m.stateMu.Unlock()
 
-	return buildResult(acc, handle, stopReason, elapsed), nil
+	return buildResult(acc, handle, warnings, stopReason, elapsed), nil
 }
 
-func (m *Manager) evictOverCapacityLocked(ctx context.Context, keep *SessionHandle) {
+func (m *Manager) evictOverCapacityLocked(_ context.Context, keep *SessionHandle) {
 	for len(m.sessions) > maxSessions {
 		var stale *SessionHandle
 		for _, h := range m.sessions {
@@ -905,7 +926,7 @@ func (m *Manager) evictOverCapacityLocked(ctx context.Context, keep *SessionHand
 		delete(m.bySessionID, stale.SessionID)
 		if m.client != nil && m.client.IsAlive() {
 			go func(c *Client, sid string) {
-				_ = c.CloseSession(ctx, sid)
+				_ = c.CloseSession(context.Background(), sid)
 			}(m.client, stale.SessionID)
 		}
 	}
@@ -933,9 +954,9 @@ func filterBlocksForCapabilities(client *Client, blocks []map[string]any) ([]map
 	return blocks, nil
 }
 
-func buildResult(acc *turnAccumulator, handle *SessionHandle, stopReason string, elapsed float64) PromptResult {
+func buildResult(acc *turnAccumulator, handle *SessionHandle, handleWarnings []string, stopReason string, elapsed float64) PromptResult {
 	postText, allText, toolCalls, ctxUsed, ctxSize := acc.snapshot()
-	warnings := append([]string(nil), handle.Warnings...)
+	warnings := append([]string(nil), handleWarnings...)
 
 	text := postText
 	if strings.TrimSpace(text) == "" {
@@ -946,8 +967,8 @@ func buildResult(acc *turnAccumulator, handle *SessionHandle, stopReason string,
 		label := firstNonEmpty(last.Title, last.Summary, "tool")
 		text = fmt.Sprintf("Completed %d tool call(s); last: %s", len(toolCalls), label)
 	}
-	if len(text) > textCapChars {
-		text = text[:textCapChars] + "\n[truncated]"
+	if truncated, didTruncate := truncateRunes(text, textCapChars); didTruncate {
+		text = truncated + "\n[truncated]"
 		warnings = append(warnings, "result text truncated")
 	}
 	return PromptResult{
@@ -1040,12 +1061,27 @@ func summaryText(update map[string]any) string {
 				text = string(b)
 			}
 		}
-		if len(text) > summaryCapChars {
-			return text[:summaryCapChars]
-		}
-		return text
+		truncated, _ := truncateRunes(text, summaryCapChars)
+		return truncated
 	}
 	return ""
+}
+
+func truncateRunes(s string, maxRunes int) (string, bool) {
+	if maxRunes <= 0 {
+		return "", len(s) > 0
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s, false
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i], true
+		}
+		n++
+	}
+	return s, false
 }
 
 func firstNonEmpty(vals ...string) string {

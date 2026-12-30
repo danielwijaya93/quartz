@@ -420,25 +420,7 @@ func expandRune(r rune, colOffset int) (string, int) {
 		n := editorTabWidth - (colOffset % editorTabWidth)
 		return strings.Repeat(" ", n), n
 	}
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
-		return string(r), 0
-	}
-	if isEditorWideRune(r) {
-		return string(r), 2
-	}
-	return string(r), 1
-}
-
-func isEditorWideRune(r rune) bool {
-	return (r >= 0x1100 && r <= 0x115F) ||
-		(r >= 0x2E80 && r <= 0xA4CF) ||
-		(r >= 0xAC00 && r <= 0xD7A3) ||
-		(r >= 0xF900 && r <= 0xFAFF) ||
-		(r >= 0xFE10 && r <= 0xFE19) ||
-		(r >= 0xFE30 && r <= 0xFE6F) ||
-		(r >= 0xFF00 && r <= 0xFF60) ||
-		(r >= 0xFFE0 && r <= 0xFFE6) ||
-		(r >= 0x1F300 && r <= 0x1FAFF)
+	return string(r), runeWidth(r)
 }
 
 func (b *TextBuffer) lineStart(pos int) int {

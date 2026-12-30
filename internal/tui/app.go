@@ -2,7 +2,6 @@ package tui
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -22,6 +21,8 @@ const (
 	doubleCtrlCWindow = 1500 * time.Millisecond
 	escFlushDelay     = 30 * time.Millisecond
 	spinnerTickRate   = 100 * time.Millisecond
+	shellCmdTimeout   = 60 * time.Second
+	shellCmdMaxBytes  = 64 * 1024
 )
 
 // AppConfig configures the NativeDock interactive TUI event loop.
@@ -106,8 +107,9 @@ type NativeDock struct {
 
 	sizeFn func() (int, int)
 
-	mu   sync.Mutex
-	uiCh chan func()
+	mu     sync.Mutex
+	uiCh   chan func()
+	doneCh chan struct{}
 }
 
 // Run starts the Quartz NativeDock TUI with the provided configuration.
@@ -154,6 +156,7 @@ func NewNativeDock(cfg AppConfig) *NativeDock {
 		engine:   NewCompletionEngineWithHome(cfg.HomeDir, cfg.Cwd, nil),
 		popup:    NewCompletionPopup(),
 		uiCh:     make(chan func(), 128),
+		doneCh:   make(chan struct{}),
 	}
 	d.sizeFn = func() (int, int) {
 		if f, ok := d.cfg.Out.(*os.File); ok {
@@ -249,6 +252,13 @@ func (d *NativeDock) postUI(fn func()) {
 	}
 }
 
+func (d *NativeDock) postUIBlocking(fn func()) {
+	select {
+	case d.uiCh <- fn:
+	case <-d.doneCh:
+	}
+}
+
 func (d *NativeDock) renderReplayText(width int) string {
 	if len(d.cfg.InitialMessages) == 0 {
 		return ""
@@ -279,10 +289,7 @@ func (d *NativeDock) renderReplayText(width int) string {
 				b.WriteByte('\n')
 			}
 			for _, tc := range m.ToolCalls {
-				summary := tc.Function.Arguments
-				if len(summary) > 120 {
-					summary = summary[:117] + "..."
-				}
+				summary := truncateRunes(tc.Function.Arguments, 120)
 				b.WriteString(RenderToolCall(tc.Function.Name, summary, d.pal))
 				b.WriteByte('\n')
 				if out, ok := toolOutputs[tc.ID]; ok && out != "" {
@@ -381,6 +388,7 @@ func (d *NativeDock) runTTY(ctx context.Context) error {
 		return err
 	}
 	defer func() {
+		close(d.doneCh)
 		d.renderer.Clear()
 		_ = term.Close()
 	}()
@@ -554,11 +562,13 @@ func (d *NativeDock) ComposeFrame(width int) DockFrame {
 	if d.screen != nil {
 		sLines, sRow, sCol := d.screen.RenderWithCursor(width)
 		state.ModalLines = sLines
+		state.CursorInModal = true
 		state.CursorRow = sRow
 		state.CursorCol = sCol
 	} else if d.modal != nil {
 		mLines, mRow, mCol := d.modal.RenderWithCursor(width)
 		state.ModalLines = mLines
+		state.CursorInModal = true
 		state.CursorRow = mRow
 		state.CursorCol = mCol
 	}
@@ -621,26 +631,37 @@ func (d *NativeDock) handleEvent(ctx context.Context, ev InputEvent) {
 					return
 				}
 				sel := s.Selected()
-				d.pendingProviderID = sel.ID
-				d.pendingProviderLabel = sel.Label
-				d.statusLine = StyleText(d.pal.Muted, "Discovering models from "+sel.Label+"...")
+				provID := sel.ID
+				provLabel := sel.Label
+				d.pendingProviderID = provID
+				d.pendingProviderLabel = provLabel
+				if d.cfg.DiscoverModels == nil {
+					mp := NewModelEffortPickerScreen("Model ("+provLabel+")", nil, nil, d.modelLabel(), d.effortLabel(), true)
+					mp.SetPalette(d.pal)
+					d.screen = mp
+					return
+				}
+				d.statusLine = StyleText(d.pal.Muted, "Discovering models from "+provLabel+"...")
 				if d.isTTY() {
 					d.paintNow()
 				}
-				var models, efforts []string
-				var discErr error
-				if d.cfg.DiscoverModels != nil {
-					models, efforts, discErr = d.cfg.DiscoverModels(ctx, sel.ID)
-				}
-				d.statusLine = ""
-				if discErr != nil {
-					d.renderer.EmitScrollback(StyleText(d.pal.Warning, "Model discovery warning: "+discErr.Error()) + "\n")
-				}
-				curModel := d.modelLabel()
-				curEffort := d.effortLabel()
-				mp := NewModelEffortPickerScreen("Model ("+sel.Label+")", models, efforts, curModel, curEffort, true)
-				mp.SetPalette(d.pal)
-				d.screen = mp
+				go func() {
+					models, efforts, discErr := d.cfg.DiscoverModels(ctx, provID)
+					d.postUIBlocking(func() {
+						// Only apply if user has not switched to another screen/provider meanwhile.
+						if d.pendingProviderID != provID || d.screen != nil {
+							return
+						}
+						d.statusLine = ""
+						if discErr != nil {
+							d.renderer.EmitScrollback(StyleText(d.pal.Warning, "Model discovery warning: "+discErr.Error()) + "\n")
+						}
+						mp := NewModelEffortPickerScreen("Model ("+provLabel+")", models, efforts, d.modelLabel(), d.effortLabel(), true)
+						mp.SetPalette(d.pal)
+						d.screen = mp
+						d.paintNow()
+					})
+				}()
 			case *ModelEffortPickerScreen:
 				fromSettings := d.modelPickFromSettings
 				provID := d.pendingProviderID
@@ -725,8 +746,15 @@ func (d *NativeDock) handleKey(ctx context.Context, ev KeyEvent) {
 			d.setCommandOutput(StyleText(d.pal.Muted, "No completed turn to inspect yet."))
 		}
 		return
-	case "pageup", "pagedown", "home", "end":
+	case "pageup", "pagedown":
 		if len(d.commandOutputLines) > 0 && d.lastCmdWindow != nil {
+			if next, ok := d.lastCmdWindow.Scrolled(ev.Key); ok {
+				d.commandOutputScroll = next
+				return
+			}
+		}
+	case "home", "end":
+		if d.editor.Text() == "" && len(d.commandOutputLines) > 0 && d.lastCmdWindow != nil && d.lastCmdWindow.MaxOffset() > 0 {
 			if next, ok := d.lastCmdWindow.Scrolled(ev.Key); ok {
 				d.commandOutputScroll = next
 				return
@@ -1184,7 +1212,7 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 			d.openMCPScreen()
 			return
 		}
-	case "/sessions", "/continue", "/session":
+	case "/sessions", "/continue":
 		if len(fields) == 1 && d.cfg.Sessions != nil {
 			d.openSessionsPicker()
 			return
@@ -1220,6 +1248,7 @@ func (d *NativeDock) dispatchSlashInteractive(ctx context.Context, line string) 
 		}
 	}
 	if expanded, matched := core.ExpandSkillPrompt(line, d.cfg.HomeDir, d.cfg.Cwd); matched != "" {
+		d.clearCommandOutput()
 		if d.cfg.RunTurn == nil {
 			d.renderer.EmitScrollback(RenderUserPrompt(line, d.termWidth(), d.pal) + "\n")
 			return
@@ -1346,15 +1375,31 @@ func (d *NativeDock) runShellResult(ctx context.Context, cmd string, _ int) stri
 	if cmd == "" {
 		return StyleText(d.pal.Muted, "Usage: !<command>")
 	}
-	c := exec.CommandContext(ctx, "bash", "-c", cmd)
+	cmdCtx, cancel := context.WithTimeout(ctx, shellCmdTimeout)
+	defer cancel()
+
+	c := exec.CommandContext(cmdCtx, "bash", "-c", cmd)
 	if d.cfg.Cwd != "" {
 		c.Dir = d.cfg.Cwd
 	}
-	var stdout, stderr bytes.Buffer
-	c.Stdout = &stdout
-	c.Stderr = &stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error {
+		if c.Process != nil && c.Process.Pid > 0 {
+			_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		}
+		return c.Process.Kill()
+	}
+	c.WaitDelay = 2 * time.Second
+
+	stdout := newTailBuffer(shellCmdMaxBytes)
+	stderr := newTailBuffer(shellCmdMaxBytes)
+	c.Stdout = stdout
+	c.Stderr = stderr
 	err := c.Run()
 	exitCode := 0
+	if cmdCtx.Err() == context.DeadlineExceeded {
+		return StyleText(d.pal.Error, fmt.Sprintf("Timed out after %s", shellCmdTimeout))
+	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
@@ -1368,8 +1413,14 @@ func (d *NativeDock) runShellResult(ctx context.Context, cmd string, _ int) stri
 		barStyle = d.pal.Error
 	}
 	var lines []string
+	if stdout.Truncated() {
+		lines = append(lines, StyleText(barStyle, "│ ")+StyleText(d.pal.Muted, "... [stdout truncated to last 64 KiB]"))
+	}
 	for _, s := range splitNonEmpty(strings.TrimRight(stdout.String(), "\n")) {
 		lines = append(lines, StyleText(barStyle, "│ ")+s)
+	}
+	if stderr.Truncated() {
+		lines = append(lines, StyleText(barStyle, "│ ")+StyleText(d.pal.Muted, "... [stderr truncated to last 64 KiB]"))
 	}
 	for _, s := range splitNonEmpty(strings.TrimRight(stderr.String(), "\n")) {
 		lines = append(lines, StyleText(barStyle, "│ ")+StyleText(d.pal.Error, s))
@@ -1386,6 +1437,44 @@ func (d *NativeDock) runShellResult(ctx context.Context, cmd string, _ int) stri
 	return strings.Join(lines, "\n")
 }
 
+type tailBuffer struct {
+	mu        sync.Mutex
+	max       int
+	buf       []byte
+	truncated bool
+}
+
+func newTailBuffer(maxBytes int) *tailBuffer {
+	return &tailBuffer{max: maxBytes}
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.max <= 0 {
+		return len(p), nil
+	}
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.truncated = true
+		excess := len(t.buf) - t.max
+		t.buf = append([]byte(nil), t.buf[excess:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}
+
+func (t *tailBuffer) Truncated() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.truncated
+}
+
 func (d *NativeDock) startTurn(ctx context.Context, input string) {
 	width := d.termWidth()
 	d.renderer.EmitScrollback(RenderUserPrompt(input, width, d.pal) + "\n")
@@ -1399,11 +1488,37 @@ func (d *NativeDock) startTurn(ctx context.Context, input string) {
 	d.progressLabel = "thinking"
 	d.mu.Unlock()
 
+	var streamMu sync.Mutex
+	var streamBuf strings.Builder
 	obs := &core.TurnObserver{
 		OnStatus: func(label string) {
 			d.postUI(func() {
 				d.progressLabel = label
 			})
+		},
+		OnThinkingDelta: func(delta string) {
+			if delta == "" {
+				return
+			}
+			d.postUI(func() {
+				if d.progressLabel == "" || d.progressLabel == "thinking" {
+					d.progressLabel = "thinking..."
+				}
+			})
+		},
+		OnTextDelta: func(delta string) {
+			if delta == "" {
+				return
+			}
+			streamMu.Lock()
+			streamBuf.WriteString(delta)
+			snippet := lastNonEmptyLine(streamBuf.String(), 48)
+			streamMu.Unlock()
+			if snippet != "" {
+				d.postUI(func() {
+					d.progressLabel = snippet
+				})
+			}
 		},
 		OnToolCall: func(toolCallID, input string) {
 			d.postUI(func() {
@@ -1428,7 +1543,7 @@ func (d *NativeDock) startTurn(ctx context.Context, input string) {
 		resp, err := d.cfg.RunTurn(turnCtx, input, obs)
 		cancel()
 		elapsed := time.Since(d.turnStart)
-		d.postUI(func() {
+		d.postUIBlocking(func() {
 			d.mu.Lock()
 			wasAbort := d.aborting || turnCtx.Err() != nil
 			d.turnRunning = false
@@ -1493,10 +1608,31 @@ func firstLine(s string, maxLen int) string {
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = s[:idx]
 	}
-	if maxLen > 0 && len(s) > maxLen {
-		return s[:maxLen-3] + "..."
+	return truncateRunes(s, maxLen)
+}
+
+func lastNonEmptyLine(s string, maxLen int) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if t := strings.TrimSpace(lines[i]); t != "" {
+			return truncateRunes(t, maxLen)
+		}
 	}
-	return s
+	return ""
+}
+
+func truncateRunes(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return string(r[:maxLen])
+	}
+	return string(r[:maxLen-3]) + "..."
 }
 
 func splitNonEmpty(s string) []string {

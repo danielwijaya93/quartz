@@ -161,10 +161,22 @@ func (a *kernelAdapter) ExecPython(ctx context.Context, code string, timeout tim
 	if err != nil {
 		return core.CellResult{}, err
 	}
+	var imgs []core.ImageAttachment
+	if len(res.Images) > 0 {
+		imgs = make([]core.ImageAttachment, len(res.Images))
+		for i, img := range res.Images {
+			imgs[i] = core.ImageAttachment{
+				MimeType: img.MimeType,
+				Data:     img.DataBase64,
+				Label:    img.Label,
+			}
+		}
+	}
 	return core.CellResult{
 		OK:     res.OK,
 		Stdout: res.Stdout,
 		Stderr: res.Stderr,
+		Images: imgs,
 	}, nil
 }
 

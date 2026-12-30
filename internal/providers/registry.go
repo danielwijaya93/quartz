@@ -290,7 +290,11 @@ func (r *Registry) ResolveEffort(providerName, override string) string {
 	if e := strings.TrimSpace(r.settings.DefaultEffort); e != "" {
 		return e
 	}
-	if spec, ok := r.specs[strings.TrimSpace(providerName)]; ok {
+	name := strings.TrimSpace(providerName)
+	if name == "" {
+		name = strings.TrimSpace(r.settings.DefaultProvider)
+	}
+	if spec, ok := r.specs[name]; ok {
 		return spec.DefaultEffort
 	}
 	return ""
@@ -301,7 +305,11 @@ func (r *Registry) ResolveContextTokens(providerName, modelID string) int {
 	if n, ok := DefaultModelContextTokens[strings.TrimSpace(modelID)]; ok {
 		return n
 	}
-	if spec, ok := r.specs[strings.TrimSpace(providerName)]; ok && spec.DefaultContextTokens > 0 {
+	name := strings.TrimSpace(providerName)
+	if name == "" {
+		name = strings.TrimSpace(r.settings.DefaultProvider)
+	}
+	if spec, ok := r.specs[name]; ok && spec.DefaultContextTokens > 0 {
 		return spec.DefaultContextTokens
 	}
 	return DefaultContextTokens

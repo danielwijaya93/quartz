@@ -12,12 +12,14 @@ import (
 
 	"github.com/danielwijaya93/quartz/internal/acp"
 	"github.com/danielwijaya93/quartz/internal/auth"
+	"github.com/danielwijaya93/quartz/internal/background"
 	"github.com/danielwijaya93/quartz/internal/channels"
 	"github.com/danielwijaya93/quartz/internal/core"
 	"github.com/danielwijaya93/quartz/internal/jmap"
 	"github.com/danielwijaya93/quartz/internal/kernel"
 	"github.com/danielwijaya93/quartz/internal/mcp"
 	"github.com/danielwijaya93/quartz/internal/providers"
+	"github.com/danielwijaya93/quartz/internal/tools"
 )
 
 type providerAdapter struct {
@@ -78,17 +80,26 @@ func (a providerAdapter) Complete(ctx context.Context, req core.CompletionReques
 		Messages: msgs,
 		Tools:    tools,
 		Effort:   req.Effort,
+		Stream:   req.Stream || onDelta != nil,
 	}
-	var handler providers.StreamHandler
-	if onDelta != nil {
-		handler = func(d providers.StreamDelta) error {
-			if d.Text != "" {
-				onDelta(d.Text)
+	var (
+		resp *providers.CompletionResponse
+		err  error
+	)
+	if preq.Stream {
+		var handler providers.StreamHandler
+		if onDelta != nil {
+			handler = func(d providers.StreamDelta) error {
+				if d.Text != "" {
+					onDelta(d.Text)
+				}
+				return nil
 			}
-			return nil
 		}
+		resp, err = a.p.Stream(ctx, preq, handler)
+	} else {
+		resp, err = a.p.Complete(ctx, preq)
 	}
-	resp, err := a.p.Stream(ctx, preq, handler)
 	if err != nil {
 		return core.CompletionResponse{}, err
 	}
@@ -104,14 +115,20 @@ func (a providerAdapter) Complete(ctx context.Context, req core.CompletionReques
 			},
 		})
 	}
+	var costUSD float64
+	if resp.Usage.CostUSD != nil {
+		costUSD = *resp.Usage.CostUSD
+	}
 	return core.CompletionResponse{
 		Text:             resp.Text,
 		ReasoningContent: resp.ReasoningContent,
+		Reasoning:        resp.ReasoningContent,
 		ToolCalls:        tcs,
 		Usage: core.Usage{
 			InputTokens:  resp.Usage.InputTokens,
 			OutputTokens: resp.Usage.OutputTokens,
 			CachedTokens: resp.Usage.CachedTokens,
+			CostUSD:      costUSD,
 		},
 	}, nil
 }
@@ -338,13 +355,25 @@ func buildChannelDeps() channels.CLIDeps {
 				mcpPool = mcp.NewPool(mcpCfgs)
 			}
 
+			bgMgr := background.NewManager()
+
 			return func(ctx context.Context, req channels.TurnRequest) (channels.TurnResponse, error) {
 				sess, msgs, err := loadOrCreateSession(req.SessionID, cwd, sessionsDir)
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}
+				// Strip any legacy persisted RoleSystem messages; SystemPrompt is passed via LoopConfig.
+				for len(msgs) > 0 && msgs[0].Role == core.RoleSystem {
+					msgs = msgs[1:]
+				}
 
-				tools := core.DefaultTools()
+				toolReg := tools.DefaultRegistry(tools.Options{
+					Cwd:        cwd,
+					ScratchDir: req.ScratchDir,
+					Kernel:     runner,
+					Background: bgMgr,
+				})
+				toolDefs := toolReg.Defs()
 				mcpSummary := ""
 				mcpRoute := make(map[string]mcp.ToolSpec)
 				if mcpPool != nil {
@@ -360,7 +389,7 @@ func buildChannelDeps() channels.CLIDeps {
 							if params == nil {
 								params = map[string]any{"type": "object", "properties": map[string]any{}}
 							}
-							tools = append(tools, core.ToolDef{
+							toolDefs = append(toolDefs, core.ToolDef{
 								Type: "function",
 								Function: core.ToolFunctionDef{
 									Name:        alias,
@@ -372,16 +401,13 @@ func buildChannelDeps() channels.CLIDeps {
 					}
 				}
 
-				if len(msgs) == 0 {
-					sysPrompt := core.BuildSystemPrompt(core.PromptOptions{
-						Cwd:             cwd,
-						ScratchDir:      req.ScratchDir,
-						Channel:         "email",
-						MCPToolsSummary: mcpSummary,
-						HomeDir:         homeDir,
-					})
-					msgs = append(msgs, core.TextMessage(core.RoleSystem, sysPrompt))
-				}
+				sysPrompt := core.BuildSystemPrompt(core.PromptOptions{
+					Cwd:             cwd,
+					ScratchDir:      req.ScratchDir,
+					Channel:         "email",
+					MCPToolsSummary: mcpSummary,
+					HomeDir:         homeDir,
+				})
 				msgs = append(msgs, buildUserMessage(req.Prompt, req.Images))
 
 				ka := &kernelAdapter{
@@ -416,7 +442,9 @@ func buildChannelDeps() channels.CLIDeps {
 
 				res, err := core.AgentLoop(ctx, providerAdapter{p: prov}, ka, msgs, core.LoopConfig{
 					Model:            modelID,
-					Tools:            tools,
+					SystemPrompt:     sysPrompt,
+					Tools:            toolDefs,
+					ToolRegistry:     toolReg,
 					Effort:           effort,
 					MaxContextTokens: ctxTokens,
 					ExtraToolHandler: extraHandler,
@@ -424,11 +452,15 @@ func buildChannelDeps() channels.CLIDeps {
 				if err != nil {
 					return channels.TurnResponse{}, err
 				}
-				_ = sess.SaveMessages(res.Messages, false)
+				_ = sess.SaveMessages(res.Messages, res.Compacted)
 
+				seenAtt := map[string]bool{}
 				var outAtts []jmap.OutboundAttachment
-				for _, p := range ka.DrainAttachments() {
-					outAtts = append(outAtts, jmap.OutboundAttachment{Path: p})
+				for _, p := range append(res.Attachments, ka.DrainAttachments()...) {
+					if p != "" && !seenAtt[p] {
+						seenAtt[p] = true
+						outAtts = append(outAtts, jmap.OutboundAttachment{Path: p})
+					}
 				}
 				replyText := strings.TrimSpace(res.Text)
 				return channels.TurnResponse{

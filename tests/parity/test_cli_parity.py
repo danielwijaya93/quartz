@@ -105,3 +105,20 @@ def test_cli_mcp_auth_config_and_fork_guard(tmp_path: Path) -> None:
     assert r.returncode == 1
     payload = json.loads(r.stdout)
     assert payload["found"] is False
+
+
+def test_embedded_docs_no_stale_python_drift(tmp_path: Path) -> None:
+    q = _go_bin(tmp_path)
+    r = subprocess.run([str(q), "docs", "list"], capture_output=True, text=True, check=True)
+    for topic in ("README", "CHANNEL_MAINTENANCE", "STALWART_SETUP", "SECURITY_MODEL"):
+        assert topic in r.stdout
+        doc = subprocess.run([str(q), "docs", topic], capture_output=True, text=True, check=True).stdout
+        for stale in (
+            "uv tool install",
+            "pip install",
+            "quartz setup",
+            "quartz channel setup",
+            "sudo-req",
+            "mcp-auth.json",
+        ):
+            assert stale not in doc, f"embedded doc {topic} still contains stale reference {stale!r}"

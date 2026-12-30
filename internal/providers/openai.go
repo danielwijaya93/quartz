@@ -23,6 +23,7 @@ const (
 	defaultMaxBackoff     = 10 * time.Second
 	maxErrorBodyBytes     = 64 * 1024
 	maxScannerLineBytes   = 8 * 1024 * 1024
+	defaultSSEIdleTimeout = 120 * time.Second
 )
 
 // OpenAIConfig configures an OpenAI-compatible Chat Completions client.
@@ -70,8 +71,11 @@ func NewOpenAIClient(cfg OpenAIConfig) *OpenAIClient {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.ResponseHeaderTimeout = 60 * time.Second
 		client = &http.Client{
-			Timeout: 0, // streaming requests are bounded by context cancellation
+			Transport: tr,
+			Timeout:   0, // streaming requests are bounded by context cancellation + SSE idle timeout
 		}
 	}
 	caps := ProviderCapabilities{
@@ -131,7 +135,7 @@ func (c *OpenAIClient) Capabilities() ProviderCapabilities {
 	return c.caps
 }
 
-func (c *OpenAIClient) buildBody(req CompletionRequest, stream bool) (map[string]any, ProviderCapabilities) {
+func (c *OpenAIClient) buildBody(req CompletionRequest, stream bool, useMaxCompletionTokens bool) (map[string]any, ProviderCapabilities) {
 	caps := c.Capabilities()
 	body := map[string]any{
 		"model":    req.Model,
@@ -159,7 +163,11 @@ func (c *OpenAIClient) buildBody(req CompletionRequest, stream bool) (map[string
 		}
 	}
 	if req.MaxTokens > 0 {
-		body["max_tokens"] = req.MaxTokens
+		if useMaxCompletionTokens || isReasoningMaxCompletionModel(req.Model) {
+			body["max_completion_tokens"] = req.MaxTokens
+		} else {
+			body["max_tokens"] = req.MaxTokens
+		}
 	}
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
@@ -168,6 +176,14 @@ func (c *OpenAIClient) buildBody(req CompletionRequest, stream bool) (map[string
 		body[k] = v
 	}
 	return body, caps
+}
+
+func isReasoningMaxCompletionModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return m == "o3" || strings.HasPrefix(m, "o3-") || m == "o4-mini" || strings.HasPrefix(m, "o4-mini-") || m == "o1" || strings.HasPrefix(m, "o1-")
 }
 
 func (c *OpenAIClient) maybeDowngrade(statusCode int, errText string, body map[string]any) bool {
@@ -197,9 +213,10 @@ func (c *OpenAIClient) doPostWithRetry(ctx context.Context, req CompletionReques
 	url := c.baseURL + "/chat/completions"
 	downgrades := 0
 	attempt := 0
+	useMaxCompletionTokens := false
 
 	for {
-		body, _ := c.buildBody(req, stream)
+		body, _ := c.buildBody(req, stream, useMaxCompletionTokens)
 		payload, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("provider %s: marshal request: %w", c.name, err)
@@ -244,9 +261,18 @@ func (c *OpenAIClient) doPostWithRetry(ctx context.Context, req CompletionReques
 		_ = resp.Body.Close()
 		errText := string(errBytes)
 
-		if downgrades < 3 && c.maybeDowngrade(resp.StatusCode, errText, body) {
-			downgrades++
-			continue
+		if downgrades < 4 {
+			if resp.StatusCode == http.StatusBadRequest && !useMaxCompletionTokens {
+				if _, hasMax := body["max_tokens"]; hasMax && strings.Contains(strings.ToLower(errText), "max_completion_tokens") {
+					useMaxCompletionTokens = true
+					downgrades++
+					continue
+				}
+			}
+			if c.maybeDowngrade(resp.StatusCode, errText, body) {
+				downgrades++
+				continue
+			}
 		}
 
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
@@ -328,6 +354,7 @@ func (c *OpenAIClient) Stream(ctx context.Context, req CompletionRequest, handle
 }
 
 type toolCallBuilder struct {
+	index            int
 	id               string
 	name             strings.Builder
 	args             strings.Builder
@@ -335,14 +362,37 @@ type toolCallBuilder struct {
 }
 
 func (c *OpenAIClient) consumeSSE(ctx context.Context, r io.Reader, handler StreamHandler) (*CompletionResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), maxScannerLineBytes)
+	type scanMsg struct {
+		line string
+		err  error
+		ok   bool
+	}
+	lineCh := make(chan scanMsg, 16)
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(lineCh)
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 64*1024), maxScannerLineBytes)
+		for scanner.Scan() {
+			select {
+			case lineCh <- scanMsg{line: scanner.Text(), ok: true}:
+			case <-scanDone:
+				return
+			}
+		}
+		select {
+		case lineCh <- scanMsg{err: scanner.Err(), ok: false}:
+		case <-scanDone:
+		}
+	}()
+	defer close(scanDone)
 
 	var (
 		textBuf      strings.Builder
 		reasoningBuf strings.Builder
 		details      []map[string]any
-		tcBuilders   = make(map[int]*toolCallBuilder)
+		tcBuilders   []*toolCallBuilder
+		tcByIndex    = make(map[int]*toolCallBuilder)
 		usage        Usage
 		finishReason string
 		dataLines    []string
@@ -361,10 +411,11 @@ func (c *OpenAIClient) consumeSSE(ctx context.Context, r io.Reader, handler Stre
 			details = append(details, delta.ReasoningDetails...)
 		}
 		if delta.ToolCall != nil {
-			b, ok := tcBuilders[delta.ToolCall.Index]
-			if !ok {
-				b = &toolCallBuilder{}
-				tcBuilders[delta.ToolCall.Index] = b
+			b, ok := tcByIndex[delta.ToolCall.Index]
+			if !ok || (delta.ToolCall.ID != "" && b.id != "" && b.id != delta.ToolCall.ID) {
+				b = &toolCallBuilder{index: delta.ToolCall.Index}
+				tcBuilders = append(tcBuilders, b)
+				tcByIndex[delta.ToolCall.Index] = b
 			}
 			if delta.ToolCall.ID != "" {
 				b.id = delta.ToolCall.ID
@@ -415,11 +466,40 @@ func (c *OpenAIClient) consumeSSE(ctx context.Context, r io.Reader, handler Stre
 		return false, nil
 	}
 
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	idleTimer := time.NewTimer(defaultSSEIdleTimeout)
+	defer idleTimer.Stop()
+
+	for {
+		var msg scanMsg
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-idleTimer.C:
+			return nil, fmt.Errorf("provider %s: SSE stream idle timeout after %s", c.name, defaultSSEIdleTimeout)
+		case m, open := <-lineCh:
+			if !open {
+				goto doneReading
+			}
+			msg = m
 		}
-		line := strings.TrimRight(scanner.Text(), "\r")
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(defaultSSEIdleTimeout)
+
+		if !msg.ok {
+			if msg.err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("provider %s: read SSE stream: %w", c.name, msg.err)
+			}
+			break
+		}
+		line := strings.TrimRight(msg.line, "\r")
 		if line == "" {
 			done, err := flush()
 			if err != nil {
@@ -441,26 +521,19 @@ func (c *OpenAIClient) consumeSSE(ctx context.Context, r io.Reader, handler Stre
 			dataLines = append(dataLines, val)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("provider %s: read SSE stream: %w", c.name, err)
-	}
+
+doneReading:
 	if len(dataLines) > 0 {
 		if _, err := flush(); err != nil {
 			return nil, err
 		}
 	}
 
-	indices := make([]int, 0, len(tcBuilders))
-	for idx := range tcBuilders {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-	toolCalls := make([]ToolCall, 0, len(indices))
-	for _, idx := range indices {
-		b := tcBuilders[idx]
+	sort.SliceStable(tcBuilders, func(i, j int) bool {
+		return tcBuilders[i].index < tcBuilders[j].index
+	})
+	toolCalls := make([]ToolCall, 0, len(tcBuilders))
+	for _, b := range tcBuilders {
 		toolCalls = append(toolCalls, ToolCall{
 			ID:   b.id,
 			Type: "function",
@@ -592,7 +665,12 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (*Co
 		return nil, fmt.Errorf("provider %s: invalid JSON response: %w", c.name, err)
 	}
 	if len(parsed.Error) > 0 && string(bytes.TrimSpace(parsed.Error)) != "null" {
-		return nil, &APIError{Provider: c.name, StatusCode: 500, Message: string(parsed.Error)}
+		status := 500
+		var errObj map[string]any
+		if json.Unmarshal(parsed.Error, &errObj) == nil {
+			status = coerceErrorStatus(errObj)
+		}
+		return nil, &APIError{Provider: c.name, StatusCode: status, Message: string(parsed.Error)}
 	}
 	out := &CompletionResponse{}
 	if u := parseUsage(parsed.Usage); u != nil {
@@ -639,7 +717,7 @@ func (c *OpenAIClient) ListModels(ctx context.Context) ([]string, error) {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxScannerLineBytes)).Decode(&payload); err != nil {
 		return nil, err
 	}
 	ids := make([]string, 0, len(payload.Data))

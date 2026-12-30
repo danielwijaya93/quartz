@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,13 +354,17 @@ func TestDockInteractiveScreensAndPalette(t *testing.T) {
 		t.Fatal("expected DeleteAuth to be called on logout confirm")
 	}
 
-	// /continue and /session open session picker.
-	for _, cmd := range []string{"/continue", "/session"} {
+	// /continue and /sessions open session picker; /session delegates to HandleSlash.
+	for _, cmd := range []string{"/continue", "/sessions"} {
 		dock.dispatchSlashInteractive(context.Background(), cmd)
 		if dock.modal == nil || dock.modalKind != modalSessions {
 			t.Fatalf("expected %s to open sessions picker", cmd)
 		}
 		dock.handleEvent(context.Background(), KeyEvent{Key: "escape"})
+	}
+	dock.dispatchSlashInteractive(context.Background(), "/session")
+	if dock.modal != nil && dock.modalKind == modalSessions {
+		t.Fatal("expected /session to delegate to HandleSlash, not open sessions picker")
 	}
 
 	// /jobs shows completed job and prints tail on Enter.
@@ -522,7 +527,7 @@ func TestDockTwoStepModelPickerAndSettingsFlow(t *testing.T) {
 		gotModel      string
 		gotEffort     string
 		gotSaveDef    bool
-		discoverCalls int
+		discoverCalls atomic.Int32
 		selectCalls   int
 		curProvider   = "opencode-go"
 		curModel      = "glm-5.3"
@@ -548,7 +553,7 @@ func TestDockTwoStepModelPickerAndSettingsFlow(t *testing.T) {
 			}
 		},
 		DiscoverModels: func(ctx context.Context, providerID string) ([]string, []string, error) {
-			discoverCalls++
+			discoverCalls.Add(1)
 			return []string{"glm-5.3", "kimi-k2.5"}, []string{"minimal", "low", "medium", "high", "xhigh", "max"}, nil
 		},
 		OnModelEffortSelect: func(providerID, modelID, effort string, saveAsDefault bool) error {
@@ -561,14 +566,24 @@ func TestDockTwoStepModelPickerAndSettingsFlow(t *testing.T) {
 		Out: &out,
 	})
 
+	drainUI := func() {
+		select {
+		case fn := <-dock.uiCh:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for async DiscoverModels UI callback")
+		}
+	}
+
 	// 1) /model opens ProviderPickerScreen -> ModelEffortPickerScreen -> OnModelEffortSelect(saveAsDefault=false).
 	dock.dispatchSlashInteractive(context.Background(), "/model")
 	if _, ok := dock.screen.(*ProviderPickerScreen); !ok {
 		t.Fatalf("expected ProviderPickerScreen, got %T", dock.screen)
 	}
 	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
-	if discoverCalls != 1 {
-		t.Fatalf("expected 1 DiscoverModels call, got %d", discoverCalls)
+	drainUI()
+	if got := discoverCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 DiscoverModels call, got %d", got)
 	}
 	if _, ok := dock.screen.(*ModelEffortPickerScreen); !ok {
 		t.Fatalf("expected ModelEffortPickerScreen, got %T", dock.screen)
@@ -596,6 +611,7 @@ func TestDockTwoStepModelPickerAndSettingsFlow(t *testing.T) {
 		t.Fatalf("expected ProviderPickerScreen from /settings Default Model, got %T", dock.screen)
 	}
 	dock.handleEvent(context.Background(), KeyEvent{Key: "enter"})
+	drainUI()
 	if _, ok := dock.screen.(*ModelEffortPickerScreen); !ok {
 		t.Fatalf("expected ModelEffortPickerScreen from /settings, got %T", dock.screen)
 	}

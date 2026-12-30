@@ -1,101 +1,102 @@
 # Quartz
 
-[![PyPI](https://img.shields.io/pypi/v/quartz-agent)](https://pypi.org/project/quartz-agent/)
-[![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue)](https://www.python.org/)
 [![CI](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml/badge.svg)](https://github.com/danielwijaya93/quartz/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/danielwijaya93/quartz)](https://github.com/danielwijaya93/quartz/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A lightweight, token-efficient coding agent built around stateless Python cells — with a scrollback-native inline terminal UI, an async multi-machine email channel (supporting both Quartz's REPL loop and direct `agy acp` forwarding), and biometric mobile sudo.
+A lightweight, single-binary Go coding agent (v2.1.0) with Go-native tools, an inline scrollback-native terminal UI, an async multi-machine email channel (supporting both Quartz's agent loop and direct `agy acp` forwarding), and biometric mobile sudo.
 
 ## Why Quartz
 
-- **Token-efficient by design:** Gives the model a Python 3.14 REPL (`ipython`) with built-in helpers (`read`, `edit`, `rg`, `outline`, `env_info`, `bash`), chaining multi-step work into one cell instead of burning tokens on dozens of separate tool calls.
-- **Fast and light on resources:** ~162 ms CLI startup and ~43 MB per headless run.
-- **Built-in non-blocking subagents:** Delegate parallel tasks to background `quartz -p` workers without blocking the main session.
-- **Long-running sessions:** Background job tracking, enforced progress check-ins, and instant SQLite WAL + FTS5 session search (`search_history`, `read_session`).
-- **Modern agent standard:** Progressive `SKILL.md` and MCP loading (with live hot-reload on `mcp.json`), global + repo `AGENTS.md` discovery, and user-extensible `~/.quartz/helpers.py` / `.quartz/helpers.py`.
-- **Async email channel (`quartz channel`):** Send tasks from Thunderbird, Apple Mail, or [Quartz Mail](https://github.com/danielwijaya93/quartz-mail), receive Markdown HTML replies + file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), or forward a dedicated inbox directly to an external ACP agent (`agy acp` via `--acp-direct`).
+- **Single static binary:** Zero Python runtime required for everyday coding, editing, search, shell, MCP, email gateway, or mobile sudo. Prebuilt static binaries for Linux (`amd64`/`arm64`), macOS (`arm64`), and Termux on Android (`arm64`).
+- **Go-native core tools:** Built-in tools for `read`, `edit`, `write`, `ls`, `find`, `rg`, `bash` (with background jobs), `update_todo`, `attach_file`, `view_image`, and `mcp__<server>__<tool>` — plus an optional stateless `python` escape hatch for ad-hoc scripting and math.
+- **Fast and light on resources:** Native Go startup and low idle memory across laptops, Mac Minis, and Termux devices.
+- **Built-in documentation:** All four core docs (`README`, `CHANNEL_MAINTENANCE`, `STALWART_SETUP`, `SECURITY_MODEL`) are embedded directly inside the binary — run `quartz docs` offline anywhere.
+- **Modern agent standards:** Progressive `SKILL.md` loading, `AGENTS.md` / `CLAUDE.md` discovery, MCP server management (`~/.quartz/mcp.json` with hot-reload and `~/.quartz/mcp_auth.json` credentials), and per-session scratch directories (`~/.quartz/scratch/<session-id>`).
+- **Async email channel (`quartz channel`):** Send tasks from Thunderbird, Apple Mail, or [Quartz Mail](https://github.com/danielwijaya93/quartz-mail), receive Markdown HTML replies and file attachments, route across machines (`quartz@example.internal`, `macmini@example.internal`), or forward a dedicated inbox directly to an external ACP agent (`agy acp` via `--acp-direct`).
 - **Biometric mobile sudo (`quartz sudo`):** Approve or deny privileged commands from your phone using FaceID/fingerprint (WebAuthn Passkey) over Tailscale HTTPS.
 
 ## What a Turn Looks Like
 
-Instead of 6 sequential `grep` -> `read_file` -> `edit_file` -> `run_command` tool calls, Quartz batches them in a single Python cell:
+Quartz runs Go-native tools directly (with parallel execution for consecutive read-only calls) and keeps `python` available as a stateless escape hatch when scripting helps:
 
 ```text
 > Find where retry timeouts are capped and add a regression test.
 
-╭─ ipython ──────────────────────────────────────────────────────╮
-│ hits = rg("cancel_grace_s", "src/")                            │
-│ print(hits)                                                    │
-│ print(read("src/quartz/acp/config.py", 85, 110))               │
-╰────────────────────────────────────────────────────────────────╯
-✓ 12 lines matched
+[rg] "cancel_grace_s" internal/
+[read] internal/acp/config.go:85-110
+  -> 12 matches; read 26 lines
 
-╭─ ipython ──────────────────────────────────────────────────────╮
-│ edit("tests/acp/test_acp_config.py", old, new)                 │
-│ print(bash("uv run pytest tests/acp/test_acp_config.py -q"))   │
-╰────────────────────────────────────────────────────────────────╯
-✓ 11 passed in 0.4s
+[edit] internal/acp/config_test.go
+[bash] go test -race ./internal/acp/...
+  -> ok github.com/danielwijaya93/quartz/internal/acp  0.4s
 
-Added the regression test in tests/acp/test_acp_config.py and verified
-the suite passes (11 passed).
+Added the regression test in internal/acp/config_test.go and verified
+the suite passes.
 ```
 
 ## Installation
 
-Requires **Python 3.14+**. Recommended: install from PyPI via [`uv`](https://docs.astral.sh/uv/) (automatically downloads Python 3.14 if you don't have it):
+### Quick Install (GitHub Releases)
+
+Install or upgrade the standalone Go binary via `scripts/install-go.sh` (downloads the matching release artifact and verifies SHA-256 against `SHA256SUMS.txt` before installing):
 
 ```bash
-# Install uv if needed: https://docs.astral.sh/uv/getting-started/installation/
-uv tool install quartz-agent
-# Upgrade later:
-uv tool upgrade quartz-agent
+# Linux (amd64 / arm64) or macOS (arm64) -> /usr/local/bin/quartz
+curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | sudo sh
+
+# Termux on Android (arm64) -> $PREFIX/bin/quartz
+curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | sh
+
+# Pin a specific release tag (e.g. v2.1.0)
+curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | VERSION=v2.1.0 sudo -E sh
 ```
 
-<details>
-<summary>Other installation methods (GitHub / pipx / pip / source development)</summary>
+Release assets published on [GitHub Releases](https://github.com/danielwijaya93/quartz/releases):
 
-Directly from GitHub `main`:
+- `quartz-linux-amd64`
+- `quartz-linux-arm64`
+- `quartz-darwin-arm64`
+- `quartz-android-arm64`
+- `SHA256SUMS.txt`
 
-```bash
-uv tool install git+https://github.com/danielwijaya93/quartz.git
-```
-
-With `pipx` or `pip` (requires Python 3.14+ already installed):
-
-```bash
-pipx install quartz-agent
-# or
-pip install quartz-agent
-```
-
-Contributing / local development (keeps your installed `quartz` CLI separate from the repo):
+### Build from Source
 
 ```bash
 git clone https://github.com/danielwijaya93/quartz.git
 cd quartz
-uv run pytest
+make build                  # builds dist/quartz-go
+# or build directly:
+go build -o quartz ./cmd/quartz
 ```
 
-</details>
+Run tests and vet:
+
+```bash
+make vet                    # go vet ./...
+make test                   # go test -race ./...
+```
 
 ## Quick Start
 
-Just run `quartz` in any project directory — on first run it launches an interactive ~30-second setup wizard (provider login, default model/effort, optional sandbox config & theme) and drops straight into the coding session:
+Configure a provider API key, then launch the interactive TUI in any project directory:
 
 ```bash
+# Log in to a provider (stores credentials in ~/.quartz/auth.json with mode 0600)
+quartz auth login
+
+# Optional: inspect or set defaults in ~/.quartz/config.json
+quartz config show
+quartz config set provider openrouter
+quartz config set effort medium
+
+# Start the interactive terminal UI
 quartz
-```
-
-Or run the all-in-one setup wizard anytime (configures **Provider/Model**, **Sandbox/Theme**, **Direct ACP / `agy acp`**, **Email Channel + Quartz Mail**, and **Mobile Biometric Sudo** in one guided flow):
-
-```bash
-quartz setup
 ```
 
 **Supported providers:** `openrouter` *(Claude, Gemini, GPT, DeepSeek via one key)*, `openai`, `deepseek`, `opencode-go`, and `custom` *(Ollama, vLLM, LM Studio, LiteLLM, or any OpenAI-compatible endpoint)*.
 
-> **Credentials vs `.env`:** API keys are stored only in `~/.quartz/auth.json` (`0600`) via `quartz setup` / `quartz auth login` (never read from `.env`). Non-secret overrides like `PROVIDER`, `MODEL`, and `EFFORT` can still come from environment variables or `.env`.
+> **Credentials vs `.env`:** API keys are stored only in `~/.quartz/auth.json` (`0600`) via `quartz auth login` / `quartz auth set` (or `/login` inside the TUI).
 
 ## Everyday Usage
 
@@ -103,100 +104,112 @@ quartz setup
 # Interactive inline terminal UI (preserves native terminal scrollback)
 quartz
 
-# Headless single-turn prompt
+# Headless single-turn prompt (use '-' to read prompt from stdin)
 quartz -p "Summarize this repository."
+echo "Explain main.go" | quartz -p -
 
-# Attach an image, PDF, audio, or video file to a headless prompt
-quartz -p "Explain this diagram." --attach architecture.png
+# Attach an image file to a headless prompt (--image and --attach are aliases, repeatable)
+quartz -p "Explain this diagram." --image architecture.png
+quartz -p "Compare these." --attach before.png --attach after.png
 
-# Resume the most recent session, a specific session, or fork it
+# Headless JSON output, provider/model/effort overrides, or ACP mode
+quartz -p "Check CI config." --json
+quartz -p "Review diff." --provider openrouter --model anthropic/claude-sonnet-4 --effort high
+quartz -p "Fix failing test." --acp --max-turns 20
+
+# Resume the most recent session, a specific session (by ID, prefix, or name), or fork it
 quartz -c
+quartz --continue
 quartz -r <session-id-or-name>
-quartz -c --fork
-
-# Manage providers & MCP servers from the CLI
-quartz auth status
-quartz mcp add my-server -- npx -y @modelcontextprotocol/server-filesystem .
+quartz --resume <session-id-or-name> --fork
 ```
 
-Run `quartz --help` to see all flags and subcommands (`setup`, `auth`, `mcp`, `channel`, `acp`, `sudo`).
+### Full CLI Surface
 
-### Essential Controls
+```text
+quartz auth <list|status|set|login|delete|logout>
+quartz config <show|get <key>|set <key> <value>>
+quartz sessions <list|show <id>|delete <id>>
+quartz mcp <list|show|add|remove|enable|disable|logout>
+quartz acp doctor [--cwd <dir>] [--json]
+quartz docs [list|<topic>|search <query>]
+quartz channel <email|send|status|mailbox-proxy|doctor|systemd>
+quartz sudo <broker|web|req|status|doctor|restart|systemd>
+```
+
+Common flags: `-h`/`--help`, `-v`/`-V`/`--version`, `--cwd <dir>`, `--provider <name>`, `--model <id>`, `--effort <low|medium|high|xhigh|max>`, `--verbose`, `--no-meter`, `--progress-every <N>`.
+
+### Embedded Documentation (`quartz docs`)
+
+```bash
+quartz docs list                  # list embedded topics and sizes
+quartz docs README                # print README
+quartz docs CHANNEL_MAINTENANCE   # print channel ops & troubleshooting guide
+quartz docs STALWART_SETUP        # print Stalwart setup guide
+quartz docs SECURITY_MODEL        # print security model & trust boundaries
+quartz docs search mailbox-proxy  # case-insensitive search across all embedded docs
+```
+
+### TUI Slash Commands & Controls
 
 | Input | Action |
 | --- | --- |
-| `Enter` | Submit prompt or steer a running turn |
-| `Ctrl+J` | Insert a newline (a trailing `\` + Enter also continues the line) |
-| `Up` / `Down` | Cycle `/command` and `@file` completions (otherwise walk history) |
-| `Tab` | Accept the highlighted `/command` or `@file` completion |
-| `Esc` | Abort the running turn |
-| `Ctrl+C` | Abort the turn, clear the draft, or exit |
-| `Ctrl+Q` | Toggle Enter-to-steer / Enter-to-queue while a turn runs |
-| `Ctrl+Shift+P` | Search every slash command (command palette) |
-| `/login` | Authenticate or switch provider credentials |
-| `/model` / `/settings` | Change model, effort, or session settings |
-| `/theme` | Preview and switch themes (saved to `~/.quartz/config.json`) |
-| `/mcp` | Manage MCP servers interactively (hot-reloads `~/.quartz/mcp.json`) |
-| `/jobs` | Live background-job dashboard: bash jobs and subagent workers |
-| `/new` / `/resume` | Start a new session or resume an existing one |
+| `Ctrl+P` | Open command palette |
+| `Ctrl+O` | Inspect last completed turn |
+| `Esc` | Abort a running turn, or dismiss below-dock output |
+| `Ctrl+C` | Abort turn / clear draft / double `Ctrl+C` to exit |
+| `!<cmd>` | Run a local shell command |
+| `@file` | Attach or mention a workspace file |
+| `/help` | Show slash commands and keybindings |
+| `/model` | Switch model |
+| `/effort` | Set reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`) |
+| `/settings` | Edit preferences and defaults |
+| `/theme` | Switch the TUI color theme |
+| `/login` / `/logout` | Log in to or remove stored provider credentials |
+| `/continue` / `/sessions` | Browse and resume saved sessions |
+| `/session` | Switch or inspect the current session |
+| `/rename` | Rename the current session |
+| `/mcp` | Inspect configured MCP servers |
+| `/jobs` | View and manage background jobs |
+| `/helpers` | Inspect built-in & custom helpers |
+| `/prompt` | Inspect the assembled system prompt |
+| `/usage` | Show token usage and cost |
+| `/status` | Show session & runtime status |
+| `/todo` | Show or update task checklist |
+| `/compact` | Compact conversation context |
+| `/reset` | Start a fresh conversation |
+| `/diff` | Show git diff summary |
+| `/trace` | Inspect recent tool calls |
+| `/verbose` | Toggle verbose tool output |
+| `/scratch` | Show session scratch directory |
+| `/attach` | Attach a file to the next prompt |
+| `/bg` | Manage background shell jobs (`/bg kill <id>`) |
+| `/exit` | Exit Quartz |
 
-Set `QUARTZ_TUI=plain` for the line REPL (also used on Windows), `QUARTZ_THEME=<name>` to override the theme for one run (default `quartz-ansi` follows your terminal palette), and `QUARTZ_MOUSE=1` to enable mouse tracking.
+## Built-in Tools
+
+Quartz exposes Go-native core tools directly to the model:
+
+| Tool | Purpose |
+| --- | --- |
+| `read` | Read file contents with optional line ranges |
+| `edit` | Targeted text replacement edits |
+| `write` | Create or overwrite files |
+| `ls` | List directory contents |
+| `find` | Find files by pattern |
+| `rg` | Fast regex search across files |
+| `bash` | Execute shell commands with optional background job detach |
+| `update_todo` | Maintain the session task checklist |
+| `attach_file` | Attach files to outbound channel replies |
+| `view_image` | Inspect local images via multimodal message parts |
+| `mcp__*` | Tools discovered from configured MCP servers (`~/.quartz/mcp.json`) |
+| `python` | Optional stateless Python escape hatch (no persistent REPL daemon) |
 
 ## Running in a Sandbox (Optional)
 
-Quartz runs directly on your machine by default. For extra isolation during autonomous sessions, it works out of the box with lightweight OS sandboxes (SOCKS5/HTTP proxy env vars and seccomp subprocess fallbacks are handled automatically). Running `quartz setup` detects installed sandboxes, prints the exact command for your install layout, and can write a minimal `~/.srt-settings.json` scoped to your provider.
+Quartz runs directly on your machine by default. For extra isolation during autonomous sessions, run the standalone binary inside an OS sandbox or Docker.
 
-### Option 1: [Nono](https://github.com/nolabs-ai/nono) (Linux Landlock / macOS Seatbelt — zero config)
-
-Grants write access only to the current repo and `~/.quartz` (hiding `~/.ssh`, `~/.aws`, and the rest of `$HOME`):
-
-```bash
-nono run \
-  --allow-cwd \
-  --allow ~/.quartz \
-  --read ~/.local/share/uv \
-  --read ~/.local/bin \
-  -- quartz
-```
-
-> If you installed Quartz from source with `uv tool install --editable .`, also pass `--read /path/to/quartz`. Add `--allow /tmp` if your Nono profile restricts `/tmp`.
-
-### Option 2: [Anthropic Sandbox Runtime (`srt`)](https://github.com/anthropics/sandbox-runtime) (Linux `bubblewrap` / macOS Seatbelt + domain allowlist)
-
-Adds domain-level outbound network filtering alongside filesystem confinement:
-
-```bash
-# Interactive or headless
-srt -- quartz
-srt -- quartz -p "Run tests and fix failures."
-```
-
-<details>
-<summary>Minimal <code>~/.srt-settings.json</code> for Quartz (or let <code>quartz setup</code> generate it)</summary>
-
-```json
-{
-  "network": {
-    "allowedDomains": [
-      "openrouter.ai",
-      "api.openai.com",
-      "api.deepseek.com",
-      "opencode.ai"
-    ],
-    "deniedDomains": []
-  },
-  "filesystem": {
-    "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"],
-    "allowWrite": [".", "~/.quartz", "/tmp"]
-  }
-}
-```
-
-Trim `allowedDomains` to the provider(s) you use, and add any extra hosts your tools or HTTP MCP servers need (e.g. `pypi.org`, `github.com`).
-
-</details>
-
-### Option 3: Docker
+### Option 1: Docker
 
 Build from the included [`Dockerfile`](Dockerfile), log in once to populate `~/.quartz/auth.json`, then run:
 
@@ -216,75 +229,41 @@ docker run --rm -it \
   quartz --cwd /workspace
 ```
 
-## Email Channel (`quartz channel` — Async Multi-Machine UX)
+## Email Channel (`quartz channel`)
 
-Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) — or the optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) Gmail-style JMAP webmail — as an async inbox for Quartz:
-- **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz --resume <session-id>`).
-- **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini) — no babysitting terminals, no switching SSH windows.
-- **Rich deliverables:** Markdown-rendered HTML replies + file attachments (50 MB+ on self-hosted JMAP).
-- **Live control:** Reply `/stop` to abort a running turn; email in plain English to update default model/effort (`~/.quartz/config.json`) or non-OAuth MCP servers (`~/.quartz/mcp.json`, hot-reloaded automatically). Keep raw API keys and interactive OAuth in local terminal or SSH.
+Use your normal email client (Thunderbird on Android/Desktop, Apple Mail, etc.) — or the optional [Quartz Mail](https://github.com/danielwijaya93/quartz-mail) JMAP webmail — as an async inbox for Quartz:
 
-### Option 1: Private Self-Hosted Stalwart over Tailscale *(Recommended — Unlimited)*
+- **1 email thread = 1 resumable Quartz session** (take over any thread locally with `quartz -r <session-id>`).
+- **1 explicit mailbox = 1 machine** (e.g. `quartz@example.internal` on your laptop, `macmini@example.internal` on a Mac Mini).
+- **Rich deliverables:** Markdown-rendered HTML replies and file attachments (50 MB default limit on self-hosted JMAP).
+- **Privilege-separated mailbox proxy:** Each agent mailbox can run behind `quartz channel mailbox-proxy` under its own OS service account, keeping mailbox passwords out of the worker's user account.
 
-Run a private-only [Stalwart Mail Server](https://stalw.art/) (port 25 disabled, Let's Encrypt TLS via `tailscale cert`, JMAP for Quartz, IMAPS `993` + SMTPS `465` for Thunderbird) with **zero WebUI clicking** and secure-by-default credential isolation:
-
-- A tiny **mailbox proxy** system service per agent mailbox runs as its own OS service account and is the only process that can read that mailbox's password (`/etc/quartz-channels/<slug>.password`).
-- The Quartz/Agy **worker** services run as your normal user and talk to their proxy over a peer-UID-checked Unix socket (`/run/quartz-mail-<slug>/<slug>.sock`). Agent tool calls cannot read mailbox passwords — including your human mailbox password, which only the Quartz Mail BFF (`quartzmail` service account) can read.
-- The apply script also persists the generated Stalwart admin credential to `/etc/stalwart-admin/bootstrap-admin.json`, installs the `/admin` Tailscale route, and raises local rate limits for private-server volume.
+### Common Commands
 
 ```bash
-# 1. Interactive setup (auto-detects Tailscale FQDN; defaults to Linux native + secure mailbox-proxy)
-quartz channel setup
-
-# 2. Apply it (the one privileged step; installs Stalwart, service accounts, /etc credentials, proxies & workers)
-sudo ~/.quartz/channels/apply-stalwart.sh
-
-# 3. Verify end-to-end
-quartz channel doctor
-quartz channel doctor --send-test
-```
-
-Credentials after setup: mailbox passwords live only in the service-owned `/etc` files. Use `sudo cat /etc/stalwart-admin/stalwart-credentials.txt` for the Thunderbird login card, `sudo cat /etc/stalwart-admin/bootstrap-admin.json` for the Stalwart Admin UI login at `https://<host>.<tailnet>.ts.net/admin/`, and `sudo cat /etc/quartz-mail/webmail.password` if Thunderbird needs your human mailbox password. Never send these values through chat or email.
-
-> Existing legacy installs: run `quartz channel setup --migrate-secure-proxy` to generate a migration script, then run it with `sudo` and re-run `quartz channel doctor`.
->
-> Secure-proxy is on by default for Linux (`stalwart-native`) and macOS (`remote-node`). Docker installs (`--mode stalwart-docker`) and Termux/non-root installs use direct JMAP (`--no-secure-proxy`).
-
-<details>
-<summary>Non-interactive setup, adding a second machine, & proactive outbound threads</summary>
-
-Non-interactive setup (Linux native with a local `agy` ACP inbox + Quartz Mail webmail):
-
-```bash
-quartz channel setup --yes \
-  --domain example.internal \
-  --user-email you@example.internal \
+# Start a gateway worker using a secure mailbox-proxy socket
+quartz channel email \
+  --transport mailbox-proxy \
+  --proxy-socket /run/quartz-mail-quartz/quartz.sock \
   --inbox quartz@example.internal \
-  --extra-inbox agy@example.internal \
-  --webmail
-```
+  --allow you@example.internal
 
-Add `--reset` only if you want to back up and wipe an existing Stalwart data directory before provisioning from scratch.
+# Start a gateway worker using direct JMAP (e.g. Fastmail, Docker, or Termux)
+quartz channel email \
+  --transport jmap \
+  --jmap-url https://api.fastmail.com \
+  --inbox you@fastmail.com \
+  --allow you@fastmail.com
 
-**Adding a second machine (e.g. Mac Mini):**
+# Run a dedicated mailbox-proxy daemon (typically as its own service account)
+quartz channel mailbox-proxy \
+  --socket /run/quartz-mail-quartz/quartz.sock \
+  --inbox quartz@example.internal \
+  --jmap-url https://<host>.<tailnet>.ts.net \
+  --password-file /etc/quartz-channels/quartz.password \
+  --allowed-uid <worker-uid>
 
-1. On your Stalwart host, create the new mailbox (auto-detects native vs Docker, leaves existing accounts untouched):
-   ```bash
-   quartz channel add-account macmini@example.internal
-   sudo ~/.quartz/channels/add-account-macmini.sh
-   ```
-   Read the generated password on the host (`sudo cat /etc/stalwart-admin/stalwart-credentials.txt`).
-
-2. On the second machine (macOS defaults to `remote-node` + secure-proxy), link it and verify:
-   ```bash
-   quartz channel setup
-   sudo ~/.quartz/channels/apply-secure-remote-macmini.sh
-   quartz channel doctor --send-test
-   ```
-
-**Proactive outbound threads (cron / background jobs emailing you first):**
-
-```bash
+# Send a proactive outbound email (optionally bound to a session ID)
 quartz channel send \
   --transport mailbox-proxy \
   --proxy-socket /run/quartz-mail-quartz/quartz.sock \
@@ -293,136 +272,78 @@ quartz channel send \
   --subject "Morning briefing" \
   --body "Summary attached." \
   --attach report.pdf \
-  --bind-current-session
-```
+  --session-id <session-id>
 
-On direct-JMAP installs (Docker / Fastmail / Termux), pass `--transport jmap --jmap-url https://<host>.<tailnet>.ts.net` instead of `--transport mailbox-proxy --proxy-socket ...`.
-
-Replying to that email automatically resumes the exact bound Quartz session.
-
-</details>
-
-### Option 2: Bring-Your-Own JMAP Provider (e.g. Fastmail)
-
-```bash
-quartz channel email \
-  --transport jmap \
-  --jmap-url https://api.fastmail.com \
-  --inbox you@fastmail.com \
-  --allow you@fastmail.com
+# Inspect recorded email threads, check health, or generate systemd units
+quartz channel status
+quartz channel doctor --transport mailbox-proxy --proxy-socket /run/quartz-mail-quartz/quartz.sock --inbox quartz@example.internal
+quartz channel systemd --kind channel-email --proxy-socket /run/quartz-mail-quartz/quartz.sock --inbox quartz@example.internal --allow you@example.internal
+quartz channel systemd --kind channel-proxy --name quartz --user quartzsvc --group quartzsvc --inbox quartz@example.internal --jmap-url https://<host>.<tailnet>.ts.net --password-file /etc/quartz-channels/quartz.password
 ```
 
 ### Direct ACP Agent Mode (`--acp-direct` / `agy acp`)
 
-Prefer driving an external ACP coding agent (such as **`agy acp`**) through your email inbox instead of Quartz's own LLM + Python REPL? `--acp-direct` forwards turns verbatim over stdio JSON-RPC with resumable per-thread ACP sessions, non-interactive permission handling, and a lightweight session runtime (no Quartz LLM credentials or IPython kernels required):
+Prefer driving an external ACP coding agent (such as `agy acp`) through your email inbox instead of Quartz's own LLM loop? `--acp-direct` forwards turns over stdio JSON-RPC with resumable per-thread ACP sessions:
 
 ```bash
-# 1. Authenticate your ACP agent once in a terminal, then configure & probe it:
+# Authenticate your ACP agent once, then probe it
 agy acp --login
-quartz setup --acp          # interactive wizard: probes agy acp & writes ~/.quartz/acp.json
 quartz acp doctor
+quartz acp doctor --json
 
-# 2. Include agy@example.internal when running `quartz channel setup` (via the extra inboxes
-#    prompt or `--extra-inbox agy@example.internal`) — apply-stalwart.sh automatically installs
-#    both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.
-quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service
+# Run an email gateway forwarding directly to ACP
+quartz channel email \
+  --acp-direct \
+  --transport mailbox-proxy \
+  --proxy-socket /run/quartz-mail-agy/agy.sock \
+  --inbox agy@example.internal \
+  --allow you@example.internal
 ```
-
-<details>
-<summary>Optional <code>~/.quartz/acp.json</code> configuration (defaults work out of the box)</summary>
-
-```json
-{
-  "enabled": true,
-  "command": "agy",
-  "mode": "auto",
-  "model": null,
-  "thought_level": null,
-  "timeout_s": 1800,
-  "idle_process_timeout_s": 1800,
-  "permission_policy": {
-    "read": true,
-    "search": true,
-    "think": true,
-    "fetch": true,
-    "edit": true,
-    "delete": true,
-    "move": true,
-    "execute": true,
-    "other": true
-  }
-}
-```
-
-- `model` and `thought_level` stay pinned per email thread for prompt-cache stability.
-- `mode` (`auto`, `accept-edits`, or `plan`) follows live config on every turn.
-
-</details>
 
 ### Channel Documentation
-- [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — automated quickstart & manual reference
-- [Maintenance & Troubleshooting](docs/CHANNEL_MAINTENANCE.md) — health checks, 90-day cert renewal, backups, and troubleshooting playbook
-- [Interactive Architecture Diagram](docs/quartz-architecture.html) — end-to-end topology & data flows
 
-## Mobile Sudo Approval (`quartz sudo` — Biometric Passkey over Tailscale)
+- [Private Stalwart Setup Guide](docs/STALWART_SETUP.md) — server setup, accounts, TLS, proxy/worker units
+- [Maintenance & Troubleshooting](docs/CHANNEL_MAINTENANCE.md) — health checks, cert renewal, backups, troubleshooting
+- [Security Model](docs/SECURITY_MODEL.md) — trust boundaries and mailbox-proxy isolation
 
-Let Quartz request one-off privileged commands while you are away from your keyboard, and approve or deny each command from your phone using **phone biometrics (WebAuthn / Passkey)** over **Tailscale HTTPS**:
+## Mobile Sudo Approval (`quartz sudo`)
 
-- **Zero password sharing & zero shell:** Commands execute via `execve` with absolute root-owned binary paths, `/root` cwd, minimal environment, bounded 64 KiB output tails, and process-group timeouts.
-- **Cryptographic command binding & TOCTOU protection:** Each biometric approval signs a challenge bound to the exact `argv` and SHA-256 hashes of any non-root file arguments, which are re-verified right before execution.
-- **Privilege-separated:** The root broker accepts no network connections and runs commands without a shell; the unprivileged web UI (`sudobroker` on Linux, `_www` on macOS) serves over a `0600` Unix socket in its own `0700` runtime directory, exposed exclusively to your tailnet via `tailscale serve` on a dedicated origin (`:9443`). Outbound wake-up emails carry only a link and hold zero approval power.
+Let Quartz request one-off privileged commands while you are away from your keyboard, and approve or deny each command from your phone using **WebAuthn / Passkey biometrics** over **Tailscale HTTPS**:
 
-### Prerequisites
+- **Zero password sharing & zero shell:** Commands execute via `execve` with absolute root-owned binary paths, `/root` cwd, minimal environment, bounded output tails, and process-group timeouts.
+- **Cryptographic command binding & TOCTOU protection:** Each approval signs a challenge bound to the exact `argv` and SHA-256 hashes of non-root file arguments, re-verified right before execution.
+- **Privilege-separated:** The root broker accepts no network connections; the unprivileged web UI (`sudobroker` on Linux, `_www` on macOS) serves over a Unix socket exposed to your tailnet via `tailscale serve`.
 
-- **Linux** (`systemd`) or **macOS** (`launchd`) with `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
-- Single standalone Go `quartz` binary (no Python or `cryptography` runtime dependency required).
-- Optional `qrencode` for terminal QR codes; a phone with biometrics connected to the same tailnet.
-
-> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` on startup. If you ever need to repair or bounce both daemons manually (e.g. after upgrading), run `sudo quartz sudo restart`.
-
-### Setup & Usage
+### Commands
 
 ```bash
-# 1. Automated setup (auto-elevates via sudo): installs immutable root-owned runtime,
-#    systemd/launchd services, Tailscale HTTPS (:9443), auto-detects email wake-up pings,
-#    and prompts you to enroll your phone's passkey via link/QR code.
-quartz sudo setup
+# Submit a synchronous request (blocks until approved/denied)
+quartz sudo req --reason "Update apt cache" -- /usr/bin/apt-get update
 
-# 2. Verify all layers (runtime, services, sockets, Tailscale serve, passkeys)
-quartz sudo doctor
-
-# 3. Test a privileged command (sends wake-up email -> open link -> tap Approve with Biometrics)
-sudo-req --reason "Test biometric approval" -- /usr/bin/id
-```
-
-<details>
-<summary>Other <code>quartz sudo</code> commands (backup passkey, async requests, webhooks, uninstall)</summary>
-
-```bash
-# Enroll a backup phone/passkey
-quartz sudo enroll --label "Backup Phone"
-
-# Non-blocking request (returns request_id immediately) & status check
-sudo-req --async --reason "Update apt cache" -- /usr/bin/apt-get update
+# Submit an async request (returns request_id immediately) and check status
+quartz sudo req --async --reason "Check id" -- /usr/bin/id
 quartz sudo status <request_id>
 
-# Use a webhook (ntfy / Pushover / Telegram) instead of email for wake-up pings
-quartz sudo setup --notify webhook --webhook-url https://ntfy.sh/my-topic
+# Verify runtime, services, sockets, and passkey configuration
+quartz sudo doctor
 
-# Remove services, runtime, and (with --purge) /etc/quartz-sudo & logs
-quartz sudo uninstall --purge
+# Recreate runtime directories and restart broker + web daemons (Linux systemd or macOS launchd)
+sudo quartz sudo restart
+
+# Generate systemd units for sudo-broker or sudo-web
+quartz sudo systemd --kind sudo-broker --group <worker-group>
+quartz sudo systemd --kind sudo-web --web-user sudobroker
 ```
 
-</details>
+> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. Run `sudo quartz sudo restart` to recreate runtime directories and bounce both `com.quartz.sudo.broker` and `com.quartz.sudo.web`.
 
 ## Customization & Extensibility
 
-- **Instructions:** Drop an `AGENTS.md` in your repo or `~/.quartz/` for project/global guidance.
-- **Skills:** Add `SKILL.md` directories for on-demand progressive loading.
-- **MCP Servers:** Configure MCP servers interactively with `/mcp` or `quartz mcp add`.
-- **Custom Python helpers:** Add reusable functions to `~/.quartz/helpers.py` or `.quartz/helpers.py` to expose them directly inside the agent's REPL.
+- **Instructions:** Drop an `AGENTS.md` (or `CLAUDE.md`) in your repo or `~/.quartz/` for project/global guidance.
+- **Skills:** Add `SKILL.md` directories for on-demand progressive loading (`/<skill-name>` in the TUI).
+- **MCP Servers:** Configure MCP servers with `quartz mcp add` / `quartz mcp show` / `quartz mcp list` (stored in `~/.quartz/mcp.json`, OAuth tokens in `~/.quartz/mcp_auth.json`).
 
 ## Security & License
 
-- See [SECURITY.md](SECURITY.md) for our security model and vulnerability reporting instructions.
+- See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the email channel and mailbox-proxy security model.
 - Released under the [MIT License](LICENSE).

@@ -73,8 +73,18 @@ BUILTIN_HELPERS: dict[str, Callable[..., Any]] = {
 
 
 def _check_python_source(path: Path, content: str) -> list[str]:
-    """Run a fast stdlib-symtable check on `.py` source, returning up to 10 warnings."""
-    from quartz.kernel.pycheck import check_python_source
+    """Run a fast stdlib-symtable check on `.py` source, falling back to ast.parse."""
+    try:
+        from quartz.kernel.pycheck import check_python_source
+    except ImportError:
+        import ast
+
+        try:
+            ast.parse(content, filename=str(path))
+            return []
+        except SyntaxError as exc:
+            lineno = exc.lineno or 0
+            return [f"SyntaxError at line {lineno}: {exc.msg}"]
 
     # The project helpers file is evaluated with the builtins injected, so bare
     # references to them are legal there and nowhere else.

@@ -2,6 +2,8 @@ package ops
 
 import (
 	"fmt"
+	"os/user"
+	"strconv"
 	"strings"
 
 	"github.com/danielwijaya93/quartz/internal/sudo"
@@ -21,6 +23,7 @@ type UnitOpts struct {
 	StateDB      string
 	ProxySocket  string
 	AllowSenders []string
+	AllowedUIDs  []uint32
 	ConfigFile   string
 	NotifyFile   string
 	ReqSock      string
@@ -86,7 +89,7 @@ func GenerateSystemdUnits(kind string, opts UnitOpts) (map[string]string, error)
 func generateChannelEmailUnits(o UnitOpts) map[string]string {
 	args := []string{o.BinaryPath, "channel", "email"}
 	if o.ProxySocket != "" {
-		args = append(args, "--proxy-socket", o.ProxySocket)
+		args = append(args, "--transport", "mailbox-proxy", "--proxy-socket", o.ProxySocket)
 	} else {
 		if o.JMAPURL != "" {
 			args = append(args, "--jmap-url", o.JMAPURL)
@@ -134,7 +137,16 @@ func generateChannelProxyUnits(o UnitOpts) map[string]string {
 		sockPath = fmt.Sprintf("/run/quartz-proxy/%s.sock", o.Name)
 	}
 
-	args := []string{o.BinaryPath, "channel", "proxy", "--socket", sockPath, "--name", o.Name}
+	args := []string{o.BinaryPath, "channel", "mailbox-proxy", "--socket", sockPath}
+	if len(o.AllowedUIDs) > 0 {
+		for _, uid := range o.AllowedUIDs {
+			args = append(args, "--allowed-uid", strconv.FormatUint(uint64(uid), 10))
+		}
+	} else if o.User != "" {
+		if u, err := user.Lookup(o.User); err == nil && u.Uid != "" {
+			args = append(args, "--allowed-uid", u.Uid)
+		}
+	}
 	if o.Inbox != "" {
 		args = append(args, "--inbox", o.Inbox)
 	}

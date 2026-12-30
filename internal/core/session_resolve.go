@@ -26,6 +26,12 @@ func scanSessionMetas(sessionsDir string) ([]sessionMetaEntry, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		var err error
+		sessionsDir, err = expandHomePath(sessionsDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
@@ -34,6 +40,31 @@ func scanSessionMetas(sessionsDir string) ([]sessionMetaEntry, error) {
 		}
 		return nil, err
 	}
+	applyFields := func(item *sessionMetaEntry, fields map[string]json.RawMessage) {
+		if raw, ok := fields["name"]; ok {
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed == "null" {
+				item.Name = ""
+			} else {
+				var n string
+				if json.Unmarshal(raw, &n) == nil {
+					item.Name = strings.TrimSpace(n)
+				}
+			}
+		}
+		if raw, ok := fields["cwd"]; ok {
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed == "null" {
+				item.Cwd = ""
+			} else {
+				var c string
+				if json.Unmarshal(raw, &c) == nil && strings.TrimSpace(c) != "" {
+					item.Cwd = strings.TrimSpace(c)
+				}
+			}
+		}
+	}
+
 	var out []sessionMetaEntry
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
@@ -48,22 +79,29 @@ func scanSessionMetas(sessionsDir string) ([]sessionMetaEntry, error) {
 		f, err := os.Open(filepath.Join(sessionsDir, entry.Name()))
 		if err == nil {
 			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+			sc.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
 			for sc.Scan() {
 				line := strings.TrimSpace(sc.Text())
 				if line == "" {
 					continue
 				}
-				var rec map[string]any
+				var rec map[string]json.RawMessage
 				if json.Unmarshal([]byte(line), &rec) != nil {
 					continue
 				}
-				if rec["type"] == "meta" {
-					if n, ok := rec["name"].(string); ok && n != "" {
-						item.Name = n
-					}
-					if c, ok := rec["cwd"].(string); ok && c != "" {
-						item.Cwd = c
+				var recType string
+				if rawType, ok := rec["type"]; ok {
+					_ = json.Unmarshal(rawType, &recType)
+				}
+				switch recType {
+				case recordMeta:
+					applyFields(&item, rec)
+				case recordMetaPatch:
+					if rawPatch, ok := rec["patch"]; ok {
+						var patch map[string]json.RawMessage
+						if json.Unmarshal(rawPatch, &patch) == nil {
+							applyFields(&item, patch)
+						}
 					}
 				}
 			}

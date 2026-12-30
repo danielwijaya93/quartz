@@ -206,8 +206,11 @@ func TestRunHeadlessJSONAndResume(t *testing.T) {
 	if strings.Contains(err2.String(), "session: ") {
 		t.Fatalf("did not expect new session announcement on resume, got %q", err2.String())
 	}
-	if len(llm2.lastReq.Messages) != 3 {
-		t.Fatalf("expected 3 messages passed to resumed turn, got %d", len(llm2.lastReq.Messages))
+	if len(llm2.lastReq.Messages) != 4 {
+		t.Fatalf("expected 4 messages passed to resumed turn (1 system + 3 history), got %d", len(llm2.lastReq.Messages))
+	}
+	if llm2.lastReq.Messages[0].Role != core.RoleSystem {
+		t.Fatalf("expected leading system message, got %q", llm2.lastReq.Messages[0].Role)
 	}
 	var parsed2 HeadlessJSONOutput
 	if err := json.Unmarshal(out2.Bytes(), &parsed2); err != nil {

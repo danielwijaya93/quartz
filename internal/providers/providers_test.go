@@ -316,3 +316,99 @@ func TestRegistryResolve(t *testing.T) {
 		t.Fatalf("got (%q, %q)", customProv.Name(), customModel)
 	}
 }
+
+func TestStreamParallelToolCallIDChange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w,
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"foo\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n"+
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_2\",\"function\":{\"name\":\"bar\",\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}\n\n"+
+				"data: [DONE]\n\n",
+		)
+	}))
+	defer srv.Close()
+
+	c := NewOpenAIClient(OpenAIConfig{Name: "openai", BaseURL: srv.URL, APIKey: "sk"})
+	res, err := c.Stream(context.Background(), CompletionRequest{
+		Model:    "gpt-4.1",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if len(res.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls when ID changed on same index, got %d: %+v", len(res.ToolCalls), res.ToolCalls)
+	}
+	if res.ToolCalls[0].ID != "call_1" || res.ToolCalls[0].Function.Name != "foo" {
+		t.Fatalf("unexpected first tool call: %+v", res.ToolCalls[0])
+	}
+	if res.ToolCalls[1].ID != "call_2" || res.ToolCalls[1].Function.Name != "bar" {
+		t.Fatalf("unexpected second tool call: %+v", res.ToolCalls[1])
+	}
+}
+
+func TestReasoningModelMaxCompletionTokens(t *testing.T) {
+	var sawBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&sawBody)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"finish_reason": "stop", "message": map[string]any{"content": "ok"}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewOpenAIClient(OpenAIConfig{Name: "openai", BaseURL: srv.URL, APIKey: "sk"})
+	if _, err := c.Complete(context.Background(), CompletionRequest{
+		Model:     "o4-mini",
+		Messages:  []Message{{Role: RoleUser, Content: "hi"}},
+		MaxTokens: 512,
+	}); err != nil {
+		t.Fatalf("Complete o4-mini: %v", err)
+	}
+	if _, hasOld := sawBody["max_tokens"]; hasOld {
+		t.Fatalf("did not expect max_tokens for o4-mini: %+v", sawBody)
+	}
+	if sawBody["max_completion_tokens"] != float64(512) {
+		t.Fatalf("expected max_completion_tokens=512, got %+v", sawBody)
+	}
+}
+
+func TestCompleteUsesCoerceErrorStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{"code": 429, "message": "rate limited"},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewOpenAIClient(OpenAIConfig{Name: "openai", BaseURL: srv.URL, APIKey: "sk", MaxRetries: -1})
+	_, err := c.Complete(context.Background(), CompletionRequest{
+		Model:    "gpt-4.1",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+	})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T (%v)", err, err)
+	}
+	if apiErr.StatusCode != 429 {
+		t.Fatalf("expected StatusCode=429 from coerceErrorStatus, got %d", apiErr.StatusCode)
+	}
+}
+
+func TestRegistryResolveFallbackDefaultProvider(t *testing.T) {
+	reg := NewRegistry(auth.Settings{DefaultProvider: "deepseek"}, nil)
+	if got := reg.ResolveEffort("", ""); got != "high" {
+		t.Fatalf("expected deepseek default effort 'high', got %q", got)
+	}
+	if got := reg.ResolveContextTokens("unknown-provider", "unknown-model"); got != DefaultContextTokens {
+		t.Fatalf("expected default context tokens, got %d", got)
+	}
+	reg2 := NewRegistry(auth.Settings{DefaultProvider: "opencode-go"}, nil)
+	if got := reg2.ResolveContextTokens("", "unknown-model"); got != 1_000_000 {
+		t.Fatalf("expected opencode-go default context tokens 1000000, got %d", got)
+	}
+}

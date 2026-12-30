@@ -20,7 +20,6 @@ var embeddedHelpersFS embed.FS
 var (
 	helpersDirMu     sync.Mutex
 	cachedHelpersDir string
-	cachedHelpersErr error
 )
 
 // helpersContentHash returns the first 12 hex characters of the SHA-256 over
@@ -65,19 +64,14 @@ func EnsureHelpersDir() (string, error) {
 	defer helpersDirMu.Unlock()
 
 	if cachedHelpersDir != "" {
-		if info, err := os.Stat(filepath.Join(cachedHelpersDir, "quartz", "kernel", "helpers", "__init__.py")); err == nil && !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(cachedHelpersDir, ".ready")); err == nil && !info.IsDir() {
 			return cachedHelpersDir, nil
 		}
 		cachedHelpersDir = ""
-		cachedHelpersErr = nil
-	}
-	if cachedHelpersErr != nil {
-		return "", cachedHelpersErr
 	}
 
 	rootDir, err := materializeHelpersDir()
 	if err != nil {
-		cachedHelpersErr = err
 		return "", err
 	}
 	cachedHelpersDir = rootDir
@@ -95,6 +89,10 @@ func materializeHelpersDir() (string, error) {
 	}
 
 	rootDir := filepath.Join(cacheBase, "quartz-go", "helpers-"+hash12)
+	sentinel := filepath.Join(rootDir, ".ready")
+	if info, err := os.Stat(sentinel); err == nil && !info.IsDir() {
+		return rootDir, nil
+	}
 	pkgDir := filepath.Join(rootDir, "quartz", "kernel", "helpers")
 	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
 		return "", fmt.Errorf("kernel: create helpers dir: %w", err)
@@ -126,6 +124,9 @@ func materializeHelpersDir() (string, error) {
 		if err := writeFileAtomic(dest, data, 0o644); err != nil {
 			return "", fmt.Errorf("kernel: write helper %s: %w", dest, err)
 		}
+	}
+	if err := writeFileAtomic(sentinel, []byte(hash12+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("kernel: write sentinel %s: %w", sentinel, err)
 	}
 
 	return rootDir, nil
@@ -246,12 +247,17 @@ const cellBootstrapPrelude = `def _quartz_bootstrap():
         })
         return f"Attached {_name} ({_mime}, {_size} B) for download"
 
+    _MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
     def _bridge_view_image(path):
         _p = _Path(path).expanduser().resolve()
         if not _p.exists():
             raise FileNotFoundError(f"No such file: {path}")
         if not _p.is_file():
             raise OSError(f"Not a regular file: {path}")
+        _size = _p.stat().st_size
+        if _size > _MAX_IMAGE_BYTES:
+            raise ValueError(f"Image too large ({_size} bytes; max {_MAX_IMAGE_BYTES} bytes): {path}")
         _raw = _p.read_bytes()
         _mime = _guess_image_mime(_p)
         _append_jsonl(_image_file_env, {

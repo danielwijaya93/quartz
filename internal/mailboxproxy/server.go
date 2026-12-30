@@ -277,6 +277,7 @@ func (s *Server) handleClient(netConn net.Conn) {
 				defer s.wg.Done()
 				defer func() {
 					cancel()
+					s.opMu.Lock()
 					s.mu.Lock()
 					if s.activeStartConn == conn {
 						s.activeStartConn = nil
@@ -286,6 +287,7 @@ func (s *Server) handleClient(netConn net.Conn) {
 						s.restoreFilterBridges(filterPair{})
 					}
 					s.mu.Unlock()
+					s.opMu.Unlock()
 					stateMu.Lock()
 					if startDone == done {
 						startCancel = nil

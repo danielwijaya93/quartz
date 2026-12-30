@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/danielwijaya93/quartz/internal/kernel"
 	"github.com/danielwijaya93/quartz/internal/mcp"
 	"github.com/danielwijaya93/quartz/internal/providers"
+	"github.com/danielwijaya93/quartz/internal/tools"
 	"github.com/danielwijaya93/quartz/internal/tui"
 )
 
@@ -48,7 +50,9 @@ func saveConfiguredTheme(theme string) {
 	if err != nil {
 		return
 	}
-	p := filepath.Join(home, ".quartz", "config.json")
+	dir := filepath.Join(home, ".quartz")
+	_ = os.MkdirAll(dir, 0o700)
+	p := filepath.Join(dir, "config.json")
 	m := map[string]any{}
 	if raw, err := os.ReadFile(p); err == nil {
 		_ = json.Unmarshal(raw, &m)
@@ -212,6 +216,32 @@ func runInteractiveTUI(args []string) int {
 		}
 	}
 
+	var stateMu sync.Mutex
+	var pendingAttachments []string
+	defer func() {
+		stateMu.Lock()
+		if sess != nil {
+			sess.Unlock()
+		}
+		stateMu.Unlock()
+	}()
+	if sess != nil {
+		_ = sess.Lock()
+		for len(msgs) > 0 && msgs[0].Role == core.RoleSystem {
+			msgs = msgs[1:]
+		}
+	}
+
+	sessionScratchDir := func(s *core.Session) string {
+		sid := "scratch"
+		if s != nil && s.ID != "" {
+			sid = s.ID
+		}
+		dir := filepath.Join(homeDir, ".quartz", "scratch", sid)
+		_ = os.MkdirAll(dir, 0o700)
+		return dir
+	}
+
 	ensureSession := func() (*core.Session, error) {
 		if sess != nil {
 			return sess, nil
@@ -220,6 +250,7 @@ func runInteractiveTUI(args []string) int {
 		if err != nil {
 			return nil, err
 		}
+		_ = created.Lock()
 		sess = created
 		return sess, nil
 	}
@@ -229,9 +260,12 @@ func runInteractiveTUI(args []string) int {
 		activeAgentsProfile = "default"
 	}
 	buildTUISystemPrompt := func() string {
+		stateMu.Lock()
+		curS := sess
+		stateMu.Unlock()
 		return core.BuildSystemPrompt(core.PromptOptions{
 			Cwd:           cwd,
-			ScratchDir:    cwd,
+			ScratchDir:    sessionScratchDir(curS),
 			Channel:       "tui",
 			HomeDir:       homeDir,
 			AgentsProfile: activeAgentsProfile,
@@ -239,16 +273,13 @@ func runInteractiveTUI(args []string) int {
 		})
 	}
 
-	if len(msgs) == 0 {
-		msgs = append(msgs, core.TextMessage(core.RoleSystem, buildTUISystemPrompt()))
-	}
-
 	runner := kernel.NewRunner(kernel.RunnerConfig{})
 	bgMgr := background.NewManager()
 	defer bgMgr.Close()
 
 	lastPromptTokens := 0
-	sctx := &cli.SlashContext{
+	var sctx *cli.SlashContext
+	sctx = &cli.SlashContext{
 		Session:      sess,
 		Messages:     msgs,
 		Provider:     activeProvider,
@@ -267,7 +298,26 @@ func runInteractiveTUI(args []string) int {
 				if newProv != "" {
 					activeProvider = newProv
 				}
+				sctx.LLM = providerAdapter{p: prov}
 			}
+		},
+		OnReset: func() {
+			stateMu.Lock()
+			if sess != nil {
+				sess.Unlock()
+				sess = nil
+			}
+			msgs = nil
+			lastPromptTokens = 0
+			pendingAttachments = nil
+			stateMu.Unlock()
+			sctx.Session = nil
+			sctx.Messages = nil
+		},
+		OnAttach: func(path string) {
+			stateMu.Lock()
+			pendingAttachments = append(pendingAttachments, path)
+			stateMu.Unlock()
 		},
 	}
 
@@ -517,36 +567,67 @@ func runInteractiveTUI(args []string) int {
 			if err != nil {
 				return err
 			}
+			for len(loadedMsgs) > 0 && loadedMsgs[0].Role == core.RoleSystem {
+				loadedMsgs = loadedMsgs[1:]
+			}
+			stateMu.Lock()
+			if sess != nil {
+				sess.Unlock()
+			}
+			_ = loaded.Lock()
 			sess = loaded
 			msgs = loadedMsgs
 			sctx.Session = sess
 			sctx.Messages = msgs
+			stateMu.Unlock()
 			return nil
 		},
 		OnThemeChange: saveConfiguredTheme,
 		BgManager:     bgMgr,
 		HandleSlash: func(line string) (bool, string, bool) {
+			stateMu.Lock()
 			sctx.Session = sess
 			sctx.Messages = msgs
+			stateMu.Unlock()
 			handled, out, exit := cli.HandleSlashCommand(line, sctx)
+			stateMu.Lock()
 			sess = sctx.Session
 			msgs = sctx.Messages
+			stateMu.Unlock()
 			return handled, out, exit
 		},
 		RunTurn: func(turnCtx context.Context, input string, obs *core.TurnObserver) (string, error) {
+			stateMu.Lock()
 			curSess, err := ensureSession()
 			if err != nil {
+				stateMu.Unlock()
 				return "", err
 			}
 			sctx.Session = curSess
-			msgs = append(msgs, core.TextMessage(core.RoleUser, input))
+			turnMsgs := append([]core.Message(nil), msgs...)
+			atts := append([]string(nil), pendingAttachments...)
+			pendingAttachments = nil
+			stateMu.Unlock()
+
+			userPrompt := input
+			if len(atts) > 0 {
+				userPrompt += "\n\n[Attached files: " + strings.Join(atts, ", ") + "]"
+			}
+			turnMsgs = append(turnMsgs, core.TextMessage(core.RoleUser, userPrompt))
+			scratchDir := sessionScratchDir(curSess)
 			ka := &kernelAdapter{
 				r:          runner,
 				cwd:        cwd,
-				scratchDir: cwd,
+				scratchDir: scratchDir,
 				sessionID:  curSess.ID,
 			}
-			tools := core.DefaultTools()
+			toolReg := tools.DefaultRegistry(tools.Options{
+				Cwd:        cwd,
+				ScratchDir: scratchDir,
+				Kernel:     runner,
+				Background: bgMgr,
+			})
+			toolDefs := toolReg.Defs()
 			var extraHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
 			if mcpPool != nil {
 				listCtx, cancel := context.WithTimeout(turnCtx, 10*time.Second)
@@ -561,7 +642,7 @@ func runInteractiveTUI(args []string) int {
 						if params == nil {
 							params = map[string]any{"type": "object", "properties": map[string]any{}}
 						}
-						tools = append(tools, core.ToolDef{
+						toolDefs = append(toolDefs, core.ToolDef{
 							Type: "function",
 							Function: core.ToolFunctionDef{
 								Name:        alias,
@@ -593,22 +674,36 @@ func runInteractiveTUI(args []string) int {
 				}
 			}
 
-			res, err := core.AgentLoop(turnCtx, providerAdapter{p: prov}, ka, msgs, core.LoopConfig{
-				Model:            sctx.Model,
-				Tools:            tools,
-				Effort:           sctx.Effort,
-				MaxContextTokens: ctxTokens,
-				Stream:           true,
-				Observer:         obs,
-				ExtraToolHandler: extraHandler,
+			curSettings, sErr := auth.LoadSettings("")
+			if sErr != nil {
+				curSettings = settings
+			}
+			sysPrompt := buildTUISystemPrompt()
+			res, err := core.AgentLoop(turnCtx, providerAdapter{p: prov}, ka, turnMsgs, core.LoopConfig{
+				Model:                sctx.Model,
+				SystemPrompt:         sysPrompt,
+				Tools:                toolDefs,
+				ToolRegistry:         toolReg,
+				Effort:               sctx.Effort,
+				MaxContextTokens:     ctxTokens,
+				CompactReserveTokens: curSettings.CompactReserveTokens,
+				KeepRecentTokens:     curSettings.KeepRecentTokens,
+				Stream:               true,
+				Observer:             obs,
+				ExtraToolHandler:     extraHandler,
 			})
+			if len(res.Messages) > 0 {
+				stateMu.Lock()
+				msgs = res.Messages
+				lastPromptTokens = res.LastPromptTokens
+				sctx.Messages = msgs
+				sctx.LastUsage = res.Usage
+				stateMu.Unlock()
+				_ = curSess.SaveMessages(res.Messages, res.Compacted)
+			}
 			if err != nil {
 				return "", err
 			}
-			msgs = res.Messages
-			lastPromptTokens = res.LastPromptTokens
-			sctx.LastUsage = res.Usage
-			_ = curSess.SaveMessages(msgs, false)
 			return strings.TrimSpace(res.Text), nil
 		},
 	})

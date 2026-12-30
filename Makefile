@@ -1,7 +1,8 @@
 GO      ?= go
 DIST    ?= dist
 PKG     ?= ./cmd/quartz
-LDFLAGS ?= -s -w
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
+LDFLAGS ?= -s -w -X main.version=$(VERSION)
 BUILD_FLAGS := -trimpath -ldflags="$(LDFLAGS)"
 
 .PHONY: build test vet parity-test release-all clean

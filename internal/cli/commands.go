@@ -217,7 +217,7 @@ func runSessionsCmd(args []string, stdout, stderr io.Writer, sessionsDir string)
 		}
 		return 0
 
-	case "delete", "logout":
+	case "delete":
 		if len(rest) < 1 {
 			fmt.Fprintln(stderr, "Usage: quartz sessions delete <id>")
 			return 2
@@ -438,7 +438,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer, configPath string) in
 		configPath = defaultConfigPath()
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: quartz config <show|set <key> <value>>")
+		fmt.Fprintln(stderr, "Usage: quartz config <show|get <key>|set <key> <value>>")
 		return 2
 	}
 
@@ -515,7 +515,7 @@ func runConfigCmd(args []string, stdout, stderr io.Writer, configPath string) in
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "Error: unknown config action %q (expected show or set)\n", action)
+		fmt.Fprintf(stderr, "Error: unknown config action %q (expected show, get, or set)\n", action)
 		return 2
 	}
 }

@@ -18,10 +18,20 @@ from ._shared import (
 
 
 def _check_python_source(path: Path, content: str) -> list[str]:
-    """Late-bound: the loader owns the builtin registry this needs, and it imports us."""
-    from .loader import _check_python_source as check
+    """Late-bound: use quartz.kernel.pycheck if available, else fall back to stdlib ast.parse."""
+    try:
+        from .loader import _check_python_source as check
 
-    return check(path, content)
+        return check(path, content)
+    except ImportError:
+        import ast
+
+        try:
+            ast.parse(content, filename=str(path))
+            return []
+        except SyntaxError as exc:
+            lineno = exc.lineno or 0
+            return [f"SyntaxError at line {lineno}: {exc.msg}"]
 
 
 MAX_READ_CHARS = 16_000
@@ -386,6 +396,24 @@ def write(path: str, content: str) -> str:
 
 def outline(path: str) -> str:
     """Return a compact class/function line-range map for navigating a source file."""
-    from quartz.kernel.outline import outline as _outline
+    try:
+        from quartz.kernel.outline import outline as _outline
 
-    return _outline(path)
+        return _outline(path)
+    except ImportError:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"No such file: {path}")
+        if p.suffix == ".py":
+            import ast
+
+            src = p.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(src, filename=str(p))
+            lines: list[str] = []
+            for node in tree.body:
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", node.lineno)
+                    kind = "class" if isinstance(node, ast.ClassDef) else "def"
+                    lines.append(f"{kind} {node.name} ({node.lineno}-{end})")
+            return "\n".join(lines) if lines else "(no top-level definitions)"
+        return f"outline() requires optional quartz.kernel.outline module for {p.suffix or 'this'} files"

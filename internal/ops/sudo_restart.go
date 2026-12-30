@@ -23,10 +23,15 @@ func SudoRestart(stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		return restartSudoDarwin(stdout, stderr)
+	case "android":
+		fmt.Fprintln(stderr, "Error: `quartz sudo restart` is not supported on Android/Termux.")
+		return 1
+	default:
+		return restartSudoLinux(stdout, stderr)
 	}
-	return restartSudoLinux(stdout, stderr)
 }
 
 func ensureDirOwned(dir string, mode os.FileMode, groupName string) error {
@@ -65,7 +70,7 @@ func restartSudoDarwin(stdout, stderr io.Writer) int {
 
 	for i, d := range daemons {
 		if i == 1 {
-			time.Sleep(500 * time.Millisecond)
+			waitForSocket(sudo.DefaultCtrlSock, 5*time.Second)
 		}
 		target := "system/" + d.label
 		cmd := exec.Command("/bin/launchctl", "kickstart", "-k", target)
@@ -87,18 +92,41 @@ func restartSudoDarwin(stdout, stderr io.Writer) int {
 	return 0
 }
 
+func waitForSocket(path string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func restartSudoLinux(stdout, stderr io.Writer) int {
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
 		fmt.Fprintf(stderr, "Error running systemctl daemon-reload: %v\n%s\n", err, string(out))
 		return 1
 	}
 	units := []string{"quartz-sudo-broker.service", "quartz-sudo-web.service"}
+	restarted := 0
 	for _, u := range units {
+		// Only restart units that are installed or currently active.
+		catErr := exec.Command("systemctl", "cat", u).Run()
+		activeErr := exec.Command("systemctl", "is-active", "--quiet", u).Run()
+		if catErr != nil && activeErr != nil {
+			fmt.Fprintf(stdout, "[SKIP] %s is not installed\n", u)
+			continue
+		}
 		if out, err := exec.Command("systemctl", "restart", u).CombinedOutput(); err != nil {
 			fmt.Fprintf(stderr, "Error restarting %s: %v\n%s\n", u, err, string(out))
 			return 1
 		}
 		fmt.Fprintf(stdout, "[OK] Restarted %s\n", u)
+		restarted++
+	}
+	if restarted == 0 {
+		fmt.Fprintln(stderr, "Error: no quartz-sudo systemd units are installed.")
+		return 1
 	}
 	return 0
 }

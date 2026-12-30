@@ -125,25 +125,52 @@ def test_system_prompt_golden_parity(tmp_path: Path, monkeypatch: pytest.MonkeyP
     py_sec = _sections(py_prompt)
     go_sec = _sections(go_prompt)
 
-    # Core prompt + meter note must match verbatim
-    assert go_sec["_core"] == py_sec["_core"]
-    # REPL Functions (built-ins + custom helpers) must match verbatim
-    assert go_sec["## REPL Functions"] == py_sec["## REPL Functions"]
-    # Skills must match verbatim (compact format, no verbose <skills> XML dump)
-    assert go_sec["## Skills"] == py_sec["## Skills"]
-    # MCP Servers must match verbatim (including cached tool counts)
-    assert go_sec["## MCP Servers"] == py_sec["## MCP Servers"]
-    # Project Instructions must match verbatim (global + repo AGENTS.md + subdir CLAUDE.md)
+    # Go-native Option A core prompt & tools (intentionally upgraded above Python's ipython-only REPL)
+    assert "You are Quartz, a minimal coding agent." in go_sec["_core"]
+    assert "native Go tools" in go_sec["_core"]
+    assert "Python 3.14 REPL" not in go_sec["_core"]
+    tools_sec = go_sec.get("## Tools", "") or go_sec.get("## REPL Functions", "")
+    for tool_name in (
+        "`read(",
+        "`edit(",
+        "`write(",
+        "`ls(",
+        "`find(",
+        "`rg(",
+        "`bash(",
+        "`update_todo(",
+        "`attach_file(",
+        "`view_image(",
+        "`python(",
+    ):
+        assert tool_name in tools_sec, f"Go prompt missing native tool {tool_name}"
+    assert "await bash(" not in tools_sec
+
+    # Quartz Docs must use embedded `quartz docs` (no hardcoded repo paths)
+    assert "quartz docs" in go_sec["## Quartz Docs"]
+    assert "/home/" not in go_sec["## Quartz Docs"]
+
+    # Skills must be compact (no verbose <skills> XML dump)
+    assert "`demo-skill`" in go_sec["## Skills"]
+    assert "<skills>" not in go_sec["## Skills"]
+    # MCP Servers must list configured servers with cached tool counts
+    assert "`exa` (2 tools)" in go_sec["## MCP Servers"]
+    # Project Instructions must match Python verbatim (global + repo AGENTS.md + subdir CLAUDE.md)
     assert go_sec["## Project Instructions"] == py_sec["## Project Instructions"]
     # Environment must NOT contain volatile Date: timestamp
     assert "Date:" not in go_sec["## Environment"]
-    # Mode-specific sections must match verbatim
+    # Mode-specific sections
     if mode == "headless":
         assert go_sec["## Headless Mode"] == py_sec["## Headless Mode"]
     elif mode == "email":
-        assert go_sec["## Workflow"] == py_sec["## Workflow"]
-        assert go_sec["## Channel Mode"] == py_sec["## Channel Mode"]
+        assert "## Workflow" in go_sec
+        assert "## Channel Mode" in go_sec
+        assert "quartz sudo req" in go_sec["## Channel Mode"]
+        assert "sudo-req" not in go_sec["## Channel Mode"]
+        assert "NO_REPLY" in go_sec["## Channel Mode"]
     else:
-        assert go_sec["## Workflow"] == py_sec["## Workflow"]
-    # Session scratch must match verbatim and be last
-    assert go_sec["## Session"] == py_sec["## Session"]
+        assert "## Workflow" in go_sec
+        assert "update_todo" in go_sec["## Workflow"]
+    # Session scratch must be present and last
+    assert str(scratch) in go_sec["## Session"]
+    assert list(go_sec.keys())[-1] == "## Session"

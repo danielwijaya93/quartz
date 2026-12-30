@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -493,4 +494,51 @@ func TestClientDiscoverCatchUpSendDownloadAndSSE(t *testing.T) {
 		t.Fatal("timed out waiting for SSE pushed message")
 	}
 	sseCancel()
+}
+
+func TestNewClientDefaultVerifyTLS(t *testing.T) {
+	c := New(Config{ServerURL: "https://example.com"})
+	tr, ok := c.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatalf("expected fail-safe TLS verification enabled by default")
+	}
+
+	cInsecure := New(Config{ServerURL: "https://example.com", InsecureSkipVerify: true})
+	tr2 := cInsecure.httpClient.Transport.(*http.Transport)
+	if tr2.TLSClientConfig == nil || !tr2.TLSClientConfig.InsecureSkipVerify {
+		t.Fatalf("expected InsecureSkipVerify=true when explicitly requested")
+	}
+}
+
+func TestDownloadAttachmentRedirectLimitError(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/loop", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c := New(Config{
+		ServerURL: srv.URL,
+		Username:  "u",
+		Password:  "p",
+	})
+	c.mu.Lock()
+	c.session = &Session{
+		AccountID:   "acc-1",
+		APIURL:      srv.URL + "/api",
+		DownloadURL: srv.URL + "/dl/{accountId}/{blobId}/{name}{?type}",
+	}
+	c.mu.Unlock()
+
+	_, err := c.DownloadAttachment(context.Background(), InboundMessage{MessageID: "m1"}, InboundAttachment{
+		AttachmentID: "b1",
+		Filename:     "loop.txt",
+		ContentType:  "text/plain",
+	}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "maximum redirects") {
+		t.Fatalf("expected maximum redirects error, got %v", err)
+	}
 }

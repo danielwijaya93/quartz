@@ -220,9 +220,9 @@ func New(cfg Config) *Client {
 	if cfg.CatchupPageSize <= 0 {
 		cfg.CatchupPageSize = 50
 	}
-	// Note: if HTTPClient is not provided, default VerifyTLS to true unless explicitly created with false.
+	// Fail-safe TLS verification: verify certificates unless InsecureSkipVerify is explicitly set.
 	baseTransport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: !cfg.VerifyTLS},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify},
 	}
 	noRedirect := func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -465,8 +465,11 @@ func (c *Client) doWithRetry(
 			}
 			continue
 		}
-		respBody, readErr := io.ReadAll(resp.Body)
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 		resp.Body.Close()
+		if len(respBody) > maxResponseBodyBytes {
+			return nil, "", fmt.Errorf("JMAP %s %s response exceeded %d bytes", method, rawURL, maxResponseBodyBytes)
+		}
 		if isRetryableStatus(resp.StatusCode) && attempt < lastAttempt {
 			if c.sleepCtx(ctx, c.retryDelay(attempt)) {
 				return nil, "", ctx.Err()
@@ -508,8 +511,11 @@ func (c *Client) jmapCallOnce(ctx context.Context, session *Session, methodCalls
 		return nil, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	c.invalidateSessionIfNeeded(resp.StatusCode)
+	if len(respBody) > maxResponseBodyBytes {
+		return nil, fmt.Errorf("JMAP POST %s response exceeded %d bytes", session.APIURL, maxResponseBodyBytes)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("JMAP POST %s returned HTTP %d", session.APIURL, resp.StatusCode)
 	}
@@ -1117,8 +1123,31 @@ func (c *Client) consumeSSEStream(ctx context.Context, session *Session, onMessa
 	c.sseConnectedOnce = true
 	c.mu.Unlock()
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	type sseLine struct {
+		text string
+		err  error
+		ok   bool
+	}
+	lineCh := make(chan sseLine, 16)
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(lineCh)
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			select {
+			case lineCh <- sseLine{text: scanner.Text(), ok: true}:
+			case <-scanDone:
+				return
+			}
+		}
+		select {
+		case lineCh <- sseLine{err: scanner.Err(), ok: false}:
+		case <-scanDone:
+		}
+	}()
+	defer close(scanDone)
+
 	eventName := ""
 	var dataLines []string
 
@@ -1137,14 +1166,44 @@ func (c *Client) consumeSSEStream(ctx context.Context, session *Session, onMessa
 		return c.handleStateChange(ctx, session, payload, onMessage)
 	}
 
-	for scanner.Scan() {
+	idleTimeout := time.Duration(2*max(1, c.cfg.SSEPingSeconds)) * time.Second
+	idleTimer := time.NewTimer(idleTimeout)
+	defer idleTimer.Stop()
+
+	for {
+		var msg sseLine
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-idleTimer.C:
+			return fmt.Errorf("JMAP SSE idle timeout after %s", idleTimeout)
+		case m, open := <-lineCh:
+			if !open {
+				goto sseDone
+			}
+			msg = m
+		}
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(idleTimeout)
+
+		if !msg.ok {
+			if msg.err != nil {
+				return msg.err
+			}
+			break
+		}
 		if c.isClosed() || ctx.Err() != nil {
 			return ctx.Err()
 		}
 		c.mu.Lock()
 		c.sseHealthy = true
 		c.mu.Unlock()
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+		line := strings.TrimSuffix(msg.text, "\r")
 		if line == "" {
 			if err := dispatchEvent(); err != nil {
 				return err
@@ -1168,9 +1227,7 @@ func (c *Client) consumeSSEStream(ctx context.Context, session *Session, onMessa
 			dataLines = append(dataLines, val)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
+sseDone:
 	if len(dataLines) > 0 {
 		return dispatchEvent()
 	}
@@ -1693,17 +1750,22 @@ func (c *Client) DownloadAttachment(ctx context.Context, _ InboundMessage, att I
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	typeVal := ct
+	if !strings.Contains(session.DownloadURL, "{?type}") && !strings.Contains(session.DownloadURL, "{&type}") {
+		typeVal = url.PathEscape(ct)
+	}
 	dlURL := expandURLTemplate(session.DownloadURL, map[string]string{
 		"accountId": url.PathEscape(session.AccountID),
 		"blobId":    url.PathEscape(att.AttachmentID),
 		"name":      url.PathEscape(safeName),
-		"type":      url.PathEscape(ct),
+		"type":      typeVal,
 	})
 
 	originURL := dlURL
 	currentURL := dlURL
 	stripAuth := false
 	var tmpPath string
+	completed := false
 	for i := 0; i <= maxRedirects; i++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, currentURL, nil)
 		if err != nil {
@@ -1738,7 +1800,11 @@ func (c *Client) DownloadAttachment(ctx context.Context, _ InboundMessage, att I
 		if err != nil {
 			return "", err
 		}
+		completed = true
 		break
+	}
+	if !completed {
+		return "", fmt.Errorf("download %s exceeded maximum redirects (%d)", safeName, maxRedirects)
 	}
 	if tmpPath == "" {
 		return "", nil

@@ -25,6 +25,9 @@ const (
 // DefaultMaxTailBytes is the default number of trailing bytes retained per job.
 const DefaultMaxTailBytes = 64 * 1024
 
+// DefaultMaxCompletedJobs is the default cap on retained completed jobs.
+const DefaultMaxCompletedJobs = 100
+
 // ErrClosed is returned when starting a job on a closed Manager.
 var ErrClosed = errors.New("background: manager closed")
 
@@ -94,7 +97,15 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return string(t.buf)
+	b := t.buf
+	// If truncation sliced into the middle of a multi-byte UTF-8 rune,
+	// skip up to 3 leading continuation bytes (10xxxxxx).
+	skipped := 0
+	for len(b) > 0 && skipped < 3 && (b[0]&0xC0) == 0x80 {
+		b = b[1:]
+		skipped++
+	}
+	return string(b)
 }
 
 type jobEntry struct {
@@ -121,6 +132,8 @@ type Manager struct {
 	OnComplete func(*Job)
 	// MaxTailBytes caps captured output per job; defaults to DefaultMaxTailBytes.
 	MaxTailBytes int
+	// MaxCompletedJobs caps retained completed jobs; defaults to DefaultMaxCompletedJobs.
+	MaxCompletedJobs int
 
 	mu     sync.Mutex
 	jobs   map[string]*jobEntry
@@ -144,6 +157,11 @@ func (m *Manager) Start(ctx context.Context, command, cwd string) (*Job, error) 
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("background: empty command")
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	m.mu.Lock()
 	if m.closed {
@@ -159,11 +177,16 @@ func (m *Manager) Start(ctx context.Context, command, cwd string) (*Job, error) 
 	}
 	m.mu.Unlock()
 
-	cmd := exec.Command("bash", "-c", command)
+	shell := "bash"
+	if _, err := exec.LookPath(shell); err != nil {
+		shell = "sh"
+	}
+	cmd := exec.Command(shell, "-c", command)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
 	tail := newTailBuffer(limit)
 	cmd.Stdout = tail
 	cmd.Stderr = tail
@@ -249,12 +272,44 @@ func (m *Manager) waitJob(entry *jobEntry) {
 		entry.job.Status = StatusFailed
 	}
 	snap := entry.snapshot()
+	m.pruneCompletedLocked()
 	cb := m.OnComplete
 	m.mu.Unlock()
 
 	if cb != nil {
 		cb(snap)
 	}
+}
+
+func (m *Manager) pruneCompletedLocked() {
+	capCompleted := m.MaxCompletedJobs
+	if capCompleted <= 0 {
+		capCompleted = DefaultMaxCompletedJobs
+	}
+	completed := 0
+	for _, id := range m.order {
+		if entry, ok := m.jobs[id]; ok && entry.job.Status != StatusRunning {
+			completed++
+		}
+	}
+	if completed <= capCompleted {
+		return
+	}
+	excess := completed - capCompleted
+	kept := m.order[:0]
+	for _, id := range m.order {
+		entry, ok := m.jobs[id]
+		if !ok {
+			continue
+		}
+		if excess > 0 && entry.job.Status != StatusRunning {
+			delete(m.jobs, id)
+			excess--
+			continue
+		}
+		kept = append(kept, id)
+	}
+	m.order = kept
 }
 
 // List returns snapshots of all tracked jobs in creation order (running first
@@ -358,7 +413,6 @@ func killProcessGroup(cmd *exec.Cmd) {
 	pgid := cmd.Process.Pid
 	if pgid > 0 {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		return
 	}
 	_ = cmd.Process.Kill()
 }

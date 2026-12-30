@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -122,11 +123,17 @@ func cborDecodeOne(data []byte, pos, depth int) (any, int, error) {
 		if err != nil {
 			return nil, next, err
 		}
+		if val > math.MaxInt64 {
+			return nil, next, webAuthnErr("CBOR unsigned integer overflows int64")
+		}
 		return int64(val), next, nil
 	case 1: // negative int
 		val, next, err := cborReadUint(data, pos, ai)
 		if err != nil {
 			return nil, next, err
+		}
+		if val > math.MaxInt64 {
+			return nil, next, webAuthnErr("CBOR negative integer underflows int64")
 		}
 		return -1 - int64(val), next, nil
 	case 2: // byte string
@@ -306,7 +313,7 @@ func CoseKeyToPEM(cose map[any]any) (int, string, error) {
 		}
 		n := new(big.Int).SetBytes(nBytes)
 		e := new(big.Int).SetBytes(eBytes)
-		if n.BitLen() < 2048 || e.Cmp(big.NewInt(3)) < 0 || e.Bit(0) == 0 || !e.IsInt64() {
+		if n.BitLen() < 2048 || n.BitLen() > 8192 || e.Cmp(big.NewInt(3)) < 0 || e.Bit(0) == 0 || e.Cmp(big.NewInt(math.MaxInt32)) > 0 {
 			return 0, "", webAuthnErr("Invalid RS256 modulus/exponent")
 		}
 		pub := &rsa.PublicKey{N: n, E: int(e.Int64())}

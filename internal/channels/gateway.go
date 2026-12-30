@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"mime"
@@ -98,6 +99,7 @@ type threadQueue struct {
 	pending []jmap.InboundMessage
 	running bool
 	notice  bool // whether rate-limit notice has already been sent in this burst
+	cancel  context.CancelFunc
 }
 
 // ChannelGateway routes inbound messages from a MailboxTransport to serialized per-thread turns.
@@ -311,9 +313,23 @@ func (g *ChannelGateway) enqueue(ctx context.Context, msg jmap.InboundMessage) {
 		tq = &threadQueue{}
 		g.threads[msg.ThreadID] = tq
 	}
+	tq.mu.Lock()
 	g.mu.Unlock()
 
-	tq.mu.Lock()
+	if tq.running && g.guard != nil && g.guard.ClassifyMidTurn(msg.Text) == IntentAbort {
+		cancel := tq.cancel
+		tq.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		ch := msg.Channel
+		if ch == "" {
+			ch = g.channel
+		}
+		_ = g.store.MarkProcessed(ch, msg.MessageID)
+		return
+	}
+
 	tq.pending = append(tq.pending, msg)
 	shouldStart := !tq.running
 	if shouldStart {
@@ -330,15 +346,22 @@ func (g *ChannelGateway) enqueue(ctx context.Context, msg jmap.InboundMessage) {
 func (g *ChannelGateway) runThreadWorker(ctx context.Context, threadID string, tq *threadQueue) {
 	defer g.wg.Done()
 	for {
+		g.mu.Lock()
 		tq.mu.Lock()
-		if len(tq.pending) == 0 {
+		if ctx.Err() != nil || len(tq.pending) == 0 {
 			tq.running = false
+			tq.cancel = nil
+			if g.threads[threadID] == tq {
+				delete(g.threads, threadID)
+			}
 			tq.mu.Unlock()
+			g.mu.Unlock()
 			return
 		}
 		msg := tq.pending[0]
 		tq.pending = tq.pending[1:]
 		tq.mu.Unlock()
+		g.mu.Unlock()
 
 		g.processMessage(ctx, threadID, tq, msg)
 	}
@@ -398,8 +421,19 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	prompt := FormatInboundPrompt(msg, downloaded, skipped, isFirstTurn)
 	start := time.Now()
 
-	stopAck := g.startAckTimer(ctx, threadID, msg.MessageID, sender, subject, sessionID)
-	resp, turnErr := g.handler(ctx, TurnRequest{
+	turnCtx, turnCancel := context.WithCancel(ctx)
+	tq.mu.Lock()
+	tq.cancel = turnCancel
+	tq.mu.Unlock()
+	defer func() {
+		tq.mu.Lock()
+		tq.cancel = nil
+		tq.mu.Unlock()
+		turnCancel()
+	}()
+
+	stopAck := g.startAckTimer(turnCtx, threadID, msg.MessageID, sender, subject, sessionID)
+	resp, turnErr := g.handler(turnCtx, TurnRequest{
 		Channel:            ch,
 		ThreadID:           threadID,
 		SessionID:          sessionID,
@@ -416,6 +450,23 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	elapsed := time.Since(start)
 
 	if turnErr != nil {
+		if ctx.Err() != nil {
+			// Graceful shutdown: leave inbound_messages.status = 'queued' for retry on restart.
+			log.Printf("channels: turn canceled during shutdown for thread %s message %s; keeping queued", threadID, msg.MessageID)
+			if existing != nil {
+				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+			}
+			return
+		}
+		if errors.Is(turnErr, context.Canceled) && turnCtx.Err() != nil {
+			// Mid-turn user abort via ClassifyMidTurn.
+			log.Printf("channels: turn aborted by user for thread %s message %s", threadID, msg.MessageID)
+			_ = g.store.MarkProcessed(ch, msg.MessageID)
+			if existing != nil {
+				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+			}
+			return
+		}
 		log.Printf("channels: turn failed for thread %s message %s: %v", threadID, msg.MessageID, turnErr)
 		_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
 		if existing != nil {
@@ -465,10 +516,12 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		_ = g.store.RecordOutbound(ch, threadID, msg.MessageID, providerID)
 	}
 
+	// Commit processed state locally before best-effort JMAP mark_processed to avoid
+	// duplicate replies if the process dies or JMAP fails after SendReply succeeded.
+	_ = g.store.MarkProcessed(ch, msg.MessageID)
 	if err := g.transport.MarkProcessed(ctx, msg); err != nil {
 		log.Printf("channels: mark_processed failed for %s: %v", msg.MessageID, err)
 	}
-	_ = g.store.MarkProcessed(ch, msg.MessageID)
 
 	if newSessionID != "" || isFirstTurn {
 		_, _ = g.store.UpsertThread(ch, threadID, newSessionID, title, msg.MessageID, sender, "idle")
@@ -517,7 +570,11 @@ func (g *ChannelGateway) threadScratchDir(threadID string) string {
 	if safe == "" || safe == "attachment" {
 		safe = "thread"
 	}
-	return filepath.Join(g.cfg.Cwd, ".quartz_inbound", safe)
+	base := g.cfg.Cwd
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		base = home
+	}
+	return filepath.Join(base, ".quartz", "scratch", "inbound", safe)
 }
 
 func (g *ChannelGateway) startAckTimer(
@@ -653,6 +710,14 @@ func (g *ChannelGateway) downloadAttachments(ctx context.Context, msg jmap.Inbou
 		if saved == "" {
 			skipped = append(skipped, fmt.Sprintf("%s (skipped or exceeds size limit)", att.Filename))
 			continue
+		}
+		if g.cfg.MaxAttachmentBytes > 0 {
+			if info, statErr := os.Stat(saved); statErr == nil && !info.IsDir() && info.Size() > g.cfg.MaxAttachmentBytes {
+				_ = os.Remove(saved)
+				limitMB := float64(g.cfg.MaxAttachmentBytes) / (1024 * 1024)
+				skipped = append(skipped, fmt.Sprintf("%s (exceeds %.0f MB limit)", att.Filename, limitMB))
+				continue
+			}
 		}
 		downloaded = append(downloaded, saved)
 

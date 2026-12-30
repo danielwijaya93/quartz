@@ -85,6 +85,7 @@ type Client struct {
 	alive                  bool
 	readerDone             chan struct{}
 	stderrDone             chan struct{}
+	waitDone               chan struct{}
 	pending                map[string]chan rpcResponse
 	pendingPermissions     map[string]map[string]pendingPerm
 	cancelTimedOutSessions map[string]bool
@@ -203,6 +204,7 @@ func (c *Client) Start(ctx context.Context) error {
 
 	readerDone := make(chan struct{})
 	stderrDone := make(chan struct{})
+	waitDone := make(chan struct{})
 
 	c.mu.Lock()
 	c.cmd = cmd
@@ -210,8 +212,13 @@ func (c *Client) Start(ctx context.Context) error {
 	c.alive = true
 	c.readerDone = readerDone
 	c.stderrDone = stderrDone
+	c.waitDone = waitDone
 	c.mu.Unlock()
 
+	go func() {
+		defer close(waitDone)
+		_ = cmd.Wait()
+	}()
 	go c.stderrLoop(stderr, stderrDone)
 	go c.readLoop(stdout, readerDone, cmd)
 	return nil
@@ -228,8 +235,10 @@ func (c *Client) Close() error {
 	c.alive = false
 	readerDone := c.readerDone
 	stderrDone := c.stderrDone
+	waitDone := c.waitDone
 	c.readerDone = nil
 	c.stderrDone = nil
+	c.waitDone = nil
 
 	pending := c.pending
 	c.pending = make(map[string]chan rpcResponse)
@@ -251,19 +260,15 @@ func (c *Client) Close() error {
 		pgid := cmd.Process.Pid
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
 
-		exited := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(exited)
-		}()
-
-		select {
-		case <-exited:
-		case <-time.After(3 * time.Second):
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		if waitDone != nil {
 			select {
-			case <-exited:
-			case <-time.After(2 * time.Second):
+			case <-waitDone:
+			case <-time.After(3 * time.Second):
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+				select {
+				case <-waitDone:
+				case <-time.After(2 * time.Second):
+				}
 			}
 		}
 	}
@@ -409,7 +414,10 @@ func (c *Client) handleNotification(method string, params map[string]any) {
 
 func (c *Client) handleReverse(rawID any, method string, params map[string]any) {
 	if method == "session/request_permission" {
-		result := c.answerPermission(rawID, params)
+		result, shouldReply := c.answerPermission(rawID, params)
+		if !shouldReply {
+			return
+		}
 		_ = c.sendObj(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      rawID,
@@ -427,7 +435,7 @@ func (c *Client) handleReverse(rawID any, method string, params map[string]any) 
 	})
 }
 
-func (c *Client) answerPermission(rawID any, params map[string]any) map[string]any {
+func (c *Client) answerPermission(rawID any, params map[string]any) (map[string]any, bool) {
 	sessionID := asString(params["sessionId"])
 	toolCall := asMap(params["toolCall"])
 	toolCallID := asString(toolCall["toolCallId"])
@@ -477,15 +485,22 @@ func (c *Client) answerPermission(rawID any, params map[string]any) map[string]a
 		}()
 	}
 
+	shouldReply := false
 	c.mu.Lock()
 	if m := c.pendingPermissions[sessionID]; m != nil {
-		delete(m, idKey)
+		if _, exists := m[idKey]; exists {
+			delete(m, idKey)
+			shouldReply = true
+		}
 		if len(m) == 0 {
 			delete(c.pendingPermissions, sessionID)
 		}
 	}
 	c.mu.Unlock()
-	return decision.ToWire()
+	if !shouldReply {
+		return nil, false
+	}
+	return decision.ToWire(), true
 }
 
 func (c *Client) cancelPendingPermissions(sessionID string) {
@@ -799,10 +814,8 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, blocks []map[stri
 				return "", resp.err
 			}
 			stopReason := extractStopReason(resp.result)
-			if stopReason == "cancelled" || errors.Is(origErr, context.Canceled) {
-				if stopReason != "" {
-					return stopReason, nil
-				}
+			if errors.Is(origErr, context.Canceled) && stopReason != "" {
+				return stopReason, nil
 			}
 			return stopReason, origErr
 		case <-timer.C:

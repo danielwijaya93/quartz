@@ -70,17 +70,17 @@ func ChannelDoctor(ctx context.Context, opts ChannelDoctorOptions, out io.Writer
 
 	transport := strings.ToLower(strings.TrimSpace(opts.Transport))
 	if transport == "" {
+		transport = strings.ToLower(strings.TrimSpace(os.Getenv("QUARTZ_CHANNEL_TRANSPORT")))
+	}
+	if transport == "" {
 		switch {
 		case proxySocket != "":
 			transport = "mailbox-proxy"
 		case jmapURL != "":
 			transport = "jmap"
 		default:
-			transport = strings.ToLower(strings.TrimSpace(os.Getenv("QUARTZ_CHANNEL_TRANSPORT")))
+			transport = "jmap"
 		}
-	}
-	if transport == "" {
-		transport = "jmap"
 	}
 
 	headerParts := []string{"transport=" + transport}
@@ -141,8 +141,12 @@ func checkStateDB(report *Report, dbPath string) {
 	}
 
 	dsn := dbPath
-	if !strings.Contains(dsn, "?") {
-		dsn += "?_pragma=busy_timeout(2000)&mode=ro"
+	if !strings.HasPrefix(dsn, "file:") {
+		parts := strings.Split(dbPath, "/")
+		for i, p := range parts {
+			parts[i] = url.PathEscape(p)
+		}
+		dsn = "file:" + strings.Join(parts, "/") + "?_pragma=busy_timeout(2000)&_pragma=query_only(ON)&mode=ro"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -269,11 +273,12 @@ func checkJMAPTransport(
 	defer cancel()
 
 	client := jmap.New(jmap.Config{
-		ServerURL:   rawURL,
-		Username:    username,
-		Password:    pw,
-		SelfAddress: inbox,
-		VerifyTLS:   verifyTLS,
+		ServerURL:          rawURL,
+		Username:           username,
+		Password:           pw,
+		SelfAddress:        inbox,
+		VerifyTLS:          verifyTLS,
+		InsecureSkipVerify: !verifyTLS,
 	})
 	session, err := client.DiscoverSession(callCtx)
 	if err != nil {

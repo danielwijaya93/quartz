@@ -108,6 +108,7 @@ func buildTransport(tf transportFlags, inbox string, stderr io.Writer) (MailboxT
 			MaxAttachmentBytes:        maxBytes,
 			MaxInboundAttachmentBytes: maxBytes,
 			VerifyTLS:                 !tf.insecureTLS,
+			InsecureSkipVerify:        tf.insecureTLS,
 		}), nil
 	default:
 		return nil, fmt.Errorf("unsupported transport %q (choose 'jmap' or 'mailbox-proxy')", transport)

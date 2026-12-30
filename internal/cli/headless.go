@@ -19,7 +19,9 @@ import (
 	"github.com/danielwijaya93/quartz/internal/auth"
 	"github.com/danielwijaya93/quartz/internal/core"
 	"github.com/danielwijaya93/quartz/internal/kernel"
+	"github.com/danielwijaya93/quartz/internal/mcp"
 	"github.com/danielwijaya93/quartz/internal/providers"
+	"github.com/danielwijaya93/quartz/internal/tools"
 )
 
 // HeadlessJSONOutput is emitted to stdout when --json is passed to RunHeadless.
@@ -34,9 +36,11 @@ type headlessDeps struct {
 	provider     core.LLMProvider
 	exec         core.CellExecutor
 	acpRunner    core.ACPRunner
+	mcpPool      *mcp.Pool
 	sessionsDir  string
 	settingsPath string
 	authPath     string
+	homeDir      string
 }
 
 type stringSliceFlag []string
@@ -248,6 +252,28 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 	}
 	defer session.Unlock()
 
+	// Re-read messages after acquiring the lock so resumed turns never see stale state.
+	if isResumed && !flags.fork {
+		if reloaded, reloadedMsgs, loadErr := core.LoadSession(session.ID, sessionsDir); loadErr == nil {
+			session = reloaded
+			messages = reloadedMsgs
+		}
+	}
+	// Never carry persisted leading RoleSystem messages into the live loop;
+	// a fresh system prompt is passed via LoopConfig.SystemPrompt.
+	for len(messages) > 0 && messages[0].Role == core.RoleSystem {
+		messages = messages[1:]
+	}
+
+	homeDir := strings.TrimSpace(deps.homeDir)
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	scratchDir := ""
+	if homeDir != "" {
+		scratchDir = filepath.Join(homeDir, ".quartz", "scratch", session.ID)
+	}
+
 	providerName := firstNonEmpty(flags.provider, session.Provider, settings.DefaultProvider)
 	modelName := firstNonEmpty(flags.model, session.Model, settings.DefaultModel)
 	effort := firstNonEmpty(flags.effort, session.Effort, settings.DefaultEffort)
@@ -268,15 +294,29 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 
 	var streamed strings.Builder
 	endsWithNewline := true
+	needTurnSep := false
 	observer := &core.TurnObserver{
 		OnTextDelta: func(delta string) {
 			if delta == "" {
 				return
 			}
+			if needTurnSep && streamed.Len() > 0 && !endsWithNewline {
+				streamed.WriteByte('\n')
+				if !flags.jsonOut {
+					_, _ = io.WriteString(stdout, "\n")
+				}
+				endsWithNewline = true
+			}
+			needTurnSep = false
 			streamed.WriteString(delta)
 			if !flags.jsonOut {
 				_, _ = io.WriteString(stdout, delta)
 				endsWithNewline = strings.HasSuffix(delta, "\n")
+			}
+		},
+		OnToolCall: func(_, _ string) {
+			if streamed.Len() > 0 {
+				needTurnSep = true
 			}
 		},
 	}
@@ -333,6 +373,7 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 
 	// Standard LLM agent loop mode.
 	llm := deps.provider
+	maxContextTokens := core.DefaultMaxContextTokens
 	if llm == nil {
 		store := auth.NewStore(deps.authPath)
 		reg := providers.NewRegistry(settings, store)
@@ -349,6 +390,9 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 		if effort == "" {
 			effort = reg.ResolveEffort(providerName, "")
 		}
+		if ct := reg.ResolveContextTokens(providerName, modelName); ct > 0 {
+			maxContextTokens = ct
+		}
 	} else if modelName == "" {
 		modelName = "mock"
 	}
@@ -362,14 +406,95 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 	}
 
 	exec := deps.exec
+	var (
+		toolReg  core.ToolRegistry
+		toolDefs []core.ToolDef
+	)
 	if exec == nil {
 		runner := kernel.NewRunner(kernel.RunnerConfig{
-			CWD:       cwd,
-			SessionID: session.ID,
-			PythonCmd: settings.PythonBin,
+			CWD:        cwd,
+			ScratchDir: scratchDir,
+			SessionID:  session.ID,
+			PythonCmd:  settings.PythonBin,
 		})
 		exec = &kernelAdapter{runner: runner, cwd: cwd}
+		reg := tools.DefaultRegistry(tools.Options{
+			Cwd:        cwd,
+			ScratchDir: scratchDir,
+			Kernel:     runner,
+		})
+		toolReg = reg
+		toolDefs = reg.Defs()
 	}
+
+	mcpPool := deps.mcpPool
+	if mcpPool == nil && deps.provider == nil && homeDir != "" {
+		if mcpCfgs, mcpErr := mcp.LoadConfig(homeDir, cwd); mcpErr == nil && len(mcpCfgs) > 0 {
+			mcpPool = mcp.NewPool(mcpCfgs)
+			defer func() { _ = mcpPool.Close() }()
+		}
+	}
+	var (
+		extraToolHandler func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error)
+		mcpSummary       string
+	)
+	if mcpPool != nil {
+		if specs, listErr := mcpPool.ListAllTools(ctx); listErr == nil && len(specs) > 0 {
+			if len(toolDefs) == 0 {
+				toolDefs = append([]core.ToolDef{}, core.DefaultTools()...)
+			}
+			toolMap := make(map[string]mcp.ToolSpec, len(specs))
+			var summaryLines []string
+			for _, sp := range specs {
+				safeName := mcpToolName(sp.Server, sp.Name)
+				toolMap[safeName] = sp
+				params := sp.InputSchema
+				if params == nil {
+					params = map[string]any{"type": "object", "properties": map[string]any{}}
+				}
+				toolDefs = append(toolDefs, core.ToolDef{
+					Type: "function",
+					Function: core.ToolFunctionDef{
+						Name:        safeName,
+						Description: sp.Description,
+						Parameters:  params,
+					},
+				})
+				summaryLines = append(summaryLines, fmt.Sprintf("- `%s` (%s/%s): %s", safeName, sp.Server, sp.Name, sp.Description))
+			}
+			mcpSummary = strings.Join(summaryLines, "\n")
+			extraToolHandler = func(ctx context.Context, name, rawArgs string) (core.CellResult, bool, error) {
+				sp, ok := toolMap[name]
+				if !ok {
+					return core.CellResult{}, false, nil
+				}
+				var parsed map[string]any
+				if strings.TrimSpace(rawArgs) != "" {
+					if err := json.Unmarshal([]byte(rawArgs), &parsed); err != nil {
+						return core.CellResult{OK: false, Stderr: "invalid JSON arguments: " + err.Error()}, true, nil
+					}
+				}
+				callRes, err := mcpPool.CallTool(ctx, sp.Server, sp.Name, parsed)
+				if err != nil {
+					return core.CellResult{OK: false, Stderr: err.Error()}, true, nil
+				}
+				if callRes.IsError {
+					return core.CellResult{OK: false, Stderr: callRes.Text}, true, nil
+				}
+				return core.CellResult{OK: true, Stdout: callRes.Text}, true, nil
+			}
+		}
+	}
+
+	systemPrompt := core.BuildSystemPrompt(core.PromptOptions{
+		Cwd:             cwd,
+		ScratchDir:      scratchDir,
+		Channel:         "headless",
+		MCPToolsSummary: mcpSummary,
+		HomeDir:         homeDir,
+		AgentsProfile:   settings.AgentsProfile,
+		NoMeter:         flags.noMeter,
+	})
 
 	maxTurns := flags.maxTurns
 	if maxTurns <= 0 {
@@ -377,17 +502,22 @@ func runHeadlessWith(args []string, stdout, stderr io.Writer, stdin io.Reader, d
 	}
 	loopCfg := core.LoopConfig{
 		Model:                modelName,
+		SystemPrompt:         systemPrompt,
+		Tools:                toolDefs,
+		ToolRegistry:         toolReg,
 		MaxTurns:             maxTurns,
+		MaxContextTokens:     maxContextTokens,
 		CompactReserveTokens: settings.CompactReserveTokens,
 		KeepRecentTokens:     settings.KeepRecentTokens,
 		Stream:               true,
 		Effort:               effort,
 		Observer:             observer,
+		ExtraToolHandler:     extraToolHandler,
 	}
 
 	res, runErr := core.AgentLoop(ctx, llm, exec, messages, loopCfg)
 	if len(res.Messages) > 0 {
-		_ = session.SaveMessages(res.Messages, false)
+		_ = session.SaveMessages(res.Messages, res.Compacted)
 	}
 	if res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.CachedTokens > 0 {
 		_ = session.SaveUsage(map[string]int{
@@ -429,6 +559,21 @@ func writeJSONOutput(stdout, stderr io.Writer, out HeadlessJSONOutput) int {
 		return 1
 	}
 	return 0
+}
+
+func mcpToolName(server, tool string) string {
+	clean := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	return "mcp__" + clean(server) + "__" + clean(tool)
 }
 
 func firstNonEmpty(vals ...string) string {

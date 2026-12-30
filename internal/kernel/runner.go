@@ -130,7 +130,7 @@ func (r *Runner) ExecCell(ctx context.Context, code string, opts ExecOptions) (*
 		return nil, err
 	}
 
-	sidecarDir, err := os.MkdirTemp("", "quartz-cell-sidecar-*")
+	sidecarDir, err := os.MkdirTemp(resolveTempDir(), "quartz-cell-sidecar-*")
 	if err != nil {
 		return nil, fmt.Errorf("kernel: create sidecar dir: %w", err)
 	}
@@ -155,15 +155,50 @@ func (r *Runner) ExecCell(ctx context.Context, code string, opts ExecOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	res.Attachments = readAttachmentSidecar(attachFile)
-	res.Images = readImageSidecar(imageFile)
+	res.Attachments, err = readAttachmentSidecar(attachFile)
+	if err != nil {
+		res.Stderr = appendSidecarWarning(res.Stderr, "attachment sidecar read error: "+err.Error())
+	}
+	res.Images, err = readImageSidecar(imageFile)
+	if err != nil {
+		res.Stderr = appendSidecarWarning(res.Stderr, "image sidecar read error: "+err.Error())
+	}
 	return res, nil
 }
 
-func readAttachmentSidecar(path string) []string {
+func appendSidecarWarning(stderr, msg string) string {
+	if stderr == "" {
+		return "[kernel warning] " + msg
+	}
+	return strings.TrimRight(stderr, "\n") + "\n[kernel warning] " + msg
+}
+
+func resolveTempDir() string {
+	if td := strings.TrimSpace(os.Getenv("TMPDIR")); td != "" {
+		if info, err := os.Stat(td); err == nil && info.IsDir() {
+			return td
+		}
+	}
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		cand := filepath.Join(prefix, "tmp")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+	}
+	const termuxTmp = "/data/data/com.termux/files/usr/tmp"
+	if info, err := os.Stat(termuxTmp); err == nil && info.IsDir() {
+		return termuxTmp
+	}
+	return os.TempDir()
+}
+
+func readAttachmentSidecar(path string) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 
@@ -182,13 +217,19 @@ func readAttachmentSidecar(path string) []string {
 			out = append(out, entry.Path)
 		}
 	}
-	return out
+	if err := scanner.Err(); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
-func readImageSidecar(path string) []ImageOutput {
+func readImageSidecar(path string) ([]ImageOutput, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 
@@ -205,7 +246,10 @@ func readImageSidecar(path string) []ImageOutput {
 			out = append(out, img)
 		}
 	}
-	return out
+	if err := scanner.Err(); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 // ExecBash runs a shell command in its own process group with timeout kill and
@@ -255,7 +299,7 @@ func (r *Runner) runSubprocess(
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.CommandContext(execCtx, argv[0], argv[1:]...)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -268,30 +312,22 @@ func (r *Runner) runSubprocess(
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		killProcessGroup(cmd.Process.Pid)
+		return nil
+	}
 
 	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("kernel: start %s: %w", argv[0], err)
-	}
-
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- cmd.Wait()
-	}()
-
-	var (
-		waitErr  error
-		timedOut bool
-	)
-	select {
-	case waitErr = <-waitDone:
-	case <-execCtx.Done():
-		timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
-		killProcessGroup(cmd.Process.Pid)
-		// Always wait to reap the child process cleanly (zero zombies).
-		waitErr = <-waitDone
-	}
+	waitErr := cmd.Run()
 	duration := time.Since(start)
+	timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
+	if waitErr != nil && !timedOut && cmd.Process == nil {
+		return nil, fmt.Errorf("kernel: start %s: %w", argv[0], waitErr)
+	}
 
 	exitCode := 0
 	if waitErr != nil {
@@ -365,5 +401,14 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 func (t *tailBuffer) StringAndTruncated() (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.buf.String(), t.truncated
+	b := t.buf.Bytes()
+	if t.truncated {
+		// Advance past any leading UTF-8 continuation bytes so we never split a rune.
+		i := 0
+		for i < len(b) && (b[i]&0xC0) == 0x80 {
+			i++
+		}
+		b = b[i:]
+	}
+	return string(b), t.truncated
 }

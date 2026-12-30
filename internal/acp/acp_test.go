@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -716,14 +717,56 @@ func TestCancelPromptReleasesLock(t *testing.T) {
 	started := time.Now()
 	res, err := m.RunPrompt(ctx, "cancel-sess", "", textBlocks("count slowly"), nil, nil)
 	elapsed := time.Since(started)
-	if err != nil && res.StopReason != "cancelled" {
-		t.Fatalf("unexpected error: %v", err)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 	if res.StopReason != "cancelled" {
 		t.Fatalf("expected stopReason=cancelled, got %q", res.StopReason)
 	}
 	if elapsed > 5*time.Second {
 		t.Fatalf("cancel took too long: %v", elapsed)
+	}
+}
+
+func TestEmptySessionIDNoDefaultContamination(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	m := newTestManager(t, "echo", nil)
+	r1, err := m.RunPrompt(ctx, "", "", textBlocks("first"), nil, nil)
+	if err != nil {
+		t.Fatalf("first RunPrompt: %v", err)
+	}
+	r2, err := m.RunPrompt(ctx, "", "", textBlocks("second"), nil, nil)
+	if err != nil {
+		t.Fatalf("second RunPrompt: %v", err)
+	}
+	if r1.SessionID == "" || r2.SessionID == "" {
+		t.Fatalf("expected non-empty session IDs, got %q and %q", r1.SessionID, r2.SessionID)
+	}
+	if r1.SessionID == r2.SessionID {
+		t.Fatalf("expected distinct sessions for empty sessionID calls, both got %q", r1.SessionID)
+	}
+	m.stateMu.Lock()
+	_, hasDefault := m.sessions["__default__"]
+	m.stateMu.Unlock()
+	if hasDefault {
+		t.Fatalf("unexpected __default__ key in manager sessions")
+	}
+}
+
+func TestTruncateRunesUTF8(t *testing.T) {
+	in := "héllo🌍wörld"
+	got, truncated := truncateRunes(in, 6)
+	if !truncated {
+		t.Fatalf("expected truncated=true")
+	}
+	if got != "héllo🌍" {
+		t.Fatalf("unexpected rune truncation: %q", got)
+	}
+	same, truncated := truncateRunes(in, 50)
+	if truncated || same != in {
+		t.Fatalf("expected unchanged string, got %q (truncated=%v)", same, truncated)
 	}
 }
 

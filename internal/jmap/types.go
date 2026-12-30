@@ -22,8 +22,9 @@ const (
 	maxChangesPages    = 10
 	emailGetChunkSize  = 50
 	maxReferencesLen   = 20
-	maxRedirects       = 5
-	maxThreadMetaCache = 500
+	maxRedirects         = 5
+	maxResponseBodyBytes = 32 * 1024 * 1024
+	maxThreadMetaCache   = 500
 	maxRecentSentIDs   = 200
 )
 
@@ -115,6 +116,7 @@ type Config struct {
 	SSEPingSeconds            int
 	CatchupPageSize           int
 	VerifyTLS                 bool
+	InsecureSkipVerify        bool
 	HTTPClient                *http.Client
 }
 

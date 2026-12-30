@@ -248,8 +248,8 @@ func (m *PickerModal) RenderWithCursor(width int) (lines []string, cursorRow, cu
 			if opt.Detail != "" {
 				hasDetails = true
 			}
-			if len(opt.Label) > labelW {
-				labelW = len(opt.Label)
+			if cw := CellWidth(opt.Label); cw > labelW {
+				labelW = cw
 			}
 		}
 		if hasDetails && labelW+3 < pickerLabelMinWidth {
@@ -267,7 +267,9 @@ func (m *PickerModal) RenderWithCursor(width int) (lines []string, cursorRow, cu
 			}
 			labelCol := opt.Label
 			if hasDetails {
-				labelCol = fmt.Sprintf("%-*s", labelW, opt.Label)
+				if pad := labelW - CellWidth(opt.Label); pad > 0 {
+					labelCol = opt.Label + strings.Repeat(" ", pad)
+				}
 			}
 			var row strings.Builder
 			row.WriteString("  ")
@@ -285,7 +287,7 @@ func (m *PickerModal) RenderWithCursor(width int) (lines []string, cursorRow, cu
 				row.WriteString(opt.Detail)
 				row.WriteString("\x1b[0m")
 			}
-			lines = append(lines, row.String())
+			lines = append(lines, ClipCells(row.String(), width))
 		}
 		if end < total {
 			lines = append(lines, fmt.Sprintf("    \x1b[2m↓ %d more\x1b[0m", total-end))

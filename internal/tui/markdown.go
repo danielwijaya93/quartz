@@ -276,29 +276,57 @@ func formatInlineMarkdown(s string, pal Palette) string {
 	return b.String()
 }
 
-// wrapANSI wraps text containing ANSI escape sequences on word boundaries to width cells.
+// wrapANSI wraps text containing ANSI escape sequences on word boundaries to width cells,
+// preserving leading indentation and active SGR escape state across wrapped lines.
 func wrapANSI(s string, width int) []string {
 	if width <= 0 || CellWidth(s) <= width {
 		return []string{s}
 	}
-	words := strings.Fields(s)
+	trimmedLeft := strings.TrimLeft(s, " \t")
+	indent := s[:len(s)-len(trimmedLeft)]
+	words := strings.Fields(trimmedLeft)
 	if len(words) == 0 {
 		return []string{""}
 	}
+	indentW := CellWidth(indent)
 	var lines []string
-	cur := words[0]
-	curW := CellWidth(cur)
+	cur := indent + words[0]
+	curW := indentW + CellWidth(words[0])
+	activeSGR := updateSGRState("", words[0])
+
 	for _, w := range words[1:] {
 		ww := CellWidth(w)
 		if curW+1+ww <= width {
 			cur += " " + w
 			curW += 1 + ww
+			activeSGR = updateSGRState(activeSGR, w)
 		} else {
+			if activeSGR != "" {
+				cur += ansiReset
+			}
 			lines = append(lines, cur)
-			cur = w
-			curW = ww
+			cur = indent + activeSGR + w
+			curW = indentW + ww
+			activeSGR = updateSGRState(activeSGR, w)
 		}
 	}
 	lines = append(lines, cur)
 	return lines
+}
+
+// updateSGRState tracks the last non-reset CSI SGR sequence active at the end of s.
+func updateSGRState(cur, s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return cur
+	}
+	for _, m := range ansiEscapeRe.FindAllString(s, -1) {
+		if strings.HasPrefix(m, "\x1b[") && strings.HasSuffix(m, "m") {
+			if m == "\x1b[0m" || m == "\x1b[m" {
+				cur = ""
+			} else {
+				cur = m
+			}
+		}
+	}
+	return cur
 }

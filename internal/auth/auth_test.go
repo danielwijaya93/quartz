@@ -201,3 +201,26 @@ func TestLoadAndSaveSettings(t *testing.T) {
 		t.Fatalf("custom provider lost: %+v", reloaded.CustomProviders)
 	}
 }
+
+func TestCorruptAuthJSONFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.json")
+	corrupt := []byte("{not valid json")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatalf("write corrupt auth.json: %v", err)
+	}
+	store := NewStore(path)
+	if _, err := store.LoadAll(); err == nil {
+		t.Fatalf("expected error from LoadAll on corrupt auth.json")
+	}
+	if err := store.Set("openai", Credentials{APIKey: "sk-test"}); err == nil {
+		t.Fatalf("expected error from Set on corrupt auth.json")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read auth.json after failed Set: %v", err)
+	}
+	if string(after) != string(corrupt) {
+		t.Fatalf("corrupt auth.json was overwritten: got %q", string(after))
+	}
+}

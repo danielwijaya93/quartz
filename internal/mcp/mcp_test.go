@@ -509,3 +509,78 @@ func TestPool(t *testing.T) {
 		t.Fatalf("pool Close: %v", err)
 	}
 }
+
+func TestPoolCallToolRetryOnEOF(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": ProtocolVersion,
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "flaky", "version": "1"},
+				},
+			})
+			return
+		}
+		if req.Method == "tools/call" {
+			if calls.Add(1) == 1 {
+				// Simulate sudden EOF on first tool call.
+				hj, ok := w.(http.Hijacker)
+				if ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "recovered"}},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	pool := NewPool(map[string]ServerConfig{
+		"flaky": {
+			Name:      "flaky",
+			Transport: "http",
+			URL:       srv.URL,
+			TimeoutS:  5,
+		},
+	})
+	defer pool.Close()
+
+	res, err := pool.CallTool(context.Background(), "flaky", "ping", nil)
+	if err != nil {
+		t.Fatalf("expected retry to succeed after EOF, got err: %v", err)
+	}
+	if res.Text != "recovered" {
+		t.Fatalf("unexpected text: %q", res.Text)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 tool calls (1 EOF + 1 retry), got %d", calls.Load())
+	}
+}

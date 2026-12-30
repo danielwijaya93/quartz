@@ -418,6 +418,7 @@ func sendSMTP(cfg map[string]any, subject, body string) error {
 		if err != nil {
 			return err
 		}
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 		client, err = smtp.NewClient(conn, host)
 		if err != nil {
 			_ = conn.Close()
@@ -428,6 +429,7 @@ func sendSMTP(cfg map[string]any, subject, body string) error {
 		if err != nil {
 			return err
 		}
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 		client, err = smtp.NewClient(conn, host)
 		if err != nil {
 			_ = conn.Close()

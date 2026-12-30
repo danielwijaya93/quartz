@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielwijaya93/quartz/internal/auth"
 	"github.com/danielwijaya93/quartz/internal/core"
+	"github.com/danielwijaya93/quartz/internal/providers"
 )
 
 // SlashContext holds the mutable session state shared between HandleSlashCommand
@@ -145,7 +146,7 @@ func HandleSlashCommand(line string, sctx *SlashContext) (handled bool, output s
 		return true, "Goodbye.", true
 
 	default:
-		return true, fmt.Sprintf("Unknown command: %s. Type /help for available commands.", parts[0]), false
+		return false, "", false
 	}
 }
 
@@ -229,6 +230,22 @@ func handleLogout(arg string, sctx *SlashContext) string {
 	return fmt.Sprintf("Removed stored credentials for %s.", provider)
 }
 
+func splitKnownProviderModel(raw string) (provider, model string, ok bool) {
+	p, m, hasSlash := strings.Cut(raw, "/")
+	if !hasSlash {
+		return "", raw, false
+	}
+	p = strings.TrimSpace(p)
+	m = strings.TrimSpace(m)
+	if p == "" || m == "" {
+		return "", raw, false
+	}
+	if _, known := providers.DefaultProviders()[strings.ToLower(p)]; known {
+		return strings.ToLower(p), m, true
+	}
+	return "", raw, false
+}
+
 func handleModel(arg string, sctx *SlashContext) string {
 	if arg == "" {
 		cur := formatModel(sctx.Provider, sctx.Model)
@@ -241,9 +258,9 @@ func handleModel(arg string, sctx *SlashContext) string {
 		effort = strings.ToLower(tokens[len(tokens)-1])
 		model = strings.Join(tokens[:len(tokens)-1], " ")
 	}
-	if p, m, ok := strings.Cut(model, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
-		provider = strings.TrimSpace(p)
-		model = strings.TrimSpace(m)
+	if p, m, ok := splitKnownProviderModel(model); ok {
+		provider = p
+		model = m
 	}
 	sctx.Provider = provider
 	sctx.Model = model
@@ -265,13 +282,13 @@ func handleModel(arg string, sctx *SlashContext) string {
 func handleEffort(arg string, sctx *SlashContext) string {
 	if arg == "" {
 		if sctx.Effort == "" {
-			return "Current effort: (default)\nSupported: low, medium, high, max"
+			return "Current effort: (default)\nSupported: low, medium, high, xhigh, max"
 		}
-		return fmt.Sprintf("Current effort: %s\nSupported: low, medium, high, max", sctx.Effort)
+		return fmt.Sprintf("Current effort: %s\nSupported: low, medium, high, xhigh, max", sctx.Effort)
 	}
 	val := strings.ToLower(strings.TrimSpace(arg))
 	if !isValidEffort(val) {
-		return fmt.Sprintf("Invalid effort %q. Expected: low, medium, high, or max.", arg)
+		return fmt.Sprintf("Invalid effort %q. Expected: low, medium, high, xhigh, or max.", arg)
 	}
 	sctx.Effort = val
 	if sctx.Session != nil {
@@ -387,16 +404,16 @@ func handleSettings(arg string, sctx *SlashContext) string {
 	case "provider", "default_provider":
 		s.DefaultProvider = val
 	case "model", "default_model":
-		if p, m, ok := strings.Cut(val, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
-			s.DefaultProvider = strings.TrimSpace(p)
-			s.DefaultModel = strings.TrimSpace(m)
+		if p, m, ok := splitKnownProviderModel(val); ok {
+			s.DefaultProvider = p
+			s.DefaultModel = m
 		} else {
 			s.DefaultModel = val
 		}
 	case "effort", "default_effort":
 		v := strings.ToLower(val)
 		if !isValidEffort(v) {
-			return fmt.Sprintf("Invalid effort %q. Expected: low, medium, high, or max.", val)
+			return fmt.Sprintf("Invalid effort %q. Expected: low, medium, high, xhigh, or max.", val)
 		}
 		s.DefaultEffort = v
 	default:
@@ -727,11 +744,12 @@ func handleAttach(arg string, sctx *SlashContext) string {
 }
 
 func handleHelpers(sctx *SlashContext) string {
+	homeDir, _ := os.UserHomeDir()
 	cwd := ""
 	if sctx != nil {
 		cwd = sctx.Cwd
 	}
-	return core.FormatHelpersForPrompt(false, "", cwd)
+	return core.FormatHelpersForPrompt(false, homeDir, cwd)
 }
 
 func handleJobs(sctx *SlashContext) string {

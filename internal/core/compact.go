@@ -188,10 +188,11 @@ func stripReasoning(messages []Message) []Message {
 func serializeForSummary(messages []Message) string {
 	var lines []string
 	truncate := func(s string, max int) string {
-		if len(s) <= max {
+		r := []rune(s)
+		if len(r) <= max {
 			return s
 		}
-		return s[:max]
+		return string(r[:max])
 	}
 	for _, m := range messages {
 		if m.Role == RoleAssistant && len(m.ToolCalls) > 0 {
@@ -266,8 +267,12 @@ func CompactMessages(
 	if err != nil {
 		return clearedOnly(), err
 	}
+	summaryText := strings.TrimSpace(resp.Text)
+	if summaryText == "" {
+		return clearedOnly(), nil
+	}
 
-	header := TextMessage(RoleUser, fmt.Sprintf("%s\n\n%s", compactionSummaryMarker, strings.TrimSpace(resp.Text)))
+	header := TextMessage(RoleUser, fmt.Sprintf("%s\n\n%s", compactionSummaryMarker, summaryText))
 	newMsgs := make([]Message, 0, 1+len(recent))
 	newMsgs = append(newMsgs, header)
 	newMsgs = append(newMsgs, recent...)

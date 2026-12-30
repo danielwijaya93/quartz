@@ -17,6 +17,9 @@ VERSION="${VERSION:-latest}"
 IS_TERMUX=0
 if [ -n "${TERMUX_VERSION:-}" ]; then
   IS_TERMUX=1
+elif [ -d "/data/data/com.termux/files/usr/bin" ]; then
+  IS_TERMUX=1
+  PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 else
   case "${PREFIX:-}" in
     *com.termux*)
@@ -72,7 +75,7 @@ echo "==> Downloading ${ARTIFACT} (${VERSION})..."
 curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ARTIFACT}" -o "${TMP_DIR}/${ARTIFACT}"
 curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 
-EXPECTED="$(grep " ${ARTIFACT}\$" "${TMP_DIR}/SHA256SUMS.txt" | head -n 1 | awk '{print $1}')"
+EXPECTED="$(grep " ${ARTIFACT}\$" "${TMP_DIR}/SHA256SUMS.txt" | head -n 1 | awk '{print $1}' || true)"
 if [ -z "$EXPECTED" ]; then
   echo "ERROR: ${ARTIFACT} not found in SHA256SUMS.txt" >&2
   exit 1
@@ -94,5 +97,10 @@ fi
 echo "==> Checksum verified (${ACTUAL})"
 
 mkdir -p "${INSTALL_DIR}"
-install -m 0755 "${TMP_DIR}/${ARTIFACT}" "${INSTALL_DIR}/quartz"
+STAGE_PATH="${INSTALL_DIR}/.quartz.new.$$"
+install -m 0755 "${TMP_DIR}/${ARTIFACT}" "${STAGE_PATH}"
+if ! mv -f "${STAGE_PATH}" "${INSTALL_DIR}/quartz"; then
+  rm -f "${STAGE_PATH}"
+  exit 1
+fi
 echo "==> Installed $("${INSTALL_DIR}/quartz" --version 2>/dev/null || echo quartz) to ${INSTALL_DIR}/quartz"

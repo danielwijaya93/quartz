@@ -319,12 +319,27 @@ func TestGenerateSystemdUnits(t *testing.T) {
 		}
 	})
 
+	t.Run("channel-email with proxy socket", func(t *testing.T) {
+		units, err := GenerateSystemdUnits("channel-email", UnitOpts{
+			Inbox:       "bot@example.com",
+			ProxySocket: "/run/quartz-proxy/work.sock",
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		svc := units["quartz-channel-email.service"]
+		if !strings.Contains(svc, "--transport mailbox-proxy --proxy-socket /run/quartz-proxy/work.sock") {
+			t.Fatalf("expected --transport mailbox-proxy --proxy-socket in:\n%s", svc)
+		}
+	})
+
 	t.Run("channel-proxy with socket", func(t *testing.T) {
 		units, err := GenerateSystemdUnits("channel-proxy", UnitOpts{
-			Name:       "work",
-			WithSocket: true,
-			User:       "quartz",
-			Group:      "quartz",
+			Name:        "work",
+			WithSocket:  true,
+			User:        "quartz",
+			Group:       "quartz",
+			AllowedUIDs: []uint32{1000},
 		})
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
@@ -332,8 +347,15 @@ func TestGenerateSystemdUnits(t *testing.T) {
 		if _, ok := units["quartz-proxy-work.socket"]; !ok {
 			t.Fatalf("expected .socket unit, got keys: %v", units)
 		}
-		if !strings.Contains(units["quartz-proxy-work.service"], "/usr/local/bin/quartz channel proxy") {
-			t.Fatalf("missing binary path in proxy service")
+		svc := units["quartz-proxy-work.service"]
+		if !strings.Contains(svc, "/usr/local/bin/quartz channel mailbox-proxy") {
+			t.Fatalf("expected channel mailbox-proxy in:\n%s", svc)
+		}
+		if !strings.Contains(svc, "--allowed-uid 1000") {
+			t.Fatalf("expected --allowed-uid 1000 in:\n%s", svc)
+		}
+		if strings.Contains(svc, " --name ") {
+			t.Fatalf("unexpected --name flag in:\n%s", svc)
 		}
 	})
 

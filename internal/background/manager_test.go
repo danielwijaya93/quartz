@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestManagerLifecycleAndOnComplete(t *testing.T) {
@@ -148,5 +149,58 @@ func TestManagerCloseKillsRunningAndBlocksStart(t *testing.T) {
 
 	if _, err := m.Start(context.Background(), "echo nope", ""); !errors.Is(err, ErrClosed) {
 		t.Fatalf("expected ErrClosed after Close, got %v", err)
+	}
+}
+
+func TestStartCanceledContext(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.Start(ctx, "echo should-not-run", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestTailBufferUTF8Safe(t *testing.T) {
+	tb := newTailBuffer(5)
+	// "é" is 2 bytes (0xC3 0xA9), "中" is 3 bytes (0xE4 0xB8 0xAD).
+	// Writing "abé中" (7 bytes) keeps last 5 bytes: [0xA9, 0xE4, 0xB8, 0xAD]...
+	// Wait: "a" (1) + "b" (1) + "é" (2) + "中" (3) = 7 bytes; last 5 = [0xC3, 0xA9, 0xE4, 0xB8, 0xAD] (valid).
+	// Writing "ééé" (6 bytes) keeps last 5 bytes: [0xA9, 0xC3, 0xA9, 0xC3, 0xA9].
+	_, _ = tb.Write([]byte("ééé"))
+	got := tb.String()
+	if !utf8.ValidString(got) {
+		t.Fatalf("expected valid UTF-8, got %q (%x)", got, []byte(got))
+	}
+	if got != "éé" {
+		t.Fatalf("expected %q, got %q", "éé", got)
+	}
+}
+
+func TestManagerPrunesCompletedJobs(t *testing.T) {
+	m := NewManager()
+	m.MaxCompletedJobs = 3
+	defer m.Close()
+
+	doneCh := make(chan struct{}, 10)
+	m.OnComplete = func(_ *Job) { doneCh <- struct{}{} }
+
+	for i := 0; i < 6; i++ {
+		if _, err := m.Start(context.Background(), "echo ok", ""); err != nil {
+			t.Fatalf("Start %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		select {
+		case <-doneCh:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for job %d", i)
+		}
+	}
+	jobs := m.List()
+	if len(jobs) != 3 {
+		t.Fatalf("expected 3 retained completed jobs, got %d", len(jobs))
 	}
 }

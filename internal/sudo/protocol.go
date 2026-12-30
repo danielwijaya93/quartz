@@ -90,6 +90,7 @@ func validationErr(format string, args ...any) error {
 // FileSnapshot records the identity and SHA-256 of a non-root file argument.
 // Fields are ordered alphabetically to match Python's canonical json.dumps(sort_keys=True).
 type FileSnapshot struct {
+	Absent   bool   `json:"absent,omitempty"`
 	Dev      uint64 `json:"dev"`
 	Ino      uint64 `json:"ino"`
 	Realpath string `json:"realpath"`
@@ -279,12 +280,10 @@ func SnapshotFileArguments(argv []string, maxFileBytes, maxTotalBytes int64) (ma
 	for i := 1; i < len(argv); i++ {
 		arg := argv[i]
 		candidate := arg
-		if strings.HasPrefix(arg, "-") {
-			if idx := strings.IndexByte(arg, '='); idx >= 0 {
-				rhs := arg[idx+1:]
-				if strings.HasPrefix(rhs, "/") {
-					candidate = rhs
-				}
+		if idx := strings.IndexByte(arg, '='); idx >= 0 {
+			rhs := arg[idx+1:]
+			if strings.HasPrefix(rhs, "/") {
+				candidate = rhs
 			}
 		}
 		if !strings.HasPrefix(candidate, "/") {
@@ -295,6 +294,15 @@ func SnapshotFileArguments(argv []string, maxFileBytes, maxTotalBytes int64) (ma
 		}
 		real, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
+			// Check for a broken symlink (lstat succeeds with ModeSymlink).
+			if linfo, lerr := os.Lstat(candidate); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				return nil, validationErr("Broken symlink file argument %s: %v", candidate, err)
+			}
+			// Record an absent sentinel for non-existent non-root paths so
+			// TOCTOU creation before execution is rejected.
+			if errors.Is(err, os.ErrNotExist) {
+				snapshots[candidate] = FileSnapshot{Absent: true}
+			}
 			continue
 		}
 		var st syscall.Stat_t
@@ -330,6 +338,14 @@ func SnapshotFileArguments(argv []string, maxFileBytes, maxTotalBytes int64) (ma
 // VerifyFileSnapshots re-verifies every snapshotted file argument immediately before execution.
 func VerifyFileSnapshots(snapshots map[string]FileSnapshot) error {
 	for arg, expected := range snapshots {
+		if expected.Absent {
+			if _, err := os.Lstat(arg); err == nil {
+				return validationErr("File argument %s appeared before execution (TOCTOU blocked)", arg)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return validationErr("File argument %s could not be verified absent before execution: %v", arg, err)
+			}
+			continue
+		}
 		real, err := filepath.EvalSymlinks(arg)
 		if err != nil {
 			return validationErr("File argument %s disappeared before execution: %v", arg, err)

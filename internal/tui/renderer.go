@@ -77,6 +77,7 @@ type DockFrameState struct {
 	ProgressLine        string
 	StatusLine          string
 	ModalLines          []string
+	CursorInModal       bool
 	Completions         []CompletionItem
 	SelectedIdx         int
 	DividerLabel        string
@@ -223,10 +224,11 @@ func ComposeDockFrame(state DockFrameState, width int, pal Palette) DockFrame {
 	if state.ProgressLine != "" {
 		lines = append(lines, strings.Split(state.ProgressLine, "\n")...)
 	} else if state.StatusLine != "" {
-		lines = append(lines, StyleText(pal.Muted, state.StatusLine))
+		lines = append(lines, state.StatusLine)
 	}
 
 	// Optional inline modal overlay lines.
+	modalTop := len(lines)
 	if len(state.ModalLines) > 0 {
 		lines = append(lines, state.ModalLines...)
 	}
@@ -257,19 +259,36 @@ func ComposeDockFrame(state DockFrameState, width int, pal Palette) DockFrame {
 	}
 	editorRows := len(lines) - editorTop
 
-	cRow := state.CursorRow
-	if cRow < 0 {
-		cRow = 0
+	var cursorRow, cursorCol int
+	if state.CursorInModal && len(state.ModalLines) > 0 {
+		mRow := state.CursorRow
+		if mRow < 0 {
+			mRow = 0
+		}
+		if mRow >= len(state.ModalLines) {
+			mRow = len(state.ModalLines) - 1
+		}
+		mCol := state.CursorCol
+		if mCol < 0 {
+			mCol = 0
+		}
+		cursorRow = modalTop + mRow
+		cursorCol = mCol
+	} else {
+		cRow := state.CursorRow
+		if cRow < 0 {
+			cRow = 0
+		}
+		if cRow >= editorRows {
+			cRow = editorRows - 1
+		}
+		cCol := state.CursorCol
+		if cCol < 0 {
+			cCol = 0
+		}
+		cursorRow = editorTop + cRow
+		cursorCol = prefixW + cCol
 	}
-	if cRow >= editorRows {
-		cRow = editorRows - 1
-	}
-	cCol := state.CursorCol
-	if cCol < 0 {
-		cCol = 0
-	}
-	cursorRow := editorTop + cRow
-	cursorCol := prefixW + cCol
 
 	// Optional completion popup (up to 8 rows), below input lines and above bottom divider.
 	if len(state.Completions) > 0 {
@@ -357,12 +376,12 @@ func wrapCommandOutputLines(rawLines []string, width int) []string {
 			// Soft-wrap long lines to width so the below-dock panel never wraps unpredictably.
 			rem := part
 			for CellWidth(rem) > width {
-				chunk := ClipCells(rem, width)
-				if chunk == "" {
+				head, tail, clipped := splitANSICells(rem, width)
+				if !clipped || head == "" || len(tail) == len(rem) {
 					break
 				}
-				out = append(out, chunk)
-				rem = strings.TrimPrefix(rem, chunk)
+				out = append(out, head)
+				rem = tail
 			}
 			if rem != "" {
 				out = append(out, rem)
@@ -423,6 +442,10 @@ func (r *InlineRenderer) paintLinesLocked(buf *strings.Builder, frame DockFrame)
 	fullRedraw := len(prevLines) == 0 || r.width != frame.Width || len(newLines) != len(prevLines)
 
 	if fullRedraw {
+		if r.width > 0 && r.width != frame.Width {
+			// Clear stale wrapped rows left behind when terminal width changes (especially shrinks).
+			buf.WriteString("\r\x1b[J")
+		}
 		for idx, line := range newLines {
 			if idx > 0 {
 				buf.WriteString("\r\n")

@@ -189,12 +189,13 @@ func (c *Client) onEvent(ctx context.Context, obj map[string]any) {
 		}
 		c.mu.Lock()
 		ch := c.closedCh
+		conn := c.conn
 		c.mu.Unlock()
 		select {
 		case <-ch:
 		default:
-			if c.conn != nil {
-				c.conn.close()
+			if conn != nil {
+				conn.close()
 			}
 		}
 	}

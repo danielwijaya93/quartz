@@ -882,3 +882,123 @@ func TestGatewayInboundImageAndOutboundAttachments(t *testing.T) {
 		t.Fatalf("unexpected normalized outbound attachment: %+v", atts[0])
 	}
 }
+
+func TestGatewayMidTurnAbortAndThreadEviction(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "channels.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress: "quartz@example.internal",
+		Allowlist:   []string{"daniel@example.com"},
+		RequireAuth: true,
+	})
+
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	handler := func(ctx context.Context, req TurnRequest) (TurnResponse, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return TurnResponse{}, ctx.Err()
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir})
+	m1 := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-abort",
+		MessageID:       "M-abort-1",
+		Sender:          "daniel@example.com",
+		Text:            "run a long task",
+		IsAuthenticated: true,
+	}
+	if err := gw.HandleInbound(context.Background(), m1); err != nil {
+		t.Fatalf("HandleInbound m1: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not start")
+	}
+
+	m2 := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-abort",
+		MessageID:       "M-abort-2",
+		Sender:          "daniel@example.com",
+		Text:            "stop",
+		IsAuthenticated: true,
+	}
+	if err := gw.HandleInbound(context.Background(), m2); err != nil {
+		t.Fatalf("HandleInbound m2: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected mid-turn abort to cancel running handler")
+	}
+	gw.Wait()
+
+	gw.mu.Lock()
+	remaining := len(gw.threads)
+	gw.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected idle threads map to be empty, got %d", remaining)
+	}
+}
+
+func TestGatewayShutdownKeepsQueued(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "channels.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress: "quartz@example.internal",
+		Allowlist:   []string{"daniel@example.com"},
+		RequireAuth: true,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	handler := func(turnCtx context.Context, req TurnRequest) (TurnResponse, error) {
+		close(started)
+		<-turnCtx.Done()
+		return TurnResponse{}, turnCtx.Err()
+	}
+
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir})
+	m1 := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-shut",
+		MessageID:       "M-shut-1",
+		Sender:          "daniel@example.com",
+		Text:            "hello",
+		IsAuthenticated: true,
+	}
+	if err := gw.HandleInbound(ctx, m1); err != nil {
+		t.Fatalf("HandleInbound: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not start")
+	}
+	cancel()
+	gw.Wait()
+
+	var status string
+	if err := store.db.QueryRow("SELECT status FROM inbound_messages WHERE channel='email' AND message_id='M-shut-1'").Scan(&status); err != nil {
+		t.Fatalf("query inbound status: %v", err)
+	}
+	if status != "queued" {
+		t.Fatalf("expected status 'queued' after shutdown cancel, got %q", status)
+	}
+}

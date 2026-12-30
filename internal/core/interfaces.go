@@ -201,13 +201,14 @@ type ImageAttachment struct {
 	Label    string `json:"label,omitempty"`
 }
 
-// CellResult represents the outcome of executing a python cell or bash command.
+// CellResult represents the outcome of executing a tool call, python cell, or bash command.
 type CellResult struct {
-	OK     bool              `json:"ok"`
-	Stdout string            `json:"stdout"`
-	Stderr string            `json:"stderr"`
-	Result string            `json:"result"`
-	Images []ImageAttachment `json:"images,omitempty"`
+	OK          bool              `json:"ok"`
+	Stdout      string            `json:"stdout"`
+	Stderr      string            `json:"stderr"`
+	Result      string            `json:"result"`
+	Images      []ImageAttachment `json:"images,omitempty"`
+	Attachments []string          `json:"attachments,omitempty"`
 }
 
 // FormatForModel formats a CellResult into concise text suitable for a tool message.
@@ -235,6 +236,14 @@ func (r CellResult) FormatForModel() string {
 type CellExecutor interface {
 	ExecPython(ctx context.Context, code string, timeout time.Duration) (CellResult, error)
 	ExecBash(ctx context.Context, cmd string, timeout time.Duration) (CellResult, error)
+}
+
+// ToolRegistry provides Go-native tool definitions, read-only classification,
+// and execution for AgentLoop without creating an import cycle with internal/tools.
+type ToolRegistry interface {
+	Defs() []ToolDef
+	Execute(ctx context.Context, name, rawArgs string) (CellResult, error)
+	IsReadOnly(name string) bool
 }
 
 // ACPBlock is a single content block forwarded to an ACP agent prompt turn.

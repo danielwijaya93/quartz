@@ -66,7 +66,15 @@ func (s *Store) LoadAll() (map[string]Credentials, error) {
 	}
 	if scrubbed {
 		s.mu.Lock()
-		_ = s.writeRawLocked(raw)
+		fresh, stillScrubbed, rereadErr := s.readRawLocked()
+		if rereadErr != nil {
+			s.mu.Unlock()
+			return nil, rereadErr
+		}
+		if stillScrubbed {
+			_ = s.writeRawLocked(fresh)
+		}
+		raw = fresh
 		s.mu.Unlock()
 	}
 	out := make(map[string]Credentials, len(raw))
@@ -202,7 +210,7 @@ func (s *Store) readRawLocked() (map[string]any, bool, error) {
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return map[string]any{}, false, nil
+		return nil, false, fmt.Errorf("auth: parse %s: %w", s.path, err)
 	}
 	if raw == nil {
 		return map[string]any{}, false, nil

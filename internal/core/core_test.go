@@ -211,7 +211,7 @@ func TestAgentLoopMultiTurnToolsAndCallbacks(t *testing.T) {
 	if strings.Join(deltas, "") != "Answer is 42" {
 		t.Fatalf("deltas = %v", deltas)
 	}
-	if strings.Join(toolCalls, ",") != "c1,c2" {
+	if strings.Join(toolCalls, ",") != "python,bash" {
 		t.Fatalf("toolCalls = %v", toolCalls)
 	}
 	if strings.Join(toolResults, ",") != "c1=42,c2=ok-bash" {

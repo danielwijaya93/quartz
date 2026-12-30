@@ -644,39 +644,43 @@ func (s *Session) Unlock() {
 }
 
 // RepairDanglingToolCalls strips or drops assistant tool_calls that lack
-// matching tool responses immediately following the assistant message.
+// matching tool responses immediately following the assistant message,
+// drops standalone orphan RoleTool messages outside a matching assistant group,
+// and filters out tool messages with unknown/unmatched ToolCallIDs.
 func RepairDanglingToolCalls(messages []Message) []Message {
 	repaired := make([]Message, 0, len(messages))
 	n := len(messages)
 	for i := 0; i < n; {
 		msg := messages[i]
+		// Drop orphan tool messages not preceded by a matching assistant tool_call group.
+		if msg.Role == RoleTool {
+			i++
+			continue
+		}
 		if msg.Role != RoleAssistant || len(msg.ToolCalls) == 0 {
 			repaired = append(repaired, msg)
 			i++
 			continue
 		}
 
-		expected := make([]string, 0, len(msg.ToolCalls))
+		expected := make(map[string]bool, len(msg.ToolCalls))
 		for _, tc := range msg.ToolCalls {
-			expected = append(expected, tc.ID)
+			if tc.ID != "" {
+				expected[tc.ID] = true
+			}
 		}
 		j := i + 1
 		found := make(map[string]bool)
 		var toolMsgs []Message
 		for j < n && messages[j].Role == RoleTool {
-			toolMsgs = append(toolMsgs, messages[j])
-			if messages[j].ToolCallID != "" {
-				found[messages[j].ToolCallID] = true
+			id := messages[j].ToolCallID
+			if id != "" && expected[id] && !found[id] {
+				toolMsgs = append(toolMsgs, messages[j])
+				found[id] = true
 			}
 			j++
 		}
-		allFound := len(expected) > 0
-		for _, id := range expected {
-			if !found[id] {
-				allFound = false
-				break
-			}
-		}
+		allFound := len(expected) > 0 && len(found) == len(expected)
 		if allFound {
 			repaired = append(repaired, msg)
 			repaired = append(repaired, toolMsgs...)
