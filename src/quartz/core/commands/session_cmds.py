@@ -170,6 +170,14 @@ COMMAND_REGISTRY.register_terminal_only(
 )
 
 
+COMMAND_REGISTRY.register_terminal_only(
+    "/email",
+    "Hand off the active session to a new email thread",
+    usage="/email [subject]",
+    immediate=False,
+)
+
+
 _USAGE_DAYS_RE = re.compile(r"^(\d+)d$")
 _USAGE_HELP = "Usage: /usage [7d | 30d | <N>d | all]"
 

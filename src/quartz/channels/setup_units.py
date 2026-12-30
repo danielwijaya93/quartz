@@ -1323,6 +1323,26 @@ def generate_secure_proxy_apply_script(
             "UNIT",
             f'chown "$HUMAN_USER:$HUMAN_USER" "$HUMAN_HOME/.config/systemd/user/{worker_unit_name}"',
         ]
+        if acp_direct:
+            from quartz.channels.setup_acp_skill import render_acp_skill_markdown
+
+            skill_md = render_acp_skill_markdown(
+                inbox=inbox_addr,
+                recipient=user_email.lower(),
+                state_db=channels_dir / "agy-state.db",
+                transport="mailbox-proxy",
+                proxy_socket=sock,
+                unit_name=worker_unit_name,
+                send_bin="quartz-go" if str(quartz_bin).endswith("quartz-go") else "quartz",
+                include_sudo=False,
+            )
+            lines += [
+                'mkdir -p "$HUMAN_HOME/.agents/skills/quartz-acp"',
+                "cat > \"$HUMAN_HOME/.agents/skills/quartz-acp/SKILL.md\" <<'SKILL'",
+                skill_md.rstrip(),
+                "SKILL",
+                'chown -R "$HUMAN_USER:$HUMAN_USER" "$HUMAN_HOME/.agents/skills/quartz-acp"',
+            ]
 
     if webmail:
         wm_etc = Path("/etc/quartz-mail/webmail.password")

@@ -1150,6 +1150,23 @@ def _run_systemd_command(parser: argparse.ArgumentParser, args: argparse.Namespa
             set_default=not acp_direct,
         )
     print(f"Wrote {unit_path}")
+    if acp_direct and senders:
+        from quartz.channels.setup_acp_skill import install_acp_skill
+
+        send_bin = "quartz-go" if shutil.which("quartz-go") else "quartz"
+        skill_path = install_acp_skill(
+            inbox=inbox,
+            recipient=senders[0],
+            state_db=eff_db,
+            transport=transport,
+            jmap_url=(args.jmap_url or "").strip() or None,
+            jmap_username=(args.jmap_username or "").strip() or inbox,
+            password_file=args.password_file,
+            proxy_socket=getattr(args, "proxy_socket", None),
+            unit_name=unit_name,
+            send_bin=send_bin,
+        )
+        print(f"Installed skill: {skill_path}")
     print("Run the following commands to enable and start it:")
     print("  systemctl --user daemon-reload")
     print(f"  systemctl --user enable --now {unit_name}")

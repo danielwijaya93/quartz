@@ -507,6 +507,56 @@ async def _terminal_session(rt: AgentRuntime, arg: str) -> None:
     )
 
 
+async def _terminal_email(rt: AgentRuntime, arg: str) -> None:
+    """Bind the active session to a new outbound email thread via `quartz channel send`."""
+    import shutil
+    import sys
+
+    session_id = rt.active_session.id
+    session_name = getattr(rt.active_session, "name", None)
+    subject = arg.strip() or (f"Continuing: {session_name}" if session_name else f"Continuing: {session_id}")
+    body = (
+        f"Handing off terminal session `{session_id}` to email.\n\n"
+        "Reply to this email thread to continue right where we left off."
+    )
+    quartz_bin = shutil.which("quartz")
+    cmd = ([quartz_bin] if quartz_bin else [sys.executable, "-m", "quartz"]) + [
+        "channel",
+        "send",
+        "--subject",
+        subject,
+        "--body",
+        body,
+        "--session-id",
+        session_id,
+    ]
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=60.0)
+    except Exception as exc:
+        console_print(f"[red]Failed to send handoff email:[/red] {escape(str(exc))}")
+        return
+
+    stdout = stdout_b.decode("utf-8", errors="replace").strip()
+    stderr = stderr_b.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        detail = stderr or stdout or f"exit code {proc.returncode}"
+        console_print(f"[red]Failed to send handoff email:[/red] {escape(detail)}")
+        return
+
+    summary = stdout or f"bound to session {session_id}"
+    console_print(
+        f"[green]Sent handoff email[/green] ({escape(summary)}).\n"
+        "[dim]Reply from email to continue — exit this terminal session (Ctrl+D or /exit) "
+        "so the session lock is released.[/dim]"
+    )
+
+
 TerminalHandler = Callable[[AgentRuntime, str], Awaitable[None]]
 
 #: Commands the terminal runs itself. The registry only carries their metadata.
@@ -522,6 +572,7 @@ _TERMINAL_HANDLERS: dict[str, TerminalHandler] = {
     "/continue": _terminal_continue,
     "/attach": _terminal_attach,
     "/session": _terminal_session,
+    "/email": _terminal_email,
 }
 
 
