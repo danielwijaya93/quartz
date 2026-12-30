@@ -317,6 +317,11 @@ On direct-JMAP installs (Docker / Fastmail / Termux), pass `--transport jmap --j
 
 Replying to that email automatically resumes the exact bound Quartz session.
 
+**Handing off an active terminal session to email:**
+
+- Run **`/email [subject]`** inside the Quartz TUI (0 LLM tokens) — invokes `quartz channel send --session-id <active-id>` using your configured channel defaults and reminds you to exit the terminal so replies acquire the session lock.
+- Or just say *"let's continue over email"*: when an email channel is configured in `~/.quartz/channels/config.json`, Quartz automatically injects a compact `## Email Handoff` prompt hint (0 extra tokens when unconfigured).
+
 </details>
 
 ### Option 2: Bring-Your-Own JMAP Provider (e.g. Fastmail)
@@ -341,7 +346,9 @@ quartz acp doctor
 
 # 2. Include agy@example.internal when running `quartz channel setup` (via the extra inboxes
 #    prompt or `--extra-inbox agy@example.internal`) — apply-stalwart.sh automatically installs
-#    both `quartz-proxy-agy.service` and `quartz-channel-agy.service`.
+#    `quartz-proxy-agy.service`, `quartz-channel-agy.service`, and the lazy-loaded
+#    `~/.agents/skills/quartz-acp/SKILL.md` skill (terminal-to-email handoff, proactive
+#    deliverables/attachments, job-completion pings, diagnostics, and optional mobile sudo).
 quartz channel doctor --unit-path ~/.config/systemd/user/quartz-channel-agy.service
 ```
 

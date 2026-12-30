@@ -34,8 +34,8 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | TUI rendering or keybindings | `src/quartz/tui/native_dock.py`, `native_renderer.py`, `native_screens.py`, `native_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
-| Email channels (JMAP / Stalwart / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `setup.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
-| Direct-agent email mode (ACP forwarding, session binding) | `src/quartz/core/acp_loop.py`, `src/quartz/acp/client.py`, `src/quartz/acp/manager.py`, `src/quartz/acp/config.py`, `src/quartz/channels/cli.py` (`--acp-direct`) |
+| Email channels (JMAP / Stalwart / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `setup.py`, `setup_units.py`, `setup_webmail.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
+| Direct-agent email mode (ACP forwarding, session binding, skill) | `src/quartz/core/acp_loop.py`, `src/quartz/acp/client.py`, `src/quartz/acp/manager.py`, `src/quartz/acp/config.py`, `src/quartz/channels/cli.py` (`--acp-direct`), `src/quartz/channels/setup_acp_skill.py` |
 | Mobile biometric sudo (`quartz sudo` / `sudo-req`) | `src/quartz/sudo/broker.py`, `web.py`, `webauthn.py`, `protocol.py`, `notifier.py`, `setup.py`, `cli.py` |
 
 ## Architecture Rules
