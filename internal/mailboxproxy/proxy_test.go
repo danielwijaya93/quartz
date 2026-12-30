@@ -384,7 +384,7 @@ func TestParseCLIFlags(t *testing.T) {
 	cfg, err := parseCLIFlags([]string{
 		"--socket", "/run/quartz-mail-agy/agy.sock",
 		"--inbox", "agy@q.systems",
-		"--jmap-url", "https://dw-yoga.tail67cef1.ts.net",
+		"--jmap-url", "https://host.example.ts.net",
 		"--password-file", "/etc/quartz-channels/agy.password",
 		"--allowed-uid", "1000",
 		"--allowed-uid", "1001",
@@ -395,7 +395,7 @@ func TestParseCLIFlags(t *testing.T) {
 	if cfg.SocketPath != "/run/quartz-mail-agy/agy.sock" ||
 		cfg.Inbox != "agy@q.systems" ||
 		cfg.JmapUsername != "agy@q.systems" ||
-		cfg.JmapURL != "https://dw-yoga.tail67cef1.ts.net" ||
+		cfg.JmapURL != "https://host.example.ts.net" ||
 		cfg.PasswordFile != "/etc/quartz-channels/agy.password" ||
 		!slices.Equal(cfg.AllowedUIDs, []int{1000, 1001}) {
 		t.Fatalf("unexpected CLI config: %+v", cfg)

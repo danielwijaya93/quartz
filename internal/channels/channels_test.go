@@ -40,9 +40,9 @@ func TestStoreSchemaCompatibility(t *testing.T) {
 		INSERT INTO channel_meta (channel, initialized_at)
 		VALUES ('email', '2026-12-01T00:00:00+00:00');
 		INSERT INTO threads (channel, thread_id, session_id, subject, last_message_id, last_sender, status, created_at, updated_at)
-		VALUES ('email', 'T1', 'sess-abc', 'Hello Quartz', 'M1', 'daniel@example.com', 'working', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
+		VALUES ('email', 'T1', 'sess-abc', 'Hello Quartz', 'M1', 'alice@example.com', 'working', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
 		INSERT INTO inbound_messages (channel, message_id, thread_id, sender, status, received_at, processed_at)
-		VALUES ('email', 'M1', 'T1', 'daniel@example.com', 'processed', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
+		VALUES ('email', 'M1', 'T1', 'alice@example.com', 'processed', '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00');
 		INSERT INTO outbox (channel, thread_id, in_reply_to, provider_message_id, sent_at)
 		VALUES ('email', 'T1', 'M1', 'OUT1', ?);
 	`, unixSeconds(time.Now().Add(-2*time.Minute))); err != nil {
@@ -65,7 +65,7 @@ func TestStoreSchemaCompatibility(t *testing.T) {
 	if err != nil || rec == nil {
 		t.Fatalf("GetThread(T1) failed: %v %v", rec, err)
 	}
-	if rec.SessionID != "sess-abc" || rec.LastSender != "daniel@example.com" || rec.Subject != "Hello Quartz" {
+	if rec.SessionID != "sess-abc" || rec.LastSender != "alice@example.com" || rec.Subject != "Hello Quartz" {
 		t.Fatalf("unexpected thread record: %+v", rec)
 	}
 	bySess, err := s.GetThreadBySessionID("sess-abc")
@@ -77,7 +77,7 @@ func TestStoreSchemaCompatibility(t *testing.T) {
 	if err != nil || !known {
 		t.Fatalf("expected M1 known, got %v %v", known, err)
 	}
-	claimed, err := s.ClaimInbound("email", "M1", "T1", "daniel@example.com", "queued")
+	claimed, err := s.ClaimInbound("email", "M1", "T1", "alice@example.com", "queued")
 	if err != nil || claimed {
 		t.Fatalf("expected duplicate claim M1 to return false, got %v %v", claimed, err)
 	}
@@ -171,7 +171,7 @@ func TestStoreLegacyMissingLastSenderAndPrune(t *testing.T) {
 func TestInboundGuard(t *testing.T) {
 	g := NewInboundGuard(GuardConfig{
 		SelfAddress:         "Quartz@Example.Internal",
-		Allowlist:           []string{"Daniel@Example.com", "Ops@Example.Internal"},
+		Allowlist:           []string{"Alice@Example.com", "Ops@Example.Internal"},
 		RequireAuth:         true,
 		MaxRepliesPerWindow: 3,
 		RateLimitWindow:     5 * time.Minute,
@@ -182,7 +182,7 @@ func TestInboundGuard(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T1",
 		MessageID:       "M1",
-		Sender:          "Daniel Wijaya <daniel@example.com>",
+		Sender:          "Alice Example <alice@example.com>",
 		Subject:         "hi",
 		Text:            "hello",
 		IsAuthenticated: true,
@@ -292,12 +292,12 @@ func TestFormatHelpers(t *testing.T) {
 
 	msg := jmap.InboundMessage{
 		Channel: "email",
-		Sender:  "Daniel <Daniel@Example.com>",
+		Sender:  "Alice <Alice@Example.com>",
 		Subject: `Check "build"`,
 		Text:    "Please fix it",
 	}
 	prompt := FormatInboundPrompt(msg, []string{"/tmp/a.png"}, []string{"big.zip (too large)"}, true)
-	if !strings.HasPrefix(prompt, `[channel:email from:daniel@example.com subject:"Check 'build'"]`+"\n\nPlease fix it") {
+	if !strings.HasPrefix(prompt, `[channel:email from:alice@example.com subject:"Check 'build'"]`+"\n\nPlease fix it") {
 		t.Fatalf("unexpected prompt:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, "[attachments saved]\n- /tmp/a.png") {
@@ -456,7 +456,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 			Channel:         "email",
 			ThreadID:        "T-old",
 			MessageID:       "M-old",
-			Sender:          "daniel@example.com",
+			Sender:          "alice@example.com",
 			Subject:         "Old history",
 			Text:            "ignore me",
 			IsAuthenticated: true,
@@ -466,7 +466,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress:         "quartz@example.internal",
-		Allowlist:           []string{"daniel@example.com"},
+		Allowlist:           []string{"alice@example.com"},
 		RequireAuth:         true,
 		MaxRepliesPerWindow: 10,
 		RateLimitWindow:     5 * time.Minute,
@@ -534,7 +534,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-live",
 		MessageID:       "M-1",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Deploy",
 		Text:            "first",
 		IsAuthenticated: true,
@@ -546,7 +546,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-live",
 		MessageID:       "M-2",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Re: Deploy",
 		Text:            "second",
 		IsAuthenticated: true,
@@ -555,7 +555,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-live",
 		MessageID:       "M-3",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Re: Deploy",
 		Text:            "quiet",
 		IsAuthenticated: true,
@@ -602,8 +602,8 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 	if mt.sentReplies[0].InReplyTo == nil || *mt.sentReplies[0].InReplyTo != "M-1" {
 		t.Fatalf("expected InReplyTo=M-1, got %v", mt.sentReplies[0].InReplyTo)
 	}
-	if mt.sentReplies[0].Recipient == nil || *mt.sentReplies[0].Recipient != "daniel@example.com" {
-		t.Fatalf("expected Recipient=daniel@example.com, got %v", mt.sentReplies[0].Recipient)
+	if mt.sentReplies[0].Recipient == nil || *mt.sentReplies[0].Recipient != "alice@example.com" {
+		t.Fatalf("expected Recipient=alice@example.com, got %v", mt.sentReplies[0].Recipient)
 	}
 	if !mt.closed {
 		t.Fatalf("expected transport Close() called on shutdown")
@@ -617,7 +617,7 @@ func TestCLIStatusAndFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	_, _ = store.UpsertThread("email", "T-42", "sess-42", "Quarterly Update", "M-42", "daniel@example.com", "idle")
+	_, _ = store.UpsertThread("email", "T-42", "sess-42", "Quarterly Update", "M-42", "alice@example.com", "idle")
 	_ = store.Close()
 
 	var stdout, stderr bytes.Buffer
@@ -660,7 +660,7 @@ func TestCLIStatusAndFlags(t *testing.T) {
 	// send missing --subject fails cleanly with code 2.
 	stdout.Reset()
 	stderr.Reset()
-	code = RunCLI([]string{"send", "--inbox", "quartz@example.internal", "--to", "daniel@example.com"}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
+	code = RunCLI([]string{"send", "--inbox", "quartz@example.internal", "--to", "alice@example.com"}, CLIDeps{Stdout: &stdout, Stderr: &stderr})
 	if code != 2 || !strings.Contains(stderr.String(), "--subject is required") {
 		t.Fatalf("expected exit 2 for missing --subject, got %d: %s", code, stderr.String())
 	}
@@ -677,7 +677,7 @@ func TestGatewayInterimAckTimerFiresOnce(t *testing.T) {
 	mt := newMockTransport("quartz@example.internal")
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress:         "quartz@example.internal",
-		Allowlist:           []string{"daniel@example.com"},
+		Allowlist:           []string{"alice@example.com"},
 		RequireAuth:         true,
 		MaxRepliesPerWindow: 10,
 		RateLimitWindow:     5 * time.Minute,
@@ -698,7 +698,7 @@ func TestGatewayInterimAckTimerFiresOnce(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-ack-slow",
 		MessageID:       "M-ack-1",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Slow job",
 		Text:            "run something slow",
 		IsAuthenticated: true,
@@ -736,7 +736,7 @@ func TestGatewayInterimAckCancelledOnFastTurn(t *testing.T) {
 	mt := newMockTransport("quartz@example.internal")
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress:         "quartz@example.internal",
-		Allowlist:           []string{"daniel@example.com"},
+		Allowlist:           []string{"alice@example.com"},
 		RequireAuth:         true,
 		MaxRepliesPerWindow: 10,
 		RateLimitWindow:     5 * time.Minute,
@@ -757,7 +757,7 @@ func TestGatewayInterimAckCancelledOnFastTurn(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-ack-fast",
 		MessageID:       "M-ack-2",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Fast job",
 		Text:            "ping",
 		IsAuthenticated: true,
@@ -808,7 +808,7 @@ func TestGatewayInboundImageAndOutboundAttachments(t *testing.T) {
 
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress:         "quartz@example.internal",
-		Allowlist:           []string{"daniel@example.com"},
+		Allowlist:           []string{"alice@example.com"},
 		RequireAuth:         true,
 		MaxRepliesPerWindow: 10,
 		RateLimitWindow:     5 * time.Minute,
@@ -837,7 +837,7 @@ func TestGatewayInboundImageAndOutboundAttachments(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-img",
 		MessageID:       "M-img-1",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Subject:         "Image test",
 		Text:            "see attached",
 		IsAuthenticated: true,
@@ -894,7 +894,7 @@ func TestGatewayMidTurnAbortAndThreadEviction(t *testing.T) {
 	mt := newMockTransport("quartz@example.internal")
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress: "quartz@example.internal",
-		Allowlist:   []string{"daniel@example.com"},
+		Allowlist:   []string{"alice@example.com"},
 		RequireAuth: true,
 	})
 
@@ -912,7 +912,7 @@ func TestGatewayMidTurnAbortAndThreadEviction(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-abort",
 		MessageID:       "M-abort-1",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Text:            "run a long task",
 		IsAuthenticated: true,
 	}
@@ -929,7 +929,7 @@ func TestGatewayMidTurnAbortAndThreadEviction(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-abort",
 		MessageID:       "M-abort-2",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Text:            "stop",
 		IsAuthenticated: true,
 	}
@@ -962,7 +962,7 @@ func TestGatewayShutdownKeepsQueued(t *testing.T) {
 	mt := newMockTransport("quartz@example.internal")
 	guard := NewInboundGuard(GuardConfig{
 		SelfAddress: "quartz@example.internal",
-		Allowlist:   []string{"daniel@example.com"},
+		Allowlist:   []string{"alice@example.com"},
 		RequireAuth: true,
 	})
 
@@ -979,7 +979,7 @@ func TestGatewayShutdownKeepsQueued(t *testing.T) {
 		Channel:         "email",
 		ThreadID:        "T-shut",
 		MessageID:       "M-shut-1",
-		Sender:          "daniel@example.com",
+		Sender:          "alice@example.com",
 		Text:            "hello",
 		IsAuthenticated: true,
 	}
