@@ -77,7 +77,9 @@ def _sse_text_chunks(model: str, text: str) -> bytes:
     return f"data: {json.dumps(c1)}\n\ndata: {json.dumps(c2)}\n\ndata: [DONE]\n\n".encode()
 
 
-def _sse_tool_call_chunks(model: str, tool_name: str, args_dict: dict[str, Any], call_id: str = "call_parity_1") -> bytes:
+def _sse_tool_call_chunks(
+    model: str, tool_name: str, args_dict: dict[str, Any], call_id: str = "call_parity_1"
+) -> bytes:
     args_str = json.dumps(args_dict)
     c1 = {
         "id": "chatcmpl-tc-1",

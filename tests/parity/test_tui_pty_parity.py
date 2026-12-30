@@ -71,13 +71,7 @@ def _make_isolated_home(base: Path) -> Path:
     (quartz_dir / "AGENTS.md").write_text("PARITY_GLOBAL_AGENTS_MARKER\n", encoding="utf-8")
     (quartz_dir / "AGENTS.frontier.md").write_text("PARITY_FRONTIER_MARKER\n", encoding="utf-8")
 
-    skill_md = (
-        "---\n"
-        "name: demo-skill\n"
-        "description: Demo parity skill\n"
-        "---\n\n"
-        "Demo skill body for parity tests.\n"
-    )
+    skill_md = "---\nname: demo-skill\ndescription: Demo parity skill\n---\n\nDemo skill body for parity tests.\n"
     (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
     return home
 
@@ -135,7 +129,7 @@ class PTYSession:
             wait = max(0.0, remaining)
             try:
                 ready, _, _ = select.select([self.master_fd], [], [], wait)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 break
             if not ready:
                 break
@@ -344,9 +338,7 @@ class TestSlashCompletionsParity:
             assert prompt_idx is not None and len(dividers) >= 2, _dump(impl, sess.screen)
             bottom_div = dividers[-1]
 
-            comp_indices = [
-                i for i, ln in enumerate(lines) if "/demo-skill" in ln and "[skill]" in ln
-            ]
+            comp_indices = [i for i, ln in enumerate(lines) if "/demo-skill" in ln and "[skill]" in ln]
             assert comp_indices, _dump(impl, sess.screen)
             for idx in comp_indices:
                 assert prompt_idx < idx < bottom_div, (
@@ -404,8 +396,7 @@ class TestSettingsAndAgentsProfilesParity:
             if impl == "python" and not found_frontier:
                 pytest.xfail("upstream Python native_screens.py:195 double-wraps list_global_agents_profiles()")
             assert found_frontier, (
-                f"[{impl}] Stepping right on Agents Profile did not display 'frontier':\n"
-                f"{_dump(impl, sess.screen)}"
+                f"[{impl}] Stepping right on Agents Profile did not display 'frontier':\n{_dump(impl, sess.screen)}"
             )
             sess.send(b"\x1b")  # Esc
             sess.settle(quiet=0.08, max_wait=0.3)
@@ -435,9 +426,7 @@ class TestThemePickerParity:
 
 
 class TestModelProviderPickerParity:
-    def test_model_picker_renders_providers(
-        self, impl: str, isolated_env: tuple[Path, Path, dict[str, str]]
-    ) -> None:
+    def test_model_picker_renders_providers(self, impl: str, isolated_env: tuple[Path, Path, dict[str, str]]) -> None:
         _, workdir, env = isolated_env
         cmd = _runtime_cmd(impl)
         expected = ["Provider", "OpenRouter", "OpenCode Go", "OpenAI", "DeepSeek", "Custom"]
@@ -465,10 +454,12 @@ class TestPromptCommandParity:
             assert sess.wait_for(_is_startup_ready, timeout=8.0), _dump(impl, sess.screen)
             sess.send("/prompt\r")
             loaded = sess.wait_for(
-                lambda s: "PARITY_GLOBAL_AGENTS_MARKER" in s.text()
-                or "No system prompt configured." in s.text()
-                or "System Prompt" in s.text()
-                or "Esc to dismiss" in s.text(),
+                lambda s: (
+                    "PARITY_GLOBAL_AGENTS_MARKER" in s.text()
+                    or "No system prompt configured." in s.text()
+                    or "System Prompt" in s.text()
+                    or "Esc to dismiss" in s.text()
+                ),
                 timeout=4.0,
             )
             assert loaded, f"/prompt did not render prompt output:\n{_dump(impl, sess.screen)}"
@@ -484,8 +475,7 @@ class TestPromptCommandParity:
                     break
             text = sess.screen.text()
             assert "No system prompt configured." not in text, (
-                f"[{impl}] /prompt unexpectedly printed 'No system prompt configured.':\n"
-                f"{_dump(impl, sess.screen)}"
+                f"[{impl}] /prompt unexpectedly printed 'No system prompt configured.':\n{_dump(impl, sess.screen)}"
             )
             assert "PARITY_GLOBAL_AGENTS_MARKER" in text, (
                 f"[{impl}] /prompt missing PARITY_GLOBAL_AGENTS_MARKER:\n{_dump(impl, sess.screen)}"
@@ -509,10 +499,15 @@ class TestPromptCommandParity:
             assert sess.wait_for(_is_startup_ready, timeout=8.0), _dump(impl, sess.screen)
             sess.send("/helpers\r")
             loaded = sess.wait_for(
-                lambda s: "Esc to dismiss" in s.text() and ("read(" in s.text() or "REPL" in s.text() or "Helpers" in s.text()),
+                lambda s: (
+                    "Esc to dismiss" in s.text()
+                    and ("read(" in s.text() or "REPL" in s.text() or "Helpers" in s.text())
+                ),
                 timeout=4.0,
             )
-            assert loaded, f"[{impl}] /helpers did not render below-dock panel with 'Esc to dismiss':\n{_dump(impl, sess.screen)}"
+            assert loaded, (
+                f"[{impl}] /helpers did not render below-dock panel with 'Esc to dismiss':\n{_dump(impl, sess.screen)}"
+            )
             # Verify 'Esc to dismiss' appears BELOW the composer prompt row.
             lines = sess.screen.lines
             prompt_rows = [i for i, ln in enumerate(lines) if "›" in ln or "❯" in ln]

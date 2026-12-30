@@ -231,7 +231,7 @@ class _FullMockJMAPServer:
                             for ev in pending:
                                 self.wfile.write(ev.encode("utf-8"))
                                 self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError, OSError):
+                    except BrokenPipeError, ConnectionResetError, OSError:
                         pass
                     return
 
@@ -412,9 +412,7 @@ class _FullMockJMAPServer:
                             ]
                         )
                     else:
-                        responses.append(
-                            ["error", {"type": "unknownMethod", "description": name}, call_id]
-                        )
+                        responses.append(["error", {"type": "unknownMethod", "description": name}, call_id])
 
                 with outer._lock:
                     state = str(outer.state_seq)
@@ -712,16 +710,16 @@ def test_quartz_email_daemon_e2e(tmp_path: Path) -> None:
                 user_parts.extend(p for p in m["content"] if isinstance(p, dict))
         expected_b64 = base64.b64encode(PNG_1X1).decode("ascii")
         image_urls = [
-            str((p.get("image_url") or {}).get("url", ""))
-            for p in user_parts
-            if p.get("type") == "image_url"
+            str((p.get("image_url") or {}).get("url", "")) for p in user_parts if p.get("type") == "image_url"
         ]
         assert any(url.startswith("data:image/png;base64,") and expected_b64 in url for url in image_urls), (
             f"Expected data:image/png;base64 for shot.png in turn 1 user parts, got: {image_urls!r}"
         )
 
         # 2. Assert JMAP received exactly 2 replies on T-email-1: interim ack, then final reply + attachment.
-        assert len(jmap.created_emails) == 2, f"Expected 2 replies, got {len(jmap.created_emails)}: {jmap.created_emails}"
+        assert len(jmap.created_emails) == 2, (
+            f"Expected 2 replies, got {len(jmap.created_emails)}: {jmap.created_emails}"
+        )
         ack_email, final_email = jmap.created_emails[0], jmap.created_emails[1]
         assert ack_email.get("threadId") == "T-email-1"
         assert final_email.get("threadId") == "T-email-1"
@@ -749,9 +747,7 @@ def test_quartz_email_daemon_e2e(tmp_path: Path) -> None:
         proc2 = subprocess.Popen(base_cmd, env=env, cwd=str(work_dir), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(0.5)
         assert proc2.poll() is None, "Restarted daemon exited unexpectedly"
-        assert len(jmap.created_emails) == 2, (
-            f"Restart sent duplicate reply! Total created={len(jmap.created_emails)}"
-        )
+        assert len(jmap.created_emails) == 2, f"Restart sent duplicate reply! Total created={len(jmap.created_emails)}"
         _terminate(proc2)
         proc2 = None
     finally:
@@ -939,9 +935,9 @@ def test_agy_acp_direct_email_e2e(tmp_path: Path) -> None:
         expected_b64 = base64.b64encode(PNG_1X1).decode("ascii")
         prompt_blocks1 = prompt_calls1[0]["params"].get("prompt") or []
         image_blocks = [b for b in prompt_blocks1 if isinstance(b, dict) and b.get("type") == "image"]
-        assert any(
-            b.get("mimeType") == "image/png" and b.get("data") == expected_b64 for b in image_blocks
-        ), f"Expected PNG image block in ACP Turn 1 prompt, got: {prompt_blocks1!r}"
+        assert any(b.get("mimeType") == "image/png" and b.get("data") == expected_b64 for b in image_blocks), (
+            f"Expected PNG image block in ACP Turn 1 prompt, got: {prompt_blocks1!r}"
+        )
 
         first_reply = jmap.created_emails[0]
         assert first_reply.get("threadId") == "T-acp-1"

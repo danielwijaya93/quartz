@@ -216,10 +216,14 @@ def test_python_req_to_go_sudo_broker_web_es256_approval(tmp_path: Path) -> None
 
     # Generate synthetic ES256 (P-256) keypair and save Python-format credentials.json (0600)
     priv = ec.generate_private_key(ec.SECP256R1())
-    pub_pem = priv.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode("ascii")
+    pub_pem = (
+        priv.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
     cred_id_b64 = b64url_encode(os.urandom(32))
     stored_cred = StoredCredential(
         credential_id=cred_id_b64,
