@@ -1150,3 +1150,46 @@ def test_snapshot_file_arguments_256m_default_and_total_cap(tmp_path: Path) -> N
     cfg_path.write_text(json.dumps({"rp_id": "host.ts.net", "max_hash_file_bytes": 128 * 1024 * 1024}))
     cfg = BrokerConfig.from_file(cfg_path)
     assert cfg.max_hash_file_bytes == 128 * 1024 * 1024
+
+
+def test_sudo_cli_restart_subcommand(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import subprocess
+    from unittest.mock import patch
+
+    from quartz.sudo import cli as sudo_cli
+    from quartz.sudo import setup as sudo_setup
+
+    parsed = sudo_cli._build_parser().parse_args(["restart"])
+    assert parsed.action == "restart"
+    assert "restart" in sudo_cli._ROOT_ACTIONS
+
+    monkeypatch.setattr(sudo_setup, "IS_MACOS", False)
+    monkeypatch.setattr(sudo_setup, "_require_root", lambda _action: None)
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch.object(sudo_setup.subprocess, "run", side_effect=_fake_run):
+        with pytest.raises(SystemExit) as exc_info:
+            sudo_cli._handle_sudo_cli(["restart"])
+        assert exc_info.value.code == 0
+
+    out = capsys.readouterr().out
+    assert "[OK] Restarted quartz-sudo-broker.service" in out
+    assert "[OK] Restarted quartz-sudo-web.service" in out
+    assert ["systemctl", "daemon-reload"] in calls
+    assert ["systemctl", "restart", "quartz-sudo-broker.service"] in calls
+    assert ["systemctl", "restart", "quartz-sudo-web.service"] in calls
+
+    # When no units are installed, run_restart returns 1 with an error message.
+    def _fake_missing(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["systemctl", "daemon-reload"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "not found")
+
+    with patch.object(sudo_setup.subprocess, "run", side_effect=_fake_missing):
+        assert sudo_setup.run_restart() == 1
+    assert "no quartz-sudo systemd units are installed" in capsys.readouterr().err

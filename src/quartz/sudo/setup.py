@@ -693,6 +693,70 @@ def run_doctor() -> int:
     return 0 if ok_all else 1
 
 
+def run_restart() -> int:
+    """Restart the quartz-sudo broker and web approval daemons (requires root)."""
+    _require_root("restart")
+    if IS_MACOS:
+        WEB_SOCK.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(WEB_SOCK.parent, 0o770)
+        REQ_SOCK.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(REQ_SOCK.parent, 0o755)
+        daemons = (
+            (BROKER_LAUNCHD_LABEL, BROKER_PLIST),
+            (WEB_LAUNCHD_LABEL, WEB_PLIST),
+        )
+        for idx, (label, plist_path) in enumerate(daemons):
+            if idx == 1:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not CTRL_SOCK.exists():
+                    time.sleep(0.05)
+            res = subprocess.run(
+                ["/bin/launchctl", "kickstart", "-k", f"system/{label}"],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                if plist_path.exists():
+                    boot = subprocess.run(
+                        ["/bin/launchctl", "bootstrap", "system", str(plist_path)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if boot.returncode != 0:
+                        sys.stderr.write(f"Error restarting {label}:\n{res.stderr}{boot.stderr}\n")
+                        return 1
+                else:
+                    sys.stderr.write(f"Error restarting {label}:\n{res.stderr}\n")
+                    return 1
+            print(f"[OK] Restarted {label}")
+        return 0
+
+    reload_res = subprocess.run(["systemctl", "daemon-reload"], capture_output=True, text=True)
+    if reload_res.returncode != 0:
+        sys.stderr.write(f"Error running systemctl daemon-reload:\n{reload_res.stderr}\n")
+        return 1
+
+    units = ("quartz-sudo-broker.service", "quartz-sudo-web.service")
+    restarted = 0
+    for unit in units:
+        cat_res = subprocess.run(["systemctl", "cat", unit], capture_output=True, text=True)
+        active_res = subprocess.run(["systemctl", "is-active", "--quiet", unit], capture_output=True, text=True)
+        if cat_res.returncode != 0 and active_res.returncode != 0:
+            print(f"[SKIP] {unit} is not installed")
+            continue
+        res = subprocess.run(["systemctl", "restart", unit], capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.stderr.write(f"Error restarting {unit}:\n{res.stderr}\n")
+            return 1
+        print(f"[OK] Restarted {unit}")
+        restarted += 1
+
+    if restarted == 0:
+        sys.stderr.write("Error: no quartz-sudo systemd units are installed.\n")
+        return 1
+    return 0
+
+
 def run_uninstall(*, purge: bool = False) -> int:
     _require_root("uninstall")
     if IS_MACOS:

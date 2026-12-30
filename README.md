@@ -77,6 +77,21 @@ cd quartz
 uv run pytest
 ```
 
+### Optional Go Companion Daemons (`quartz-go`)
+
+For low-RAM always-on background daemons (`quartz-go channel mailbox-proxy`, `quartz-go channel email --acp-direct`, and `quartz-go sudo broker|web`), install the optional standalone `quartz-go` binary (leaves the Python `quartz` CLI untouched):
+
+```bash
+# Install latest release to /usr/local/bin/quartz-go (Linux/macOS) or $PREFIX/bin/quartz-go (Termux)
+curl -fsSL https://raw.githubusercontent.com/danielwijaya93/quartz/main/scripts/install-go.sh | sudo sh
+```
+
+Or build from source (requires **Go 1.27+**):
+
+```bash
+make build   # produces dist/quartz-go
+```
+
 </details>
 
 ## Quick Start
@@ -198,7 +213,7 @@ Trim `allowedDomains` to the provider(s) you use, and add any extra hosts your t
 
 ### Option 3: Docker
 
-Build from the included [`Dockerfile`](Dockerfile), log in once to populate `~/.quartz/auth.json`, then run:
+Build the Python `quartz-agent` image from [`Dockerfile`](Dockerfile), log in once to populate `~/.quartz/auth.json`, then run:
 
 ```bash
 docker build -t quartz .
@@ -215,6 +230,8 @@ docker run --rm -it \
   -v "$HOME/.quartz:/home/quartz/.quartz" \
   quartz --cwd /workspace
 ```
+
+For a minimal Alpine image containing only the Go companion daemon binary (`quartz-go`), build [`Dockerfile.daemons`](Dockerfile.daemons) (`docker build -f Dockerfile.daemons -t quartz-go .`).
 
 ## Email Channel (`quartz channel` — Async Multi-Machine UX)
 
@@ -375,10 +392,11 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 ### Prerequisites
 
 - **Linux** (`systemd`) or **macOS** (`launchd`) with `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
-- Single standalone Go `quartz` binary (no Python or `cryptography` runtime dependency required).
+- **Python setup (`quartz sudo setup`):** requires `python3-cryptography` (or `cryptography` in the Python environment) to provision WebAuthn passkeys and services.
+- **Runtime daemons:** can run via the Python `quartz` runtime or the optional lightweight Go `quartz-go` companion daemon binary (which has no Python or `cryptography` runtime dependency once installed).
 - Optional `qrencode` for terminal QR codes; a phone with biometrics connected to the same tailnet.
 
-> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` on startup. If you ever need to repair or bounce both daemons manually (e.g. after upgrading), run `sudo quartz sudo restart`.
+> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` on startup. If you ever need to repair or bounce both daemons manually (e.g. after upgrading), run `sudo quartz sudo restart` (or `sudo quartz-go sudo restart` if using `quartz-go`).
 
 ### Setup & Usage
 

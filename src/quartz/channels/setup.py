@@ -273,8 +273,8 @@ def _render_webmail_install_lines(
         f'{pad}if [[ {"true" if reset else "false"} == "true" || ! -x "${{WEBMAIL_BIN}}" ]]; then',
         f'{pad}  WEBMAIL_URL="https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/${{WEBMAIL_ARTIFACT}}"',
         f'{pad}  WEBMAIL_SUMS_URL="https://github.com/{QUARTZ_MAIL_REPO}/releases/latest/download/SHA256SUMS.txt"',
-        f'{pad}  curl -fsSL "${{WEBMAIL_URL}}" -o "${{WEBMAIL_BIN}}.tmp"',
-        f'{pad}  curl -fsSL "${{WEBMAIL_SUMS_URL}}" -o "${{WEBMAIL_BIN}}.tmp.sha256sums"',
+        f'{pad}  curl --proto \'=https\' --tlsv1.2 -fsSL "${{WEBMAIL_URL}}" -o "${{WEBMAIL_BIN}}.tmp"',
+        f'{pad}  curl --proto \'=https\' --tlsv1.2 -fsSL "${{WEBMAIL_SUMS_URL}}" -o "${{WEBMAIL_BIN}}.tmp.sha256sums"',
         f'{pad}  EXPECTED_SHA256="$(grep " ${{WEBMAIL_ARTIFACT}}$" "${{WEBMAIL_BIN}}.tmp.sha256sums" | head -n 1 | cut -d" " -f1)"',
         f'{pad}  if [[ -z "${{EXPECTED_SHA256}}" ]]; then echo "ERROR: no SHA256SUMS entry for ${{WEBMAIL_ARTIFACT}}" >&2; exit 1; fi',
         f"{pad}  if command -v sha256sum >/dev/null 2>&1; then",
@@ -739,9 +739,12 @@ def generate_native_apply_script(
     lines.extend(
         [
             'if [[ ! -x "${STALWART_BIN}" ]]; then',
-            '  echo "==> Installing Stalwart..."',
+            "  # Stalwart upstream does not publish a static checksum for get.stalw.art/install.sh;",
+            "  # pre-install ${STALWART_BIN} from an audited release tarball to skip this download.",
+            '  echo "==> Downloading official Stalwart installer (https://get.stalw.art/install.sh)..."',
             '  INSTALLER="$(mktemp)"',
-            "  curl --proto '=https' --tlsv1.2 -sSf https://get.stalw.art/install.sh -o \"${INSTALLER}\"",
+            "  curl --proto '=https' --tlsv1.2 -fsSL https://get.stalw.art/install.sh -o \"${INSTALLER}\"",
+            '  if [[ ! -s "${INSTALLER}" ]]; then echo "ERROR: downloaded Stalwart installer is empty" >&2; rm -f "${INSTALLER}"; exit 1; fi',
             '  sh "${INSTALLER}"',
             '  rm -f "${INSTALLER}"',
             "fi",
@@ -993,6 +996,8 @@ def generate_native_apply_script(
             _start.append(f"for _i in $(seq 1 30); do [ -S {_sock2} ] && break; sleep 1; done")
             _start.append(f'test -S {_sock2} || {{ echo "FAIL proxy socket missing: {_sock2}" >&2; exit 1; }}')
         _start += [
+            "# Keep systemd --user worker services alive after logout/reboot on headless VPS hosts.",
+            'loginctl enable-linger "$HUMAN_USER" >/dev/null 2>&1 || true',
             'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user daemon-reload',
             'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user enable --now '
             + " ".join(_worker_units),
@@ -2592,6 +2597,8 @@ def generate_secure_proxy_apply_script(
         ]
     lines += [
         "echo '==> Starting worker services...'",
+        "# Keep systemd --user worker services alive after logout/reboot on headless VPS hosts.",
+        'loginctl enable-linger "$HUMAN_USER" >/dev/null 2>&1 || true',
         'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user daemon-reload',
         'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$HUMAN_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$HUMAN_UID/bus" /usr/bin/systemctl --user enable --now '
         + " ".join(worker_units),

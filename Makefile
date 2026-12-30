@@ -5,7 +5,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v/
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
 BUILD_FLAGS := -trimpath -ldflags="$(LDFLAGS)"
 
-.PHONY: build test vet parity-test release-all clean
+.PHONY: build test vet release-all clean
 
 build:
 	@mkdir -p $(DIST)
@@ -16,10 +16,6 @@ test:
 
 vet:
 	$(GO) vet ./...
-
-parity-test:
-	@if [ ! -x $(DIST)/quartz-go ]; then $(MAKE) build; fi
-	uv run pytest tests/parity/ -v --tb=short
 
 release-all:
 	@mkdir -p $(DIST)

@@ -146,7 +146,7 @@ Legacy/manual rotation:
 When `quartz-channel-email.service` is started **without** `--provider`, `--model`, or `--effort` CLI flags:
 - **Default provider / model / effort (`~/.quartz/config.json`)**: read fresh on every new email thread. You can ask Quartz in plain English via email to change defaults.
 - **MCP servers (`~/.quartz/mcp.json`)**: `SharedHostMCPPool` watches `(st_ino, st_mtime_ns, st_size)` and automatically hot-reloads on the next tool call while draining any in-flight calls safely.
-- **Secrets & OAuth (`~/.quartz/auth.json`, `~/.quartz/mcp-auth.json`)**: never send raw API keys over email — update via local TUI, laptop `sync-quartz`, or **Termux SSH over Tailscale**.
+- **Secrets & OAuth (`~/.quartz/auth.json`, `~/.quartz/mcp-auth.json`)**: never send raw API keys over email — update via local TUI or SSH.
 
 ### E. Backups & Storage Hygiene
 

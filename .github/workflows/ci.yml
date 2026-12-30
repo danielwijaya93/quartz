@@ -37,7 +37,7 @@ jobs:
         run: uv run ty check src/quartz
 
       - name: Run tests
-        run: uv run pytest --ignore=tests/parity
+        run: uv run pytest
 
   install:
     name: Python Install & Wheel Smoke
@@ -87,4 +87,4 @@ jobs:
       - name: Vet & Test Go packages
         run: |
           go vet ./...
-          go test ./...
+          go test -race ./...

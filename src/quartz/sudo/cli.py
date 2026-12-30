@@ -1,4 +1,4 @@
-"""CLI entrypoint for ``quartz sudo <req|status|setup|enroll|doctor|uninstall>``."""
+"""CLI entrypoint for ``quartz sudo <req|status|setup|enroll|doctor|restart|uninstall>``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 
 from quartz.sudo.protocol import DEFAULT_PORT, REQ_SOCK, ipc_call
 
-_ROOT_ACTIONS = frozenset({"setup", "enroll", "doctor", "uninstall"})
+_ROOT_ACTIONS = frozenset({"setup", "enroll", "doctor", "restart", "uninstall"})
 
 
 def _maybe_reexec_with_sudo(action: str, argv: list[str]) -> None:
@@ -64,6 +64,8 @@ def _build_parser() -> argparse.ArgumentParser:
     enroll_p.add_argument("--ttl", type=int, default=180, help="One-time enrollment link TTL in seconds")
 
     sub.add_parser("doctor", help="Check broker health, sockets, systemd units, Tailscale, and passkeys")
+
+    sub.add_parser("restart", help="Restart the sudo broker and web approval daemons (root)")
 
     un_p = sub.add_parser("uninstall", help="Disable units and remove installed runtime (root)")
     un_p.add_argument("--purge", action="store_true", help="Also delete /etc/quartz-sudo and /var/log/quartz-sudo")
@@ -147,6 +149,11 @@ def _handle_sudo_cli(argv: list[str]) -> None:
         from quartz.sudo.setup import run_doctor
 
         sys.exit(run_doctor())
+
+    if args.action == "restart":
+        from quartz.sudo.setup import run_restart
+
+        sys.exit(run_restart())
 
     if args.action == "uninstall":
         from quartz.sudo.setup import run_uninstall

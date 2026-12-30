@@ -20,8 +20,10 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/acp/` | ACP (Agent Client Protocol) client for external coding agents, session manager, and direct-loop bridge config |
 | `src/quartz/storage/` | Embedded SQLite WAL database engine and schema migrations |
 | `src/quartz/auth/` | Thread-safe atomic `auth.json` credential storage |
+| `cmd/quartz/` | Standalone Go companion daemon entrypoint (`quartz-go`) and ACP email wiring |
+| `internal/` | Go companion daemon packages (`acp/`, `channels/`, `jmap/`, `mailboxproxy/`, `ops/`, `sudo/`) |
 | `tests/` | Pytest suite mirroring `src/quartz/` (`auth/`, `channels/`, `core/`, `tui/`, `kernel/`, etc.) |
-| `scripts/` | Dev utilities (`gen_index.py`, `bump_version.py`) |
+| `scripts/` | Dev & install utilities (`gen_index.py`, `bump_version.py`, `install-go.sh`) |
 
 ## Where Common Changes Go
 
@@ -48,3 +50,4 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
   - Type checking is scoped to `src/quartz` on purpose. `tests/` are not type-checked: they reach into dynamic Rich and test-double internals where static types add noise rather than signal.
 - **Scoped tests**: `uv run pytest tests/<area>/test_<name>.py -q --tb=short`
 - **Full Python tests**: `uv run pytest -q --tb=short`
+- **Go companion daemons**: `go vet ./... && go test -race ./...`

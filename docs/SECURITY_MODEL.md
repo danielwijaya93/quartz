@@ -39,10 +39,9 @@ the home staging copies are shredded during apply.
 
 ## Limitations (current release)
 
-- Secure-proxy setup supports Linux/systemd hosts and macOS remote nodes. Docker installs still use the legacy direct-JMAP flow until its secure variant lands.
-  still use the legacy direct-JMAP flow; their secure variants are planned.
-- Remote-node machines still use direct JMAP with a home password file until
-  remote-node secure proxy support lands.
+- Secure-proxy setup supports Linux/systemd hosts and macOS remote nodes.
+- Docker (`--mode stalwart-docker`) and Termux/non-root installs still use the
+  legacy direct-JMAP flow until their secure-proxy variants land.
 - Rate limits are provisioned generously for private tailnet servers
   (5000/hour on the built-in local throttles); public-facing deployments
   should revisit them.
