@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -62,6 +64,11 @@ func SudoDoctor(opts SudoDoctorOptions, out io.Writer) int {
 
 	// 4. ctrl.sock existence
 	checkSudoCtrlSock(&report, ctrlSock)
+
+	// 5. web_sock runtime directory (catches ephemeral /var/run wipe on macOS reboot)
+	if strings.TrimSpace(opts.ReqSock) == "" {
+		checkSudoWebDir(&report, filepath.Dir(sudo.DefaultWebSock))
+	}
 
 	report.FormatTo(out)
 	if report.OK() {
@@ -203,5 +210,36 @@ func checkSudoCtrlSock(report *Report, path string) {
 	}
 	report.Add("ctrl.sock", StatusPass,
 		fmt.Sprintf("socket exists at %s", path),
+		"")
+}
+
+func checkSudoWebDir(report *Report, dir string) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			report.Add("web_sock_dir", StatusPass,
+				fmt.Sprintf("%s exists (restricted permissions)", dir),
+				"")
+			return
+		}
+		if runtime.GOOS == "darwin" {
+			report.Add("web_sock_dir", StatusFail,
+				fmt.Sprintf("%s missing (macOS clears /var/run on reboot; _www cannot recreate it)", dir),
+				fmt.Sprintf("Restart com.quartz.sudo.broker or run: sudo mkdir -p %s && sudo chown root:_www %s && sudo chmod 0770 %s && sudo launchctl kickstart -k system/com.quartz.sudo.web", dir, dir, dir))
+			return
+		}
+		report.Add("web_sock_dir", StatusWarn,
+			fmt.Sprintf("%s not present yet (systemd creates it on demand)", dir),
+			"Start quartz-sudo-web.service if not using socket activation.")
+		return
+	}
+	if !info.IsDir() {
+		report.Add("web_sock_dir", StatusFail,
+			fmt.Sprintf("%s exists but is not a directory", dir),
+			fmt.Sprintf("Remove %s and restart quartz-sudo-broker.", dir))
+		return
+	}
+	report.Add("web_sock_dir", StatusPass,
+		fmt.Sprintf("runtime directory exists at %s", dir),
 		"")
 }

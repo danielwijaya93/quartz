@@ -375,8 +375,11 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 ### Prerequisites
 
 - **Linux** (`systemd`) or **macOS** (`launchd`) with `tailscale` connected (MagicDNS + HTTPS enabled on your tailnet).
-- On Linux: system `python3-cryptography` (Debian/Ubuntu: `sudo apt install python3-cryptography`). On macOS, `quartz sudo setup` automatically creates a root-owned venv with `cryptography`.
+- Single standalone Go `quartz` binary (no Python or `cryptography` runtime dependency required).
 - Optional `qrencode` for terminal QR codes; a phone with biometrics connected to the same tailnet.
+
+> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` (`root:_www`, `0770`) on startup so `com.quartz.sudo.web` starts cleanly. If `quartz sudo doctor` reports `web_sock_dir` missing (e.g. after upgrading from an older binary), restart `com.quartz.sudo.broker` or run:
+> `sudo mkdir -p /var/run/quartz-sudo-web && sudo chown root:_www /var/run/quartz-sudo-web && sudo chmod 0770 /var/run/quartz-sudo-web && sudo launchctl kickstart -k system/com.quartz.sudo.web`
 
 ### Setup & Usage
 

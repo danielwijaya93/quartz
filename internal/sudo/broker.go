@@ -1346,6 +1346,24 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 			_ = reqLn.Close()
 			return err
 		}
+		// Ensure the unprivileged web UI's runtime socket directory exists across
+		// reboots (critical on macOS where /var/run is cleared on every boot and
+		// _www cannot create /var/run/quartz-sudo-web itself).
+		if cfg.WebSock != "" && os.Geteuid() == 0 {
+			webDir := filepath.Dir(cfg.WebSock)
+			if err := os.MkdirAll(webDir, 0o770); err != nil {
+				log.Printf("Warning: could not create web socket dir %s: %v", webDir, err)
+			} else {
+				if cfg.WebGroup != "" {
+					if grp, err := user.LookupGroup(cfg.WebGroup); err == nil {
+						if gid, err := strconv.Atoi(grp.Gid); err == nil {
+							_ = os.Chown(webDir, 0, gid)
+						}
+					}
+				}
+				_ = os.Chmod(webDir, 0o770)
+			}
+		}
 	}
 	defer reqLn.Close()
 	defer ctrlLn.Close()
