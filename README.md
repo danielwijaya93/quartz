@@ -378,8 +378,7 @@ Let Quartz request one-off privileged commands while you are away from your keyb
 - Single standalone Go `quartz` binary (no Python or `cryptography` runtime dependency required).
 - Optional `qrencode` for terminal QR codes; a phone with biometrics connected to the same tailnet.
 
-> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` (`root:_www`, `0770`) on startup so `com.quartz.sudo.web` starts cleanly. If `quartz sudo doctor` reports `web_sock_dir` missing (e.g. after upgrading from an older binary), restart `com.quartz.sudo.broker` or run:
-> `sudo mkdir -p /var/run/quartz-sudo-web && sudo chown root:_www /var/run/quartz-sudo-web && sudo chmod 0770 /var/run/quartz-sudo-web && sudo launchctl kickstart -k system/com.quartz.sudo.web`
+> **macOS reboot note:** `/var/run` is cleared on every macOS reboot. `quartz sudo broker` (running as `root`) automatically recreates `/var/run/quartz-sudo-web` on startup. If you ever need to repair or bounce both daemons manually (e.g. after upgrading), run `sudo quartz sudo restart`.
 
 ### Setup & Usage
 

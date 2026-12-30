@@ -48,7 +48,7 @@ Subcommands:
   quartz mcp <list|show|add|remove|enable|disable|logout>               Manage MCP servers (~/.quartz/mcp.json)
   quartz acp doctor [--cwd <dir>] [--json]                              Check external ACP agent health
   quartz channel <email|send|status|mailbox-proxy|doctor|systemd>       Email channel gateway & proxies
-  quartz sudo <broker|web|req|status|doctor|systemd>                    Biometric mobile sudo approval
+  quartz sudo <broker|web|req|status|doctor|restart|systemd>            Biometric mobile sudo approval
 `, version)
 }
 
@@ -88,7 +88,7 @@ func main() {
 			os.Exit(channels.RunCLI(args[1:], buildChannelDeps()))
 		}
 	case "sudo":
-		if len(args) >= 2 && (args[1] == "doctor" || args[1] == "systemd") {
+		if len(args) >= 2 && (args[1] == "doctor" || args[1] == "restart" || args[1] == "systemd") {
 			os.Exit(ops.RunSudoOps(args[1], args[2:], os.Stdout, os.Stderr))
 		}
 		os.Exit(sudo.RunCLI(args[1:]))

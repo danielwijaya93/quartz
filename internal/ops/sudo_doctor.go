@@ -225,7 +225,7 @@ func checkSudoWebDir(report *Report, dir string) {
 		if runtime.GOOS == "darwin" {
 			report.Add("web_sock_dir", StatusFail,
 				fmt.Sprintf("%s missing (macOS clears /var/run on reboot; _www cannot recreate it)", dir),
-				fmt.Sprintf("Restart com.quartz.sudo.broker or run: sudo mkdir -p %s && sudo chown root:_www %s && sudo chmod 0770 %s && sudo launchctl kickstart -k system/com.quartz.sudo.web", dir, dir, dir))
+				"Run `sudo quartz sudo restart`.")
 			return
 		}
 		report.Add("web_sock_dir", StatusWarn,

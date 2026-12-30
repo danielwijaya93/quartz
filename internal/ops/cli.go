@@ -76,9 +76,12 @@ func RunChannelOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// RunSudoOps dispatches sudo operational subcommands ("doctor", "systemd").
+// RunSudoOps dispatches sudo operational subcommands ("doctor", "restart", "systemd").
 func RunSudoOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 	switch strings.ToLower(strings.TrimSpace(subcmd)) {
+	case "restart":
+		return SudoRestart(stdout, stderr)
+
 	case "doctor":
 		fs := flag.NewFlagSet("sudo doctor", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -118,7 +121,7 @@ func RunSudoOps(subcmd string, args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "unknown sudo ops subcommand %q (expected doctor or systemd)\n", subcmd)
+		fmt.Fprintf(stderr, "unknown sudo ops subcommand %q (expected doctor, restart, or systemd)\n", subcmd)
 		return 2
 	}
 }
