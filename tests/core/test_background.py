@@ -5,6 +5,7 @@ Merged from `test_background.py`, `test_background_notice.py`, `test_progress.py
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import Any
@@ -130,7 +131,7 @@ async def test_drain_reports_done(tmp_path: Path) -> None:
             notice = drain_bash_events(kernel, messages)
             if notice:
                 break
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         assert notice is not None and "[bash-done" in notice
         # Injected through the only role the harness may use, with the tag the
         # system prompt documents ("messages starting with [<kind>] come from the harness").

@@ -1779,14 +1779,14 @@ async def test_running_bash_count_push_does_not_kill_sync_cell(tmp_path: Path) -
             if kernel.running_bash_count() == 1:
                 saw_one = True
                 break
-            time.sleep(0.02)
+            await asyncio.sleep(0.02)
         assert saw_one
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             if kernel.running_bash_count() == 0:
                 break
-            time.sleep(0.02)
+            await asyncio.sleep(0.02)
         assert kernel.running_bash_count() == 0
     finally:
         kernel.close()
@@ -1824,7 +1824,9 @@ async def test_kernel_stderr_over_128kib_does_not_deadlock(tmp_path: Path) -> No
         )
         assert res.ok, res.stderr
         assert res.result == "'wrote'"
-        time.sleep(0.1)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and len(kernel._stderr_tail) == 0:
+            await asyncio.sleep(0.01)
         assert len(kernel._stderr_tail) > 0
     finally:
         kernel.close()

@@ -12,10 +12,10 @@ import (
 )
 
 var (
-	replyPrefixRe = regexp.MustCompile(`(?i)^\s*re\s*:`)
-	authFailRe    = regexp.MustCompile(`(?i)\b(?:spf|dkim|dmarc)\s*=\s*(?:fail|softfail)\b`)
-	authPassRe    = regexp.MustCompile(`(?i)\b(?:spf|dkim|dmarc)\s*=\s*pass\b`)
-	rfc6570QueryR = regexp.MustCompile(`\{([?&])([^}]+)\}`)
+	replyPrefixRe  = regexp.MustCompile(`(?i)^\s*re\s*:`)
+	authFailRe     = regexp.MustCompile(`(?i)\b(?:spf|dkim|dmarc)\s*=\s*(?:fail|softfail)\b`)
+	authPassRe     = regexp.MustCompile(`(?i)\b(?:spf|dkim|dmarc)\s*=\s*pass\b`)
+	rfc6570QueryR  = regexp.MustCompile(`\{([?&])([^}]+)\}`)
 	autoPrecedence = map[string]bool{
 		"bulk":       true,
 		"junk":       true,

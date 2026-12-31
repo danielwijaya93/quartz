@@ -5,16 +5,22 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v/
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
 BUILD_FLAGS := -trimpath -ldflags="$(LDFLAGS)"
 
-.PHONY: build test vet release-all clean
+.PHONY: build test test-py fmt-check vet release-all clean
 
 build:
 	@mkdir -p $(DIST)
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/quartz-go $(PKG)
 
-test:
-	$(GO) test -race ./...
+fmt-check:
+	@unformatted=$$(gofmt -l cmd internal); if [ -n "$$unformatted" ]; then echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; fi
 
-vet:
+test:
+	$(GO) test -race -cover ./...
+
+test-py:
+	uv run pytest --cov=quartz --cov-report=term-missing:skip-covered
+
+vet: fmt-check
 	$(GO) vet ./...
 
 release-all:

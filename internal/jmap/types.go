@@ -19,13 +19,13 @@ const (
 	DefaultMaxBodyValueBytes  = 1 * 1024 * 1024
 	MaxCatchupPages           = 10
 
-	maxChangesPages    = 10
-	emailGetChunkSize  = 50
-	maxReferencesLen   = 20
+	maxChangesPages      = 10
+	emailGetChunkSize    = 50
+	maxReferencesLen     = 20
 	maxRedirects         = 5
 	maxResponseBodyBytes = 32 * 1024 * 1024
 	maxThreadMetaCache   = 500
-	maxRecentSentIDs   = 200
+	maxRecentSentIDs     = 200
 )
 
 // DefaultPasswordFile returns ~/.quartz/channels/jmap.password.

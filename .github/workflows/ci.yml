@@ -37,7 +37,7 @@ jobs:
         run: uv run ty check src/quartz
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest --cov=quartz --cov-report=term-missing:skip-covered
 
   install:
     name: Python Install & Wheel Smoke
@@ -84,7 +84,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
       - name: Vet & Test Go packages
         run: |
           go vet ./...
-          go test -race ./...
+          go test -race -cover ./...

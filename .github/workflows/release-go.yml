@@ -23,8 +23,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Vet Go packages
+        run: go vet ./...
+
       - name: Run tests
-        run: go test -race ./...
+        run: go test -race -cover ./...
 
       - name: Cross-compile standalone Go binaries
         run: |

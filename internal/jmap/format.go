@@ -35,9 +35,9 @@ var (
 )
 
 const (
-	maxAttributionLines    = 3
-	maxAttributionChars    = 300
-	maxTrailingSigLines    = 8
+	maxAttributionLines = 3
+	maxAttributionChars = 300
+	maxTrailingSigLines = 8
 )
 
 // ExtractEmailAddress extracts a normalized lowercase email address from a header or bare address.

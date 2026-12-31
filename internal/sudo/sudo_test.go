@@ -597,7 +597,11 @@ func TestBrokerDenyAndLockoutCooldown(t *testing.T) {
 	priv, credID := enrollKey(t, b)
 
 	sub := b.SubmitRequest(uint32(os.Getuid()), os.Getpid(), []string{"/usr/bin/id"}, "Test deny", false)
-	denied := b.CtrlDenyRequest(sub["request_id"].(string), false)
+	if ok, _ := sub["ok"].(bool); !ok {
+		t.Fatalf("SubmitRequest (deny) failed: %v", sub)
+	}
+	reqID, _ := sub["request_id"].(string)
+	denied := b.CtrlDenyRequest(reqID, false)
 	if denied["cooldown_s"] != 5 {
 		t.Fatalf("expected 5s deny cooldown, got %v", denied)
 	}
@@ -611,7 +615,11 @@ func TestBrokerDenyAndLockoutCooldown(t *testing.T) {
 	b.mu.Unlock()
 
 	subPause := b.SubmitRequest(uint32(os.Getuid()), os.Getpid(), []string{"/usr/bin/id"}, "Test pause", false)
-	paused := b.CtrlDenyRequest(subPause["request_id"].(string), true)
+	if ok, _ := subPause["ok"].(bool); !ok {
+		t.Fatalf("SubmitRequest (pause) failed: %v", subPause)
+	}
+	reqPause, _ := subPause["request_id"].(string)
+	paused := b.CtrlDenyRequest(reqPause, true)
 	if paused["cooldown_s"] != 60 {
 		t.Fatalf("expected 60s pause cooldown, got %v", paused)
 	}
@@ -621,7 +629,10 @@ func TestBrokerDenyAndLockoutCooldown(t *testing.T) {
 	b.mu.Unlock()
 
 	sub2 := b.SubmitRequest(uint32(os.Getuid()), os.Getpid(), []string{"/usr/bin/id"}, "Test lockout", false)
-	req2 := sub2["request_id"].(string)
+	if ok, _ := sub2["ok"].(bool); !ok {
+		t.Fatalf("SubmitRequest (lockout) failed: %v", sub2)
+	}
+	req2, _ := sub2["request_id"].(string)
 	opts2 := b.CtrlGetAuthOptions(req2)
 	chal2 := opts2["options"].(map[string]any)["challenge"].(string)
 	cmdHash2 := opts2["command_hash"].(string)

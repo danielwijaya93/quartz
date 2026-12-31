@@ -62,7 +62,7 @@ func TestParseEmailAuthAndSpam(t *testing.T) {
 
 	// Spoofed pass + receiving server fail must fail closed.
 	spoof := map[string]any{
-		"id":      "m2",
+		"id": "m2",
 		"headers": []any{
 			map[string]any{"name": "Authentication-Results", "value": "mail.local; spf=pass"},
 			map[string]any{"name": "Authentication-Results", "value": "mail.local; dmarc=fail"},

@@ -1862,7 +1862,7 @@ async def test_interim_segment_emailed_same_thread_and_stripped_from_final(tmp_p
     ):
         view = kw["observer"]
         view.on_text_delta("Progress update one.\n")
-        await asyncio.sleep(0.6)
+        await _wait_until(lambda: len(adapter.sent) >= 1, timeout=5.0)
         view.on_text_delta("Final answer.")
         return "Progress update one.\nFinal answer.", messages, 2
 

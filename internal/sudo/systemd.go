@@ -209,8 +209,9 @@ RestartSec=2s
 // Replace <user> with your primary group (or use RenderBrokerReqSocketUnit).
 //
 // Install under /etc/systemd/system/ and run:
-//   sudo systemctl daemon-reload
-//   sudo systemctl enable --now quartz-sudo-broker.socket quartz-sudo-web.socket
+//
+//	sudo systemctl daemon-reload
+//	sudo systemctl enable --now quartz-sudo-broker.socket quartz-sudo-web.socket
 const (
 	BrokerSocketUnit = `[Unit]
 Description=Quartz Sudo Broker IPC Sockets (req + ctrl)

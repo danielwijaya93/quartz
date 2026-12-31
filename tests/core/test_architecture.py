@@ -98,7 +98,7 @@ def test_core_never_imports_a_front_end() -> None:
     assert offenders == []
 
 
-_SUBPACKAGES = ("storage", "auth", "mcp", "acp", "providers", "kernel", "core", "tui", "channels", "cli")
+_SUBPACKAGES = ("storage", "auth", "mcp", "acp", "providers", "kernel", "core", "tui", "channels", "sudo", "cli")
 
 
 def _subpackage_of(module: str) -> str | None:

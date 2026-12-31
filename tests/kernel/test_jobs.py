@@ -224,9 +224,7 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
             jobs = kernel.running_bash_jobs()
             if jobs:
                 break
-            import time
-
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         assert len(jobs) == 1
         assert jobs[0]["command"] == "sleep 0.4 && echo jobs_ok"
         assert isinstance(jobs[0]["pid"], int)
@@ -236,9 +234,7 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
         first_pid = jobs[0]["pid"]
         first_elapsed = float(jobs[0]["elapsed_s"])
         # Read again after a beat: same job, live (increasing) elapsed.
-        import time
-
-        time.sleep(0.15)
+        await asyncio.sleep(0.15)
         jobs2 = kernel.running_bash_jobs()
         assert len(jobs2) == 1
         assert jobs2[0]["pid"] == first_pid
@@ -302,9 +298,7 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
             jobs = rt.kernel.running_bash_jobs()
             if jobs:
                 break
-            import time
-
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         assert len(jobs) == 1
         buf.seek(0)
         buf.truncate(0)

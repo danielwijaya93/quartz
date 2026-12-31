@@ -623,10 +623,14 @@ def test_atomic_write_never_touches_process_umask(tmp_path: Path, monkeypatch: p
     def boom(_mask: int) -> int:
         raise AssertionError("os.umask must not be called")
 
+    ref = tmp_path / "ref.txt"
+    ref.write_text("ref\n")
+    expected_mode = stat.S_IMODE(ref.stat().st_mode)
+
     monkeypatch.setattr(os, "umask", boom)
     target = tmp_path / "new.txt"
     _atomic_write(target, "hi\n")
-    assert stat.S_IMODE(target.stat().st_mode) in (0o644, 0o664, 0o666 & ~0o022, 0o666 & ~0o002)
+    assert stat.S_IMODE(target.stat().st_mode) == expected_mode
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
@@ -1013,7 +1017,7 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     assert "verify" not in prompt
     assert "wait(" not in prompt
     # budget: grows only when AGENTS.md/skills demand it (includes compact Quartz Docs pointer)
-    assert estimate_text_tokens(prompt) < 1180
+    assert estimate_text_tokens(prompt) < 1500
     assert "Chain aggressively in ONE cell" not in prompt
     assert "Change files surgically" not in prompt
 

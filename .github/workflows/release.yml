@@ -44,6 +44,9 @@ jobs:
       - name: Lint with ruff
         run: uv run ruff check src tests scripts
 
+      - name: Check formatting with ruff
+        run: uv run ruff format --check src tests scripts
+
       - name: Check symbol index is up to date
         run: uv run python scripts/gen_index.py --check
 

@@ -340,6 +340,7 @@ type mockTransport struct {
 	discovered    bool
 	closed        bool
 	dlData        map[string][]byte
+	onReply       func(jmap.OutboundReply)
 }
 
 func newMockTransport(self string) *mockTransport {
@@ -400,9 +401,13 @@ func (m *mockTransport) Start(ctx context.Context, onMessage jmap.MessageHandler
 }
 func (m *mockTransport) SendReply(_ context.Context, reply jmap.OutboundReply) (*string, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.sentReplies = append(m.sentReplies, reply)
 	id := fmt.Sprintf("reply-%d", len(m.sentReplies))
+	cb := m.onReply
+	m.mu.Unlock()
+	if cb != nil {
+		cb(reply)
+	}
 	return &id, nil
 }
 func (m *mockTransport) SendNewThread(_ context.Context, msg jmap.OutboundMessage) (jmap.OutboundSent, error) {
@@ -683,14 +688,28 @@ func TestGatewayInterimAckTimerFiresOnce(t *testing.T) {
 		RateLimitWindow:     5 * time.Minute,
 	})
 
+	ackSent := make(chan struct{}, 1)
+	mt.onReply = func(r jmap.OutboundReply) {
+		if strings.Contains(r.Text, "Still working") {
+			select {
+			case ackSent <- struct{}{}:
+			default:
+			}
+		}
+	}
+
 	handler := func(_ context.Context, _ TurnRequest) (TurnResponse, error) {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-ackSent:
+		case <-time.After(2 * time.Second):
+			return TurnResponse{}, fmt.Errorf("timed out waiting for interim ack")
+		}
 		return TurnResponse{SessionID: "sess-ack", Text: "Final answer"}, nil
 	}
 
 	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
 		Cwd:             dir,
-		AckAfter:        50 * time.Millisecond,
+		AckAfter:        20 * time.Millisecond,
 		CatchupInterval: 10 * time.Second,
 	})
 
@@ -743,13 +762,12 @@ func TestGatewayInterimAckCancelledOnFastTurn(t *testing.T) {
 	})
 
 	handler := func(_ context.Context, _ TurnRequest) (TurnResponse, error) {
-		time.Sleep(10 * time.Millisecond)
 		return TurnResponse{SessionID: "sess-fast", Text: "Quick answer"}, nil
 	}
 
 	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
 		Cwd:             dir,
-		AckAfter:        200 * time.Millisecond,
+		AckAfter:        2 * time.Second,
 		CatchupInterval: 10 * time.Second,
 	})
 

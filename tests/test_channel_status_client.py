@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
+import json
+import socketserver
+import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -128,3 +133,104 @@ async def test_post_turn_approval_watcher_clears_on_completion() -> None:
     await task
     assert sink.deleted == ["<msg-2@example.com>"]
     assert sink.status_calls == [("<msg-2@example.com>", "qz-done")]
+
+
+class _UnixHTTPServer(socketserver.UnixStreamServer):
+    allow_reuse_address = True
+
+
+def _start_unix_status_server(
+    sock_path: Path,
+    *,
+    status_code: int = 200,
+) -> tuple[_UnixHTTPServer, list[tuple[str, str, dict[str, Any]]]]:
+    recorded: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def _handle(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            body = json.loads(raw.decode("utf-8"))
+            recorded.append((self.command, self.path, body))
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+
+        def do_POST(self) -> None:
+            self._handle()
+
+        def do_DELETE(self) -> None:
+            self._handle()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    server = _UnixHTTPServer(str(sock_path), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, recorded
+
+
+@pytest.mark.asyncio
+async def test_status_client_unix_socket_transport(tmp_path: Path) -> None:
+    missing_sock = tmp_path / "missing.sock"
+    missing_client = StatusClient(socket_path=str(missing_sock), remote_url="", bearer_token="")
+    assert not missing_client.available()
+    # Calls against a missing socket are silent no-ops.
+    await missing_client.set_status("<msg-x@example.com>", "qz-working")
+    await missing_client.upsert_progress({"rfc_message_id": "<msg-x@example.com>", "status": "qz-working"})
+    await missing_client.delete_progress("<msg-x@example.com>")
+
+    sock_path = tmp_path / "status.sock"
+    server, recorded = _start_unix_status_server(sock_path, status_code=200)
+    try:
+        client = StatusClient(socket_path=str(sock_path), remote_url="", bearer_token="")
+        assert client.available()
+
+        await client.set_status(" <msg-1@example.com> ", " qz-working ")
+        await client.upsert_progress(
+            {
+                "rfc_message_id": "<msg-1@example.com>",
+                "status": "qz-working",
+                "steps": [{"state": "active", "text": "Running tests"}],
+            }
+        )
+        await client.delete_progress("<msg-1@example.com>")
+
+        # Blank message IDs are ignored without sending requests.
+        await client.set_status("   ", "qz-done")
+        await client.upsert_progress({"rfc_message_id": "  "})
+        await client.delete_progress("")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert recorded == [
+        ("POST", "/v1/status", {"rfc_message_id": "<msg-1@example.com>", "status": "qz-working"}),
+        (
+            "POST",
+            "/v1/progress",
+            {
+                "rfc_message_id": "<msg-1@example.com>",
+                "status": "qz-working",
+                "steps": [{"state": "active", "text": "Running tests"}],
+            },
+        ),
+        ("DELETE", "/v1/progress", {"rfc_message_id": "<msg-1@example.com>"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_status_client_unix_socket_non_2xx_raises(tmp_path: Path) -> None:
+    sock_path = tmp_path / "err.sock"
+    server, recorded = _start_unix_status_server(sock_path, status_code=503)
+    try:
+        client = StatusClient(socket_path=str(sock_path), remote_url="", bearer_token="")
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            await client.set_status("<msg-err@example.com>", "qz-working")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert len(recorded) == 1
