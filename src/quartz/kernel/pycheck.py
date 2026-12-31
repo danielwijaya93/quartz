@@ -120,6 +120,13 @@ def check_python_source(path: Path, content: str, *, allowed: frozenset[str] = f
     return [f"line {lineno}: undefined name '{name}' (missing import?)" for lineno, name in ordered[:MAX_WARNINGS]]
 
 
+AUTO_IMPORT_EXTRA_MODULES: frozenset[str] = frozenset(
+    {
+        "httpx2",
+        "yaml",
+    }
+)
+
 AUTO_IMPORT_BLOCKLIST: frozenset[str] = frozenset(
     {
         "antigravity",

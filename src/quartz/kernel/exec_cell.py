@@ -32,6 +32,9 @@ from quartz.kernel.pycheck import (
     AUTO_IMPORT_BLOCKLIST as _AUTO_IMPORT_BLOCKLIST,
 )
 from quartz.kernel.pycheck import (
+    AUTO_IMPORT_EXTRA_MODULES as _AUTO_IMPORT_EXTRA_MODULES,
+)
+from quartz.kernel.pycheck import (
     BUILTIN_NAMES as _BUILTIN_NAMES,
 )
 from quartz.kernel.pycheck import (
@@ -76,7 +79,7 @@ def _auto_import_for_ast(tree: ast.AST, code: str, namespace: dict[str, Any]) ->
         if (
             (root not in unbound and root not in auto_imported_roots)
             or root in _AUTO_IMPORT_BLOCKLIST
-            or root not in sys.stdlib_module_names
+            or (root not in sys.stdlib_module_names and root not in _AUTO_IMPORT_EXTRA_MODULES)
         ):
             continue
         for end in range(len(parts), 0, -1):

@@ -1477,6 +1477,32 @@ async def test_kernel_auto_imports_dotted_stdlib_chains(tmp_path: Path) -> None:
         kernel.close()
 
 
+async def test_kernel_lazy_auto_import_httpx2_and_yaml(tmp_path: Path) -> None:
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        # Non-HTTP / non-YAML cells must not eagerly import httpx2 or yaml
+        res_clean = await kernel.exec_cell("('httpx2' in sys.modules, 'yaml' in sys.modules)")
+        assert res_clean.ok, res_clean.stderr
+        assert res_clean.result == "(False, False)"
+
+        # Dotted usage lazily auto-imports httpx2 and yaml
+        res_used = await kernel.exec_cell(
+            "parsed = yaml.safe_load('a: 1\\nb: [x, y]\\n')\n"
+            "url = httpx2.URL('https://example.com/path?q=1')\n"
+            "(parsed['a'], parsed['b'], url.host, url.params['q'])"
+        )
+        assert res_used.ok, res_used.stderr
+        assert res_used.result == "(1, ['x', 'y'], 'example.com', '1')"
+
+        # Local shadowing still wins over auto-import
+        res_shadow = await kernel.exec_cell("yaml = 'local'\nhttpx2 = 99\n(yaml, httpx2)")
+        assert res_shadow.ok, res_shadow.stderr
+        assert res_shadow.result == "('local', 99)"
+    finally:
+        kernel.close()
+
+
 async def test_concurrent_cells_are_serialized_without_cwd_interleaving(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()

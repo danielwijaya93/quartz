@@ -270,7 +270,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
             bash_line,
             "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
-            "- Stdlib auto-imports in `<ipython>`; use explicit imports in `.py` files.",
+            "- Stdlib + `httpx2` (HTTP) + `yaml` auto-import in `<ipython>`; use explicit imports in `.py` files.",
         ]
     )
 
