@@ -20,13 +20,27 @@ func TestBuildChannelDeps(t *testing.T) {
 		t.Fatal("expected BuildACPHandler to be non-nil")
 	}
 
-	// Non-ACP BuildHandler must reject with guidance to use --acp-direct / Python CLI.
-	h, err := deps.BuildHandler(channels.GatewayConfig{})
-	if err == nil || h != nil {
-		t.Fatalf("expected error from BuildHandler, got handler=%v err=%v", h, err)
+	// Non-ACP BuildHandler drives core Python `quartz acp-serve` over ACP.
+	h, err := deps.BuildHandler(channels.GatewayConfig{
+		Cwd:      t.TempDir(),
+		Provider: "openai",
+		Model:    "gpt-5",
+		Effort:   "high",
+	})
+	if err != nil || h == nil {
+		t.Fatalf("expected valid BuildHandler, got handler=%v err=%v", h, err)
 	}
-	if !strings.Contains(err.Error(), "--acp-direct") {
-		t.Fatalf("expected --acp-direct hint in error, got %q", err.Error())
+	argv := resolveQuartzServeArgv(channels.GatewayConfig{
+		Cwd:      "/tmp/work",
+		Provider: "openai",
+		Model:    "gpt-5",
+		Effort:   "medium",
+	})
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"acp-serve", "--cwd /tmp/work", "--provider openai", "--model gpt-5", "--effort medium"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("resolveQuartzServeArgv() = %q, want substring %q", joined, want)
+		}
 	}
 
 	// BuildACPHandler with empty Cwd falls back to os.Getwd() and succeeds.

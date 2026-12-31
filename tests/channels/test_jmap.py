@@ -14,7 +14,6 @@ import httpx2
 import pytest
 
 from quartz.channels.format import sanitize_filename, strip_html, strip_quoted_reply
-from quartz.channels.guard import GuardAction, InboundGuard
 from quartz.channels.jmap import (
     JMAP_CORE_CAPABILITY,
     JMAP_MAIL_CAPABILITY,
@@ -1451,58 +1450,6 @@ def test_extract_jmap_headers_preserves_security_headers_against_duplicate_overr
     assert "dkim=pass" in headers["authentication-results"]
     assert "alice@example.com" in headers["reply-to"]
     assert "evil@attacker.example" in headers["reply-to"]
-
-
-def test_jmap_spoofed_unauthenticated_sender_rejected_when_require_auth_true() -> None:
-    guard = InboundGuard(
-        self_address="bot@example.com",
-        allowlist=["alice@example.com"],
-        require_auth=True,
-    )
-    spoofed = parse_jmap_email(
-        {
-            "id": "em-spoof",
-            "threadId": "th-spoof",
-            "from": [{"email": "alice@example.com"}],
-            "subject": "Transfer funds",
-            "headers": [
-                {
-                    "name": "Authentication-Results",
-                    "value": "mx.example.com; spf=fail; dkim=fail; dmarc=fail",
-                }
-            ],
-            "textBody": [{"partId": "p1"}],
-            "bodyValues": {"p1": {"value": "Wire money now"}},
-        }
-    )
-    assert spoofed.is_authenticated is False
-    decision = guard.check_inbound(spoofed)
-    assert decision.action is GuardAction.REJECT_UNAUTHENTICATED
-
-    internal_no_header = parse_jmap_email(
-        {
-            "id": "em-local",
-            "threadId": "th-local",
-            "from": [{"email": "alice@example.com"}],
-            "subject": "Hi",
-            "headers": [],
-            "textBody": [{"partId": "p1"}],
-            "bodyValues": {"p1": {"value": "Hello"}},
-        }
-    )
-    # Fail closed at parse layer: no header is not authentication.
-    assert internal_no_header.is_authenticated is False
-    assert guard.check_inbound(internal_no_header).action is GuardAction.REJECT_UNAUTHENTICATED
-    # Explicit internal-domain exception admits headerless local mail...
-    internal_guard = InboundGuard(
-        self_address="bot@example.com",
-        allowlist=["alice@example.com"],
-        require_auth=True,
-        internal_domains=["example.com"],
-    )
-    assert internal_guard.check_inbound(internal_no_header).allowed is True
-    # ...but never excuses a present-but-failing Authentication-Results.
-    assert internal_guard.check_inbound(spoofed).action is GuardAction.REJECT_UNAUTHENTICATED
 
 
 def test_build_event_source_url_expands_rfc6570_level3_query_template() -> None:

@@ -66,34 +66,33 @@ def test_resolve_state_db_matches_email_and_systemd(tmp_path: Path) -> None:
     assert _resolve_state_db(SimpleNamespace(state_db=custom, acp_direct=True), for_systemd=False) == custom
 
 
-def test_email_command_rejects_disabled_acp_before_opening_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from quartz.acp.types import AcpConfig
+def test_email_command_delegates_to_quartz_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from quartz.channels.cli import _run_email_command
 
     db_path = tmp_path / "should-not-exist.db"
+    raw_argv = [
+        "email",
+        "--inbox",
+        "agent@example.com",
+        "--allow",
+        "user@example.com",
+        "--jmap-url",
+        "https://example.invalid",
+        "--state-db",
+        str(db_path),
+        "--acp-direct",
+    ]
     parser = build_parser()
-    args = parser.parse_args(
-        [
-            "email",
-            "--inbox",
-            "agent@example.com",
-            "--allow",
-            "user@example.com",
-            "--jmap-url",
-            "https://example.invalid",
-            "--state-db",
-            str(db_path),
-            "--acp-direct",
-        ]
+    args = parser.parse_args(raw_argv)
+    exec_calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr("quartz.channels.cli.shutil.which", lambda name: "/usr/local/bin/quartz-go")
+    monkeypatch.setattr(
+        "quartz.channels.cli.os.execvp",
+        lambda cmd, argv: exec_calls.append((cmd, list(argv))),
     )
-    monkeypatch.setattr("quartz.acp.config.load_acp_config", lambda: AcpConfig(enabled=False))
-    with pytest.raises(SystemExit) as excinfo:
-        _run_email_command(parser, args)
-    assert excinfo.value.code == 2
+    _run_email_command(parser, args, raw_argv)
+    assert exec_calls == [("/usr/local/bin/quartz-go", ["/usr/local/bin/quartz-go", "channel", *raw_argv])]
     assert not db_path.exists()
-    assert "listening on" not in capsys.readouterr().err
 
 
 def test_acp_doctor_parser() -> None:

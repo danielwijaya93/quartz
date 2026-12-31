@@ -5,12 +5,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import logging
 import math
 import os
 import shlex
 import shutil
-import signal
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
@@ -23,7 +21,6 @@ from quartz.channels.config import get_channel_entry, list_channel_entries, save
 from quartz.channels.jmap import DEFAULT_PASSWORD_FILE
 
 if TYPE_CHECKING:
-    from quartz.channels.gateway import ChannelGateway
     from quartz.channels.types import ChannelAdapter
 
 __all__ = [
@@ -873,159 +870,25 @@ def render_mailbox_proxy_systemd_unit(
     )
 
 
-async def _run_gateway_with_signals(gateway: ChannelGateway, acp_manager: Any = None) -> None:
-    loop = asyncio.get_running_loop()
-    task = asyncio.current_task()
-
-    def _request_stop() -> None:
-        if task is not None and not task.done():
-            task.cancel()
-
-    installed_signals: list[signal.Signals] = []
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        with suppress(NotImplementedError, ValueError):
-            loop.add_signal_handler(sig, _request_stop)
-            installed_signals.append(sig)
-
-    try:
-        await gateway.run()
-    except asyncio.CancelledError:
-        pass
-    finally:
-        for sig in installed_signals:
-            with suppress(NotImplementedError, ValueError):
-                loop.remove_signal_handler(sig)
-        from quartz.mcp.pool import aclose_shared_host_mcp_pool
-        from quartz.providers.http_pool import close_shared_async_http_clients
-
-        if acp_manager is not None:
-            with suppress(Exception):
-                await acp_manager.aclose()
-        with suppress(Exception):
-            await aclose_shared_host_mcp_pool()
-        with suppress(Exception):
-            await close_shared_async_http_clients()
+def _exec_quartz_go_channel(raw_argv: Sequence[str]) -> None:
+    """Delegate channel daemon execution (`email`, `run`, `mailbox-proxy`) to `quartz-go`."""
+    go_bin = shutil.which("quartz-go")
+    if not go_bin:
+        sys.stderr.write(
+            "Error: `quartz-go` binary not found in PATH. "
+            "Install it (e.g. `scripts/install-go.sh` or `make build`) to run email/mailbox-proxy daemons.\n"
+        )
+        sys.exit(1)
+    os.execvp(go_bin, [go_bin, "channel", *raw_argv])
 
 
-_STDERR_HANDLER_ATTR = "_quartz_channel_stderr_handler"
-
-
-def _attach_channel_stderr_logging() -> None:
-    """Mirror `quartz.channels` INFO logs to stderr (idempotent) for terminal & systemd journal."""
-    ch_logger = logging.getLogger("quartz.channels")
-    for existing in ch_logger.handlers:
-        if getattr(existing, _STDERR_HANDLER_ATTR, False):
-            return
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setLevel(logging.INFO)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s", "%H:%M:%S"))
-    setattr(handler, _STDERR_HANDLER_ATTR, True)
-    if ch_logger.level == logging.NOTSET or ch_logger.level > logging.INFO:
-        ch_logger.setLevel(logging.INFO)
-    ch_logger.addHandler(handler)
-    acp_logger = logging.getLogger("quartz.acp")
-    acp_logger.propagate = False
-    if acp_logger.level == logging.NOTSET or acp_logger.level > logging.INFO:
-        acp_logger.setLevel(logging.INFO)
-    acp_logger.addHandler(handler)
-
-
-def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    from quartz.channels.gateway import ChannelGateway, GatewayConfig
-    from quartz.channels.guard import InboundGuard
-    from quartz.channels.store import ChannelStore
-    from quartz.logging_config import configure_logging
-    from quartz.mcp.pool import close_shared_host_mcp_pool
-
-    configure_logging()
-    _attach_channel_stderr_logging()
-    inbox, senders = _require_inbox_and_allow(parser, args)
+def _run_email_command(parser: argparse.ArgumentParser, args: argparse.Namespace, raw_argv: Sequence[str]) -> None:
+    _require_inbox_and_allow(parser, args)
     _validate_positive_finite(parser, "--idle-minutes", args.idle_minutes)
     _validate_positive_finite(parser, "--catchup-seconds", args.catchup_seconds)
     _validate_non_negative_finite(parser, "--ack-after-seconds", getattr(args, "ack_after_seconds", None))
-    if args.allow_unauthenticated:
-        print(
-            "WARNING: --allow-unauthenticated is enabled. Unauthenticated emails may spoof allowed senders!",
-            file=sys.stderr,
-        )
-
-    transport = _resolve_transport(args, parser)
-    state_db = _resolve_state_db(args, for_systemd=False) or DEFAULT_STATE_DB
-    loop_fn = None
-    runtime_factory = None
-    acp_manager = None
-    if getattr(args, "acp_direct", False):
-        from quartz.acp.config import load_acp_config
-        from quartz.acp.manager import AgyManager
-        from quartz.core.acp_loop import make_direct_loop, make_direct_runtime_factory
-
-        acp_config = load_acp_config()
-        if not acp_config.enabled:
-            parser.error("--acp-direct requires ACP enabled in ~/.quartz/acp.json")
-        acp_manager = AgyManager(cwd=args.cwd, config=acp_config)
-        loop_fn = make_direct_loop(acp_manager)
-        runtime_factory = make_direct_runtime_factory(args.cwd)
-    adapter = build_channel_adapter(parser, args, inbox=inbox)
-    store = ChannelStore(state_db)
-    internal_domains = _resolve_internal_domains(args, inbox)
-    if internal_domains and not args.allow_unauthenticated:
-        print(
-            "WARNING: allowlisted mail from internal domain(s) "
-            f"{', '.join(internal_domains)} with no Authentication-Results header "
-            "will be accepted without sender authentication. Restrict "
-            "unauthenticated SMTP submission on your mail server, or pass "
-            "--internal-domain with an explicit empty value to disable.",
-            file=sys.stderr,
-        )
-    window_s = float(getattr(args, "rate_limit_window_seconds", 300.0) or 300.0)
-    guard = InboundGuard(
-        self_address=inbox,
-        allowlist=senders,
-        require_auth=not args.allow_unauthenticated,
-        max_replies_per_window=args.max_replies_per_hour,
-        rate_limit_window_s=window_s,
-        internal_domains=internal_domains,
-    )
-    config = GatewayConfig(
-        cwd=args.cwd,
-        provider=args.provider,
-        model=args.model,
-        effort=args.effort,
-        idle_timeout_s=args.idle_minutes * 60.0,
-        catchup_interval_s=args.catchup_seconds,
-        max_replies_per_hour=args.max_replies_per_hour,
-        rate_limit_window_s=window_s,
-        ack_after_seconds=(
-            float(args.ack_after_seconds) if getattr(args, "ack_after_seconds", None) is not None else None
-        ),
-        # ACP-direct (agy) turns stream cron progress segments mid-turn; email each
-        # completed segment on the same thread instead of burying it in the final reply.
-        interim_segment_quiet_seconds=(15.0 if getattr(args, "acp_direct", False) else None),
-        process_backlog=args.process_backlog,
-    )
-    server_info = f", server={_sanitize_url_for_display(args.jmap_url)}" if args.jmap_url else ""
-    print(
-        f"quartz channel email listening on {inbox} "
-        f"(transport={transport}{server_info}, allow={', '.join(senders)}, state={state_db}) — Ctrl-C to stop",
-        file=sys.stderr,
-        flush=True,
-    )
-    gateway = ChannelGateway(
-        adapter=adapter,
-        store=store,
-        guard=guard,
-        config=config,
-        runtime_factory=runtime_factory,
-        loop_fn=loop_fn,
-    )
-    try:
-        asyncio.run(_run_gateway_with_signals(gateway, acp_manager=acp_manager))
-    finally:
-        if acp_manager is not None:
-            with suppress(Exception):
-                acp_manager.kill_sync()
-        with suppress(Exception):
-            close_shared_host_mcp_pool()
+    _resolve_transport(args, parser)
+    _exec_quartz_go_channel(raw_argv)
 
 
 def _run_status_command(args: argparse.Namespace) -> None:
@@ -1452,46 +1315,10 @@ def _run_provision_stalwart_command(parser: argparse.ArgumentParser, args: argpa
     print(json.dumps(result))
 
 
-def _run_mailbox_proxy_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    from quartz.channels.jmap import JmapAdapter, JmapConfig, load_password
-    from quartz.channels.mailbox_proxy import MailboxProxyServer
-
-    inbox = (args.inbox or "").strip()
-    if not inbox:
-        parser.error("--inbox is required for mailbox-proxy.")
-    jmap_url = (getattr(args, "jmap_url", None) or "").strip()
-    if not jmap_url:
-        parser.error("--jmap-url is required for mailbox-proxy (or set QUARTZ_JMAP_URL).")
-    username = (getattr(args, "jmap_username", None) or "").strip() or inbox
-    password = load_password(password_file=getattr(args, "password_file", None))
-    adapter = JmapAdapter(JmapConfig(server_url=jmap_url, username=username, password=password, self_address=inbox))
-    allowed = {int(u) for u in (getattr(args, "allowed_uid", None) or [])} or {os.getuid()}
-
-    async def _serve() -> None:
-        server = MailboxProxyServer(adapter, Path(args.socket), allowed_uids=allowed)
-        stop = asyncio.Event()
-        loop = asyncio.get_running_loop()
-        installed: list[signal.Signals] = []
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            with suppress(NotImplementedError, ValueError):
-                loop.add_signal_handler(sig, stop.set)
-                installed.append(sig)
-        await server.start()
-        print(
-            f"quartz mailbox-proxy listening on {args.socket} for {inbox} (allowed_uids={sorted(allowed)})",
-            file=sys.stderr,
-            flush=True,
-        )
-        try:
-            await stop.wait()
-        finally:
-            for sig in installed:
-                with suppress(NotImplementedError, ValueError):
-                    loop.remove_signal_handler(sig)
-            await server.close()
-            await adapter.close()
-
-    asyncio.run(_serve())
+def _run_mailbox_proxy_command(
+    _parser: argparse.ArgumentParser, _args: argparse.Namespace, raw_argv: Sequence[str]
+) -> None:
+    _exec_quartz_go_channel(raw_argv)
 
 
 def _run_secure_proxy_setup_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -1603,8 +1430,8 @@ def _handle_channel_cli(argv: list[str]) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     dispatch = {
-        "email": lambda: _run_email_command(parser, args),
-        "run": lambda: _run_email_command(parser, args),
+        "email": lambda: _run_email_command(parser, args, argv),
+        "run": lambda: _run_email_command(parser, args, argv),
         "send": lambda: _run_send_command(parser, args),
         "status": lambda: _run_status_command(args),
         "systemd": lambda: _run_systemd_command(parser, args),
@@ -1612,7 +1439,7 @@ def _handle_channel_cli(argv: list[str]) -> None:
         "setup": lambda: _run_setup_command(parser, args),
         "add-account": lambda: _run_add_account_command(parser, args),
         "provision-stalwart": lambda: _run_provision_stalwart_command(parser, args),
-        "mailbox-proxy": lambda: _run_mailbox_proxy_command(parser, args),
+        "mailbox-proxy": lambda: _run_mailbox_proxy_command(parser, args, argv),
     }
     handler = dispatch.get(args.subcommand)
     if handler is not None:

@@ -38,7 +38,22 @@ from quartz.sudo.protocol import (
     WEB_SOCK,
     ipc_call,
 )
-from quartz.sudo.webauthn import load_credentials
+
+
+def load_credentials(path: Path) -> list[dict[str, Any]]:
+    """Load enrolled WebAuthn credentials from ``credentials.json``."""
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        items = raw.get("credentials", [])
+        return [c for c in items if isinstance(c, dict)] if isinstance(items, list) else []
+    return [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
+
+
+def _quartz_go_bin() -> str:
+    return shutil.which("quartz-go") or "/usr/local/bin/quartz-go"
+
 
 SYSTEMD_DIR = Path("/etc/systemd/system")
 BROKER_UNIT = SYSTEMD_DIR / "quartz-sudo-broker.service"
@@ -54,7 +69,7 @@ SUDO_REQ_BIN = Path("/usr/local/bin/sudo-req")
 LINUX_WEB_USER = "sudobroker"
 MACOS_WEB_USER = "_www"
 
-_RUNTIME_MODULES = ("protocol.py", "webauthn.py", "broker.py", "web.py", "notifier.py")
+_RUNTIME_MODULES = ("protocol.py",)
 
 
 def _require_root(action: str) -> None:
@@ -358,7 +373,8 @@ if __name__ == "__main__":
     os.chmod(SUDO_REQ_BIN, 0o755)
 
 
-def _write_systemd_units(python_bin: str, web_user: str, web_group: str) -> None:
+def _write_systemd_units(_python_bin: str, web_user: str, web_group: str) -> None:
+    go_bin = _quartz_go_bin()
     broker_service = f"""[Unit]
 Description=Quartz Privileged Sudo Broker (Root, Offline)
 After=local-fs.target
@@ -367,9 +383,7 @@ After=local-fs.target
 Type=simple
 User=root
 Group=root
-Environment=PYTHONPATH={RUNTIME_DIR}
-Environment=MALLOC_ARENA_MAX=2
-ExecStart={python_bin} -s -B -m quartz.sudo.broker --config {CONFIG_FILE}
+ExecStart={go_bin} sudo broker --config {CONFIG_FILE}
 RuntimeDirectory=quartz-sudo
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
@@ -391,9 +405,7 @@ Requires=quartz-sudo-broker.service
 Type=simple
 User={web_user}
 Group={web_group}
-Environment=PYTHONPATH={RUNTIME_DIR}
-Environment=MALLOC_ARENA_MAX=2
-ExecStart={python_bin} -s -B -m quartz.sudo.web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
+ExecStart={go_bin} sudo web --config {CONFIG_FILE} --notify-config {NOTIFY_FILE}
 RuntimeDirectory={WEB_RUN_DIR.name}
 RuntimeDirectoryMode=0700
 NoNewPrivileges=yes
@@ -414,12 +426,12 @@ WantedBy=multi-user.target
     os.chmod(WEB_UNIT, 0o644)
 
 
-def render_launchd_broker_plist(python_bin: str) -> bytes:
+def render_launchd_broker_plist(quartz_go_bin: str | None = None) -> bytes:
     """Render macOS LaunchDaemon plist for ``quartz-sudo-broker`` (root)."""
+    go_bin = quartz_go_bin or _quartz_go_bin()
     data: dict[str, Any] = {
         "Label": BROKER_LAUNCHD_LABEL,
-        "ProgramArguments": [python_bin, "-s", "-B", "-m", "quartz.sudo.broker", "--config", str(CONFIG_FILE)],
-        "EnvironmentVariables": {"PYTHONPATH": str(RUNTIME_DIR)},
+        "ProgramArguments": [go_bin, "sudo", "broker", "--config", str(CONFIG_FILE)],
         "UserName": "root",
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -429,22 +441,20 @@ def render_launchd_broker_plist(python_bin: str) -> bytes:
     return plistlib.dumps(data)
 
 
-def render_launchd_web_plist(python_bin: str, web_user: str = MACOS_WEB_USER) -> bytes:
+def render_launchd_web_plist(quartz_go_bin: str | None = None, web_user: str = MACOS_WEB_USER) -> bytes:
     """Render macOS LaunchDaemon plist for ``quartz-sudo-web`` (unprivileged ``_www``)."""
+    go_bin = quartz_go_bin or _quartz_go_bin()
     data: dict[str, Any] = {
         "Label": WEB_LAUNCHD_LABEL,
         "ProgramArguments": [
-            python_bin,
-            "-s",
-            "-B",
-            "-m",
-            "quartz.sudo.web",
+            go_bin,
+            "sudo",
+            "web",
             "--config",
             str(CONFIG_FILE),
             "--notify-config",
             str(NOTIFY_FILE),
         ],
-        "EnvironmentVariables": {"PYTHONPATH": str(RUNTIME_DIR)},
         "UserName": web_user,
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -654,7 +664,8 @@ def run_doctor() -> int:
             ok_all = False
 
     print("Quartz Sudo Broker Doctor:")
-    _check("runtime", (RUNTIME_DIR / "quartz/sudo/broker.py").exists(), str(RUNTIME_DIR))
+    go_bin = _quartz_go_bin()
+    _check("quartz-go", Path(go_bin).exists(), go_bin)
     _check("sudo-req", SUDO_REQ_BIN.exists(), str(SUDO_REQ_BIN))
 
     if IS_MACOS:

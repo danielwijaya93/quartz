@@ -12,8 +12,9 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | `src/quartz/cli/` | CLI entrypoint (`app.py`) and subcommands (`subcommands.py`) |
 | `src/quartz/providers/` | LLM provider adapters (`openai.py`), catalog, registry, HTTP pool |
 | `src/quartz/kernel/` | Stateless one-shot Python cell runner and host-managed bash jobs |
-| `src/quartz/channels/` | Email channel gateway (`ChannelGateway`, JMAP adapter, setup/doctor, proactive outbound threads, CLI, SQLite store) |
-| `src/quartz/sudo/` | Privilege-separated mobile sudo broker (offline root executor + Tailscale HTTPS WebAuthn Passkey UI + wake-up notifier) |
+| `src/quartz/acp_server.py` | Stdio JSON-RPC 2.0 ACP worker (`quartz acp-serve`) exposing Python Quartz to `quartz-go channel` |
+| `src/quartz/channels/` | Channel provisioning, setup/doctor, proactive outbound CLI, SQLite store, and proxy client (runtime daemons live in Go) |
+| `src/quartz/sudo/` | Mobile sudo CLI client (`req`/`status`) and setup/enroll/doctor/restart helpers (broker/web daemons live in Go) |
 | `src/quartz/herdr.py` | Background subagent worker orchestration and OSC 7501 / `herdr-core` integration |
 | `src/quartz/asyncbridge.py` | Background event-loop thread (`AsyncBridge`) that sync host code calls into |
 | `src/quartz/mcp/` | MCP client and connection pool |
@@ -34,9 +35,10 @@ For exact class/function line numbers, run `uv run python scripts/gen_index.py` 
 | TUI rendering or keybindings | `src/quartz/tui/native_dock.py`, `native_renderer.py`, `native_screens.py`, `native_modals.py`, `completion.py`, `render.py`, `turn_view.py` |
 | Model / provider config | `src/quartz/providers/registry.py`, `config.py`, `src/quartz/settings.py` |
 | Cell runner | `src/quartz/kernel/worker.py`, `client.py`, `host_bash.py`, `helpers/` |
-| Email channels (JMAP / Stalwart / setup / doctor / outbound) | `src/quartz/channels/gateway.py`, `jmap.py`, `setup.py`, `setup_units.py`, `setup_webmail.py`, `doctor.py`, `outbound.py`, `cli.py`, `store.py`, `guard.py` |
-| Direct-agent email mode (ACP forwarding, session binding, skill) | `src/quartz/core/acp_loop.py`, `src/quartz/acp/client.py`, `src/quartz/acp/manager.py`, `src/quartz/acp/config.py`, `src/quartz/channels/cli.py` (`--acp-direct`), `src/quartz/channels/setup_acp_skill.py` |
-| Mobile biometric sudo (`quartz sudo` / `sudo-req`) | `src/quartz/sudo/broker.py`, `web.py`, `webauthn.py`, `protocol.py`, `notifier.py`, `setup.py`, `cli.py` |
+| Email channel gateway (Go — drives `quartz acp-serve` & `agy acp`) | `cmd/quartz/wiring.go`, `internal/channels/` (`gateway.go`, `progress.go`, `status_client.go`), `internal/jmap/`, `internal/acp/` |
+| Python Quartz ACP worker (`quartz acp-serve`) | `src/quartz/acp_server.py` |
+| Email setup / doctor / outbound CLI | `src/quartz/channels/` (`setup.py`, `setup_units.py`, `setup_webmail.py`, `doctor.py`, `outbound.py`, `cli.py`) |
+| Mobile biometric sudo (Go daemons + Python setup/CLI) | `internal/sudo/` (`broker.go`, `web.go`, `webauthn.go`, `notifier.go`), `src/quartz/sudo/` (`cli.py`, `setup.py`, `protocol.py`) |
 
 ## Architecture Rules
 

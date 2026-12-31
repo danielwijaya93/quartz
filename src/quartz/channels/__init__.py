@@ -32,8 +32,6 @@ if TYPE_CHECKING:
         strip_html,
         strip_quoted_reply,
     )
-    from quartz.channels.gateway import ChannelGateway, ChannelTurnView, GatewayConfig, ThreadActor
-    from quartz.channels.guard import ControlIntent, GuardAction, GuardDecision, InboundGuard
     from quartz.channels.jmap import (
         JmapAdapter,
         JmapConfig,
@@ -41,7 +39,7 @@ if TYPE_CHECKING:
         load_password,
         parse_jmap_email,
     )
-    from quartz.channels.mailbox_proxy import MailboxProxyServer, ProxyMailboxAdapter
+    from quartz.channels.mailbox_proxy import ProxyMailboxAdapter
     from quartz.channels.outbound import send_proactive_email
     from quartz.channels.setup import SetupMode, SetupResult, run_channel_setup
     from quartz.channels.stalwart_provision import (
@@ -84,20 +82,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "sanitize_filename": ("quartz.channels.format", "sanitize_filename"),
     "strip_html": ("quartz.channels.format", "strip_html"),
     "strip_quoted_reply": ("quartz.channels.format", "strip_quoted_reply"),
-    "ChannelGateway": ("quartz.channels.gateway", "ChannelGateway"),
-    "ChannelTurnView": ("quartz.channels.gateway", "ChannelTurnView"),
-    "GatewayConfig": ("quartz.channels.gateway", "GatewayConfig"),
-    "ThreadActor": ("quartz.channels.gateway", "ThreadActor"),
-    "ControlIntent": ("quartz.channels.guard", "ControlIntent"),
-    "GuardAction": ("quartz.channels.guard", "GuardAction"),
-    "GuardDecision": ("quartz.channels.guard", "GuardDecision"),
-    "InboundGuard": ("quartz.channels.guard", "InboundGuard"),
     "JmapAdapter": ("quartz.channels.jmap", "JmapAdapter"),
     "JmapConfig": ("quartz.channels.jmap", "JmapConfig"),
     "JmapSession": ("quartz.channels.jmap", "JmapSession"),
     "load_password": ("quartz.channels.jmap", "load_password"),
     "parse_jmap_email": ("quartz.channels.jmap", "parse_jmap_email"),
-    "MailboxProxyServer": ("quartz.channels.mailbox_proxy", "MailboxProxyServer"),
     "ProxyMailboxAdapter": ("quartz.channels.mailbox_proxy", "ProxyMailboxAdapter"),
     "send_proactive_email": ("quartz.channels.outbound", "send_proactive_email"),
     "SetupMode": ("quartz.channels.setup", "SetupMode"),
@@ -124,24 +113,16 @@ __all__ = [
     "DEFAULT_CHANNEL_CONFIG_PATH",
     "NO_REPLY_SENTINEL",
     "ChannelAdapter",
-    "ChannelGateway",
     "ChannelStore",
-    "ChannelTurnView",
-    "ControlIntent",
     "DoctorCheck",
     "DoctorOptions",
     "DoctorProbes",
     "DoctorReport",
-    "GatewayConfig",
-    "GuardAction",
-    "GuardDecision",
     "InboundAttachment",
-    "InboundGuard",
     "InboundMessage",
     "JmapAdapter",
     "JmapConfig",
     "JmapSession",
-    "MailboxProxyServer",
     "MessageHandler",
     "OutboundAttachment",
     "OutboundMessage",
@@ -153,7 +134,6 @@ __all__ = [
     "StalwartAccountSpec",
     "StalwartProvisionError",
     "StalwartProvisionSpec",
-    "ThreadActor",
     "ThreadRecord",
     "bootstrap_stalwart",
     "configure_stalwart",

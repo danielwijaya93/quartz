@@ -1,0 +1,410 @@
+"""Stdio JSON-RPC 2.0 ACP server exposing the core Python Quartz coding agent.
+
+Allows ``quartz-go channel`` (or any ACP client) to drive Quartz sessions over
+stdin/stdout using the exact same Agent Client Protocol as external agents like
+``agy acp`` — eliminating duplicate channel gateway code in Python.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import dataclasses
+import json
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from quartz import __version__
+from quartz.bootstrap import BootstrapOptions, build_runtime
+from quartz.core.loop import AbortSignal
+from quartz.core.runtime import AgentRuntime
+from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
+from quartz.errors import SessionNotFoundError
+from quartz.kernel.base import CellResult
+
+logger = logging.getLogger("quartz.acp_server")
+
+__all__ = ["AcpServer", "_handle_acp_serve_cli"]
+
+_CODE_PREVIEW_CHARS = 100
+_OUTPUT_PREVIEW_CHARS = 4000
+
+
+def _code_title(code: str) -> str:
+    """Extract a concise single-line title from an ipython cell."""
+    for raw_line in code.splitlines():
+        line = raw_line.strip()
+        if line and not line.startswith("#"):
+            if len(line) > _CODE_PREVIEW_CHARS:
+                return line[: _CODE_PREVIEW_CHARS - 1] + "…"
+            return line
+    return "ipython"
+
+
+def _blocks_to_user_content(blocks: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """Convert ACP prompt blocks into OpenAI-compatible user message content."""
+    text_parts: list[str] = []
+    image_parts: list[dict[str, Any]] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type") or "")
+        if btype == "text":
+            txt = str(block.get("text") or "")
+            if txt:
+                text_parts.append(txt)
+        elif btype == "image":
+            data = str(block.get("data") or "").strip()
+            if not data:
+                continue
+            mime = str(block.get("mimeType") or "image/png").strip() or "image/png"
+            image_parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    joined = "\n".join(text_parts)
+    if not image_parts:
+        return joined
+    parts: list[dict[str, Any]] = []
+    if joined:
+        parts.append({"type": "text", "text": joined})
+    parts.extend(image_parts)
+    return parts
+
+
+class _AcpTurnView(TurnView):
+    """TurnView that streams Quartz turn events as ACP ``session/update`` notifications."""
+
+    def __init__(self, session_id: str, emit: Callable[[str, dict[str, Any]], None]) -> None:
+        super().__init__()
+        self._session_id = session_id
+        self._emit = emit
+
+    def on_text_delta(self, text: str) -> None:
+        if not text:
+            return
+        self.streamed_any[0] = True
+        self._emit(
+            self._session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        )
+
+    def show_final(self, answer: str) -> None:
+        if answer and not self.streamed_any[0]:
+            self.streamed_any[0] = True
+            self._emit(
+                self._session_id,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": answer},
+                },
+            )
+
+    def on_tool_call(self, tool_call_id: str, code: str) -> None:
+        self._emit(
+            self._session_id,
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": tool_call_id,
+                "title": _code_title(code),
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {"code": code},
+            },
+        )
+
+    def on_tool_result(self, tool_call_id: str, cell: CellResult) -> None:
+        formatted = cell.format_for_model()
+        if len(formatted) > _OUTPUT_PREVIEW_CHARS:
+            formatted = formatted[:_OUTPUT_PREVIEW_CHARS] + "\n…[truncated]"
+        self._emit(
+            self._session_id,
+            {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "status": "completed" if cell.ok else "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": formatted}}],
+            },
+        )
+
+
+@dataclasses.dataclass
+class _SessionSlot:
+    runtime: AgentRuntime
+    lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
+    abort: AbortSignal | None = None
+
+
+class AcpServer:
+    """Newline-delimited JSON-RPC 2.0 ACP server backed by Python ``AgentRuntime``."""
+
+    def __init__(
+        self,
+        *,
+        default_cwd: Path,
+        provider: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        runtime_builder: Callable[[BootstrapOptions], tuple[AgentRuntime, bool]] = build_runtime,
+        write_line: Callable[[str], None] | None = None,
+    ) -> None:
+        self._default_cwd = default_cwd
+        self._provider = provider
+        self._model = model
+        self._effort = effort
+        self._build_runtime = runtime_builder
+        self._write_line = write_line or self._default_write_line
+        self._sessions: dict[str, _SessionSlot] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    @staticmethod
+    def _default_write_line(line: str) -> None:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        self._write_line(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+    def _send_result(self, req_id: Any, result: dict[str, Any]) -> None:
+        self._send({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+    def _send_error(self, req_id: Any, code: int, message: str) -> None:
+        self._send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+
+    def _emit_update(self, session_id: str, update: dict[str, Any]) -> None:
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": session_id, "update": update},
+            }
+        )
+
+    def _resolve_cwd(self, params: dict[str, Any]) -> Path:
+        raw = str(params.get("cwd") or "").strip()
+        return Path(raw).expanduser() if raw else self._default_cwd
+
+    def _open_session(self, cwd: Path, *, resume_id: str | None = None) -> _SessionSlot:
+        opts = BootstrapOptions(
+            cwd=cwd,
+            provider=self._provider,
+            model=self._model,
+            effort=self._effort,
+            resume_id=resume_id,
+            plain_output=True,
+            origin="channel",
+            channel=True,
+            shared_host_mcp=True,
+        )
+        rt, _resumed = self._build_runtime(opts)
+        slot = _SessionSlot(runtime=rt)
+        self._sessions[rt.active_session.id] = slot
+        return slot
+
+    def _session_payload(self, rt: AgentRuntime) -> dict[str, Any]:
+        return {
+            "sessionId": rt.active_session.id,
+            "models": {"currentModelId": rt.model, "availableModels": []},
+            "modes": {"currentModeId": "auto", "availableModes": [{"id": "auto", "name": "Auto"}]},
+            "configOptions": [],
+        }
+
+    async def handle_message(self, msg: dict[str, Any]) -> None:
+        method = msg.get("method")
+        req_id = msg.get("id")
+        raw_params = msg.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        if not isinstance(method, str):
+            return
+
+        if method == "session/cancel":
+            self._handle_cancel(params)
+            return
+
+        if method == "session/prompt":
+            task = asyncio.create_task(self._handle_prompt(req_id, params))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return
+
+        await self._dispatch_sync_request(req_id, method, params)
+
+    async def _dispatch_sync_request(self, req_id: Any, method: str, params: dict[str, Any]) -> None:
+        try:
+            await self._route_sync_method(req_id, method, params)
+        except Exception as exc:
+            logger.exception("ACP request %s failed", method)
+            if req_id is not None:
+                self._send_error(req_id, -32000, str(exc))
+
+    async def _route_sync_method(self, req_id: Any, method: str, params: dict[str, Any]) -> None:
+        if method == "initialize":
+            self._send_result(
+                req_id,
+                {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "quartz", "version": __version__},
+                    "agentCapabilities": {"loadSession": True},
+                    "authMethods": [],
+                },
+            )
+            return
+        if method == "session/new":
+            slot = await asyncio.to_thread(self._open_session, self._resolve_cwd(params))
+            self._send_result(req_id, self._session_payload(slot.runtime))
+            return
+        if method in ("session/load", "session/resume"):
+            await self._handle_load(req_id, params)
+            return
+        if method == "session/close":
+            await self._handle_close(req_id, params)
+            return
+        if method == "session/set_mode":
+            self._send_result(req_id, {})
+            return
+        if method == "session/set_config_option":
+            self._send_result(req_id, {"configOptions": []})
+            return
+        if req_id is not None:
+            self._send_error(req_id, -32601, f"Method not found: {method}")
+
+    async def _handle_load(self, req_id: Any, params: dict[str, Any]) -> None:
+        sid = str(params.get("sessionId") or "").strip()
+        if not sid:
+            self._send_error(req_id, -32602, "sessionId is required")
+            return
+        existing = self._sessions.get(sid)
+        if existing is not None:
+            self._send_result(req_id, self._session_payload(existing.runtime))
+            return
+        try:
+            slot = await asyncio.to_thread(self._open_session, self._resolve_cwd(params), resume_id=sid)
+        except SessionNotFoundError as exc:
+            self._send_error(req_id, -32002, str(exc))
+            return
+        self._send_result(req_id, self._session_payload(slot.runtime))
+
+    async def _handle_close(self, req_id: Any, params: dict[str, Any]) -> None:
+        sid = str(params.get("sessionId") or "").strip()
+        slot = self._sessions.pop(sid, None)
+        if slot is not None:
+            if slot.abort is not None:
+                slot.abort.trigger("session closed")
+            with contextlib.suppress(Exception):
+                slot.runtime.kernel.close()
+        self._send_result(req_id, {})
+
+    def _handle_cancel(self, params: dict[str, Any]) -> None:
+        sid = str(params.get("sessionId") or "").strip()
+        slot = self._sessions.get(sid)
+        if slot is not None and slot.abort is not None:
+            slot.abort.trigger("cancelled by ACP client")
+
+    async def _handle_prompt(self, req_id: Any, params: dict[str, Any]) -> None:
+        sid = str(params.get("sessionId") or "").strip()
+        slot = self._sessions.get(sid)
+        if slot is None:
+            self._send_error(req_id, -32002, f"Unknown session: {sid}")
+            return
+        raw_blocks = params.get("prompt")
+        blocks = [b for b in raw_blocks if isinstance(b, dict)] if isinstance(raw_blocks, list) else []
+        content = _blocks_to_user_content(blocks)
+
+        async with slot.lock:
+            rt = slot.runtime
+            rt.messages.append({"role": "user", "content": content})
+            abort = AbortSignal()
+            slot.abort = abort
+            view = _AcpTurnView(sid, self._emit_update)
+            try:
+                outcome = await run_interactive_turn(rt, view, abort_event=abort)
+            except Exception as exc:
+                logger.exception("ACP prompt turn failed for session %s", sid)
+                self._send_error(req_id, -32000, str(exc))
+                return
+            finally:
+                slot.abort = None
+
+            if outcome.status == TurnStatus.ERROR:
+                err_msg = str(outcome.error) if outcome.error else "Turn failed"
+                self._send_error(req_id, -32000, err_msg)
+                return
+            stop_reason = "cancelled" if outcome.status in (TurnStatus.ABORTED, TurnStatus.INTERRUPTED) else "end_turn"
+            self._send_result(req_id, {"stopReason": stop_reason})
+
+    async def close(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        for task in list(self._tasks):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        for slot in list(self._sessions.values()):
+            with contextlib.suppress(Exception):
+                slot.runtime.kernel.close()
+        self._sessions.clear()
+
+    async def serve_stdio(self) -> None:
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=16 * 1024 * 1024)
+        protocol = asyncio.StreamReaderProtocol(reader)
+        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        try:
+            while True:
+                raw = await reader.readline()
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict):
+                    await self.handle_message(msg)
+        finally:
+            await self.close()
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quartz acp-serve",
+        description="Run Quartz as a stdio JSON-RPC 2.0 ACP coding-agent worker.",
+    )
+    parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="Default working directory.")
+    parser.add_argument("--provider", default=None, help="LLM provider override.")
+    parser.add_argument("--model", default=None, help="Model override.")
+    parser.add_argument("--effort", default=None, help="Reasoning effort override.")
+    return parser
+
+
+def _handle_acp_serve_cli(argv: list[str]) -> None:
+    from quartz.logging_config import configure_logging
+    from quartz.mcp.pool import close_shared_host_mcp_pool
+    from quartz.providers.http_pool import close_shared_async_http_clients
+
+    args = _build_parser().parse_args(argv)
+    configure_logging()
+    server = AcpServer(
+        default_cwd=args.cwd,
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+    )
+
+    async def _run() -> None:
+        try:
+            await server.serve_stdio()
+        finally:
+            with contextlib.suppress(Exception):
+                await close_shared_async_http_clients()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        with contextlib.suppress(Exception):
+            close_shared_host_mcp_pool()

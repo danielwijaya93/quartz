@@ -14,10 +14,7 @@ import pytest
 
 from quartz.channels import (
     ChannelAdapter,
-    ChannelGateway,
     ChannelStore,
-    GatewayConfig,
-    InboundGuard,
     InboundMessage,
     MessageHandler,
     OutboundAttachment,
@@ -34,9 +31,6 @@ from quartz.channels.jmap import (
     JmapAdapter,
     JmapConfig,
 )
-from quartz.core.loop import TurnUsage
-from quartz.core.runtime import AgentRuntime
-from quartz.kernel.fake import FakeKernel
 
 
 class _FakeSession:
@@ -396,81 +390,6 @@ async def test_send_proactive_email_helper_binding_and_validation(tmp_path: Path
         assert store.count_recent_outbound("email", sent_unbound.thread_id) == 1
     finally:
         store.close()
-
-
-async def test_proactive_thread_resumes_exact_session_on_reply(tmp_path: Path) -> None:
-    adapter = FakeAdapter("quartz@example.internal")
-    store = ChannelStore(tmp_path / "state.db")
-    guard = InboundGuard(self_address="quartz@example.internal", allowlist=["user@example.internal"])
-    seen_resumes: list[str | None] = []
-
-    def factory(*, resume_id: str | None = None) -> AgentRuntime:
-        seen_resumes.append(resume_id)
-        session = FakeSession(resume_id or "unexpected-new-session")
-        kernel = FakeKernel(cwd=tmp_path)
-        return AgentRuntime(
-            cwd=tmp_path,
-            kernel=kernel,
-            client=None,  # type: ignore[arg-type]
-            provider_name="fake",
-            model="fake-model",
-            effort="low",
-            system_prompt="sys",
-            active_session=session,  # type: ignore[arg-type]
-            messages=[],
-            usage_stats=TurnUsage(),
-            max_context_tokens=8000,
-            compact_reserve_tokens=1000,
-            keep_recent_tokens=2000,
-        )
-
-    async def loop_fn(client: Any, model: str, sys_prompt: str, messages: list[dict[str, Any]], kernel: Any, **kw: Any):
-        del client, model, sys_prompt, kernel, kw
-        return "Resumed cron session cleanly!", messages, 7
-
-    sent = await send_proactive_email(
-        adapter=adapter,
-        store=store,
-        recipient="user@example.internal",
-        subject="Nightly build status",
-        text="Build #42 finished with warnings.",
-        session_id="sess_cron_42",
-    )
-
-    gw = ChannelGateway(
-        adapter=adapter,
-        store=store,
-        guard=guard,
-        config=GatewayConfig(cwd=tmp_path, idle_timeout_s=5.0),
-        runtime_factory=factory,
-        loop_fn=loop_fn,
-    )
-    try:
-        reply_msg = InboundMessage(
-            channel="email",
-            thread_id=sent.thread_id,
-            message_id="reply-1",
-            sender="user@example.internal",
-            sender_name="User",
-            subject="Re: Nightly build status",
-            text="What were the warnings?",
-            raw_text="What were the warnings?",
-            timestamp="2026-12-23T12:00:00Z",
-            is_authenticated=True,
-        )
-        await gw.handle_message(reply_msg)
-        await _wait_until(lambda: len(adapter.sent) == 1)
-
-        assert seen_resumes == ["sess_cron_42"]
-        outbound_reply = adapter.sent[0]
-        assert outbound_reply.thread_id == sent.thread_id
-        assert outbound_reply.in_reply_to == "reply-1"
-        assert outbound_reply.recipient == "user@example.internal"
-        assert outbound_reply.text == "Resumed cron session cleanly!"
-        # 1 proactive outbound + 1 reply = 2 total in outbox window
-        assert store.count_recent_outbound("email", sent.thread_id) == 2
-    finally:
-        await gw.shutdown()
 
 
 def test_cli_send_parses_flags_and_executes_with_session_binding(

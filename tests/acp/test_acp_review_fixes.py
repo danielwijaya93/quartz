@@ -17,11 +17,6 @@ from quartz.acp.client import AgyAcpClient, SessionResult
 from quartz.acp.config import acp_config_from_dict
 from quartz.acp.manager import AcpSessionHandle, AgyManager, _TurnAccumulator
 from quartz.acp.types import PermissionOption, PermissionRequest, SessionSettings
-from quartz.channels.gateway import ChannelTurnView
-from quartz.core.acp_loop import make_direct_loop
-from quartz.core.loop import TurnUsage
-from quartz.core.session import Session
-from quartz.core.turn import TurnStatus, run_interactive_turn
 
 FAKE = Path(__file__).parent / "fake_agy.py"
 
@@ -169,96 +164,6 @@ def test_result_truncation_and_tool_only_fallback(tmp_path: Path) -> None:
     assert "result text truncated" in result2.warnings
 
 
-async def test_cron_and_assistant_last_message_fall_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _manager(tmp_path)
-    calls: list[str] = []
-
-    async def _fake_agent_loop(*args, **kwargs):
-        calls.append("fallback")
-        return ("fallback reply", args[3], 1)
-
-    monkeypatch.setattr("quartz.core.acp_loop.agent_loop", _fake_agent_loop)
-    loop = make_direct_loop(manager)
-    for messages in (
-        [{"role": "user", "content": '[cron id:1 schedule:"* * * * *"]' + chr(10) + "check things"}],
-        [{"role": "assistant", "content": "previous reply"}],
-    ):
-        reply, _updated, _tokens = await loop(None, "m", "", list(messages), None)
-        assert reply == "fallback reply"
-    assert calls == ["fallback", "fallback"]
-    await manager.aclose()
-
-
-def _runtime(tmp_path: Path, behavior: str, text: str, **overrides: object):
-    sessions_dir = tmp_path / "sessions"
-    session = Session.create(tmp_path, sessions_dir=sessions_dir)
-    messages: list[dict[str, object]] = [{"role": "user", "content": text}]
-    rt = SimpleNamespace(
-        client=object(),
-        model="ignored",
-        system_prompt="",
-        messages=messages,
-        kernel=SimpleNamespace(interrupt=lambda: None),
-        max_context_tokens=1048576,
-        compact_reserve_tokens=16384,
-        keep_recent_tokens=0,
-        effort=None,
-        progress_every=0,
-        usage_stats=TurnUsage(),
-        active_session=session,
-        total_elapsed_s=0.0,
-        turn_count=0,
-        meter=True,
-    )
-    rt.persist = lambda: session.save_messages(rt.messages, compacted=False)
-    manager = _manager(tmp_path, behavior, **overrides)
-    return rt, session, sessions_dir, manager
-
-
-async def test_run_interactive_turn_direct_echo_persists_binding(tmp_path: Path) -> None:
-    rt, session, sessions_dir, manager = _runtime(tmp_path, "echo", "hello there", mode="plan", thought_level="low")
-    try:
-        view = ChannelTurnView()
-        outcome = await run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager))
-    finally:
-        await manager.aclose()
-    assert outcome.status is TurnStatus.OK
-    assert "echo: hello there" in view.final_text
-    loaded, loaded_messages = Session.load(session.id, sessions_dir=sessions_dir)
-    assert loaded.acp_session_id is not None and loaded.acp_session_id.startswith("fake-session-")
-    assert loaded_messages[-1]["content"] == view.final_text
-
-
-async def test_run_interactive_turn_permission_post_tool_reply(tmp_path: Path) -> None:
-    rt, _session, _dir, manager = _runtime(
-        tmp_path, "permission", "run the tests", mode="auto", permission_policy={"execute": True}
-    )
-    try:
-        view = ChannelTurnView()
-        outcome = await run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager))
-    finally:
-        await manager.aclose()
-    assert outcome.status is TurnStatus.OK
-    assert "echo: run the tests" in view.final_text
-
-
-async def test_run_interactive_turn_abort_persists_marker_and_binding(tmp_path: Path) -> None:
-    rt, session, sessions_dir, manager = _runtime(tmp_path, "long", "count slowly")
-    abort = asyncio.Event()
-    try:
-        view = ChannelTurnView()
-        task = asyncio.create_task(run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager), abort_event=abort))
-        await asyncio.sleep(0.6)
-        abort.set()
-        outcome = await asyncio.wait_for(task, timeout=15)
-    finally:
-        await manager.aclose()
-    assert outcome.status is TurnStatus.ABORTED
-    loaded, loaded_messages = Session.load(session.id, sessions_dir=sessions_dir)
-    assert loaded.acp_session_id is not None
-    assert loaded_messages[-1]["content"] == "[aborted by user]"
-
-
 async def test_client_is_alive_false_when_reader_task_done(tmp_path: Path) -> None:
     client = AgyAcpClient([sys.executable, str(FAKE), "--fake-behavior=echo"], cwd=str(tmp_path))
     await client.start()
@@ -302,21 +207,6 @@ async def test_cached_session_preserves_model_and_handles_empty_modes(tmp_path: 
         assert second.model == "vendor-model"
 
 
-async def test_atomic_run_turn_persists_recovered_session_id(tmp_path: Path) -> None:
-    rt, session, sessions_dir, manager = _runtime(tmp_path, "echo", "recover me")
-    session.set_acp_binding(session_id="missing-session", cwd=str(tmp_path), model="fake-base")
-    try:
-        view = ChannelTurnView()
-        outcome = await run_interactive_turn(rt, view, loop_fn=make_direct_loop(manager))
-    finally:
-        await manager.aclose()
-    assert outcome.status is TurnStatus.OK
-    loaded, _ = Session.load(session.id, sessions_dir=sessions_dir)
-    assert loaded.acp_session_id is not None
-    assert loaded.acp_session_id != "missing-session"
-    assert loaded.acp_session_id.startswith("fake-session-")
-
-
 async def test_idle_eviction_waits_for_active_lease(tmp_path: Path) -> None:
     async with _running(tmp_path, "echo", idle_process_timeout_s=0.15) as manager:
         await manager.ensure_session("t1")
@@ -351,13 +241,3 @@ async def test_permission_selects_opaque_allow_once_kind_and_logs_denials(
         decision = manager._decide_permission(req)
     assert decision.outcome == "cancelled"
     assert any("mode_disallowed" in rec.message and "execute" in rec.message for rec in caplog.records)
-
-
-def test_channel_turn_view_whitespace_post_tool_uses_show_final() -> None:
-    view = ChannelTurnView()
-    view.on_text_delta("Let me check...")
-    view.on_tool_call("t1", "read_file")
-    view.on_text_delta("\n   \n")
-    assert view.streamed_any[0] is False
-    view.show_final("Completed 1 tool call(s); last: read_file")
-    assert view.final_text == "Completed 1 tool call(s); last: read_file"

@@ -26,6 +26,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "_handle_channel_cli": ("quartz.channels.cli", "_handle_channel_cli"),
     "_handle_mcp_cli": ("quartz.cli.subcommands", "_handle_mcp_cli"),
     "_handle_acp_cli": ("quartz.cli.subcommands", "_handle_acp_cli"),
+    "_handle_acp_serve_cli": ("quartz.acp_server", "_handle_acp_serve_cli"),
     "_handle_setup_cli": ("quartz.cli.onboarding", "_handle_setup_cli"),
     "_handle_sudo_cli": ("quartz.sudo.cli", "_handle_sudo_cli"),
     "PROVIDERS": ("quartz.providers.catalog", "PROVIDERS"),
@@ -501,6 +502,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "acp":
         _get_attr("_handle_acp_cli")(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "acp-serve":
+        _get_attr("_handle_acp_serve_cli")(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "auth":
         _get_attr("_handle_auth_cli")(sys.argv[2:])

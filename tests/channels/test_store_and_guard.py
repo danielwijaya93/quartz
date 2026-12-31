@@ -12,7 +12,6 @@ from quartz.channels.format import (
     normalize_session_title,
     render_markdown_html,
 )
-from quartz.channels.guard import ControlIntent, GuardAction, InboundGuard
 from quartz.channels.store import ChannelStore
 from quartz.channels.types import InboundMessage
 
@@ -165,117 +164,6 @@ class TestChannelStore:
             assert store.count_recent_outbound("email", "t1", window_s=3600.0, now=now) == 1
         finally:
             store.close()
-
-
-class TestInboundGuard:
-    def _guard(self, *, require_auth: bool = True, max_replies_per_hour: int = 3) -> InboundGuard:
-        return InboundGuard(
-            self_address="quartz@agentmail.to",
-            allowlist=["owner@example.com"],
-            require_auth=require_auth,
-            max_replies_per_hour=max_replies_per_hour,
-        )
-
-    def test_allows_authenticated_allowlisted_sender(self) -> None:
-        decision = self._guard().check_inbound(_msg(sender="User <owner@example.com>"))
-        assert decision.allowed is True
-        assert decision.action is GuardAction.ALLOW
-
-    def test_ignores_self(self) -> None:
-        decision = self._guard().check_inbound(_msg(sender="Quartz <quartz@agentmail.to>"))
-        assert decision.allowed is False
-        assert decision.action is GuardAction.IGNORE_SELF
-
-    def test_ignores_auto_headers_and_system_senders(self) -> None:
-        guard = self._guard()
-        for msg in (
-            _msg(headers={"Auto-Submitted": "auto-replied"}),
-            _msg(headers={"Precedence": "bulk"}),
-            _msg(headers={"X-Autoreply": "yes"}),
-            _msg(headers={"X-Auto-Response-Suppress": "All"}),
-            _msg(headers={"List-Id": "<dev.example.com>"}),
-            _msg(sender="mailer-daemon@example.com"),
-            _msg(sender="no-reply@example.com"),
-            _msg(sender="bounce@example.com"),
-            _msg(sender="donotreply@example.com"),
-            _msg(sender="do-not-reply@example.com"),
-        ):
-            decision = guard.check_inbound(msg)
-            assert decision.allowed is False
-            assert decision.action is GuardAction.IGNORE_AUTO
-
-        ok = guard.check_inbound(
-            _msg(headers={"Auto-Submitted": "no", "X-Autoreply": "no", "X-Auto-Response-Suppress": "None"})
-        )
-        assert ok.allowed is True
-
-    def test_rejects_spoofed_reply_to(self) -> None:
-        guard = self._guard()
-        spoofed = guard.check_inbound(_msg(headers={"Reply-To": "Attacker <attacker@evil.com>"}))
-        assert spoofed.allowed is False
-        assert spoofed.action is GuardAction.REJECT_UNTRUSTED
-        assert "attacker@evil.com" in spoofed.reason
-
-        allowed = guard.check_inbound(_msg(headers={"Reply-To": "Owner <owner@example.com>"}))
-        assert allowed.allowed is True
-
-        multi_spoofed = guard.check_inbound(
-            _msg(headers={"Reply-To": "Owner <owner@example.com>, Evil <evil@attacker.test>"})
-        )
-        assert multi_spoofed.allowed is False
-        assert multi_spoofed.action is GuardAction.REJECT_UNTRUSTED
-        assert "evil@attacker.test" in multi_spoofed.reason
-
-    def test_rejects_spam(self) -> None:
-        decision = self._guard().check_inbound(_msg(is_spam=True))
-        assert decision.allowed is False
-        assert decision.action is GuardAction.REJECT_SPAM
-
-    def test_auth_requirement(self) -> None:
-        strict = self._guard(require_auth=True).check_inbound(_msg(is_authenticated=False))
-        assert strict.allowed is False
-        assert strict.action is GuardAction.REJECT_UNAUTHENTICATED
-
-        relaxed = self._guard(require_auth=False).check_inbound(_msg(is_authenticated=False))
-        assert relaxed.allowed is True
-
-    def test_rejects_untrusted_sender(self) -> None:
-        decision = self._guard().check_inbound(_msg(sender="stranger@example.com"))
-        assert decision.allowed is False
-        assert decision.action is GuardAction.REJECT_UNTRUSTED
-
-    def test_rate_limit(self) -> None:
-        guard = self._guard(max_replies_per_hour=2)
-        assert guard.check_outbound_rate(0).allowed is True
-        assert guard.check_outbound_rate(1).allowed is True
-        limited = guard.check_outbound_rate(2)
-        assert limited.allowed is False
-        assert limited.action is GuardAction.RATE_LIMITED
-
-    def test_classify_mid_turn(self) -> None:
-        guard = self._guard()
-        assert guard.classify_mid_turn("stop") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("Cancel!") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("/stop") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("/abort") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("stop\n\n--\nSent from my iPhone") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("cancel\nGet Outlook for iOS") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("stop\n\n___\nMobile sig") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("/stop\n\n> unstripped quoted reply") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("stop\n\nOn Tue, Apr 1 Alice wrote:\n> old msg") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("abort\n\n-----Original Message-----\nFrom: a@b.com") is ControlIntent.ABORT
-        assert guard.classify_mid_turn("stop the server and restart it") is ControlIntent.NORMAL
-        assert guard.classify_mid_turn("stop\nplease also check logs") is ControlIntent.NORMAL
-        assert guard.classify_mid_turn("any update?") is ControlIntent.NORMAL
-
-    def test_default_circuit_breaker_is_10_per_5m(self) -> None:
-        guard = InboundGuard(self_address="bot@example.com", allowlist=["owner@example.com"])
-        assert guard.max_replies_per_window == 10
-        assert guard.max_replies_per_hour == 10
-        assert guard.rate_limit_window_s == 300.0
-        decision = guard.check_outbound_rate(10)
-        assert decision.action is GuardAction.RATE_LIMITED
-        assert "10/10 per 5m" in decision.reason
 
 
 class TestFormatHelpers:
