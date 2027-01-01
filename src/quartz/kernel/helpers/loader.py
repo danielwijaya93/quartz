@@ -270,7 +270,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
             bash_line,
             "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
-            "- Stdlib + `httpx2` (HTTP) + `yaml` auto-import in `<ipython>`; use explicit imports in `.py` files.",
+            "- `<ipython>` cells: stdlib roots (`subprocess`, `pathlib`, `glob`, `datetime`, `urllib`) + `httpx2`/`yaml` auto-import on first bare/dotted use (`subprocess.run`, `httpx2.AsyncClient`, lazy `Counter`/`timezone`); `os`/`sys`/`json`/`re`/`asyncio`/`time`/`shutil`/`Path` are pre-injected — never import in cells. `.py` files you write DO import explicitly. HTTP: `httpx2.get(url, timeout=30).json()`.",
         ]
     )
 

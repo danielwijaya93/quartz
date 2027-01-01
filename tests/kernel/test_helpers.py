@@ -535,7 +535,9 @@ def test_write_py_check_syntax_error_and_non_py_skip(tmp_path: Path) -> None:
 def test_system_prompt_mentions_stdlib_auto_import_and_explicit_py_imports(tmp_path: Path) -> None:
     prompt = build_system_prompt(tmp_path, global_helpers_path=Path("/nonexistent"))
     assert "auto-import" in prompt
-    assert "explicit imports in `.py` files" in prompt
+    assert "never import in cells" in prompt
+    assert "DO import explicitly" in prompt
+    assert "httpx2.get(url, timeout=30).json()" in prompt
 
 
 def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
