@@ -231,54 +231,57 @@ def load_helpers(
 
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
-    bash_line = (
-        "- `bash(command, timeout=120, detach=False) -> BashHandle`: "
-        "`BashResult(.exit_code, .output, .duration)`; `.pid`, `.running`, `.tail(n=50)`, "
-        "`.output()`, `.kill()`. Later: `bash_jobs()`, `job_output(pid)`, `await wait_job(pid)`, "
-        "`kill_job(pid, sig=15, grace=5.0)`. `await bash(cmd)` if needed now; "
-    )
     if headless:
-        bash_line += (
-            "never `sleep`. `detach=True` survives exit (completion emits `[bash-done]`). "
-            "Never await daemons: keep `h.pid`. Un-awaited jobs drain "
-            "at cell end (up to 120s, then stay running for `await wait_job(pid)`); for >120s "
-            "waits, raise both `ipython` and `bash` `timeout`."
+        bash_wait = (
+            "Un-awaited jobs drain at cell end (up to 120s, then stay running for `await wait_job(pid)`); "
+            "for >120s waits raise both timeouts. `detach=True` survives exit."
         )
     else:
-        bash_line += (
-            "long waits: un-awaited `bash(cmd)`, end turn—`[bash-done]` wakes you "
-            "(never poll, never `sleep`). `detach=True` survives exit. Never await daemons: keep `h.pid`. Workers: "
-            "`bash('... quartz -p ...')` (never `Popen`)."
-        )
+        bash_wait = "Un-awaited jobs wake you (`[bash-done]`, never poll/sleep); `detach=True` survives exit."
     lines = [
         "## REPL Functions",
-        "### Sync helpers (never `await` or `gather`)",
-        "- `ls(path='.')`, `find(pattern='*', path='.', limit=200)`, `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)` "
-        "(r'...' regex, fixed=True for literal search, context=3; keep outputs lean, check `docs/` or repo index first)",
-        "- `outline(path)`, `read(*paths, start=1, end=200, raw=False)` (`raw=True` for `edit()`), "
-        "`edit(path, edits=[(old, new), ...])` (batch one file's disjoint changes in a single call; short non-overlapping matches), `write(path, content)`, `view_image(path)`, `view_media(path)` (image/audio/video/PDF), `attach_file(path, label=None)`, "
-        "`find_skills(query='')`, `env_info(*tools, cwd='.')`, `now(tz=None)`, `scratch()`, "
-        "`update_todo(todos)` (`[{text, status}]` `pending`|`in_progress`|`completed`, or `[]`)",
+        "Explore first (read-only; before editing)",
+        "- `ls(path='.', cwd=None)`: list one directory.",
+        "- `find(pattern='*', path='.', limit=200, cwd=None)`: glob files by name/extension.",
+        "- `rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0, cwd=None)`: search contents; "
+        "`fixed=True` literal, `context=3` only if needed; keep hits lean.",
+        "- `outline(path)`: class/function map for large files.",
+        "- `read(*paths, start=1, end=200, raw=False)`: exact lines; `end=0` = EOF. Internal 16,000-char cap (not a parameter) — follow the continuation hint. `raw=True` only before `edit()`.",
+        "Edit and write",
+        "- `edit(path, edits=[(old, new), ...])`: unique, non-overlapping, atomic; batch per file, short matches. Read first.",
+        "- `write(path, content)`: new/whole file only; small patch → `edit()`.",
+        "Run, wait, schedule",
+        "- `bash(command, timeout=120, detach=False)`: foreground if short/needed now, detached if long/blocking. "
+        "Handle `.pid/.running/.tail(n=50)/.output()/.kill()`; later `bash_jobs()`, `job_output(pid)`, `await wait_job(pid, timeout=None)`, "
+        f"`kill_job(pid, sig=15, grace=5.0)`. {bash_wait} Never await daemons; workers via `bash('... quartz -p ...')`, never `Popen`.",
+        "- `gather(*coros)`: independent async calls only.",
     ]
     if not headless:
         lines.append(
-            "- `cron(schedule, prompt, max_runs=None, once=False)` (5-field cron `'*/10 * * * *'`, interval `'30s'`/`'10m'`/`'1h'`, "
-            "or one-shot `'in 10m'`; wakes you on schedule with `[cron]`—never `sleep` or poll), `cron_list()`, `cron_cancel(job_id)`"
+            "- `cron(schedule, prompt, max_runs=None, once=False)`, `cron_list()`, `cron_cancel(job_id)`: `[cron]` wakes; "
+            "the scheduled prompt says what to report (progress, or change-only ending `NO_REPLY`)."
         )
     lines.extend(
         [
-            "### Async / background primitives (`await` / `await gather(...)` only here and `mcp.*`)",
-            bash_line,
-            "- `gather(*coros)` (parallel `bash()` handles or `mcp.*`)",
-            "- `<ipython>` cells: stdlib roots (`subprocess`, `pathlib`, `glob`, `datetime`, `urllib`) + `httpx2`/`yaml` auto-import on first bare/dotted use (`subprocess.run`, `httpx2.AsyncClient`, lazy `Counter`/`timezone`); `os`/`sys`/`json`/`re`/`asyncio`/`time`/`shutil`/`Path` are pre-injected — never import in cells. `.py` files you write DO import explicitly. HTTP: `httpx2.get(url, timeout=30).json()`.",
+            "- `env_info(*tools, cwd='.')`: probe Python/venvs/PATH before installing.",
+            "See and deliver",
+            "- `view_image(path)` / `view_media(path)`: inspect generated media before claiming it's right.",
+            "- `attach_file(path, label=None)`: deliver file in reply; call in-cell before final text. Files only.",
+            "Skills, history, state",
+            "- `find_skills(query='', skills_dir=None, limit=0, cwd=None)`: `limit=0` returns all matches — set query/limit; `read()` only the chosen SKILL.md.",
+            "- Session history: `list_sessions(limit=20, offset=0, cwd=None)`, `search_history(query, limit=10)`, `read_session(session_id, limit=40, offset=0)`.",
+            "- `update_todo(todos)`: checklist at 3+ steps (`pending|in_progress|completed`, or `[]`).",
+            "- `scratch()`: temp files. `now(tz=None)`: time-sensitive answers.",
+            "- Cells: `os/sys/json/re/asyncio/time/shutil/Path` pre-injected; stdlib roots + `httpx2`/`yaml` auto-import on first dotted use — never import in cells. `.py` files DO import explicitly. "
+            "For HTTP in cells use `httpx2` instead of urllib — less boilerplate/output tokens and better performance (sync: `httpx2.get(url, timeout=30).json()`).",
         ]
     )
-
     custom_helpers = [info for info in loaded.infos.values() if info.source in ("global", "project")]
     if custom_helpers:
-        lines.append("- Custom user helpers:")
+        lines.append(
+            "- Custom helpers: prefer a listed helper matching the task over reimplementing the same wrapper in every cell:"
+        )
         for ch in sorted(custom_helpers, key=lambda x: (x.source != "project", x.name)):
             prefix = "async " if inspect.iscoroutinefunction(ch.func) else ""
             lines.append(f"  - `{prefix}{ch.name}{ch.signature}`: {ch.doc} ({ch.source})")
-
     return "\n".join(lines)

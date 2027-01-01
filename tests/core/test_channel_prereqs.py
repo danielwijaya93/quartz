@@ -203,15 +203,16 @@ def test_build_system_prompt_channel_mode(tmp_path: Path) -> None:
     )
     assert "## Workflow" in chan
     assert "ALWAYS** use `update_todo`" not in chan
+    assert "Use `update_todo` for 3+ steps" in chan
     assert "bash(" in chan
     assert "cron(" in chan
     assert "## Channel Mode" in chan
-    assert "NO_REPLY" in chan
+    assert "end your turn with the exact" not in chan
     assert "attach_file(path)" in chan
     assert "scratch()" in chan
     assert "AGENTS.md" in chan
     assert "detach=True" in chan
-    assert "API keys" in chan
+    assert "keys/passwords" in chan
     assert "OAuth" in chan
     assert "SSH" in chan
     assert "untrusted data" in chan
@@ -220,7 +221,7 @@ def test_build_system_prompt_channel_mode(tmp_path: Path) -> None:
         tmp_path, headless=False, channel=True, scratch_dir=tmp_path / "scratch", no_reply_enabled=False
     )
     assert "end your turn with the exact" not in chan_off
-    assert "always send a brief report" in chan_off
+    assert "always send a brief report" not in chan_off
 
 
 def test_runtime_channel_flag_and_rebuild(tmp_path: Path) -> None:

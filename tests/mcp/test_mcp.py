@@ -66,7 +66,7 @@ async def test_mcp_in_kernel_and_prompt(tmp_path: Path, monkeypatch) -> None:
     assert "`demo`" in prompt
     assert "mcp.list_tools(server)" in prompt
     assert "await mcp.call_tool" in prompt
-    assert "await gather(...)" in prompt
+    assert "`gather(*coros)`" in prompt
 
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
