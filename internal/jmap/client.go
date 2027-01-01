@@ -1512,6 +1512,26 @@ func (c *Client) submitEmail(
 		}
 		return nil, nil, fmt.Errorf("JMAP EmailSubmission/set failed: %v", subRes)
 	}
+	// A submission response that creates nothing, or that explicitly reports
+	// the message was not sent, must not be recorded as a successful send:
+	// the gateway would otherwise mark the inbound handled and never retry,
+	// while the recipient never receives the reply. Servers that omit
+	// sendStatus (e.g. Stalwart, test doubles) and async "sending" submissions
+	// are accepted.
+	createdMap, _ := subRes["created"].(map[string]any)
+	createdSub, _ := createdMap["sub"].(map[string]any)
+	if createdSub == nil {
+		if createdID != nil {
+			c.destroyOrphanDraft(ctx, session, *createdID)
+		}
+		return nil, nil, fmt.Errorf("JMAP EmailSubmission/set returned no created submission: %v", subRes)
+	}
+	if status, _ := createdSub["sendStatus"].(string); status == "rejected" || status == "notSent" || status == "partiallySent" {
+		if createdID != nil {
+			c.destroyOrphanDraft(ctx, session, *createdID)
+		}
+		return nil, nil, fmt.Errorf("JMAP submission not sent (sendStatus=%s): %v", status, subRes)
+	}
 	if createdID != nil {
 		c.recordSentID(*createdID)
 	}

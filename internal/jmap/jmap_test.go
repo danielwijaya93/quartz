@@ -145,11 +145,17 @@ type mockJMAP struct {
 	lastSubmitReq map[string]any
 	uploadedBlob  []byte
 	keywordsPatch map[string]any
-	emails        map[string]map[string]any
-	sseCh         chan string
-	sseReady      chan struct{}
-	sseOnce       sync.Once
-	redirectHits  atomic.Int32
+	// submissionSendStatus, when set, is returned as the created
+	// submission's sendStatus. submissionOmitCreated drops the created
+	// submission from EmailSubmission/set responses entirely.
+	submissionSendStatus  string
+	submissionOmitCreated bool
+	destroyedIDs          []string
+	emails                map[string]map[string]any
+	sseCh                 chan string
+	sseReady              chan struct{}
+	sseOnce               sync.Once
+	redirectHits          atomic.Int32
 }
 
 func newMockJMAP(t *testing.T) *mockJMAP {
@@ -285,7 +291,16 @@ func newMockJMAP(t *testing.T) *mockJMAP {
 					"hasMoreChanges": false,
 				}, cid})
 			case "Email/set":
-				if upd, ok := args["update"].(map[string]any); ok {
+				if destroyed, ok := args["destroy"].([]any); ok {
+					m.mu.Lock()
+					for _, id := range destroyed {
+						if s, ok := id.(string); ok {
+							m.destroyedIDs = append(m.destroyedIDs, s)
+						}
+					}
+					m.mu.Unlock()
+					responses = append(responses, []any{name, map[string]any{"destroyed": destroyed}, cid})
+				} else if upd, ok := args["update"].(map[string]any); ok {
 					m.mu.Lock()
 					m.keywordsPatch = upd
 					m.mu.Unlock()
@@ -303,11 +318,21 @@ func newMockJMAP(t *testing.T) *mockJMAP {
 					responses = append(responses, []any{name, map[string]any{}, cid})
 				}
 			case "EmailSubmission/set":
-				responses = append(responses, []any{name, map[string]any{
-					"created": map[string]any{
-						"sub": map[string]any{"id": "sub-1"},
-					},
-				}, cid})
+				m.mu.Lock()
+				sendStatus := m.submissionSendStatus
+				omitCreated := m.submissionOmitCreated
+				m.mu.Unlock()
+				if omitCreated {
+					responses = append(responses, []any{name, map[string]any{}, cid})
+				} else {
+					sub := map[string]any{"id": "sub-1"}
+					if sendStatus != "" {
+						sub["sendStatus"] = sendStatus
+					}
+					responses = append(responses, []any{name, map[string]any{
+						"created": map[string]any{"sub": sub},
+					}, cid})
+				}
 			default:
 				responses = append(responses, []any{"error", map[string]any{"type": "unknownMethod"}, cid})
 			}
@@ -494,6 +519,73 @@ func TestClientDiscoverCatchUpSendDownloadAndSSE(t *testing.T) {
 		t.Fatal("timed out waiting for SSE pushed message")
 	}
 	sseCancel()
+}
+
+func TestSendReplyVerifiesSubmissionStatus(t *testing.T) {
+	// Regression: submitEmail must not report success when the
+	// EmailSubmission/set response creates no submission or explicitly
+	// reports the message was not sent. The gateway records outbox
+	// success from a nil error, marks the inbound handled, and never
+	// retries, so the recipient silently never receives the reply.
+	cases := []struct {
+		name       string
+		sendStatus string
+		omit       bool
+		wantErr    bool
+	}{
+		{name: "rejected", sendStatus: "rejected", wantErr: true},
+		{name: "notSent", sendStatus: "notSent", wantErr: true},
+		{name: "partiallySent", sendStatus: "partiallySent", wantErr: true},
+		{name: "no created submission", omit: true, wantErr: true},
+		{name: "sent", sendStatus: "sent"},
+		{name: "sending", sendStatus: "sending"},
+		{name: "sendStatus omitted"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockJMAP(t)
+			mock.submissionSendStatus = tc.sendStatus
+			mock.submissionOmitCreated = tc.omit
+			c := New(Config{
+				ServerURL:     mock.server.URL,
+				Username:      "agent@example.com",
+				Password:      "test-pass",
+				SelfAddress:   "agent@example.com",
+				ReconnectBase: 50 * time.Millisecond,
+			})
+			defer c.Close()
+
+			inReplyTo := "m2"
+			recipient := "user@example.com"
+			sentID, err := c.SendReply(context.Background(), OutboundReply{
+				ThreadID:  "t2",
+				InReplyTo: &inReplyTo,
+				Recipient: &recipient,
+				Text:      "Reply text",
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("SendReply succeeded with sentID=%v, want error", sentID)
+				}
+				if sentID != nil {
+					t.Fatalf("SendReply returned sentID=%v on error, want nil", sentID)
+				}
+				mock.mu.Lock()
+				destroyed := slices.Clone(mock.destroyedIDs)
+				mock.mu.Unlock()
+				if !slices.Contains(destroyed, "sent-1") {
+					t.Fatalf("expected orphan draft sent-1 destroyed, destroyed=%v", destroyed)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SendReply: %v", err)
+			}
+			if sentID == nil || *sentID != "sent-1" {
+				t.Fatalf("SendReply = %v, want sent-1", sentID)
+			}
+		})
+	}
 }
 
 func TestNewClientDefaultVerifyTLS(t *testing.T) {
