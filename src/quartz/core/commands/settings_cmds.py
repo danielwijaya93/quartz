@@ -40,6 +40,8 @@ _SETTING_ALIASES: dict[str, str] = {
     "notifications": "notifications",
     "notify": "notifications",
     "notification": "notifications",
+    "no_reply": "no_reply",
+    "no_reply_enabled": "no_reply",
     "theme": "theme",
     "agents": "agents",
     "agents_profile": "agents",
@@ -50,7 +52,7 @@ _SETTING_ALIASES: dict[str, str] = {
 
 _SETTINGS_USAGE = (
     "Usage: /settings reserve|keep <tokens> | progress <n> | "
-    "notifications <on|off> | theme <name> | agents <default|name|off> | "
+    "notifications <on|off> | no_reply <on|off> | theme <name> | agents <default|name|off> | "
     "model [<provider>/]<model> [effort] | reset | list"
 )
 
@@ -100,6 +102,7 @@ _INT_SETTINGS: dict[str, _IntSettingSpec] = {
 
 _BOOL_SETTINGS: dict[str, tuple[str, str | None]] = {
     "notifications": ("notifications", "notifications"),
+    "no_reply": ("no_reply_enabled", None),
 }
 
 
@@ -115,6 +118,7 @@ def _rebuild_system_prompt(rt: AgentRuntime) -> None:
             headless=bool(getattr(rt, "headless", False)),
             meter=bool(getattr(rt, "meter", True)),
             scratch_dir=getattr(rt, "scratch_dir", None),
+            no_reply_enabled=load_settings().no_reply_enabled,
         )
 
 
@@ -189,6 +193,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         f"  keep_recent_tokens: {current.keep_recent_tokens:,} (default {DEFAULT_KEEP_RECENT_TOKENS:,})\n"
         f"  progress_every: {current.progress_every} (default {DEFAULT_PROGRESS_EVERY}, 0 disables; off in -p)\n"
         f"  notifications: {'on' if current.notifications else 'off'} (default on)\n"
+        f"  no_reply: {'on' if current.no_reply_enabled else 'off'} (default off; suppresses background-wake emails)\n"
         f"  agents_profile: {current.agents_profile} (default {DEFAULT_AGENTS_PROFILE}; available: {', '.join(list_global_agents_profiles())})\n"
         f"\nDefaults for new sessions:\n"
         f"  default_model: {_default_model_display(_cfg)} (see /settings model)\n\n"
@@ -199,7 +204,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
 @COMMAND_REGISTRY.register(
     "/settings",
     "Show or update user preferences (stored in ~/.quartz/config.json)",
-    usage="[reserve|keep|progress|notifications|model|reset|list]",
+    usage="[reserve|keep|progress|notifications|no_reply|model|reset|list]",
     immediate=True,
     arg_completions=(
         ("list", "Show current settings"),
@@ -207,6 +212,7 @@ def _format_settings_overview(current: Settings, cfg_path: str) -> str:
         ("keep", "Recent tokens to keep"),
         ("progress", "Progress update interval"),
         ("notifications", "Toggle desktop notifications"),
+        ("no_reply", "Toggle NO_REPLY wake suppression (default off)"),
         ("model", "Set default provider/model"),
         ("reset", "Reset settings to defaults"),
     ),
@@ -317,6 +323,11 @@ def cmd_settings(rt: AgentRuntime, arg: str) -> CommandResult | None:
         save_settings(dataclasses.replace(stored_settings, **{field_name: enabled}))
         if rt_attr is not None:
             setattr(rt, rt_attr, enabled)
+        if field_name == "no_reply_enabled":
+            _rebuild_system_prompt(rt)
+            return CommandResult.text(
+                f"Saved. no_reply = {'on' if enabled else 'off'}. Applies from your next message."
+            )
         return CommandResult.text(f"Saved. {parts[0]} = {'on' if enabled else 'off'}.")
 
     return CommandResult.error(f"Unknown settings argument {arg!r}.", body=_SETTINGS_USAGE)

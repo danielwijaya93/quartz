@@ -510,6 +510,7 @@ func TestGatewayLifecycleSerializationAndAttachments(t *testing.T) {
 		Cwd:             dir,
 		CatchupInterval: 10 * time.Second,
 		ProcessBacklog:  false,
+		NoReplyEnabled:  true,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1032,7 +1033,7 @@ func wakeTestGateway(t *testing.T, dir string, handler TurnHandler) (*ChannelGat
 		SelfAddress: "quartz@example.internal",
 		Allowlist:   []string{"alice@example.com"},
 	})
-	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir, WakeDir: filepath.Join(dir, "wakes")})
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir, WakeDir: filepath.Join(dir, "wakes"), NoReplyEnabled: true})
 	return gw, store, mt
 }
 

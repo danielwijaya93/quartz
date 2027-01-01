@@ -195,8 +195,14 @@ def build_system_prompt(
     channel: bool = False,
     meter: bool = True,
     scratch_dir: Path | None = None,
+    no_reply_enabled: bool | None = None,
 ) -> str:
     """Assemble the static prompt plus dynamic environment, skills, and context files."""
+    if no_reply_enabled is None:
+        try:
+            no_reply_enabled = load_settings().no_reply_enabled
+        except Exception:
+            no_reply_enabled = False
     work_dir = (cwd or Path.cwd()).resolve()
     loaded_helpers = load_helpers(
         cwd=work_dir,
@@ -279,14 +285,23 @@ def build_system_prompt(
             "without pausing to ask for plan approval."
         )
     elif channel:
+        if no_reply_enabled:
+            no_reply_bullet = (
+                "- If a `[cron]` or background wake has nothing worth reporting to the user, end your turn with the exact "
+                "token `NO_REPLY` (nothing will be sent).\n"
+            )
+        else:
+            no_reply_bullet = (
+                "- Background wake turns (`[cron]`/`[bash-done]`): always send a brief report of the result, "
+                "even when nothing changed; never end a wake turn with `NO_REPLY`.\n"
+            )
         sections.append(
             "## Channel Mode\n\n"
             "- Your final assistant message (with no `ipython` calls) is sent directly to the user over the channel. "
             "Intermediate narration emitted alongside `ipython` calls stays in internal logs and is not sent.\n"
-            "- If a `[cron]` or background wake has nothing worth reporting to the user, end your turn with the exact "
-            "token `NO_REPLY` (nothing will be sent).\n"
-            "- Call `attach_file(path)` inside `ipython` to attach generated files to your reply.\n"
-            "- Workspace rule: unless the user explicitly names a project directory (e.g., `~/my-project`), "
+            + no_reply_bullet
+            + "- Call `attach_file(path)` inside `ipython` to attach generated files to your reply.\n"
+            + "- Workspace rule: unless the user explicitly names a project directory (e.g., `~/my-project`), "
             "write new/temporary files inside `scratch()`. If the user names a directory that does not exist, tell "
             "them rather than inventing one.\n"
             "- When working inside a specific repository or project directory (especially when the session started "

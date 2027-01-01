@@ -254,6 +254,7 @@ class AgentRuntime:
     def rebuild_system_prompt(self) -> str:
         """Rebuild and store ``system_prompt`` with current cwd, flags, MCP, and scratch."""
         from quartz.core.prompt import build_system_prompt
+        from quartz.settings import load_settings
 
         prompt = build_system_prompt(
             self.cwd,
@@ -261,6 +262,7 @@ class AgentRuntime:
             channel=self.channel,
             meter=self.meter,
             scratch_dir=self.scratch_dir,
+            no_reply_enabled=load_settings().no_reply_enabled,
         )
         self.system_prompt = prompt
         return prompt

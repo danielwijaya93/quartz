@@ -665,6 +665,7 @@ def test_settings_progress_edit_preserves_compaction_values(tmp_path: Path, monk
         "notifications": True,
         "theme": "quartz-ansi",
         "agents_profile": "default",
+        "no_reply_enabled": False,
     }
 
 
