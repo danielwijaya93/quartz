@@ -45,6 +45,9 @@ func newACPTurnHandler(cfg channels.GatewayConfig, argvOverride []string, useCon
 		opts = append(opts, acp.WithCommandArgv(argvOverride))
 	}
 	mgr := acp.NewManager(cwd, &acpCfg, opts...)
+	if cfg.WakeSink != nil {
+		mgr.SetBackgroundWakeHandler(cfg.WakeSink.Emit)
+	}
 
 	var settings *acp.SessionSettings
 	if useConfigMode && acpCfg.Mode != "" {
@@ -52,7 +55,15 @@ func newACPTurnHandler(cfg channels.GatewayConfig, argvOverride []string, useCon
 	}
 
 	return func(ctx context.Context, req channels.TurnRequest) (channels.TurnResponse, error) {
-		blocks := make([]map[string]any, 0, 1+len(req.Images))
+		blocks := make([]map[string]any, 0, 2+len(req.Images))
+		if req.Message.BackgroundWake {
+			// Internal marker block: lets the agent short-circuit empty
+			// wakes (nothing pending) without spending a model turn.
+			blocks = append(blocks, map[string]any{
+				"type": "text",
+				"text": "quartz-internal-wake",
+			})
+		}
 		if strings.TrimSpace(req.Prompt) != "" {
 			blocks = append(blocks, map[string]any{
 				"type": "text",

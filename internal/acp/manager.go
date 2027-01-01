@@ -32,6 +32,15 @@ var (
 // UpdateSink receives session/update payloads for a single session.
 type UpdateSink func(update map[string]any)
 
+// BackgroundWakeHandler receives idle background-event notices for a session.
+//
+// It fires when the agent emits a `quartz_bg_wake` session update while no
+// prompt turn is running (a cron job fired or a background bash job finished).
+// The handler is expected to start a follow-up turn on that session, e.g. by
+// enqueueing a synthetic message; the queued kernel events are then drained
+// and injected by that turn's normal loop path.
+type BackgroundWakeHandler func(sessionID string, notice string)
+
 // SessionHandle represents a live binding between a caller key and one ACP session.
 type SessionHandle struct {
 	Key             string
@@ -199,6 +208,9 @@ type Manager struct {
 	subscribers  map[string][]subscriber
 	nextSubID    uint64
 
+	wakeHandlerMu sync.RWMutex
+	wakeHandler   BackgroundWakeHandler
+
 	activeOps     int
 	idleTimer     *time.Timer
 	idleGen       uint64
@@ -253,6 +265,20 @@ func (m *Manager) Argv() []string {
 	}
 	argv = append(argv, m.config.Args...)
 	return argv
+}
+
+// SetBackgroundWakeHandler registers the handler for idle `quartz_bg_wake`
+// session updates (see BackgroundWakeHandler). A nil handler disables routing.
+func (m *Manager) SetBackgroundWakeHandler(h BackgroundWakeHandler) {
+	m.wakeHandlerMu.Lock()
+	defer m.wakeHandlerMu.Unlock()
+	m.wakeHandler = h
+}
+
+func (m *Manager) backgroundWakeHandler() BackgroundWakeHandler {
+	m.wakeHandlerMu.RLock()
+	defer m.wakeHandlerMu.RUnlock()
+	return m.wakeHandler
 }
 
 // Subscribe registers sink to receive session/update notifications for sessionID.
@@ -560,10 +586,23 @@ func (m *Manager) closeClientClearSessionsLocked() *Client {
 }
 
 func (m *Manager) onSessionUpdate(sessionID string, update map[string]any) {
+	updateKind := asString(update["sessionUpdate"])
+	if updateKind == "quartz_bg_wake" {
+		// Idle background wake: never feed the turn accumulator or the
+		// per-turn subscribers (there is no active turn to attribute it to).
+		// Route it to the registered handler, which starts a follow-up turn.
+		if h := m.backgroundWakeHandler(); h != nil {
+			notice, _ := update["notice"].(string)
+			func() {
+				defer func() { _ = recover() }()
+				h(sessionID, notice)
+			}()
+		}
+		return
+	}
 	m.stateMu.Lock()
 	handle := m.bySessionID[sessionID]
 	if handle != nil {
-		updateKind := asString(update["sessionUpdate"])
 		switch updateKind {
 		case "config_option_update":
 			if opts := parseConfigOptions(update["configOptions"]); len(opts) > 0 {

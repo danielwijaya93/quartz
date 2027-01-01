@@ -15,6 +15,7 @@ from quartz.bootstrap import BootstrapOptions
 from quartz.core.turn import TurnOutcome, TurnStatus
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.base import CellResult
+from quartz.kernel.fake import FakeKernel
 
 
 def _make_fake_runtime(session_id: str = "sess-1", model: str = "test-model") -> Any:
@@ -105,3 +106,119 @@ def test_acp_server_lifecycle_and_streaming(monkeypatch: pytest.MonkeyPatch, tmp
     assert updates[0]["title"] == "print('hello')"
     assert updates[1]["status"] == "completed"
     assert updates[2]["content"]["text"] == "Done!"
+
+
+def _fake_rt_with_kernel(kernel: Any, session_id: str = "sess-bg") -> Any:
+    rt = MagicMock()
+    rt.active_session.id = session_id
+    rt.model = "test-model"
+    rt.messages = []
+    rt.kernel = kernel
+    return rt
+
+
+def test_acp_bg_watcher_pushes_wake_and_writes_wake_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("QUARTZ_WAKE_DIR", str(tmp_path / "wakes"))
+    sent: list[dict[str, Any]] = []
+    kernel = FakeKernel(cwd=tmp_path)
+    rt = _fake_rt_with_kernel(kernel)
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=lambda _opts: (rt, False),
+        write_line=lambda line: sent.append(json.loads(line)),
+    )
+
+    def _wakes() -> list[dict[str, Any]]:
+        return [
+            m["params"]["update"]
+            for m in sent
+            if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "quartz_bg_wake"
+        ]
+
+    wake_path = tmp_path / "wakes" / "sess-bg.json"
+
+    async def _run() -> None:
+        await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        await asyncio.sleep(0.4)
+        assert _wakes() == []
+        assert not wake_path.exists()
+
+        kernel.events.append(
+            {
+                "type": "event",
+                "event": "cron_fire",
+                "id": "cron-1",
+                "schedule": "10m",
+                "prompt": "Check progress and email the user",
+                "runs": 1,
+                "max_runs": None,
+                "fired_at": "2026-12-31T15:00:00+00:00",
+            }
+        )
+        await asyncio.sleep(0.8)
+        wakes = _wakes()
+        assert len(wakes) == 1
+        assert "[cron id:cron-1" in wakes[0]["notice"]
+        assert len(kernel.events) == 1  # peek only, not drained
+        saved = json.loads(wake_path.read_text(encoding="utf-8"))
+        assert saved["session_id"] == "sess-bg" and saved["pending"] is True
+
+        await asyncio.sleep(0.6)
+        assert len(_wakes()) == 1  # same batch does not re-push
+
+        kernel.drain_events()
+        await asyncio.sleep(0.5)
+        saved = json.loads(wake_path.read_text(encoding="utf-8"))
+        assert saved["pending"] is False
+        await srv.close()
+
+    asyncio.run(_run())
+
+
+def test_acp_internal_wake_precheck_skips_model_when_idle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sent: list[dict[str, Any]] = []
+    kernel = FakeKernel(cwd=tmp_path)
+    rt = _fake_rt_with_kernel(kernel, session_id="sess-idle")
+    turn_calls: list[Any] = []
+
+    async def _fake_run_turn(rt_: Any, view: Any, *, abort_event: Any = None, **_kw: Any) -> TurnOutcome:
+        turn_calls.append(rt_)
+        return TurnOutcome(status=TurnStatus.OK)
+
+    monkeypatch.setattr("quartz.acp_server.run_interactive_turn", _fake_run_turn)
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=lambda _opts: (rt, False),
+        write_line=lambda line: sent.append(json.loads(line)),
+    )
+
+    async def _run() -> None:
+        await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        await srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": "sess-idle",
+                    "prompt": [
+                        {"type": "text", "text": "quartz-internal-wake"},
+                        {"type": "text", "text": "[quartz background wake] stale alarm"},
+                    ],
+                },
+            }
+        )
+        await asyncio.gather(*list(srv._tasks))
+        await srv.close()
+
+    asyncio.run(_run())
+    assert turn_calls == []
+    assert rt.messages == []
+    by_id = {m["id"]: m for m in sent if "id" in m}
+    assert by_id[2]["result"] == {"stopReason": "end_turn"}
+    chunks = [
+        m["params"]["update"]["content"]["text"]
+        for m in sent
+        if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
+    ]
+    assert chunks == ["NO_REPLY"]

@@ -294,7 +294,9 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 		ackAfter = time.Duration(ackAfterSeconds * float64(time.Second))
 	}
 
+	wakeSink := &BackgroundWakeSink{}
 	cfg := GatewayConfig{
+		WakeSink:            wakeSink,
 		Cwd:                 cwd,
 		Channel:             "email",
 		Provider:            provider,
@@ -351,6 +353,7 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 	defer stop()
 
 	gw := NewGateway(transport, store, guard, handler, cfg)
+	wakeSink.Set(gw.HandleBackgroundWake)
 	if err := gw.Run(ctx); err != nil {
 		fmt.Fprintf(deps.Stderr, "error: gateway exited: %v\n", err)
 		return 1

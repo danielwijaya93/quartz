@@ -145,6 +145,20 @@ func FormatInboundPrompt(
 	return strings.Join(sections, "\n\n")
 }
 
+// FormatBackgroundWakePrompt builds the synthetic user prompt for an idle
+// background wake (cron fire or background bash completion). The full notice
+// is embedded when known (push path); the scan path passes an empty notice
+// and relies on the kernel-event injection in the turn itself.
+func FormatBackgroundWakePrompt(notice string) string {
+	base := "[quartz background wake] A cron job or background bash job in this session finished while you were idle. " +
+		"Act on the [cron]/[bash-done] notice injected into your context on this turn (check on the job / run any scheduled instruction) and report the result to the user in your reply. " +
+		"If you already reported this exact result in your previous reply, reply with exactly NO_REPLY."
+	if strings.TrimSpace(notice) == "" {
+		return base
+	}
+	return base + "\n\nThe full notice is included below as well:\n" + strings.TrimSpace(notice)
+}
+
 // RenderMarkdownHTML renders Markdown to clean, escaped HTML with inline + dark-mode styling.
 func RenderMarkdownHTML(markdownText, footer string) string {
 	bodyHTML := renderMarkdownBody(markdownText)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime
+import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -380,3 +382,48 @@ def test_dock_bg_jobs_panel_layout_matches_screenshot_style() -> None:
         build_bg_jobs_renderable(many, width=80, max_rows=3)
     )
     assert "+4 more · /jobs" in buf2.getvalue()
+
+
+class TestCronPersistence:
+    def test_persist_reload_and_overdue_fires_once(self, tmp_path: Path) -> None:
+        persist = tmp_path / "cron" / "sess-1.json"
+        events1: list[dict[str, Any]] = []
+        m1 = HostCronManager(on_event=events1.append, persist_file=persist)
+        future = m1.add("10m", "Future job")
+        oneshot = m1.add("in 10m", "One shot job")
+        assert persist.is_file()
+        saved = json.loads(persist.read_text(encoding="utf-8"))
+        assert {j["id"] for j in saved["jobs"]} == {future["id"], oneshot["id"]}
+
+        # Make the one-shot overdue, as if the host died before it fired.
+        for j in saved["jobs"]:
+            if j["id"] == oneshot["id"]:
+                j["next_run_at"] = time.time() - 5
+        persist.write_text(json.dumps(saved), encoding="utf-8")
+        m1.close_all()
+
+        events2: list[dict[str, Any]] = []
+        m2 = HostCronManager(on_event=events2.append, persist_file=persist)
+        try:
+            assert m2.load_persisted() == 2
+            assert {j["id"] for j in m2.list_jobs()} == {future["id"], oneshot["id"]}
+            deadline = time.time() + 3
+            while time.time() < deadline and not any(e.get("prompt") == "One shot job" for e in events2):
+                time.sleep(0.02)
+            fired = [e for e in events2 if e.get("event") == "cron_fire" and e.get("prompt") == "One shot job"]
+            assert len(fired) == 1
+            # One-shot is finished and removed from the persist file on save.
+            assert m2.cancel(future["id"]) is True
+            saved2 = json.loads(persist.read_text(encoding="utf-8"))
+            assert saved2["jobs"] == []
+        finally:
+            m2.close_all()
+
+    def test_no_persist_file_noop(self, tmp_path: Path) -> None:
+        m = HostCronManager(on_event=lambda _e: None)
+        try:
+            assert m.load_persisted() == 0
+            m.set_persist_file(tmp_path / "x.json", load=True)
+            assert m.list_jobs() == []
+        finally:
+            m.close_all()

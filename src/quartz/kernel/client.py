@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -85,12 +86,32 @@ class KernelClient(BaseKernel):
         self._cron_manager = HostCronManager(
             on_event=self._push_event,
         )
+        self._cron_persist_session: str | None = None
+        if session_id:
+            self._configure_cron_persist(session_id)
         self._host_rpc = HostRpcHandler(
             cwd=self.cwd,
             shared_host_mcp=shared_host_mcp,
             bash_manager=self._bash_manager,
             cron_manager=self._cron_manager,
         )
+
+    def _configure_cron_persist(self, session_id: str) -> None:
+        """Attach the per-session cron persist file and re-arm saved jobs.
+
+        Cron definitions live at ``~/.quartz/cron/<session_id>.json`` (or
+        ``$QUARTZ_CRON_DIR``) so schedules survive host-process death. Loaded
+        once per distinct session id for this client.
+        """
+        sid = str(session_id or "").strip()
+        if not sid or self._cron_persist_session == sid:
+            return
+        self._cron_persist_session = sid
+        override = os.environ.get("QUARTZ_CRON_DIR", "").strip()
+        base = Path(override).expanduser() if override else Path.home() / ".quartz" / "cron"
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
+        with contextlib.suppress(Exception):
+            self._cron_manager.set_persist_file(base / f"{safe}.json", load=True)
 
     def _is_wait_closed(self) -> bool:
         return self._closed
@@ -422,6 +443,8 @@ class KernelClient(BaseKernel):
             self._session_id = env_session_id.strip() or None
         if session_id is not None:
             self._session_id = session_id.strip() or None
+            if self._session_id:
+                self._configure_cron_persist(self._session_id)
             self._bash_manager.configure(
                 headless=headless,
                 inline_wait_s=inline_wait_s,

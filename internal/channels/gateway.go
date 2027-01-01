@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -77,6 +78,68 @@ type TurnResponse struct {
 // TurnHandler processes a single serialized channel turn.
 type TurnHandler func(ctx context.Context, req TurnRequest) (TurnResponse, error)
 
+// BackgroundWakeSink forwards idle background-event wakes (cron fires and
+// background bash completions reported by the agent while no turn is running)
+// to the gateway. It is a settable holder because the turn handler (which
+// registers the wake callback on the ACP manager) is built before the gateway
+// exists; the gateway registers itself once constructed.
+type BackgroundWakeSink struct {
+	mu sync.Mutex
+	fn func(sessionID string, notice string)
+}
+
+// Set registers the wake callback. Safe to call once after gateway construction.
+func (s *BackgroundWakeSink) Set(fn func(sessionID string, notice string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fn = fn
+}
+
+// Emit delivers a wake notice to the registered callback, if any.
+func (s *BackgroundWakeSink) Emit(sessionID string, notice string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.fn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(sessionID, notice)
+	}
+}
+
+// DefaultWakeDir returns the directory holding per-session wake files written
+// by the Python ACP server (~/.quartz/wakes, or $QUARTZ_WAKE_DIR).
+func DefaultWakeDir() string {
+	if dir := strings.TrimSpace(os.Getenv("QUARTZ_WAKE_DIR")); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".quartz", "wakes")
+	}
+	return filepath.Join(home, ".quartz", "wakes")
+}
+
+// maxWakesPerScan caps synthetic wake turns enqueued by one reconciling scan,
+// so a burst of overdue alarms after downtime cannot stampede cold starts.
+const maxWakesPerScan = 3
+
+// wakeScanInterval is how often the gateway reconciles wake files from disk.
+// Push wakes (live ACP notification) are immediate; the scan is the safety
+// net for missed pushes and helper-process death.
+const wakeScanInterval = 10 * time.Second
+
+// wakeFile mirrors the per-session JSON written by the Python ACP server.
+type wakeFile struct {
+	SessionID string   `json:"session_id"`
+	Pending   bool     `json:"pending"`
+	NextDue   *float64 `json:"next_due"`
+}
+
 // GatewayConfig configures ChannelGateway.
 type GatewayConfig struct {
 	Cwd                 string
@@ -94,6 +157,12 @@ type GatewayConfig struct {
 	ProcessBacklog      bool
 	MaxAttachmentBytes  int64
 	StatusSocket        string
+	// WakeSink, when set, receives idle background wakes from the ACP
+	// manager. The CLI builds it and registers the gateway's handler on it.
+	WakeSink *BackgroundWakeSink
+	// WakeDir holds per-session wake files scanned by the gateway.
+	// Defaults to DefaultWakeDir().
+	WakeDir string
 }
 
 type threadQueue struct {
@@ -117,6 +186,12 @@ type ChannelGateway struct {
 	mu      sync.Mutex
 	threads map[string]*threadQueue
 	wg      sync.WaitGroup
+	// runCtx is the context passed to Run; wake turns run under it so gateway
+	// shutdown cancels them like any other turn.
+	runCtx context.Context
+	// wakeInflight tracks thread IDs with a synthetic wake turn queued or
+	// running, so duplicate wakes (push + scan) coalesce into one turn.
+	wakeInflight map[string]bool
 }
 
 // NewGateway constructs a ChannelGateway.
@@ -157,6 +232,9 @@ func NewGateway(
 	if statusSock == "" {
 		statusSock = DefaultStatusSocketPath()
 	}
+	if strings.TrimSpace(cfg.WakeDir) == "" {
+		cfg.WakeDir = DefaultWakeDir()
+	}
 	return &ChannelGateway{
 		transport:    transport,
 		store:        store,
@@ -166,6 +244,7 @@ func NewGateway(
 		cfg:          cfg,
 		channel:      ch,
 		threads:      make(map[string]*threadQueue),
+		wakeInflight: make(map[string]bool),
 	}
 }
 
@@ -175,6 +254,9 @@ func (g *ChannelGateway) Channel() string { return g.channel }
 // Run executes the full gateway lifecycle:
 // DiscoverSession -> CatchUp -> live Start loop + periodic catch-up -> clean shutdown on ctx cancellation.
 func (g *ChannelGateway) Run(ctx context.Context) error {
+	g.mu.Lock()
+	g.runCtx = ctx
+	g.mu.Unlock()
 	if g.transport == nil {
 		return fmt.Errorf("gateway transport is nil")
 	}
@@ -222,6 +304,11 @@ func (g *ChannelGateway) Run(ctx context.Context) error {
 	go func() {
 		defer catchupWG.Done()
 		g.periodicCatchUp(catchupCtx)
+	}()
+	catchupWG.Add(1)
+	go func() {
+		defer catchupWG.Done()
+		g.wakeScanLoop(catchupCtx)
 	}()
 
 	startErr := g.transport.Start(ctx, g.HandleInbound)
@@ -314,6 +401,139 @@ func (g *ChannelGateway) HandleInbound(ctx context.Context, msg jmap.InboundMess
 	return nil
 }
 
+// HandleBackgroundWake starts a follow-up turn for an idle session whose
+// cron job fired or background bash job finished (reported by the agent as a
+// `quartz_bg_wake` update). The wake notice is only a notification: the
+// queued kernel events themselves are drained and injected by the turn loop,
+// exactly as a mid-turn completion would be.
+func (g *ChannelGateway) HandleBackgroundWake(sessionID string, notice string) {
+	g.enqueueWake(sessionID, notice)
+}
+
+// enqueueWake resolves a session to its email thread and enqueues a synthetic
+// wake turn, coalescing duplicates per thread while a wake is in flight.
+// The synthetic message reuses the thread's last real message ID so the reply
+// threads onto the user's last email (mirroring the sudo approval resume).
+// Returns true if a turn was enqueued.
+func (g *ChannelGateway) enqueueWake(sessionID string, notice string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || g.store == nil {
+		return false
+	}
+	rec, err := g.store.GetThreadBySessionID(sessionID)
+	if err != nil {
+		log.Printf("channels: bg wake lookup for session %s failed: %v", sessionID, err)
+		return false
+	}
+	if rec == nil {
+		log.Printf("channels: bg wake for unknown session %s; dropping", sessionID)
+		return false
+	}
+	g.mu.Lock()
+	if g.wakeInflight[rec.ThreadID] {
+		g.mu.Unlock()
+		return false
+	}
+	g.wakeInflight[rec.ThreadID] = true
+	ctx := g.runCtx
+	g.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		g.clearWakeInflight(rec.ThreadID)
+		return false
+	}
+	ch := rec.Channel
+	if ch == "" {
+		ch = g.channel
+	}
+	msgID := strings.TrimSpace(rec.LastMessageID)
+	if msgID == "" {
+		msgID = fmt.Sprintf("quartz-bg-wake-%d", time.Now().UnixNano())
+	}
+	g.enqueue(ctx, jmap.InboundMessage{
+		Channel:        ch,
+		ThreadID:       rec.ThreadID,
+		MessageID:      msgID,
+		Sender:         rec.LastSender,
+		Subject:        rec.Subject,
+		Text:           FormatBackgroundWakePrompt(notice),
+		Timestamp:      time.Now().UTC().Format(time.RFC3339),
+		Headers:        map[string]string{},
+		BackgroundWake: true,
+	})
+	return true
+}
+
+func (g *ChannelGateway) clearWakeInflight(threadID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.wakeInflight, threadID)
+}
+
+// wakeScanLoop reconciles wake files from disk on an interval. It is the
+// safety net for missed pushes and for helper-process death: Python writes
+// pending/next_due per session, and due entries enqueue wake turns even if
+// no live notification ever arrived.
+func (g *ChannelGateway) wakeScanLoop(ctx context.Context) {
+	g.scanDueWakes(ctx)
+	ticker := time.NewTicker(wakeScanInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			g.scanDueWakes(ctx)
+		}
+	}
+}
+
+// scanDueWakes enqueues wake turns for due wake files (at most
+// maxWakesPerScan per call). Returns the number enqueued.
+func (g *ChannelGateway) scanDueWakes(ctx context.Context) int {
+	dir := strings.TrimSpace(g.cfg.WakeDir)
+	if dir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	now := float64(time.Now().UnixNano()) / 1e9
+	enqueued := 0
+	for _, entry := range entries {
+		if enqueued >= maxWakesPerScan || ctx.Err() != nil {
+			break
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var wf wakeFile
+		if err := json.Unmarshal(data, &wf); err != nil {
+			log.Printf("channels: ignoring unreadable wake file %s: %v", entry.Name(), err)
+			continue
+		}
+		sessionID := strings.TrimSpace(wf.SessionID)
+		if sessionID == "" {
+			continue
+		}
+		due := wf.Pending || (wf.NextDue != nil && *wf.NextDue <= now)
+		if !due {
+			continue
+		}
+		if g.enqueueWake(sessionID, "") {
+			enqueued++
+		}
+	}
+	return enqueued
+}
+
 func (g *ChannelGateway) enqueue(ctx context.Context, msg jmap.InboundMessage) {
 	g.mu.Lock()
 	tq, ok := g.threads[msg.ThreadID]
@@ -381,6 +601,9 @@ func (g *ChannelGateway) Wait() {
 }
 
 func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq *threadQueue, msg jmap.InboundMessage) {
+	if msg.BackgroundWake {
+		defer g.clearWakeInflight(threadID)
+	}
 	ch := msg.Channel
 	if ch == "" {
 		ch = g.channel

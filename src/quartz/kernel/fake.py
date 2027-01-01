@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,8 @@ class FakeKernel:
         return res
 
     async def wait_event(self, timeout: float | None = None) -> bool:
-        del timeout
+        if not self.events:
+            await asyncio.sleep(timeout or 0)
         return bool(self.events)
 
     def interrupt(self) -> None:
@@ -63,6 +65,9 @@ class FakeKernel:
         ev = self.events[:]
         self.events.clear()
         return ev
+
+    def peek_events(self) -> list[dict[str, Any]]:
+        return list(self.events)
 
     def has_pending_events(self) -> bool:
         return bool(self.events)

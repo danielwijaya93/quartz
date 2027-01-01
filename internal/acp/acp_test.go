@@ -656,6 +656,51 @@ func TestManagerRunPromptAndSubscribe(t *testing.T) {
 	}
 }
 
+func TestManagerBackgroundWakeRouting(t *testing.T) {
+	d := DefaultConfig()
+	m := NewManager(t.TempDir(), &d)
+	defer func() { _ = m.Close() }()
+	m.bySessionID["sess-wake"] = &SessionHandle{SessionID: "sess-wake"}
+
+	var mu sync.Mutex
+	var wokeSession, wokeNotice string
+	m.SetBackgroundWakeHandler(func(sessionID string, notice string) {
+		mu.Lock()
+		defer mu.Unlock()
+		wokeSession = sessionID
+		wokeNotice = notice
+	})
+	var subUpdates []map[string]any
+	unsub := m.Subscribe("sess-wake", func(update map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		subUpdates = append(subUpdates, update)
+	})
+	defer unsub()
+
+	m.onSessionUpdate("sess-wake", map[string]any{
+		"sessionUpdate": "quartz_bg_wake",
+		"notice":        "[cron id:cron-1]\nCheck progress",
+	})
+
+	mu.Lock()
+	if wokeSession != "sess-wake" || wokeNotice != "[cron id:cron-1]\nCheck progress" {
+		t.Fatalf("wake handler got session=%q notice=%q", wokeSession, wokeNotice)
+	}
+	if len(subUpdates) != 0 {
+		t.Fatalf("wake update leaked to turn subscribers: %v", subUpdates)
+	}
+	mu.Unlock()
+
+	// Ordinary updates still reach subscribers.
+	m.onSessionUpdate("sess-wake", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hi"}})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(subUpdates) != 1 {
+		t.Fatalf("expected ordinary update to reach subscriber, got %v", subUpdates)
+	}
+}
+
 func TestOversizedNotificationSurvives(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

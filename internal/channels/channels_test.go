@@ -1020,3 +1020,136 @@ func TestGatewayShutdownKeepsQueued(t *testing.T) {
 		t.Fatalf("expected status 'queued' after shutdown cancel, got %q", status)
 	}
 }
+
+func wakeTestGateway(t *testing.T, dir string, handler TurnHandler) (*ChannelGateway, *Store, *mockTransport) {
+	t.Helper()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress: "quartz@example.internal",
+		Allowlist:   []string{"alice@example.com"},
+	})
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir, WakeDir: filepath.Join(dir, "wakes")})
+	return gw, store, mt
+}
+
+func TestGatewayBackgroundWakePush(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var seen []TurnRequest
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		return TurnResponse{SessionID: req.SessionID, Text: "progress update"}, nil
+	}
+	gw, store, mt := wakeTestGateway(t, dir, handler)
+	defer store.Close()
+	if _, err := store.UpsertThread("email", "T-wake", "sess-wake", "Deploy", "M-last", "alice@example.com", "idle"); err != nil {
+		t.Fatalf("UpsertThread: %v", err)
+	}
+
+	gw.HandleBackgroundWake("sess-wake", "[cron id:cron-1 schedule:\"10m\" run:1]\nCheck progress and email the user")
+	gw.Wait()
+
+	mu.Lock()
+	if len(seen) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 wake turn, got %d", len(seen))
+	}
+	req := seen[0]
+	mu.Unlock()
+	if req.SessionID != "sess-wake" || req.Message.ThreadID != "T-wake" || req.Message.MessageID != "M-last" || !req.Message.BackgroundWake {
+		t.Fatalf("wake turn routed wrong: session=%q thread=%q msg=%q wake=%v", req.SessionID, req.Message.ThreadID, req.Message.MessageID, req.Message.BackgroundWake)
+	}
+	if !strings.Contains(req.Prompt, "[quartz background wake]") || !strings.Contains(req.Prompt, "Check progress and email the user") {
+		t.Fatalf("wake prompt missing notice: %q", req.Prompt)
+	}
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if len(mt.sentReplies) != 1 || mt.sentReplies[0].Text != "progress update" {
+		t.Fatalf("expected 1 wake reply sent, got %+v", mt.sentReplies)
+	}
+	if mt.sentReplies[0].InReplyTo == nil || *mt.sentReplies[0].InReplyTo != "M-last" {
+		t.Fatalf("wake reply should thread onto last user message, got %+v", mt.sentReplies[0].InReplyTo)
+	}
+
+	// Unknown sessions are dropped without running a turn.
+	gw.HandleBackgroundWake("sess-nope", "notice")
+	gw.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("unknown-session wake ran a turn: %d", len(seen))
+	}
+}
+
+func TestGatewayWakeScanDueWakesCapsBatch(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var seen []TurnRequest
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		// Simulate Python consuming the wake: after its turn drains the
+		// queued events, the watcher rewrites the wake file pending=false.
+		_ = os.Remove(filepath.Join(dir, "wakes", req.SessionID+".json"))
+		return TurnResponse{SessionID: req.SessionID, Text: "wake reply"}, nil
+	}
+	gw, store, _ := wakeTestGateway(t, dir, handler)
+	defer store.Close()
+
+	wakeDir := filepath.Join(dir, "wakes")
+	if err := os.MkdirAll(wakeDir, 0o755); err != nil {
+		t.Fatalf("mkdir wakes: %v", err)
+	}
+	for i := 1; i <= 4; i++ {
+		sess := fmt.Sprintf("sess-%d", i)
+		if _, err := store.UpsertThread("email", fmt.Sprintf("T-%d", i), sess, "Deploy", fmt.Sprintf("M-%d", i), "alice@example.com", "idle"); err != nil {
+			t.Fatalf("UpsertThread %s: %v", sess, err)
+		}
+		body := []byte(fmt.Sprintf(`{"session_id":%q,"pending":true,"next_due":null}`, sess))
+		if err := os.WriteFile(filepath.Join(wakeDir, sess+".json"), body, 0o644); err != nil {
+			t.Fatalf("write wake file: %v", err)
+		}
+	}
+	// A not-yet-due file must be ignored by both scans.
+	if _, err := store.UpsertThread("email", "T-9", "sess-9", "Deploy", "M-9", "alice@example.com", "idle"); err != nil {
+		t.Fatalf("UpsertThread sess-9: %v", err)
+	}
+	futureBody := []byte(fmt.Sprintf(`{"session_id":"sess-9","pending":false,"next_due":%d}`, time.Now().Add(time.Hour).Unix()))
+	if err := os.WriteFile(filepath.Join(wakeDir, "sess-9.json"), futureBody, 0o644); err != nil {
+		t.Fatalf("write future wake file: %v", err)
+	}
+
+	ctx := context.Background()
+	if n := gw.scanDueWakes(ctx); n != maxWakesPerScan {
+		t.Fatalf("first scan enqueued %d, want cap %d", n, maxWakesPerScan)
+	}
+	gw.Wait()
+	mu.Lock()
+	if len(seen) != maxWakesPerScan {
+		mu.Unlock()
+		t.Fatalf("expected %d wake turns after first scan, got %d", maxWakesPerScan, len(seen))
+	}
+	mu.Unlock()
+
+	if n := gw.scanDueWakes(ctx); n != 1 {
+		t.Fatalf("second scan enqueued %d, want remaining 1", n)
+	}
+	gw.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 4 {
+		t.Fatalf("expected 4 wake turns total, got %d", len(seen))
+	}
+	for _, req := range seen {
+		if !req.Message.BackgroundWake {
+			t.Fatalf("scan turn not marked BackgroundWake: %+v", req.Message)
+		}
+	}
+}

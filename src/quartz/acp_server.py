@@ -13,13 +13,17 @@ import contextlib
 import dataclasses
 import json
 import logging
+import os
+import re
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from quartz import __version__
 from quartz.bootstrap import BootstrapOptions, build_runtime
+from quartz.core.background import format_bash_events
 from quartz.core.loop import AbortSignal
 from quartz.core.runtime import AgentRuntime
 from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
@@ -32,6 +36,10 @@ __all__ = ["AcpServer", "_handle_acp_serve_cli"]
 
 _CODE_PREVIEW_CHARS = 100
 _OUTPUT_PREVIEW_CHARS = 4000
+# Internal marker block the Go gateway adds to synthetic background-wake
+# prompts. The ACP server uses it to short-circuit empty wakes (nothing
+# pending) without spending a model turn.
+_INTERNAL_WAKE_MARKER = "quartz-internal-wake"
 
 
 def _code_title(code: str) -> str:
@@ -137,6 +145,12 @@ class _SessionSlot:
     runtime: AgentRuntime
     lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
     abort: AbortSignal | None = None
+    bg_task: asyncio.Task[None] | None = None
+    # Signature of the pending-event batch already announced via a
+    # `quartz_bg_wake` update; reset once a turn drains the queue.
+    bg_wake_signature: tuple[tuple[str, ...], ...] | None = None
+    # Last (pending, next_due) state written to the wake file.
+    wake_state: tuple[bool, float | None] = (False, None)
 
 
 class AcpServer:
@@ -183,6 +197,129 @@ class AcpServer:
                 "params": {"sessionId": session_id, "update": update},
             }
         )
+
+    @staticmethod
+    def _wake_dir() -> Path:
+        override = os.environ.get("QUARTZ_WAKE_DIR", "").strip()
+        return Path(override).expanduser() if override else Path.home() / ".quartz" / "wakes"
+
+    @classmethod
+    def _wake_file_path(cls, session_id: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
+        return cls._wake_dir() / f"{safe}.json"
+
+    def _write_wake_file(self, session_id: str, slot: _SessionSlot, *, pending: bool, next_due: float | None) -> None:
+        """Persist (pending, next_due) for the gateway's reconciling scan.
+
+        The wake file is the durable record that lets the Go gateway start a
+        wake turn even when this process is dead (next_due passed while down)
+        or a push was lost. Written atomically, only when the state changes.
+        """
+        state = (pending, next_due)
+        if state == slot.wake_state:
+            return
+        previous = slot.wake_state
+        slot.wake_state = state
+        if not pending and next_due is None and previous == (False, None):
+            return  # initial empty state before any cron/event: nothing to record
+        payload = {
+            "session_id": session_id,
+            "pending": pending,
+            "next_due": next_due,
+            "updated_at": time.time(),
+        }
+        try:
+            path = self._wake_file_path(session_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            logger.debug("ACP wake file write failed for session %s", session_id, exc_info=True)
+
+    @staticmethod
+    def _next_cron_due(kernel: Any) -> float | None:
+        jobs_fn = getattr(kernel, "running_bash_jobs", None)
+        if not callable(jobs_fn):
+            return None
+        try:
+            dues = [
+                float(job["next_run_at"])
+                for job in jobs_fn()
+                if isinstance(job, dict) and job.get("kind") == "cron" and job.get("next_run_at") is not None
+            ]
+        except Exception:
+            return None
+        return min(dues) if dues else None
+
+    def _ensure_bg_watcher(self, session_id: str, slot: _SessionSlot) -> None:
+        """Start the idle background-event watcher for *slot* if not running."""
+        if slot.bg_task is not None and not slot.bg_task.done():
+            return
+        slot.bg_task = asyncio.create_task(self._bg_watcher_loop(session_id, slot))
+
+    @staticmethod
+    def _cancel_bg_watcher(slot: _SessionSlot) -> None:
+        if slot.bg_task is not None and not slot.bg_task.done():
+            slot.bg_task.cancel()
+        slot.bg_task = None
+
+    async def _bg_watcher_loop(self, session_id: str, slot: _SessionSlot) -> None:
+        """Announce idle kernel events so the client can start a wake turn.
+
+        The TUI native dock runs an equivalent watcher that starts a follow-up
+        turn itself. Over ACP the gateway owns email delivery and only runs
+        turns in response to a prompt, so while the session is idle this
+        watcher (a) maintains the durable wake file the gateway scans as a
+        safety net, and (b) pushes one ``quartz_bg_wake`` update per new
+        pending batch for immediate delivery. Events stay queued (peek only);
+        the wake turn drains and injects them through the normal loop path.
+        While a turn is running this watcher stays silent because the loop
+        drains events between iterations.
+        """
+        while self._sessions.get(session_id) is slot:
+            kernel = slot.runtime.kernel
+            try:
+                peek = getattr(kernel, "peek_events", None)
+                pending_events = [dict(e) for e in peek()] if callable(peek) else []
+            except Exception:
+                logger.debug("ACP bg watcher peek failed for session %s", session_id, exc_info=True)
+                pending_events = []
+            pending = bool(pending_events)
+            self._write_wake_file(session_id, slot, pending=pending, next_due=self._next_cron_due(kernel))
+            if not pending:
+                slot.bg_wake_signature = None
+            elif not slot.lock.locked():
+                notice = format_bash_events(pending_events)
+                if notice:
+                    signature = tuple(
+                        (
+                            str(e.get("event", "")),
+                            str(e.get("id", "")),
+                            str(e.get("pid", "")),
+                            str(e.get("runs", "")),
+                            str(e.get("fired_at", "")),
+                            str(e.get("duration", "")),
+                        )
+                        for e in pending_events
+                    )
+                    if signature != slot.bg_wake_signature:
+                        slot.bg_wake_signature = signature
+                        self._emit_update(session_id, {"sessionUpdate": "quartz_bg_wake", "notice": notice})
+            try:
+                wait_event = getattr(kernel, "wait_event", None)
+                if callable(wait_event) and not pending:
+                    # Sleep until the first event lands (or timeout). When
+                    # events are already pending, wait_event would return
+                    # instantly, so timer-poll instead until a turn drains it.
+                    await wait_event(timeout=0.25)
+                    await asyncio.sleep(0.01)
+                else:
+                    await asyncio.sleep(0.25)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(0.25)
 
     def _resolve_cwd(self, params: dict[str, Any]) -> Path:
         raw = str(params.get("cwd") or "").strip()
@@ -255,6 +392,7 @@ class AcpServer:
             return
         if method == "session/new":
             slot = await asyncio.to_thread(self._open_session, self._resolve_cwd(params))
+            self._ensure_bg_watcher(slot.runtime.active_session.id, slot)
             self._send_result(req_id, self._session_payload(slot.runtime))
             return
         if method in ("session/load", "session/resume"):
@@ -279,6 +417,7 @@ class AcpServer:
             return
         existing = self._sessions.get(sid)
         if existing is not None:
+            self._ensure_bg_watcher(sid, existing)
             self._send_result(req_id, self._session_payload(existing.runtime))
             return
         try:
@@ -286,12 +425,14 @@ class AcpServer:
         except SessionNotFoundError as exc:
             self._send_error(req_id, -32002, str(exc))
             return
+        self._ensure_bg_watcher(sid, slot)
         self._send_result(req_id, self._session_payload(slot.runtime))
 
     async def _handle_close(self, req_id: Any, params: dict[str, Any]) -> None:
         sid = str(params.get("sessionId") or "").strip()
         slot = self._sessions.pop(sid, None)
         if slot is not None:
+            self._cancel_bg_watcher(slot)
             if slot.abort is not None:
                 slot.abort.trigger("session closed")
             with contextlib.suppress(Exception):
@@ -310,12 +451,35 @@ class AcpServer:
         if slot is None:
             self._send_error(req_id, -32002, f"Unknown session: {sid}")
             return
+        self._ensure_bg_watcher(sid, slot)
         raw_blocks = params.get("prompt")
         blocks = [b for b in raw_blocks if isinstance(b, dict)] if isinstance(raw_blocks, list) else []
+        is_internal_wake = any(
+            b.get("type") == "text" and str(b.get("text", "")).strip() == _INTERNAL_WAKE_MARKER for b in blocks
+        )
         content = _blocks_to_user_content(blocks)
 
         async with slot.lock:
             rt = slot.runtime
+            if is_internal_wake:
+                # Zero-token short-circuit: a stale/duplicate wake with
+                # nothing pending must not spend a model turn. Real wakes
+                # have pending kernel events (loop drains them next).
+                peek = getattr(rt.kernel, "peek_events", None)
+                try:
+                    pending = peek() if callable(peek) else []
+                except Exception:
+                    pending = []
+                if not pending:
+                    self._emit_update(
+                        sid,
+                        {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "NO_REPLY"},
+                        },
+                    )
+                    self._send_result(req_id, {"stopReason": "end_turn"})
+                    return
             rt.messages.append({"role": "user", "content": content})
             abort = AbortSignal()
             slot.abort = abort
@@ -343,6 +507,7 @@ class AcpServer:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         for slot in list(self._sessions.values()):
+            self._cancel_bg_watcher(slot)
             with contextlib.suppress(Exception):
                 slot.runtime.kernel.close()
         self._sessions.clear()

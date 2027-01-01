@@ -50,6 +50,7 @@ class CellExecutor(Protocol):
     async def exec_cell(self, code: str, timeout: float | None = DEFAULT_CELL_TIMEOUT_S) -> CellResult: ...
     def interrupt(self) -> None: ...
     def drain_events(self) -> list[dict[str, Any]]: ...
+    def peek_events(self) -> list[dict[str, Any]]: ...
     def has_pending_events(self) -> bool: ...
     async def wait_event(self, timeout: float | None = None) -> bool: ...
     def consume_restart_notice(self) -> str | None: ...
@@ -185,6 +186,17 @@ class BaseKernel:
             events = list(self._events)
             self._events.clear()
         return events
+
+    def peek_events(self) -> list[dict[str, Any]]:
+        """Return a copy of pending events without consuming them.
+
+        Front ends that only *notify* about pending background events (for
+        example the ACP server's idle watcher, which asks its client to start
+        a wake turn) peek so the events stay queued for the next turn's
+        ``drain_events`` injection.
+        """
+        with self._events_cond:
+            return list(self._events)
 
     def consume_restart_notice(self) -> str | None:
         """Return (and clear) any pending kernel restart notice."""

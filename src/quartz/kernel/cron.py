@@ -5,12 +5,18 @@ from __future__ import annotations
 import calendar
 import dataclasses
 import datetime
+import json
+import logging
+import os
 import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "CronSchedule",
@@ -428,6 +434,7 @@ class HostCronManager:
         *,
         on_bg_update: Callable[[], None] | None = None,
         on_event: Callable[[dict[str, Any]], None],
+        persist_file: Path | None = None,
     ) -> None:
         self._on_bg_update = on_bg_update
         self._on_event = on_event
@@ -436,6 +443,125 @@ class HostCronManager:
         self._finished: OrderedDict[str, _CronJob] = OrderedDict()
         self._counter = 0
         self._closed = False
+        # Optional durable store (one JSON file per session). When set, running
+        # jobs are saved on every mutation and can be re-armed on load, so cron
+        # schedules survive host-process death. `reset()`/`close_all()` do not
+        # erase the file; explicit cancel/cancel_all do (via _save_locked).
+        self._persist_file: Path | None = persist_file
+
+    def set_persist_file(self, persist_file: Path | None, *, load: bool = False) -> None:
+        """Attach (or detach) the durable store; optionally load persisted jobs."""
+        with self._lock:
+            self._persist_file = persist_file
+        if load and persist_file is not None:
+            self.load_persisted()
+
+    def _save_locked(self) -> None:
+        """Persist running jobs atomically. Caller must hold ``self._lock``."""
+        if self._persist_file is None:
+            return
+        payload = {
+            "version": 1,
+            "jobs": [
+                {
+                    "id": job.id,
+                    "schedule": job.schedule_raw,
+                    "prompt": job.prompt,
+                    "max_runs": job.max_runs,
+                    "runs": job.runs,
+                    "created_at": job.created_at,
+                    "next_run_at": job.next_run_at,
+                }
+                for job in self._jobs.values()
+                if job.status == "running"
+            ],
+        }
+        try:
+            self._persist_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._persist_file.with_suffix(self._persist_file.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, self._persist_file)
+        except Exception:
+            logger.debug("Cron persist save failed for %s", self._persist_file, exc_info=True)
+
+    def _arm_at_locked(self, job: _CronJob, when_ts: float, now_ts: float) -> None:
+        delay = max(0.01, when_ts - now_ts)
+        job.next_run_dt = datetime.datetime.fromtimestamp(when_ts).astimezone()
+        job.next_run_at = when_ts
+        timer = threading.Timer(delay, self._fire, args=(job.id,))
+        timer.daemon = True
+        job.timer = timer
+        timer.start()
+
+    def load_persisted(self) -> int:
+        """Re-arm jobs from the persist file. Overdue jobs fire once, now.
+
+        Recurring schedules coalesce missed occurrences into a single fire on
+        load; after firing, ``_fire`` re-arms from the schedule as usual.
+        Returns the number of jobs loaded.
+        """
+        if self._persist_file is None:
+            return 0
+        try:
+            raw = json.loads(self._persist_file.read_text(encoding="utf-8"))
+        except Exception:
+            logger.debug("Cron persist load failed for %s", self._persist_file, exc_info=True)
+            return 0
+        entries = raw.get("jobs") if isinstance(raw, dict) else None
+        if not isinstance(entries, list):
+            return 0
+        now_ts = time.time()
+        now_dt = datetime.datetime.now().astimezone()
+        loaded = 0
+        with self._lock:
+            if self._closed:
+                return 0
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                job_id = str(entry.get("id") or "").strip()
+                schedule_raw = str(entry.get("schedule") or "").strip()
+                prompt = str(entry.get("prompt") or "").strip()
+                if not job_id or not schedule_raw or not prompt or job_id in self._jobs:
+                    continue
+                max_runs = entry.get("max_runs")
+                if isinstance(max_runs, bool) or not (max_runs is None or isinstance(max_runs, int)):
+                    continue
+                runs = entry.get("runs")
+                runs = runs if isinstance(runs, int) and not isinstance(runs, bool) and runs >= 0 else 0
+                if max_runs is not None and runs >= max_runs:
+                    continue
+                try:
+                    parsed = parse_schedule(schedule_raw)
+                except Exception:
+                    logger.debug("Skipping unparsable persisted cron job %s", job_id, exc_info=True)
+                    continue
+                created_at = entry.get("created_at")
+                job = _CronJob(
+                    id=job_id,
+                    schedule_raw=parsed.raw,
+                    parsed=parsed,
+                    description=describe_schedule(parsed.raw),
+                    prompt=prompt,
+                    max_runs=max_runs,
+                    created_at=float(created_at) if isinstance(created_at, (int, float)) else now_ts,
+                    runs=runs,
+                )
+                self._jobs[job_id] = job
+                suffix = job_id.rsplit("-", 1)[-1]
+                if suffix.isdigit():
+                    self._counter = max(self._counter, int(suffix))
+                next_run_at = entry.get("next_run_at")
+                if isinstance(next_run_at, (int, float)) and not isinstance(next_run_at, bool):
+                    self._arm_at_locked(job, float(next_run_at), now_ts)
+                else:
+                    self._arm_timer_locked(job, now_dt)
+                loaded += 1
+            if loaded:
+                self._save_locked()
+        if loaded:
+            self._notify_bg_update()
+        return loaded
 
     def _notify_bg_update(self) -> None:
         if self._on_bg_update is not None:
@@ -498,6 +624,7 @@ class HostCronManager:
             )
             self._jobs[job_id] = job
             self._arm_timer_locked(job, now_dt)
+            self._save_locked()
             info = job.to_job_info(now_dt.timestamp())
 
         self._notify_bg_update()
@@ -528,6 +655,7 @@ class HostCronManager:
                 base_dt = max(now_dt, job.next_run_dt) if job.next_run_dt is not None else now_dt
                 self._arm_timer_locked(job, base_dt, now_dt=now_dt)
 
+            self._save_locked()
             event_payload = {
                 "type": "event",
                 "event": "cron_fire",
@@ -558,6 +686,7 @@ class HostCronManager:
             job.next_run_at = None
             job.next_run_dt = None
             self._archive_locked(job)
+            self._save_locked()
         self._notify_bg_update()
         return True
 
@@ -574,6 +703,7 @@ class HostCronManager:
                 job.next_run_at = None
                 job.next_run_dt = None
                 self._archive_locked(job)
+            self._save_locked()
         if jobs:
             self._notify_bg_update()
         return len(jobs)
@@ -620,7 +750,11 @@ class HostCronManager:
             return True, "\n".join(lines)
 
     def reset(self) -> None:
-        """Cancel all active timers without closing the manager (used on kernel restart)."""
+        """Cancel all active timers without closing the manager (used on kernel restart).
+
+        Deliberately does not erase the persist file: persisted jobs reload on
+        the next ``load_persisted()`` (e.g. session load after a restart).
+        """
         with self._lock:
             for job in self._jobs.values():
                 if job.timer is not None:
