@@ -16,6 +16,7 @@ from quartz.core.turn import TurnOutcome, TurnStatus
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.base import CellResult
 from quartz.kernel.fake import FakeKernel
+from quartz.settings import Settings
 
 
 def _make_fake_runtime(session_id: str = "sess-1", model: str = "test-model") -> Any:
@@ -210,6 +211,7 @@ def test_acp_internal_wake_precheck_skips_model_when_idle(monkeypatch: pytest.Mo
         return TurnOutcome(status=TurnStatus.OK)
 
     monkeypatch.setattr("quartz.acp_server.run_interactive_turn", _fake_run_turn)
+    monkeypatch.setattr("quartz.acp_server.load_settings", lambda: Settings(no_reply_enabled=True))
     srv = AcpServer(
         default_cwd=tmp_path,
         runtime_builder=lambda _opts: (rt, False),
@@ -246,3 +248,53 @@ def test_acp_internal_wake_precheck_skips_model_when_idle(monkeypatch: pytest.Mo
         if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
     ]
     assert chunks == ["NO_REPLY"]
+
+
+def test_acp_internal_wake_precheck_runs_turn_when_no_reply_disabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sent: list[dict[str, Any]] = []
+    kernel = FakeKernel(cwd=tmp_path)
+    rt = _fake_rt_with_kernel(kernel, session_id="sess-idle")
+    turn_calls: list[Any] = []
+
+    async def _fake_run_turn(rt_: Any, view: Any, *, abort_event: Any = None, **_kw: Any) -> TurnOutcome:
+        turn_calls.append(rt_)
+        return TurnOutcome(status=TurnStatus.OK)
+
+    monkeypatch.setattr("quartz.acp_server.run_interactive_turn", _fake_run_turn)
+    monkeypatch.setattr("quartz.acp_server.load_settings", lambda: Settings(no_reply_enabled=False))
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=lambda _opts: (rt, False),
+        write_line=lambda line: sent.append(json.loads(line)),
+    )
+
+    async def _run() -> None:
+        await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        await srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": "sess-idle",
+                    "prompt": [
+                        {"type": "text", "text": "quartz-internal-wake"},
+                        {"type": "text", "text": "[quartz background wake] stale alarm"},
+                    ],
+                },
+            }
+        )
+        await asyncio.gather(*list(srv._tasks))
+        await srv.close()
+
+    asyncio.run(_run())
+    assert turn_calls == [rt]
+    assert rt.messages
+    chunks = [
+        m["params"]["update"]["content"]["text"]
+        for m in sent
+        if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
+    ]
+    assert "NO_REPLY" not in chunks

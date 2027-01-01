@@ -472,7 +472,7 @@ func (g *ChannelGateway) enqueueWake(sessionID string, notice string) bool {
 		MessageID:      msgID,
 		Sender:         rec.LastSender,
 		Subject:        rec.Subject,
-		Text:           FormatBackgroundWakePrompt(notice),
+		Text:           FormatBackgroundWakePrompt(notice, g.noReplyEnabled()),
 		Timestamp:      time.Now().UTC().Format(time.RFC3339),
 		Headers:        map[string]string{},
 		BackgroundWake: true,
@@ -764,8 +764,24 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		newSessionID = sessionID
 	}
 
-	// Send reply unless suppressed by NO_REPLY sentinel.
-	if !resp.NoReply && !IsNoReply(resp.Text) {
+	// Send reply unless suppressed. Empty text and an explicit handler
+	// NoReply always suppress; the NO_REPLY sentinel suppresses only when
+	// the toggle is enabled (hot-reloaded from config.json per turn).
+	suppressed := resp.NoReply || strings.TrimSpace(resp.Text) == ""
+	suppressReason := ""
+	switch {
+	case resp.NoReply:
+		suppressReason = "handler_no_reply"
+	case strings.TrimSpace(resp.Text) == "":
+		suppressReason = "empty_text"
+	case g.noReplyEnabled() && IsNoReply(resp.Text):
+		suppressed = true
+		suppressReason = "no_reply_sentinel"
+	}
+	if suppressed {
+		log.Printf("channels: suppressed outbound reply thread %s session %s wake=%v reason=%s", threadID, newSessionID, msg.BackgroundWake, suppressReason)
+	}
+	if !suppressed {
 		footer := formatTurnFooter(newSessionID, elapsed, g.cfg.ACPDirect)
 		htmlBody := RenderMarkdownHTML(resp.Text, footer)
 		inReplyTo := msg.MessageID

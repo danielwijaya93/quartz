@@ -29,6 +29,7 @@ from quartz.core.runtime import AgentRuntime
 from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
 from quartz.errors import SessionNotFoundError
 from quartz.kernel.base import CellResult
+from quartz.settings import load_settings
 
 logger = logging.getLogger("quartz.acp_server")
 
@@ -40,6 +41,13 @@ _OUTPUT_PREVIEW_CHARS = 4000
 # prompts. The ACP server uses it to short-circuit empty wakes (nothing
 # pending) without spending a model turn.
 _INTERNAL_WAKE_MARKER = "quartz-internal-wake"
+
+
+def _no_reply_enabled() -> bool:
+    try:
+        return bool(load_settings().no_reply_enabled)
+    except Exception:
+        return False
 
 
 def _code_title(code: str) -> str:
@@ -500,7 +508,7 @@ class AcpServer:
                     pending = peek() if callable(peek) else []
                 except Exception:
                     pending = []
-                if not pending:
+                if not pending and _no_reply_enabled():
                     self._emit_update(
                         sid,
                         {

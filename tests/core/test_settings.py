@@ -49,6 +49,19 @@ def test_email_ack_after_seconds_default_override_and_invalid(tmp_path: Path) ->
     assert load_settings(cfg).email_ack_after_seconds == 0
 
 
+def test_no_reply_default_off_and_roundtrip(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    assert Settings().no_reply_enabled is False
+    assert load_settings(cfg).no_reply_enabled is False
+    cfg.write_text(json.dumps({"no_reply_enabled": True}), encoding="utf-8")
+    assert load_settings(cfg).no_reply_enabled is True
+    cfg.write_text(json.dumps({"no_reply_enabled": "off"}), encoding="utf-8")
+    assert load_settings(cfg).no_reply_enabled is False
+    save_settings(Settings(no_reply_enabled=True), path=cfg)
+    assert load_settings(cfg).no_reply_enabled is True
+    assert settings_as_dict(load_settings(cfg))["no_reply_enabled"] is True
+
+
 def test_roundtrip_save_load(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     save_settings(Settings(compact_reserve_tokens=32768, keep_recent_tokens=50000), path=path)
@@ -134,6 +147,7 @@ def test_settings_as_dict() -> None:
         "notifications": True,
         "theme": "quartz-ansi",
         "agents_profile": "default",
+        "no_reply_enabled": False,
     }
 
 
@@ -367,6 +381,13 @@ def test_tui_settings_command_updates_cadence_and_tokens(tmp_path: Path, monkeyp
     r_notify = cmd_settings(rt, "notifications off")
     assert r_notify is not None and r_notify.kind != "error"
     assert load_settings(path=cfg).notifications is False
+
+    rebuilt: list[int] = []
+    rt.rebuild_system_prompt = lambda: rebuilt.append(1)
+    r_no_reply = cmd_settings(rt, "no_reply on")
+    assert r_no_reply is not None and r_no_reply.kind != "error"
+    assert load_settings(path=cfg).no_reply_enabled is True
+    assert rebuilt == [1]
 
     r_tokens = cmd_settings(rt, "reserve 8189")
     assert r_tokens is not None and r_tokens.kind != "error"

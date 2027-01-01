@@ -149,10 +149,12 @@ func FormatInboundPrompt(
 // background wake (cron fire or background bash completion). The full notice
 // is embedded when known (push path); the scan path passes an empty notice
 // and relies on the kernel-event injection in the turn itself.
-func FormatBackgroundWakePrompt(notice string) string {
+func FormatBackgroundWakePrompt(notice string, noReplyEnabled bool) string {
 	base := "[quartz background wake] A cron job or background bash job in this session finished while you were idle. " +
-		"Act on the [cron]/[bash-done] notice injected into your context on this turn (check on the job / run any scheduled instruction) and report the result to the user in your reply. " +
-		"If you already reported this exact result in your previous reply, reply with exactly NO_REPLY."
+		"Act on the [cron]/[bash-done] notice injected into your context on this turn (check on the job / run any scheduled instruction) and report the result to the user in your reply."
+	if noReplyEnabled {
+		base += " If you already reported this exact result in your previous reply, reply with exactly NO_REPLY."
+	}
 	if strings.TrimSpace(notice) == "" {
 		return base
 	}

@@ -254,6 +254,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
                 channel=options.channel,
                 meter=options.meter,
                 scratch_dir=scratch_dir,
+                no_reply_enabled=settings.no_reply_enabled,
             )
         finally:
             kernel_thread.join()
