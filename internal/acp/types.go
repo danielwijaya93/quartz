@@ -230,9 +230,18 @@ type SessionResult struct {
 	ConfigOptions  []map[string]any `json:"configOptions,omitempty"`
 }
 
+// TurnAttachment is a file recorded via attach_file during a turn, forwarded
+// to channel gateways (e.g. email) via ACP `_meta.quartzAttachments`.
+type TurnAttachment struct {
+	Path        string `json:"path"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
 // PromptResult is the bounded result of one ACP prompt turn.
 type PromptResult struct {
 	Text        string            `json:"text"`
+	Attachments []TurnAttachment  `json:"attachments,omitempty"`
 	ToolCalls   []ToolCallSummary `json:"tool_calls,omitempty"`
 	StopReason  string            `json:"stop_reason"`
 	SessionID   string            `json:"session_id"`

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from quartz.acp_server import AcpServer, _blocks_to_user_content, _code_title
+from quartz.acp_server import AcpServer, _AcpTurnView, _blocks_to_user_content, _code_title
 from quartz.bootstrap import BootstrapOptions
 from quartz.core.turn import TurnOutcome, TurnStatus
 from quartz.errors import SessionNotFoundError
@@ -40,6 +40,32 @@ def test_code_title_and_blocks_conversion() -> None:
     assert isinstance(parts, list)
     assert parts[0] == {"type": "text", "text": "look"}
     assert parts[1] == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUFB"}}
+
+
+def test_acp_turn_view_forwards_attach_file_meta() -> None:
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    view = _AcpTurnView("sess-1", lambda sid, upd: emitted.append((sid, upd)))
+    view.on_tool_result(
+        "tc-1",
+        CellResult(
+            ok=True,
+            stdout="ok\n",
+            stderr="",
+            result=None,
+            files=[
+                {"path": "/tmp/shot.png", "name": "shot.png", "mime_type": "image/png", "size": 166261},
+                {"name": "no-path.png"},
+            ],
+        ),
+    )
+    assert emitted[-1][0] == "sess-1"
+    assert emitted[-1][1]["_meta"] == {
+        "quartzAttachments": [
+            {"path": "/tmp/shot.png", "name": "shot.png", "mime_type": "image/png", "size": 166261}
+        ]
+    }
+    view.on_tool_result("tc-2", CellResult(ok=True, stdout="ok\n", stderr="", result=None))
+    assert "_meta" not in emitted[-1][1]
 
 
 def test_acp_server_lifecycle_and_streaming(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -53,6 +53,31 @@ def _code_title(code: str) -> str:
     return "ipython"
 
 
+def _attachment_meta(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize attach_file cell metadata for ACP `_meta` forwarding.
+
+    Entries without a path are dropped; missing fields stay empty and are
+    resolved downstream (filename from path, MIME from extension).
+    """
+    out: list[dict[str, Any]] = []
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        path = str(f.get("path") or "").strip()
+        if not path:
+            continue
+        size = f.get("size")
+        out.append(
+            {
+                "path": path,
+                "name": str(f.get("name") or ""),
+                "mime_type": str(f.get("mime_type") or ""),
+                "size": size if isinstance(size, int) else 0,
+            }
+        )
+    return out
+
+
 def _blocks_to_user_content(blocks: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
     """Convert ACP prompt blocks into OpenAI-compatible user message content."""
     text_parts: list[str] = []
@@ -129,15 +154,20 @@ class _AcpTurnView(TurnView):
         formatted = cell.format_for_model()
         if len(formatted) > _OUTPUT_PREVIEW_CHARS:
             formatted = formatted[:_OUTPUT_PREVIEW_CHARS] + "\n…[truncated]"
-        self._emit(
-            self._session_id,
-            {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_call_id,
-                "status": "completed" if cell.ok else "failed",
-                "content": [{"type": "content", "content": {"type": "text", "text": formatted}}],
-            },
-        )
+        update: dict[str, Any] = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_call_id,
+            "status": "completed" if cell.ok else "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": formatted}}],
+        }
+        attachments = _attachment_meta(cell.files)
+        if attachments:
+            # Quartz-specific extension (ACP `_meta`): files recorded via
+            # attach_file during this cell, forwarded so channel gateways
+            # (e.g. email) can attach them to the turn's reply. Standard
+            # ACP clients ignore `_meta`.
+            update["_meta"] = {"quartzAttachments": attachments}
+        self._emit(self._session_id, update)
 
 
 @dataclasses.dataclass

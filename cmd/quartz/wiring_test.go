@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielwijaya93/quartz/internal/acp"
 	"github.com/danielwijaya93/quartz/internal/channels"
 )
 
@@ -82,6 +83,26 @@ func TestBuildChannelDeps(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error from failing fake ACP agent on empty prompt")
+	}
+}
+
+func TestOutboundAttachmentsMapping(t *testing.T) {
+	if got := outboundAttachments(nil); got != nil {
+		t.Fatalf("outboundAttachments(nil) = %v, want nil", got)
+	}
+	got := outboundAttachments([]acp.TurnAttachment{
+		{Path: "/tmp/shot.png", Filename: "shot.png", ContentType: "image/png"},
+		{Path: "", Filename: "ignored.png"},
+		{Path: "/tmp/report.pdf", Filename: "report.pdf"},
+	})
+	if len(got) != 2 {
+		t.Fatalf("outboundAttachments() = %v, want 2 entries (empty path skipped)", got)
+	}
+	if got[0].Path != "/tmp/shot.png" || got[0].Filename != "shot.png" || got[0].ContentType != "image/png" {
+		t.Fatalf("got[0] = %+v, want shot.png image/png", got[0])
+	}
+	if got[1].Path != "/tmp/report.pdf" || got[1].Filename != "report.pdf" {
+		t.Fatalf("got[1] = %+v, want report.pdf", got[1])
 	}
 }
 

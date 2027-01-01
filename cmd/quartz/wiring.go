@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielwijaya93/quartz/internal/acp"
 	"github.com/danielwijaya93/quartz/internal/channels"
+	"github.com/danielwijaya93/quartz/internal/jmap"
 )
 
 func resolveQuartzServeArgv(cfg channels.GatewayConfig) []string {
@@ -102,10 +103,34 @@ func newACPTurnHandler(cfg channels.GatewayConfig, argvOverride []string, useCon
 			sessID = req.SessionID
 		}
 		return channels.TurnResponse{
-			SessionID: sessID,
-			Text:      strings.TrimSpace(res.Text),
+			SessionID:   sessID,
+			Text:        strings.TrimSpace(res.Text),
+			Attachments: outboundAttachments(res.Attachments),
 		}, nil
 	}
+}
+
+// outboundAttachments maps ACP turn attachments (files recorded via
+// attach_file during the turn) to JMAP outbound attachments.
+func outboundAttachments(atts []acp.TurnAttachment) []jmap.OutboundAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]jmap.OutboundAttachment, 0, len(atts))
+	for _, att := range atts {
+		if strings.TrimSpace(att.Path) == "" {
+			continue
+		}
+		out = append(out, jmap.OutboundAttachment{
+			Path:        att.Path,
+			Filename:    att.Filename,
+			ContentType: att.ContentType,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func buildChannelDeps() channels.CLIDeps {
