@@ -844,6 +844,57 @@ func TestEndToEndHTTPAndUnixSockets(t *testing.T) {
 	<-webDone
 }
 
+func TestRenderApprovalPageInitialAction(t *testing.T) {
+	mkReq := func(status string) map[string]any {
+		return map[string]any{
+			"request_id":   "req12345678",
+			"status":       status,
+			"reason":       "test",
+			"cwd":          "/tmp",
+			"command_hash": "abc123",
+			"expires_in":   300,
+			"caller_uid":   1000,
+			"argv":         []any{"/usr/bin/echo", "hi"},
+		}
+	}
+	cases := []struct {
+		name       string
+		status     string
+		action     string
+		wantJS     string
+		notContain string
+	}{
+		{name: "approve auto-starts", status: "pending", action: "approve", wantJS: `const initialAction = "approve";`},
+		{name: "deny arms only", status: "pending", action: "deny", wantJS: `const initialAction = "deny";`},
+		{name: "unknown action ignored", status: "pending", action: "execute", wantJS: `const initialAction = "";`},
+		{name: "empty action ignored", status: "pending", action: "", wantJS: `const initialAction = "";`},
+		{name: "finished request never auto-acts", status: "completed", action: "approve", wantJS: `const initialAction = "";`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := renderApprovalPage(mkReq(tc.status), "nonce123", tc.action)
+			if !strings.Contains(page, tc.wantJS) {
+				t.Fatalf("expected %q in page", tc.wantJS)
+			}
+			// Both branches are always present in the script; the sanitized
+			// initialAction value above is what gates them.
+			for _, want := range []string{
+				"initialStatus === 'pending' && initialAction === 'approve'",
+				"initialStatus === 'pending' && initialAction === 'deny'",
+				"denyBtn.classList.add('armed')",
+				"void startApprove()",
+			} {
+				if !strings.Contains(page, want) {
+					t.Fatalf("expected %q in page script", want)
+				}
+			}
+			if tc.notContain != "" && strings.Contains(page, tc.notContain) {
+				t.Fatalf("unexpected %q in page", tc.notContain)
+			}
+		})
+	}
+}
+
 func TestWebUnixSocketAndIdleTimeoutExit(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := BrokerConfig{

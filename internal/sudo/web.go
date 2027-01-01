@@ -132,6 +132,8 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-approve:hover:not(:disabled) { background: var(--accent-hover); }
 .btn-deny { background: var(--danger); }
 .btn-deny:hover:not(:disabled) { background: var(--danger-hover); }
+.btn-deny.armed { outline: 3px solid var(--danger); outline-offset: 2px; animation: armed-pulse 1.2s ease-in-out infinite; }
+@keyframes armed-pulse { 0%,100% { filter: brightness(1); } 50% { filter: brightness(1.3); } }
 .btn-pause { background: #64748b; grid-column: 1 / -1; padding: 11px 14px; font-size: 0.9rem; }
 .btn-pause:hover:not(:disabled) { background: #475569; }
 .btn-full { grid-column: 1 / -1; }
@@ -260,12 +262,19 @@ func safeJSJSON(v any) string {
 	return strings.ReplaceAll(string(b), "</", `<\/`)
 }
 
-func renderApprovalPage(req map[string]any, nonce string) string {
+func renderApprovalPage(req map[string]any, nonce string, initialAction string) string {
 	reqIDStr, _ := req["request_id"].(string)
 	reqID := html.EscapeString(reqIDStr)
 	status, _ := req["status"].(string)
 	if status == "" {
 		status = "pending"
+	}
+	// Deep-link intent from the mail progress card (?action=approve|deny).
+	// UX hint only, never authorization: approve still requires a valid
+	// WebAuthn assertion bound to command_hash. Ignore anything else, and
+	// never auto-act on a request that is no longer pending.
+	if status != "pending" || (initialAction != "approve" && initialAction != "deny") {
+		initialAction = ""
 	}
 	reasonStr, _ := req["reason"].(string)
 	reason := html.EscapeString(reasonStr)
@@ -317,6 +326,7 @@ func renderApprovalPage(req map[string]any, nonce string) string {
 const reqId = %s;
 const cmdHash = %s;
 const initialStatus = %s;
+const initialAction = %s;
 const expiresAt = Date.now() + (%d * 1000);
 const timerEl = document.getElementById('timer');
 const statusEl = document.getElementById('status');
@@ -429,7 +439,7 @@ if (initialStatus === 'running') {
 }
 
 let abortCtrl = new AbortController();
-approveBtn.addEventListener('click', async () => {
+async function startApprove() {
   disableButtons();
   setStatus('Requesting biometric verification...');
   abortCtrl.abort();
@@ -480,13 +490,14 @@ approveBtn.addEventListener('click', async () => {
     }
   } catch (err) {
     if (err && err.name === 'NotAllowedError') {
-      setStatus('Biometric prompt cancelled.');
+      setStatus('Biometric prompt cancelled. Tap Approve with Biometrics to try again.');
     } else {
       setStatus('Error: ' + (err && err.message ? err.message : String(err)));
     }
     enableButtons();
   }
-});
+}
+approveBtn.addEventListener('click', () => { void startApprove(); });
 
 async function sendDeny(pause) {
   disableButtons();
@@ -510,7 +521,19 @@ async function sendDeny(pause) {
 }
 denyBtn.addEventListener('click', () => sendDeny(false));
 if (denyPauseBtn) denyPauseBtn.addEventListener('click', () => sendDeny(true));
-`, webAuthnHelpersJS, safeJSJSON(reqIDStr), safeJSJSON(cmdHashStr), safeJSJSON(status), expiresIn, expiresIn)
+
+// Deep-link intent from the mail progress card (?action=approve|deny).
+// Approve auto-starts: the biometric ceremony itself confirms intent, and
+// no approval is submitted without a valid assertion. Deny never auto-fires
+// on a GET deep link (prefetchers/mis-taps must not irreversibly deny) —
+// it only arms the Deny button for one explicit confirming tap here.
+if (initialStatus === 'pending' && initialAction === 'approve') {
+  void startApprove();
+} else if (initialStatus === 'pending' && initialAction === 'deny') {
+  denyBtn.classList.add('armed');
+  setStatus('Tap Deny to confirm denying this request.');
+}
+`, webAuthnHelpersJS, safeJSJSON(reqIDStr), safeJSJSON(cmdHashStr), safeJSJSON(status), safeJSJSON(initialAction), expiresIn, expiresIn)
 
 	return fmt.Sprintf(`<!doctype html>
 <html lang="en">
@@ -854,7 +877,7 @@ func NewWebHandler(ctrlSock string) http.Handler {
 					writeHTML(w, http.StatusOK, renderSimplePage("Request Finished", msg, nonce), nonce)
 					return
 				}
-				writeHTML(w, http.StatusOK, renderApprovalPage(reqObj, nonce), nonce)
+				writeHTML(w, http.StatusOK, renderApprovalPage(reqObj, nonce, r.URL.Query().Get("action")), nonce)
 				return
 			}
 			if strings.HasPrefix(path, "/enroll/") {
