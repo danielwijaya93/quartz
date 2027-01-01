@@ -86,6 +86,20 @@ func TestDetectSudoApproval(t *testing.T) {
 			wantMatch: true,
 		},
 		{
+			name:      "async cli line escaped trailing separator",
+			input:     "pending abc12345def6 https://sudo.example.com:9443/r/abc12345def6\\n== capture",
+			wantID:    "abc12345def6",
+			wantURL:   "https://sudo.example.com:9443/r/abc12345def6",
+			wantMatch: true,
+		},
+		{
+			name:      "raw approval url escaped trailing separator",
+			input:     "Please approve at https://sudo.example.com:9443/r/deadbeef1234\\n== next",
+			wantID:    "deadbeef1234",
+			wantURL:   "https://sudo.example.com:9443/r/deadbeef1234",
+			wantMatch: true,
+		},
+		{
 			name:      "async json output",
 			input:     `{"ok":true,"status":"pending","request_id":"req99887766","url":"https://sudo.example.com/r/req99887766","binary":"/usr/bin/systemctl","reason":"Restart service"}`,
 			wantID:    "req99887766",
@@ -116,6 +130,22 @@ func TestDetectSudoApproval(t *testing.T) {
 				t.Fatalf("expected no match, got (%q, %+v)", id, app)
 			}
 		})
+	}
+}
+
+func TestEnrichApprovalFromStatusOverwritesURL(t *testing.T) {
+	app := &ProgressApproval{URL: `https://sudo.example.com:9443/r/abc12345def6\n==`}
+	enrichApprovalFromStatus(app, map[string]any{
+		"url":        "https://sudo.example.com:9443/r/abc12345def6",
+		"binary":     "/usr/bin/id",
+		"reason":     "test",
+		"expires_in": float64(240),
+	})
+	if app.URL != "https://sudo.example.com:9443/r/abc12345def6" {
+		t.Fatalf("URL = %q, want clean broker URL", app.URL)
+	}
+	if app.Binary != "/usr/bin/id" || app.Reason != "test" || app.ExpiresAt != "240s" {
+		t.Fatalf("enrichment missing: %+v", app)
 	}
 }
 

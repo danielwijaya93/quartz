@@ -661,8 +661,9 @@ func DetectSudoApproval(output string) (string, *ProgressApproval) {
 		if json.Unmarshal([]byte(trimmed[idx:]), &obj) == nil && obj != nil {
 			reqID, _ := obj["request_id"].(string)
 			u, _ := obj["url"].(string)
-			if reqID != "" && isSafeSudoURL(u) {
-				app := &ProgressApproval{URL: strings.TrimSpace(u)}
+			u = normalizeApprovalURL(u, reqID)
+			if reqID != "" && u != "" && isSafeSudoURL(u) {
+				app := &ProgressApproval{URL: u}
 				enrichApprovalFromStatus(app, obj)
 				return reqID, app
 			}
@@ -672,22 +673,54 @@ func DetectSudoApproval(output string) (string, *ProgressApproval) {
 	// 2. Try standard CLI async line: `pending <request_id> <url>`
 	if m := pendingLineRe.FindStringSubmatch(trimmed); len(m) == 3 {
 		reqID := m[1]
-		u := strings.TrimRight(m[2], ".,);]")
-		if isSafeSudoURL(u) {
+		u := normalizeApprovalURL(strings.TrimRight(m[2], ".,);]"), reqID)
+		if u != "" && isSafeSudoURL(u) {
 			return reqID, &ProgressApproval{URL: u}
 		}
 	}
 
 	// 3. Fallback: explicit `/r/<request_id>` URL
 	if m := approveURLRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		u := strings.TrimRight(m[1], ".,);]")
 		reqID := m[2]
-		if isSafeSudoURL(u) {
+		u := normalizeApprovalURL(strings.TrimRight(m[1], ".,);]"), reqID)
+		if u != "" && isSafeSudoURL(u) {
 			return reqID, &ProgressApproval{URL: u}
 		}
 	}
 
 	return "", nil
+}
+
+// normalizeApprovalURL rebuilds an approval URL as <prefix>/r/<id>, dropping
+// any trailing garbage captured after the ID. Tool output reaching the
+// progress tracker can contain literal escaped sequences (e.g. a trailing
+// `\n==` when a streamed line was JSON-escaped), which the URL regexes would
+// otherwise capture verbatim; browsers then treat the backslash as a path
+// separator and the sudo web handler rejects the ID as containing '/'.
+func normalizeApprovalURL(raw string, reqID string) string {
+	u := strings.TrimSpace(raw)
+	idx := strings.Index(u, "/r/")
+	if idx < 0 {
+		return strings.TrimRight(u, ".,);]")
+	}
+	rest := u[idx+3:]
+	end := len(rest)
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		end = i
+		break
+	}
+	id := rest[:end]
+	if reqID != "" {
+		id = reqID
+	}
+	if id == "" {
+		return ""
+	}
+	return u[:idx+3] + id
 }
 
 func isSafeSudoURL(raw string) bool {
@@ -704,6 +737,11 @@ func isSafeSudoURL(raw string) bool {
 func enrichApprovalFromStatus(app *ProgressApproval, m map[string]any) {
 	if app == nil || m == nil {
 		return
+	}
+	if rawURL, ok := m["url"].(string); ok && isSafeSudoURL(rawURL) {
+		if normalized := normalizeApprovalURL(rawURL, ""); normalized != "" {
+			app.URL = normalized
+		}
 	}
 	if app.Binary == "" {
 		if b, _ := m["resolved_binary"].(string); b != "" {
