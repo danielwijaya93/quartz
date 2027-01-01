@@ -248,7 +248,7 @@ def test_format_helpers_for_prompt_includes_custom(tmp_path: Path) -> None:
 
     prompt = build_system_prompt(tmp_path, global_helpers_path=Path("/nonexistent"))
     assert "## REPL Functions" in prompt
-    assert "Custom user helpers:" in prompt
+    assert "Custom helpers: prefer a listed helper" in prompt
     assert "`deploy_db(env: str) -> bool`: Migrate database for target environment. (project)" in prompt
 
 
@@ -410,8 +410,8 @@ def test_rg_fixed_literal_search(tmp_path: Path) -> None:
 def test_format_helpers_for_prompt_includes_fixed_option(tmp_path: Path) -> None:
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
     prompt = format_helpers_for_prompt(loaded)
-    assert "rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0)" in prompt
-    assert "fixed=True for literal search" in prompt
+    assert "rg(pattern, path='.', glob=None, max_hits=100, fixed=False, context=0, cwd=None)" in prompt
+    assert "`fixed=True` literal" in prompt
 
 
 def test_prompt_rules_include_chaining_and_helper_prioritization() -> None:
@@ -442,11 +442,11 @@ def test_format_helpers_for_prompt_headless_vs_interactive_bash_guidance(tmp_pat
     interactive = format_helpers_for_prompt(loaded, headless=False)
     headless = format_helpers_for_prompt(loaded, headless=True)
 
-    assert "end turn—`[bash-done]` wakes you" in interactive
+    assert "`[bash-done]`" in interactive and "never poll/sleep" in interactive
     assert "Sync in `-p`." not in headless
     assert "Un-awaited jobs drain at cell end" in headless
     assert "await wait_job(pid)" in headless
-    assert "raise both `ipython` and `bash` `timeout`" in headless
+    assert "raise both timeouts" in headless
 
 
 def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) -> None:
@@ -464,8 +464,8 @@ def test_format_helpers_for_prompt_distinguishes_sync_and_async(tmp_path: Path) 
     loaded = load_helpers(cwd=tmp_path, global_helpers_path=Path("/nonexistent/helpers.py"))
     prompt = format_helpers_for_prompt(loaded)
 
-    assert "### Sync helpers" in prompt
-    assert "### Async / background primitives" in prompt
+    assert "Explore first (read-only; before editing)" in prompt
+    assert "`gather(*coros)`" in prompt
     assert "`sync_tool(x: int) -> int`" in prompt
     assert "`async sync_tool" not in prompt
     assert "`async async_tool(x: int) -> int`" in prompt
@@ -538,6 +538,7 @@ def test_system_prompt_mentions_stdlib_auto_import_and_explicit_py_imports(tmp_p
     assert "never import in cells" in prompt
     assert "DO import explicitly" in prompt
     assert "httpx2.get(url, timeout=30).json()" in prompt
+    assert "instead of urllib" in prompt
 
 
 def test_edit_preserves_mode_and_write_respects_umask(tmp_path: Path) -> None:
@@ -821,7 +822,7 @@ def test_worker_output_limits_and_prompt_rules() -> None:
     assert MAX_OUTPUT_CHARS == 24_000
     assert MAX_REPR_CHARS == 24_000
     formatted = format_helpers_for_prompt(LoadedHelpers(functions={}, infos={}))
-    assert "keep outputs lean" in formatted
+    assert "keep hits lean" in formatted
     assert "outline(path)" in formatted
 
 
@@ -994,9 +995,9 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
 
     # function-specific guidance lives on the function lines; rules stay behavioural
     assert "raw=True" in formatted
-    assert "repo index" in formatted
-    assert "await bash(" in formatted
-    assert "never `sleep`" in formatted
+    assert "16,000-char cap" in formatted
+    assert "await wait_job(pid" in formatted
+    assert "never poll/sleep" in formatted or "raise both timeouts" in formatted
     assert "[cron]" in formatted and "[bash-done]" in formatted
     assert "[bash-tick]" not in formatted
     assert "[bash-status]" not in formatted
@@ -1018,8 +1019,8 @@ def test_prompt_rules_and_helpers_reflect_unified_read(tmp_path: Path) -> None:
     # Fresh install (no custom helpers.py) must not reference personal/project-only helpers.
     assert "verify" not in prompt
     assert "wait(" not in prompt
-    # budget: grows only when AGENTS.md/skills demand it (includes compact Quartz Docs pointer)
-    assert estimate_text_tokens(prompt) < 1500
+    # budget: unified workflow + guardrails + guided REPL; grows only when AGENTS.md/skills demand it
+    assert estimate_text_tokens(prompt) < 2100
     assert "Chain aggressively in ONE cell" not in prompt
     assert "Change files surgically" not in prompt
 
@@ -1308,16 +1309,15 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "## Headless Mode" not in interactive
     assert "## Headless Mode" in headless
     assert "## Workflow" in interactive
-    assert "already-approved requests: execute directly" in interactive
+    assert "already-approved work" in interactive
     assert "Never implement in the same turn" not in interactive
-    assert "STOP—end your turn with no `ipython` calls" in interactive
-    assert "**ALWAYS** use `update_todo` as you work" in interactive
-    assert "high-level stages/phases" in interactive
-    assert "Phase 1:" in interactive
-    assert "clear the old list first with `update_todo([])`" in interactive
+    assert "STOP — end turn with no `ipython` call" in interactive
+    assert "**ALWAYS** use `update_todo`" not in interactive
+    assert "Use `update_todo` for 3+ steps/phases" in interactive
+    assert "clear stale lists with `update_todo([])`" in interactive
     assert "## Workflow" not in headless
-    assert "already-approved requests: execute directly" not in headless
-    assert "clear the old list first with `update_todo([])`" not in headless
+    assert "already-approved work" not in headless
+    assert "clear stale lists" not in headless
     stale_helper = "launch_worker("
     assert stale_helper not in interactive
     assert stale_helper not in headless

@@ -75,7 +75,7 @@ def test_prompt_email_handoff_hint_is_conditional(tmp_path: Path, monkeypatch: p
 
     assert _has_email_channel_configured() is False
     prompt_without = build_system_prompt(cwd=tmp_path, skills_dir=tmp_path / "no-skills")
-    assert "## Email Handoff" not in prompt_without
+    assert "Email handoff (on request)" not in prompt_without
 
     cfg_dir.mkdir(parents=True)
     cfg_file.write_text(
@@ -96,12 +96,12 @@ def test_prompt_email_handoff_hint_is_conditional(tmp_path: Path, monkeypatch: p
     )
     assert _has_email_channel_configured() is True
     prompt_with = build_system_prompt(cwd=tmp_path, skills_dir=tmp_path / "no-skills")
-    assert "## Email Handoff" in prompt_with
+    assert "Email handoff (on request)" in prompt_with
     assert "--bind-current-session" in prompt_with
 
     # Channel mode already has its own section and should not get the terminal handoff hint.
     prompt_channel = build_system_prompt(cwd=tmp_path, skills_dir=tmp_path / "no-skills", channel=True)
-    assert "## Email Handoff" not in prompt_channel
+    assert "Email handoff (on request)" not in prompt_channel
 
 
 @pytest.mark.asyncio

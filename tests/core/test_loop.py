@@ -166,7 +166,8 @@ def test_prompt_discovery(tmp_path: Path) -> None:
     assert "one tool: ipython" in prompt
     assert "update_todo(todos)" in prompt
     assert "## Workflow" in prompt
-    assert prompt.index("## Environment") < prompt.index("## Workflow")
+    assert "## Environment" not in prompt
+    assert prompt.index("## Workflow") < prompt.index("## Session")
     assert "Global rule: be concise." in prompt
     assert "Always use pytest." in prompt
     assert prompt.index("Global rule: be concise.") < prompt.index("Always use pytest.")
