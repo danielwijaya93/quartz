@@ -60,9 +60,7 @@ def test_acp_turn_view_forwards_attach_file_meta() -> None:
     )
     assert emitted[-1][0] == "sess-1"
     assert emitted[-1][1]["_meta"] == {
-        "quartzAttachments": [
-            {"path": "/tmp/shot.png", "name": "shot.png", "mime_type": "image/png", "size": 166261}
-        ]
+        "quartzAttachments": [{"path": "/tmp/shot.png", "name": "shot.png", "mime_type": "image/png", "size": 166261}]
     }
     view.on_tool_result("tc-2", CellResult(ok=True, stdout="ok\n", stderr="", result=None))
     assert "_meta" not in emitted[-1][1]
