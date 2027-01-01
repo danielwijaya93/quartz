@@ -1306,14 +1306,15 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     assert "## Headless Mode" not in interactive
     assert "## Headless Mode" in headless
     assert "## Workflow" in interactive
-    assert "Explore and Analyze > Plan > Wait for Approval > Work" in interactive
+    assert "already-approved requests: execute directly" in interactive
+    assert "Never implement in the same turn" not in interactive
     assert "STOP—end your turn with no `ipython` calls" in interactive
     assert "**ALWAYS** use `update_todo` as you work" in interactive
     assert "high-level stages/phases" in interactive
     assert "Phase 1:" in interactive
     assert "clear the old list first with `update_todo([])`" in interactive
     assert "## Workflow" not in headless
-    assert "Explore and Analyze > Plan > Wait for Approval > Work" not in headless
+    assert "already-approved requests: execute directly" not in headless
     assert "clear the old list first with `update_todo([])`" not in headless
     stale_helper = "launch_worker("
     assert stale_helper not in interactive
