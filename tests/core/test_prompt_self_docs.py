@@ -20,6 +20,9 @@ def test_system_prompt_includes_quartz_docs_and_jmap_channel_hint(tmp_path: Path
     assert "CHANNEL_MAINTENANCE.md" in prompt
     assert "quartz sudo doctor" in prompt
     assert "Channel: email (JMAP / Stalwart" in prompt
-    # Sudo approvals away from the keyboard must not block the turn sync.
-    assert "sudo-req --async" in prompt
+    # Sudo approvals away from the keyboard run sync-in-detached-bash so
+    # [bash-done] wakes the agent; a foreground sync call would block the turn.
+    assert "timeout=600, detach=True" in prompt
     assert "240s" in prompt
+    assert "420s" in prompt
+    assert "`[bash-done]` wakes you" in prompt
