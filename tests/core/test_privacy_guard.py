@@ -165,6 +165,10 @@ def test_recent_commits_do_not_leak_personal_email() -> None:
         for role, email in (("author", ae), ("committer", ce)):
             if _CONSUMER_EMAIL_RE.fullmatch(email):
                 bad.append(f"{sha} {role} email uses consumer provider: {email}")
-            elif require_noreply and not email.endswith("@users.noreply.github.com"):
+            elif (
+                require_noreply
+                and not email.endswith("@users.noreply.github.com")
+                and not (role == "committer" and email == "noreply@github.com")
+            ):
                 bad.append(f"{sha} {role} email is not GitHub noreply: {email}")
     assert bad == [], "Commit email privacy guard failed:\n" + "\n".join(bad)
