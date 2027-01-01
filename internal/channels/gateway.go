@@ -163,6 +163,11 @@ type GatewayConfig struct {
 	// WakeDir holds per-session wake files scanned by the gateway.
 	// Defaults to DefaultWakeDir().
 	WakeDir string
+	// NoReplyEnabled is the startup value of the NO_REPLY suppression
+	// toggle. When NoReplyLoader is set, the gateway consults it per turn
+	// instead, so config.json edits apply without a daemon restart.
+	NoReplyEnabled bool
+	NoReplyLoader  func() bool
 }
 
 type threadQueue struct {
@@ -246,6 +251,15 @@ func NewGateway(
 		threads:      make(map[string]*threadQueue),
 		wakeInflight: make(map[string]bool),
 	}
+}
+
+// noReplyEnabled reports the current NO_REPLY suppression setting, preferring
+// the hot-reload loader when one is configured.
+func (g *ChannelGateway) noReplyEnabled() bool {
+	if g.cfg.NoReplyLoader != nil {
+		return g.cfg.NoReplyLoader()
+	}
+	return g.cfg.NoReplyEnabled
 }
 
 // Channel returns the gateway channel name.

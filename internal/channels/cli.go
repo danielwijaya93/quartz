@@ -295,6 +295,8 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 	}
 
 	wakeSink := &BackgroundWakeSink{}
+	noReplyCache := newBoolConfigCache(defaultConfigJSONPath())
+	noReplyEnabled := func() bool { return noReplyCache.Bool("no_reply_enabled", false) }
 	cfg := GatewayConfig{
 		WakeSink:            wakeSink,
 		Cwd:                 cwd,
@@ -311,6 +313,8 @@ func runEmailCmd(args []string, deps CLIDeps) int {
 		RateLimitWindow:     time.Duration(rateWindowSecs * float64(time.Second)),
 		ProcessBacklog:      processBacklog,
 		MaxAttachmentBytes:  maxAttBytes,
+		NoReplyEnabled:      noReplyEnabled(),
+		NoReplyLoader:       noReplyEnabled,
 	}
 
 	transport, err := buildTransport(tf, inbox, deps.Stderr)
