@@ -68,14 +68,16 @@ func (h *SessionHandle) Settings() SessionSettings {
 }
 
 type turnAccumulator struct {
-	mu            sync.Mutex
-	extraSink     UpdateSink
-	textParts     strings.Builder
-	postToolParts strings.Builder
-	tools         map[string]*toolRecord
-	toolOrder     []string
-	contextUsed   *int
-	contextSize   *int
+	mu             sync.Mutex
+	extraSink      UpdateSink
+	textParts      strings.Builder
+	postToolParts  strings.Builder
+	tools          map[string]*toolRecord
+	toolOrder      []string
+	attachments    []TurnAttachment
+	attachmentSeen map[string]bool
+	contextUsed    *int
+	contextSize    *int
 }
 
 type toolRecord struct {
@@ -87,8 +89,9 @@ type toolRecord struct {
 
 func newTurnAccumulator(extraSink UpdateSink) *turnAccumulator {
 	return &turnAccumulator{
-		extraSink: extraSink,
-		tools:     make(map[string]*toolRecord),
+		extraSink:      extraSink,
+		tools:          make(map[string]*toolRecord),
+		attachmentSeen: make(map[string]bool),
 	}
 }
 
@@ -107,6 +110,7 @@ func (a *turnAccumulator) feed(update map[string]any) {
 			a.postToolParts.Reset()
 		}
 		a.recordTool(update)
+		a.recordAttachments(update)
 	case "usage_update":
 		if v, ok := asInt(update["used"]); ok {
 			a.contextUsed = &v
@@ -151,7 +155,39 @@ func (a *turnAccumulator) recordTool(update map[string]any) {
 	}
 }
 
-func (a *turnAccumulator) snapshot() (postText, allText string, calls []ToolCallSummary, ctxUsed, ctxSize *int) {
+// recordAttachments collects files forwarded as `_meta.quartzAttachments`
+// on tool-call updates (attach_file calls in the Python agent). Entries are
+// deduped by path+filename, preserving first-seen order.
+func (a *turnAccumulator) recordAttachments(update map[string]any) {
+	meta := asMap(update["_meta"])
+	raw, ok := meta["quartzAttachments"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range raw {
+		entry := asMap(item)
+		path := strings.TrimSpace(asString(entry["path"]))
+		if path == "" {
+			continue
+		}
+		filename := strings.TrimSpace(asString(entry["name"]))
+		if filename == "" {
+			filename = filepath.Base(path)
+		}
+		key := path + "\x00" + filename
+		if a.attachmentSeen[key] {
+			continue
+		}
+		a.attachmentSeen[key] = true
+		a.attachments = append(a.attachments, TurnAttachment{
+			Path:        path,
+			Filename:    filename,
+			ContentType: strings.TrimSpace(asString(entry["mime_type"])),
+		})
+	}
+}
+
+func (a *turnAccumulator) snapshot() (postText, allText string, calls []ToolCallSummary, atts []TurnAttachment, ctxUsed, ctxSize *int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	postText = a.postToolParts.String()
@@ -167,6 +203,7 @@ func (a *turnAccumulator) snapshot() (postText, allText string, calls []ToolCall
 			Summary:    rec.summary,
 		})
 	}
+	atts = append([]TurnAttachment(nil), a.attachments...)
 	ctxUsed = a.contextUsed
 	ctxSize = a.contextSize
 	return
@@ -994,7 +1031,7 @@ func filterBlocksForCapabilities(client *Client, blocks []map[string]any) ([]map
 }
 
 func buildResult(acc *turnAccumulator, handle *SessionHandle, handleWarnings []string, stopReason string, elapsed float64) PromptResult {
-	postText, allText, toolCalls, ctxUsed, ctxSize := acc.snapshot()
+	postText, allText, toolCalls, attachments, ctxUsed, ctxSize := acc.snapshot()
 	warnings := append([]string(nil), handleWarnings...)
 
 	text := postText
@@ -1012,6 +1049,7 @@ func buildResult(acc *turnAccumulator, handle *SessionHandle, handleWarnings []s
 	}
 	return PromptResult{
 		Text:        text,
+		Attachments: attachments,
 		ToolCalls:   toolCalls,
 		StopReason:  stopReason,
 		SessionID:   handle.SessionID,

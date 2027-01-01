@@ -998,3 +998,37 @@ func TestLoadConfigAndPolicyMatrix(t *testing.T) {
 		t.Fatal("unknown kind should be denied")
 	}
 }
+
+func TestTurnAccumulatorCollectsAttachmentsFromMeta(t *testing.T) {
+	acc := newTurnAccumulator(nil)
+	acc.feed(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-1",
+		"_meta": map[string]any{
+			"quartzAttachments": []any{
+				map[string]any{"path": "/tmp/a.png", "name": "a.png", "mime_type": "image/png", "size": 166261},
+				map[string]any{"path": "", "name": "ignored.png", "mime_type": "image/png"},
+			},
+		},
+	})
+	acc.feed(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-2",
+		"_meta": map[string]any{
+			"quartzAttachments": []any{
+				map[string]any{"path": "/tmp/a.png", "name": "a.png", "mime_type": "image/png"},
+				map[string]any{"path": "/tmp/b.txt"},
+			},
+		},
+	})
+	_, _, _, atts, _, _ := acc.snapshot()
+	if len(atts) != 2 {
+		t.Fatalf("attachments = %v, want 2 deduped entries", atts)
+	}
+	if atts[0].Path != "/tmp/a.png" || atts[0].Filename != "a.png" || atts[0].ContentType != "image/png" {
+		t.Fatalf("atts[0] = %+v, want /tmp/a.png image/png", atts[0])
+	}
+	if atts[1].Path != "/tmp/b.txt" || atts[1].Filename != "b.txt" {
+		t.Fatalf("atts[1] = %+v, want /tmp/b.txt with basename filename", atts[1])
+	}
+}
