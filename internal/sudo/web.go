@@ -1,6 +1,7 @@
 package sudo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -780,7 +782,7 @@ func readJSONBody(r *http.Request) (map[string]any, error) {
 	if len(raw) > 65_536 {
 		return nil, errors.New("Request body too large")
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return map[string]any{}, nil
 	}
 	var data map[string]any
@@ -812,23 +814,11 @@ func splitPath(p string) []string {
 func NewWebHandler(ctrlSock string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		nonce := randomB64URL(18)
 
 		switch r.Method {
 		case http.MethodGet:
 			if path == "/healthz" {
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "quartz-sudo-web"})
-				return
-			}
-			if path == "/pending" {
-				res, err := IPCCall(ctrlSock, map[string]any{"action": "list_pending"}, 30*time.Second)
-				if err != nil {
-					writeHTML(w, http.StatusServiceUnavailable,
-						renderSimplePage("Broker Unavailable", fmt.Sprintf("Could not reach broker: %v", err), nonce), nonce)
-					return
-				}
-				reqs, _ := res["requests"].([]any)
-				writeHTML(w, http.StatusOK, renderPendingPage(reqs, nonce), nonce)
 				return
 			}
 			parts := splitPath(path)
@@ -843,6 +833,18 @@ func NewWebHandler(ctrlSock string) http.Handler {
 					code = http.StatusOK
 				}
 				writeJSON(w, code, res)
+				return
+			}
+			nonce := randomB64URL(18)
+			if path == "/pending" {
+				res, err := IPCCall(ctrlSock, map[string]any{"action": "list_pending"}, 30*time.Second)
+				if err != nil {
+					writeHTML(w, http.StatusServiceUnavailable,
+						renderSimplePage("Broker Unavailable", fmt.Sprintf("Could not reach broker: %v", err), nonce), nonce)
+					return
+				}
+				reqs, _ := res["requests"].([]any)
+				writeHTML(w, http.StatusOK, renderPendingPage(reqs, nonce), nonce)
 				return
 			}
 			if strings.HasPrefix(path, "/r/") {
@@ -1018,7 +1020,7 @@ func NewWebHandler(ctrlSock string) http.Handler {
 
 func notifyWorker(ctx context.Context, ctrlSock, notifyFile string) {
 	for ctx.Err() == nil {
-		res, err := IPCCall(ctrlSock, map[string]any{"action": "wait_notify", "timeout_s": 20.0}, 25*time.Second)
+		res, err := ipcCallContext(ctx, ctrlSock, map[string]any{"action": "wait_notify", "timeout_s": 20.0}, 25*time.Second)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -1147,10 +1149,18 @@ func ServeWeb(ctx context.Context, opts WebOptions) error {
 	}
 
 	srvCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var notifyWG sync.WaitGroup
+	defer func() {
+		cancel()
+		notifyWG.Wait()
+	}()
 
 	if !opts.SkipNotify {
-		go notifyWorker(srvCtx, opts.CtrlSock, opts.NotifyFile)
+		notifyWG.Add(1)
+		go func() {
+			defer notifyWG.Done()
+			notifyWorker(srvCtx, opts.CtrlSock, opts.NotifyFile)
+		}()
 	}
 
 	errCh := make(chan error, 1)

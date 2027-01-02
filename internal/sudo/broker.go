@@ -199,6 +199,7 @@ type pendingRequest struct {
 	expiresAt      time.Time
 	cwd            string
 	status         string
+	verifying      bool
 	attempts       int
 	approvedByCred string
 	result         map[string]any
@@ -239,6 +240,7 @@ type pendingEnrollment struct {
 	challengeB64 string
 	label        string
 	expiresAt    time.Time
+	completing   bool
 	result       map[string]any
 	doneCh       chan struct{}
 	doneOnce     sync.Once
@@ -266,6 +268,7 @@ type SudoBroker struct {
 	notifyCh      chan struct{}
 
 	auditMu sync.Mutex
+	credMu  sync.Mutex
 }
 
 // NewSudoBroker constructs a new SudoBroker instance.
@@ -688,7 +691,9 @@ func (b *SudoBroker) CtrlGetStatus(requestID string) map[string]any {
 }
 
 func (b *SudoBroker) CtrlGetAuthOptions(requestID string) map[string]any {
+	b.credMu.Lock()
 	creds, err := LoadCredentials(b.cfg.CredentialsFile)
+	b.credMu.Unlock()
 	if err != nil {
 		return map[string]any{"ok": false, "error": fmt.Sprintf("Credentials error: %v", err)}
 	}
@@ -736,37 +741,65 @@ func (b *SudoBroker) CtrlSubmitAssertion(requestID string, assertion map[string]
 		b.mu.Unlock()
 		return map[string]any{"ok": false, "error": "Request is no longer pending"}
 	}
+	if req.verifying {
+		b.mu.Unlock()
+		return map[string]any{"ok": false, "status": 409, "error": "Verification already in progress"}
+	}
 	if hasCommandHash && commandHash != req.commandHash {
 		b.mu.Unlock()
 		return map[string]any{"ok": false, "error": "Command hash mismatch"}
 	}
+	req.verifying = true
+	challengeB64 := req.challengeB64
+	b.mu.Unlock()
 
+	clearVerifying := func() {
+		b.mu.Lock()
+		req.verifying = false
+		b.mu.Unlock()
+	}
+
+	b.credMu.Lock()
 	creds, err := LoadCredentials(b.cfg.CredentialsFile)
 	if err != nil {
-		b.mu.Unlock()
+		b.credMu.Unlock()
+		clearVerifying()
 		b.audit("auth_failed_creds_corrupt", map[string]any{"request_id": requestID, "error": err.Error()})
 		return map[string]any{"ok": false, "error": "Credentials store corrupt"}
 	}
 
-	matched, err := VerifyAssertion(assertion, creds, req.challengeB64, b.cfg.RPID, b.cfg.Origin)
+	matched, err := VerifyAssertion(assertion, creds, challengeB64, b.cfg.RPID, b.cfg.Origin)
 	if err != nil {
-		req.attempts++
-		attempts := req.attempts
-		maxAttempts := b.cfg.MaxAttempts
-		lockedOut := attempts >= maxAttempts
-		if lockedOut {
-			req.status = "failed"
-			req.result = map[string]any{"ok": false, "status": "locked_out", "error": "Too many failed verification attempts"}
-			b.cooldownUntil = time.Now().Add(time.Duration(b.cfg.CooldownS) * time.Second)
-			b.recordHistoryLocked(req)
-			b.removePendingLocked(requestID)
-			req.markDone()
+		b.credMu.Unlock()
+		b.mu.Lock()
+		req.verifying = false
+		b.expireLocked(time.Now())
+		var attempts int
+		lockedOut := false
+		stillPending := b.pending[requestID] == req && req.status == "pending"
+		if stillPending {
+			req.attempts++
+			attempts = req.attempts
+			if attempts >= b.cfg.MaxAttempts {
+				lockedOut = true
+				req.status = "failed"
+				req.result = map[string]any{"ok": false, "status": "locked_out", "error": "Too many failed verification attempts"}
+				b.cooldownUntil = time.Now().Add(time.Duration(b.cfg.CooldownS) * time.Second)
+				b.recordHistoryLocked(req)
+				b.removePendingLocked(requestID)
+				req.markDone()
+			}
+		} else {
+			attempts = req.attempts
 		}
 		b.mu.Unlock()
 		b.audit("auth_failed", map[string]any{"request_id": requestID, "attempts": attempts, "error": err.Error()})
 		if lockedOut {
 			b.audit("request_locked_out", map[string]any{"request_id": requestID})
 			return map[string]any{"ok": false, "status": 429, "error": "Too many failed attempts; request cancelled"}
+		}
+		if !stillPending {
+			return map[string]any{"ok": false, "error": "Request is no longer pending"}
 		}
 		code := 401
 		if err.Error() == "Unknown credential id" {
@@ -777,15 +810,24 @@ func (b *SudoBroker) CtrlSubmitAssertion(requestID string, assertion map[string]
 
 	// Persist updated sign_count atomically BEFORE executing the command.
 	if err := SaveCredentials(b.cfg.CredentialsFile, creds); err != nil {
-		b.mu.Unlock()
+		b.credMu.Unlock()
+		clearVerifying()
 		b.audit("creds_save_failed", map[string]any{"request_id": requestID, "error": err.Error()})
 		return map[string]any{"ok": false, "error": "Failed to persist credential counter"}
 	}
-
-	req.status = "running"
-	req.approvedByCred = matched.CredentialID
 	credID := matched.CredentialID
 	signCount := matched.SignCount
+	b.credMu.Unlock()
+
+	b.mu.Lock()
+	req.verifying = false
+	b.expireLocked(time.Now())
+	if b.pending[requestID] != req || req.status != "pending" {
+		b.mu.Unlock()
+		return map[string]any{"ok": false, "error": "Request is no longer pending"}
+	}
+	req.status = "running"
+	req.approvedByCred = credID
 	b.mu.Unlock()
 
 	b.audit("request_approved", map[string]any{
@@ -906,13 +948,20 @@ func (b *SudoBroker) CtrlWaitEnroll(token string, timeoutS float64) map[string]a
 
 func (b *SudoBroker) CtrlGetEnrollOptions(token string) map[string]any {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.expireLocked(time.Now())
 	enr := b.enrollment
 	if enr == nil || subtle.ConstantTimeCompare([]byte(enr.token), []byte(token)) != 1 {
+		b.mu.Unlock()
 		return map[string]any{"ok": false, "error": "Invalid or expired enrollment token"}
 	}
+	label := enr.label
+	challengeB64 := enr.challengeB64
+	expiresAt := enr.expiresAt
+	b.mu.Unlock()
+
+	b.credMu.Lock()
 	creds, err := LoadCredentials(b.cfg.CredentialsFile)
+	b.credMu.Unlock()
 	if err != nil {
 		return map[string]any{"ok": false, "error": fmt.Sprintf("Credentials store unreadable: %v", err)}
 	}
@@ -924,15 +973,15 @@ func (b *SudoBroker) CtrlGetEnrollOptions(token string) map[string]any {
 	for _, c := range creds {
 		excl = append(excl, map[string]any{"type": "public-key", "id": c.CredentialID, "transports": c.Transports})
 	}
-	timeoutMS := int(time.Until(enr.expiresAt).Milliseconds())
+	timeoutMS := int(time.Until(expiresAt).Milliseconds())
 	if timeoutMS < 15_000 {
 		timeoutMS = 15_000
 	}
 	return map[string]any{
 		"ok":    true,
-		"label": enr.label,
+		"label": label,
 		"options": map[string]any{
-			"challenge": enr.challengeB64,
+			"challenge": challengeB64,
 			"rp":        map[string]any{"id": b.cfg.RPID, "name": "Quartz Sudo Broker"},
 			"user": map[string]any{
 				"id":          B64URLEncode([]byte("quartz-sudo-approver")),
@@ -954,44 +1003,85 @@ func (b *SudoBroker) CtrlGetEnrollOptions(token string) map[string]any {
 
 func (b *SudoBroker) CtrlCompleteEnroll(token string, responseJSON map[string]any) map[string]any {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.expireLocked(time.Now())
 	enr := b.enrollment
 	if enr == nil || subtle.ConstantTimeCompare([]byte(enr.token), []byte(token)) != 1 {
+		b.mu.Unlock()
 		return map[string]any{"ok": false, "error": "Invalid or expired enrollment token"}
 	}
-	cred, err := VerifyRegistration(responseJSON, enr.challengeB64, b.cfg.RPID, b.cfg.Origin, enr.label)
+	if enr.completing {
+		b.mu.Unlock()
+		return map[string]any{"ok": false, "error": "Enrollment already in progress"}
+	}
+	enr.completing = true
+	challengeB64 := enr.challengeB64
+	label := enr.label
+	b.mu.Unlock()
+
+	clearCompleting := func() {
+		b.mu.Lock()
+		enr.completing = false
+		b.mu.Unlock()
+	}
+
+	cred, err := VerifyRegistration(responseJSON, challengeB64, b.cfg.RPID, b.cfg.Origin, label)
 	if err != nil {
-		go b.audit("enroll_failed", map[string]any{"error": err.Error()})
+		clearCompleting()
+		b.audit("enroll_failed", map[string]any{"error": err.Error()})
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
+
+	b.mu.Lock()
+	b.expireLocked(time.Now())
+	if b.enrollment != enr {
+		enr.completing = false
+		b.mu.Unlock()
+		return map[string]any{"ok": false, "error": "Invalid or expired enrollment token"}
+	}
+	b.mu.Unlock()
+
+	b.credMu.Lock()
 	creds, err := LoadCredentials(b.cfg.CredentialsFile)
 	if err != nil {
+		b.credMu.Unlock()
+		clearCompleting()
 		return map[string]any{"ok": false, "error": fmt.Sprintf("Credentials store unreadable: %v", err)}
 	}
 	for _, c := range creds {
 		if c.CredentialID == cred.CredentialID {
+			b.credMu.Unlock()
+			clearCompleting()
 			return map[string]any{"ok": false, "error": "Passkey already enrolled"}
 		}
 	}
 	creds = append(creds, *cred)
 	if err := SaveCredentials(b.cfg.CredentialsFile, creds); err != nil {
+		b.credMu.Unlock()
+		clearCompleting()
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	go b.audit("enroll_succeeded", map[string]any{
-		"credential_id": cred.CredentialID,
-		"alg":           cred.Alg,
-		"label":         cred.Label,
-	})
+	b.credMu.Unlock()
+
 	res := map[string]any{
 		"ok":            true,
 		"credential_id": cred.CredentialID,
 		"alg":           cred.Alg,
 		"label":         cred.Label,
 	}
-	enr.result = res
-	enr.markDone()
-	b.enrollment = nil
+	b.mu.Lock()
+	enr.completing = false
+	if b.enrollment == enr {
+		enr.result = res
+		enr.markDone()
+		b.enrollment = nil
+	}
+	b.mu.Unlock()
+
+	b.audit("enroll_succeeded", map[string]any{
+		"credential_id": cred.CredentialID,
+		"alg":           cred.Alg,
+		"label":         cred.Label,
+	})
 	return res
 }
 
@@ -1423,14 +1513,30 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 		if isCtrl {
 			sem = ctrlSem
 		}
+		var tempDelay time.Duration
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
-				if srvCtx.Err() != nil {
+				if srvCtx.Err() != nil || errors.Is(err, net.ErrClosed) {
 					return
 				}
-				return
+				if tempDelay == 0 {
+					tempDelay = 5 * time.Millisecond
+				} else {
+					tempDelay *= 2
+				}
+				if max := 1 * time.Second; tempDelay > max {
+					tempDelay = max
+				}
+				log.Printf("quartz-sudo-broker accept error (isCtrl=%v): %v; retrying in %s", isCtrl, err, tempDelay)
+				select {
+				case <-srvCtx.Done():
+					return
+				case <-time.After(tempDelay):
+				}
+				continue
 			}
+			tempDelay = 0
 			select {
 			case sem <- struct{}{}:
 			default:
@@ -1445,6 +1551,10 @@ func ServeBroker(ctx context.Context, cfg BrokerConfig, idleTimeout time.Duratio
 				pid, uid, _, err := GetPeerCred(c)
 				if err != nil {
 					_ = SendJSONLine(c, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				if !isCtrl && !broker.uidAllowed(uid) {
+					_ = SendJSONLine(c, map[string]any{"ok": false, "error": fmt.Sprintf("UID %d is not allowed to use req.sock", uid)})
 					return
 				}
 				if isCtrl {

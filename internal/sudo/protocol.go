@@ -4,6 +4,7 @@
 package sudo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -252,12 +253,21 @@ func isUnresolvedRootOwnedSafeFile(path string) bool {
 	return st.Mode&syscall.S_IFMT == syscall.S_IFREG
 }
 
-func hashFileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
+func openNoFollowAndStat(path string) (*os.File, syscall.Stat_t, error) {
+	var st syscall.Stat_t
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return nil, st, err
 	}
-	defer f.Close()
+	f := os.NewFile(uintptr(fd), path)
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = f.Close()
+		return nil, st, err
+	}
+	return f, st, nil
+}
+
+func hashOpenFileSHA256(f *os.File) (string, error) {
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -305,21 +315,28 @@ func SnapshotFileArguments(argv []string, maxFileBytes, maxTotalBytes int64) (ma
 			}
 			continue
 		}
-		var st syscall.Stat_t
-		if err := syscall.Stat(real, &st); err != nil {
+		f, st, err := openNoFollowAndStat(real)
+		if err != nil {
+			if errors.Is(err, syscall.ELOOP) {
+				return nil, validationErr("Symlink rejected while opening file argument %s: %v", candidate, err)
+			}
 			continue
 		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			_ = f.Close()
 			continue
 		}
 		if st.Size > maxFileBytes {
+			_ = f.Close()
 			return nil, validationErr("Non-root file argument %s exceeds %d bytes", candidate, maxFileBytes)
 		}
 		totalBytes += st.Size
 		if totalBytes > maxTotalBytes {
+			_ = f.Close()
 			return nil, validationErr("Total non-root file arguments exceed %d bytes", maxTotalBytes)
 		}
-		digest, err := hashFileSHA256(real)
+		digest, err := hashOpenFileSHA256(f)
+		_ = f.Close()
 		if err != nil {
 			continue
 		}
@@ -350,20 +367,25 @@ func VerifyFileSnapshots(snapshots map[string]FileSnapshot) error {
 		if err != nil {
 			return validationErr("File argument %s disappeared before execution: %v", arg, err)
 		}
-		var st syscall.Stat_t
-		if err := syscall.Stat(real, &st); err != nil {
-			return validationErr("File argument %s disappeared before execution: %v", arg, err)
-		}
 		if real != expected.Realpath {
 			return validationErr("File argument %s realpath changed before execution (TOCTOU blocked)", arg)
+		}
+		f, st, err := openNoFollowAndStat(real)
+		if err != nil {
+			if errors.Is(err, syscall.ELOOP) {
+				return validationErr("File argument %s replaced with symlink before execution (TOCTOU blocked): %v", arg, err)
+			}
+			return validationErr("File argument %s disappeared before execution: %v", arg, err)
 		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
 			st.Size != expected.Size ||
 			uint64(st.Dev) != expected.Dev ||
 			st.Ino != expected.Ino {
+			_ = f.Close()
 			return validationErr("File argument %s modified before execution (TOCTOU blocked)", arg)
 		}
-		digest, err := hashFileSHA256(real)
+		digest, err := hashOpenFileSHA256(f)
+		_ = f.Close()
 		if err != nil {
 			return validationErr("File argument %s disappeared before execution: %v", arg, err)
 		}
@@ -466,16 +488,24 @@ func indexByte(b []byte, c byte) int {
 
 // IPCCall performs a single request/response JSON-line call over a Unix domain socket.
 func IPCCall(sockPath string, payload map[string]any, timeout time.Duration) (map[string]any, error) {
+	return ipcCallContext(context.Background(), sockPath, payload, timeout)
+}
+
+func ipcCallContext(ctx context.Context, sockPath string, payload map[string]any, timeout time.Duration) (map[string]any, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.Dial("unix", sockPath)
+	conn, err := dialer.DialContext(ctx, "unix", sockPath)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stop()
 	if err := SendJSONLine(conn, payload); err != nil {
 		return nil, err
 	}
