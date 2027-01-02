@@ -823,3 +823,94 @@ def test_detached_registry_output_caps_large_reads(tmp_path: Path) -> None:
     assert "showing last 64 bytes" in out
     assert out.endswith("TAIL-MARKER")
     assert len(out) < 200
+
+
+def test_bash_handle_tail_backward_seek_edge_cases(tmp_path: Path) -> None:
+    from quartz.kernel.bash_jobs import BashHandle
+
+    log = tmp_path / "big.log"
+    # Multi-chunk file (> 256 KiB) with trailing newline
+    lines = [f"line-{i:05d}-" + ("z" * 80) + "\n" for i in range(4000)]
+    log.write_text("".join(lines), encoding="utf-8")
+
+    h = BashHandle.__new__(BashHandle)
+    h._result = None
+    h._output_path = log
+    h.dropped_lines = 0
+
+    assert h.tail(0) == ""
+    assert h.tail(50) == "".join(lines[-50:])
+
+    # File without trailing newline
+    no_nl = tmp_path / "no_nl.log"
+    no_nl.write_text("a\nb\nc", encoding="utf-8")
+    h._output_path = no_nl
+    assert h.tail(2) == "b\nc"
+
+    # CR progress collapsing preserved
+    cr_log = tmp_path / "cr.log"
+    cr_log.write_text("10%\r50%\r100%\ndone\n", encoding="utf-8")
+    h._output_path = cr_log
+    assert h.tail(2) == "100%\ndone\n"
+
+
+@pytest.mark.asyncio
+async def test_25_concurrent_spawn_jobs_do_not_exhaust_worker_threads() -> None:
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from quartz.kernel.bash_jobs import BashHandle
+
+    if sys.platform != "linux":
+        pytest.skip("pidfd zero-thread wait is Linux-specific")
+
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="q5testpool")
+    old_executor = loop._default_executor  # type: ignore[attr-defined]
+    loop.set_default_executor(executor)
+    handles: list[BashHandle] = []
+    try:
+        for _ in range(25):
+            handles.append(
+                BashHandle("sleep 0.35", timeout=10.0, started_cell_id="t", on_done_callback=lambda _h: None)
+            )
+        await asyncio.sleep(0.08)
+        threads_before_probe = [t.name for t in threading.enumerate() if t.name.startswith("q5testpool")]
+        assert threads_before_probe == [], f"background jobs pinned worker threads: {threads_before_probe}"
+        t0 = time.perf_counter()
+        assert await asyncio.to_thread(lambda: "ok") == "ok"
+        assert time.perf_counter() - t0 < 0.1
+        results = await asyncio.gather(*handles)
+        assert all(r.exit_code == 0 for r in results)
+    finally:
+        loop._default_executor = old_executor  # type: ignore[attr-defined]
+        executor.shutdown(wait=True)
+
+
+def test_output_spill_dir_caches_and_cleanup_removes_old_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from quartz.kernel import bash_jobs
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    bash_jobs._SPILL_DIR_CACHE.clear()
+    bash_jobs._SPILL_CLEANUP_DONE.clear()
+
+    d1 = bash_jobs._output_spill_dir()
+    old_file = d1 / "stale.txt"
+    old_file.write_text("old", encoding="utf-8")
+    very_old = time.time() - 90_000
+    os.utime(old_file, (very_old, very_old))
+    fresh_file = d1 / "fresh.txt"
+    fresh_file.write_text("fresh", encoding="utf-8")
+
+    # Repeated call hits cache without scanning/deleting.
+    d2 = bash_jobs._output_spill_dir()
+    assert d2 == d1
+    assert old_file.exists()
+
+    removed = bash_jobs.cleanup_output_spill_dir(d1)
+    assert removed == 1
+    assert not old_file.exists()
+    assert fresh_file.exists()

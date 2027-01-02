@@ -760,7 +760,9 @@ async def _execute_ipython_calls(
         except KeyboardInterrupt as ki:
             return ki
         duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
-        record_cell_trace(
+        helpers = cell_res.helper_calls if cell_res.helper_calls is not None else extract_helper_calls(code_str)
+        await asyncio.to_thread(
+            record_cell_trace,
             CellTraceEntry(
                 ts=time.time(),
                 session_id=session_id,
@@ -769,10 +771,10 @@ async def _execute_ipython_calls(
                 duration_ms=duration_ms,
                 ok=cell_res.ok,
                 error_type=None if cell_res.ok else extract_error_type(cell_res.stderr),
-                helpers=extract_helper_calls(code_str),
+                helpers=helpers,
                 stdout_preview=truncate_preview(cell_res.stdout),
                 stderr_preview=truncate_preview(cell_res.stderr),
-            )
+            ),
         )
         return cell_res
 

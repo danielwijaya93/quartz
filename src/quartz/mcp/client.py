@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import logging
 import operator
+import os
 import threading
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
@@ -19,8 +20,11 @@ from pathlib import Path
 from typing import Any, cast
 
 from quartz.mcp.config import (
+    _stat_sig,
+    default_mcp_config_path,
     load_mcp_servers,
     load_mcp_tool_cache,
+    project_mcp_config_path,
     save_mcp_tool_cache,
 )
 from quartz.mcp.handle import (
@@ -111,6 +115,11 @@ class MCPManager:
         self._retiring = False
         self._close_scheduled = False
         self._closed = False
+        self._servers_cache: (
+            tuple[str, tuple[int, int, int] | None, tuple[int, int, int] | None, dict[str, dict[str, Any]], list[str]]
+            | None
+        ) = None
+        self._proj_cfg_path: Path = project_mcp_config_path(self._cwd)
 
     @property
     def owner_loop(self) -> asyncio.AbstractEventLoop | None:
@@ -181,12 +190,33 @@ class MCPManager:
     def __getitem__(self, server: str) -> _MCPServerProxy:
         return _MCPServerProxy(self, server)
 
+    def _servers_and_names(self) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        env_cfg = os.getenv("MCP_CONFIG") or ""
+        cached = self._servers_cache
+        if cached is not None and cached[0] == env_cfg:
+            global_path = Path(env_cfg).expanduser() if env_cfg else Path.home() / ".quartz" / "mcp.json"
+            g_sig = _stat_sig(global_path)
+            p_sig = _stat_sig(self._proj_cfg_path)
+            if cached[1] == g_sig and cached[2] == p_sig:
+                return cached[3], cached[4]
+        global_path = default_mcp_config_path()
+        g_sig = _stat_sig(global_path)
+        p_sig = _stat_sig(self._proj_cfg_path)
+        servers = load_mcp_servers(self._cwd)
+        names = sorted(servers.keys())
+        self._servers_cache = (env_cfg, g_sig, p_sig, servers, names)
+        return servers, names
+
     def _servers(self) -> dict[str, dict[str, Any]]:
-        return load_mcp_servers(self._cwd)
+        return self._servers_and_names()[0]
 
     def list_servers(self) -> list[str]:
         """Return configured MCP server names."""
-        return sorted(self._servers().keys())
+        servers = self._servers()
+        cached = self._servers_cache
+        if cached is not None and servers is cached[3]:
+            return list(cached[4])
+        return sorted(servers.keys())
 
     async def _get_session(self, server: str) -> Any:
         if server in self._sessions:

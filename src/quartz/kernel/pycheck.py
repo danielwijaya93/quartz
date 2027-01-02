@@ -175,3 +175,80 @@ def dotted_chains(tree: ast.AST) -> list[list[str]]:
         if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Load):
             chains.append([cur.id, *reversed(parts)])
     return chains
+
+
+KNOWN_HELPERS: frozenset[str] = frozenset(
+    {
+        "attach_file",
+        "bash",
+        "bash_jobs",
+        "bash_kill",
+        "bash_output",
+        "call_mcp_tool",
+        "discover_skills",
+        "edit",
+        "env_info",
+        "find",
+        "find_skills",
+        "glob",
+        "grep",
+        "jobs",
+        "kill_job",
+        "ls",
+        "now",
+        "outline",
+        "read",
+        "rg",
+        "scratch",
+        "sh",
+        "spawn",
+        "update_todo",
+        "view_image",
+        "view_media",
+        "wait_job",
+        "write",
+    }
+)
+
+
+def _mcp_attr_chain(node: ast.AST) -> str | None:
+    """Return dotted ``mcp.*`` name for attribute/subscript calls rooted at ``mcp``."""
+    parts: list[str] = []
+    cur = node
+    while True:
+        if isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        elif isinstance(cur, ast.Subscript):
+            if isinstance(cur.slice, ast.Constant) and isinstance(cur.slice.value, str):
+                parts.append(cur.slice.value)
+                cur = cur.value
+            else:
+                return None
+        elif isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            break
+        else:
+            return None
+    parts.reverse()
+    if len(parts) >= 2 and parts[0] == "mcp":
+        return ".".join(parts)
+    return None
+
+
+def extract_helper_calls_from_ast(tree: ast.AST) -> tuple[str, ...]:
+    """Return unique sorted Quartz helper names called within an already-parsed AST."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            name = func.id
+            if name in KNOWN_HELPERS or name.startswith("mcp_"):
+                found.add(name)
+        elif isinstance(func, ast.Attribute):
+            mcp_name = _mcp_attr_chain(func)
+            if mcp_name is not None:
+                found.add(mcp_name)
+    return tuple(sorted(found))

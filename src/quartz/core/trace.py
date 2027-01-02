@@ -9,6 +9,7 @@ it never raises or slows down a turn.
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import json
 import os
@@ -19,9 +20,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from quartz.kernel.pycheck import extract_helper_calls_from_ast
+
 __all__ = [
     "TRACE_FILE_ENV",
     "CellTraceEntry",
+    "close_trace_writer",
     "default_trace_path",
     "extract_error_type",
     "extract_helper_calls",
@@ -36,38 +40,16 @@ DEFAULT_PREVIEW_CHARS = 200
 
 _WRITE_LOCK = threading.Lock()
 
-_KNOWN_HELPERS: frozenset[str] = frozenset(
-    {
-        "attach_file",
-        "bash",
-        "bash_jobs",
-        "bash_kill",
-        "bash_output",
-        "call_mcp_tool",
-        "discover_skills",
-        "edit",
-        "env_info",
-        "find",
-        "find_skills",
-        "glob",
-        "grep",
-        "jobs",
-        "kill_job",
-        "ls",
-        "now",
-        "outline",
-        "read",
-        "rg",
-        "scratch",
-        "sh",
-        "spawn",
-        "update_todo",
-        "view_image",
-        "view_media",
-        "wait_job",
-        "write",
-    }
-)
+
+@dataclasses.dataclass(slots=True)
+class _TraceWriter:
+    path: Path
+    pid: int
+    fd: int
+    size: int
+
+
+_ACTIVE_WRITER: _TraceWriter | None = None
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _ERROR_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Interrupt|Exit|Warning))\b")
@@ -157,31 +139,6 @@ def extract_error_type(stderr: str) -> str | None:
     return "CellError"
 
 
-def _mcp_attr_chain(node: ast.AST) -> str | None:
-    """Return dotted ``mcp.*`` name for attribute/subscript calls rooted at ``mcp``."""
-    parts: list[str] = []
-    cur = node
-    while True:
-        if isinstance(cur, ast.Attribute):
-            parts.append(cur.attr)
-            cur = cur.value
-        elif isinstance(cur, ast.Subscript):
-            if isinstance(cur.slice, ast.Constant) and isinstance(cur.slice.value, str):
-                parts.append(cur.slice.value)
-                cur = cur.value
-            else:
-                return None
-        elif isinstance(cur, ast.Name):
-            parts.append(cur.id)
-            break
-        else:
-            return None
-    parts.reverse()
-    if len(parts) >= 2 and parts[0] == "mcp":
-        return ".".join(parts)
-    return None
-
-
 def extract_helper_calls(code: str) -> tuple[str, ...]:
     """Fast, best-effort AST scan returning unique sorted helper names called in ``code``.
 
@@ -198,21 +155,7 @@ def extract_helper_calls(code: str) -> tuple[str, ...]:
             tree = ast.parse(code, "<ipython>", "exec")
     except SyntaxError, ValueError, TypeError:
         return ()
-
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name):
-            name = func.id
-            if name in _KNOWN_HELPERS or name.startswith("mcp_"):
-                found.add(name)
-        elif isinstance(func, ast.Attribute):
-            mcp_name = _mcp_attr_chain(func)
-            if mcp_name is not None:
-                found.add(mcp_name)
-    return tuple(sorted(found))
+    return extract_helper_calls_from_ast(tree)
 
 
 def default_trace_path() -> Path:
@@ -226,6 +169,46 @@ def default_trace_path() -> Path:
     return Path.home() / ".quartz" / "traces" / "cells.jsonl"
 
 
+def _close_writer_locked() -> None:
+    global _ACTIVE_WRITER
+    writer, _ACTIVE_WRITER = _ACTIVE_WRITER, None
+    if writer is not None:
+        with contextlib.suppress(OSError):
+            os.close(writer.fd)
+
+
+def close_trace_writer() -> None:
+    """Close the cached persistent trace file descriptor, if any."""
+    with _WRITE_LOCK:
+        _close_writer_locked()
+
+
+def _open_writer_locked(path: Path) -> _TraceWriter:
+    global _ACTIVE_WRITER
+    _close_writer_locked()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        size = os.fstat(fd).st_size
+    except OSError:
+        os.close(fd)
+        raise
+    writer = _TraceWriter(path=path, pid=os.getpid(), fd=fd, size=size)
+    _ACTIVE_WRITER = writer
+    return writer
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    total = len(data)
+    while written < total:
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("Short write to trace file")
+        written += n
+
+
 def record_cell_trace(
     entry: CellTraceEntry,
     *,
@@ -234,8 +217,10 @@ def record_cell_trace(
 ) -> bool:
     """Append ``entry`` to the JSONL trace file with size-based ``.1`` rotation.
 
-    Best-effort and thread-safe: never raises; returns ``True`` on success and
-    ``False`` on any I/O or serialization failure.
+    Uses a persistent append fd with in-memory byte tracking to avoid per-cell
+    ``mkdir``/``exists``/``stat``/``open``/``close`` syscalls. Best-effort and
+    thread-safe: never raises; returns ``True`` on success and ``False`` on any
+    I/O or serialization failure.
     """
     path = trace_path if trace_path is not None else default_trace_path()
     try:
@@ -246,16 +231,21 @@ def record_cell_trace(
 
     try:
         with _WRITE_LOCK:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if max_bytes > 0 and path.exists():
-                size = path.stat().st_size
-                if size > 0 and size + len(encoded) > max_bytes:
-                    backup = path.with_name(path.name + ".1")
-                    os.replace(path, backup)
-            with open(path, "ab") as fh:
-                fh.write(encoded)
+            pid = os.getpid()
+            writer = _ACTIVE_WRITER
+            if writer is None or writer.path != path or writer.pid != pid:
+                writer = _open_writer_locked(path)
+            if max_bytes > 0 and writer.size > 0 and writer.size + len(encoded) > max_bytes:
+                _close_writer_locked()
+                backup = path.with_name(path.name + ".1")
+                os.replace(path, backup)
+                writer = _open_writer_locked(path)
+            _write_all_fd(writer.fd, encoded)
+            writer.size += len(encoded)
         return True
     except OSError:
+        with _WRITE_LOCK:
+            _close_writer_locked()
         return False
 
 

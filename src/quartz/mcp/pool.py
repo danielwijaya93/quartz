@@ -103,6 +103,15 @@ def _config_signature(effective_cwd: Path | None) -> _ConfigSig:
     return (global_sig, proj_sig, auth_sig)
 
 
+def _scope_key_resolved(resolved_cwd: Path | None) -> tuple[str, Path | None]:
+    """Return ``(cache_key, effective_cwd)`` for MCP config scoping using an already-resolved cwd."""
+    if resolved_cwd is not None:
+        proj_cfg = project_mcp_config_path(resolved_cwd)
+        if proj_cfg != default_mcp_config_path() and proj_cfg.is_file():
+            return (f"project:{resolved_cwd}", resolved_cwd)
+    return ("__global__", None)
+
+
 def _scope_key(cwd: Path | None) -> tuple[str, Path | None]:
     """Return ``(cache_key, effective_cwd)`` for MCP config scoping.
 
@@ -110,12 +119,7 @@ def _scope_key(cwd: Path | None) -> tuple[str, Path | None]:
     global config) collapse to the single ``"__global__"`` key so they share
     one ``MCPManager`` and one set of MCP server subprocesses.
     """
-    if cwd is not None:
-        resolved = cwd.resolve()
-        proj_cfg = project_mcp_config_path(resolved)
-        if proj_cfg != default_mcp_config_path() and proj_cfg.is_file():
-            return (f"project:{resolved}", resolved)
-    return ("__global__", None)
+    return _scope_key_resolved(cwd.resolve() if cwd is not None else None)
 
 
 class SharedHostMCPPool:
@@ -123,6 +127,7 @@ class SharedHostMCPPool:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._managers: dict[str, Any] = {}
         self._signatures: dict[str, _ConfigSig] = {}
         self._retiring: list[Any] = []
@@ -151,36 +156,87 @@ class SharedHostMCPPool:
         *,
         on_image: Callable[[dict[str, str]], None] | None = None,
     ) -> Any:
+        # Resolve paths, stat files, and validate JSON strictly outside self._lock.
+        resolved_cwd = cwd.resolve() if cwd is not None else None
+        key, effective_cwd = _scope_key_resolved(resolved_cwd)
+        sig = _config_signature(effective_cwd)
+        stale_proj_key = f"project:{resolved_cwd}" if resolved_cwd is not None and key == "__global__" else None
+
         stale: list[Any] = []
+        to_close: list[Any] = []
+        bridge: AsyncBridge | None = None
+        mgr: Any = None
+        need_refresh = False
+
         with self._lock:
-            key, effective_cwd = _scope_key(cwd)
-            sig = _config_signature(effective_cwd)
-            if cwd is not None and key == "__global__":
-                stale_proj_key = f"project:{cwd.resolve()}"
+            if stale_proj_key is not None:
                 old_proj = self._managers.pop(stale_proj_key, None)
                 self._signatures.pop(stale_proj_key, None)
                 if old_proj is not None:
                     stale.append(old_proj)
-
-            mgr = self._managers.get(key)
+            existing = self._managers.get(key)
             prev_sig = self._signatures.get(key)
-            if mgr is None or prev_sig != sig:
-                if mgr is not None and not _configs_valid(effective_cwd):
-                    self._set_manager_on_image(mgr, on_image)
-                else:
-                    if mgr is not None:
-                        stale.append(mgr)
-                    from quartz.mcp.client import MCPManager
-
-                    mgr = MCPManager(cwd=effective_cwd, on_image=on_image)
-                    self._managers[key] = mgr
-                    self._signatures[key] = sig
+            if existing is not None and prev_sig == sig:
+                self._set_manager_on_image(existing, on_image)
+                mgr = existing
             else:
-                self._set_manager_on_image(mgr, on_image)
+                need_refresh = True
+                need_validate = existing is not None
             bridge = self._bridge
             if self._retiring:
                 self._retiring = [m for m in self._retiring if not getattr(m, "is_closed", False)]
             to_close = self._retire_or_collect_locked(stale)
+
+        if not need_refresh:
+            if to_close:
+                _schedule_close(to_close, bridge)
+            return mgr
+
+        if not need_refresh:
+            if to_close:
+                _schedule_close(to_close, bridge)
+            return mgr
+
+        # Serialize slow-path refreshes so a stale sig can never evict a newer manager,
+        # while keeping stat()/resolve()/json.loads() outside self._lock.
+        stale2: list[Any] = []
+        with self._refresh_lock:
+            fresh_sig = _config_signature(effective_cwd)
+            with self._lock:
+                cur_mgr = self._managers.get(key)
+                cur_sig = self._signatures.get(key)
+                if cur_mgr is not None and cur_sig == fresh_sig:
+                    self._set_manager_on_image(cur_mgr, on_image)
+                    mgr = cur_mgr
+                    do_swap = False
+                else:
+                    do_swap = True
+                    need_validate = cur_mgr is not None
+
+            if do_swap:
+                valid = _configs_valid(effective_cwd) if need_validate else True
+                new_mgr: Any = None
+                if valid:
+                    from quartz.mcp.client import MCPManager
+
+                    new_mgr = MCPManager(cwd=effective_cwd, on_image=on_image)
+                with self._lock:
+                    cur_mgr = self._managers.get(key)
+                    if cur_mgr is not None and not valid:
+                        self._set_manager_on_image(cur_mgr, on_image)
+                        mgr = cur_mgr
+                    else:
+                        if cur_mgr is not None:
+                            stale2.append(cur_mgr)
+                        if new_mgr is None:
+                            from quartz.mcp.client import MCPManager
+
+                            new_mgr = MCPManager(cwd=effective_cwd, on_image=on_image)
+                        self._managers[key] = new_mgr
+                        self._signatures[key] = fresh_sig
+                        mgr = new_mgr
+                    bridge = self._bridge
+                    to_close.extend(self._retire_or_collect_locked(stale2))
 
         if to_close:
             _schedule_close(to_close, bridge)

@@ -30,6 +30,7 @@ class CellResult:
     result: str | None
     images: list[dict[str, str]] = dataclasses.field(default_factory=list)
     files: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    helper_calls: tuple[str, ...] | None = None
 
     def format_for_model(self) -> str:
         """Format cell output concisely for the LLM tool result."""
@@ -210,6 +211,10 @@ class BaseKernel:
             return CellResult(
                 ok=False, stdout="", stderr=prefix + str(resp.get("error", "Unknown kernel error")), result=None
             )
+        raw_helpers = resp.get("helper_calls")
+        helper_calls = (
+            tuple(str(h) for h in raw_helpers if isinstance(h, str)) if isinstance(raw_helpers, (list, tuple)) else None
+        )
         return CellResult(
             ok=bool(resp.get("ok", False)),
             stdout=str(resp.get("stdout", "")),
@@ -217,6 +222,7 @@ class BaseKernel:
             result=resp.get("result"),
             images=list(resp.get("images") or []),
             files=list(resp.get("files") or []),
+            helper_calls=helper_calls,
         )
 
     def restart(self) -> None:
