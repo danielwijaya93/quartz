@@ -171,8 +171,8 @@ def has_pending_kernel_events(rt: AgentRuntime) -> bool:
     return bool(rt.kernel.has_pending_events())
 
 
-async def wait_kernel_event(rt: AgentRuntime, timeout: float = 0.25) -> bool:
-    """Wait up to *timeout* seconds for a background kernel event."""
+async def wait_kernel_event(rt: AgentRuntime, timeout: float | None = 0.25) -> bool:
+    """Wait up to *timeout* seconds (or indefinitely when ``None``) for a background kernel event."""
     return bool(await rt.kernel.wait_event(timeout=timeout))
 
 

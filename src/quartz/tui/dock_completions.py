@@ -21,7 +21,8 @@ from quartz.tui.completion import Completion
 SUPPRESS_SECONDS = 0.2
 
 #: Delay before running completion filtering during rapid typing.
-DEBOUNCE_SECONDS = 0.05
+#: Filtering and cache warming are non-blocking, so default to 0 ms.
+DEBOUNCE_SECONDS = 0.0
 
 __all__ = [
     "DEBOUNCE_SECONDS",

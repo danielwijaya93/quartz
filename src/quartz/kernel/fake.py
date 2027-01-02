@@ -55,7 +55,7 @@ class FakeKernel:
 
     async def wait_event(self, timeout: float | None = None) -> bool:
         if not self.events:
-            await asyncio.sleep(timeout or 0)
+            await asyncio.sleep(0.1 if timeout is None else timeout)
         return bool(self.events)
 
     def interrupt(self) -> None:

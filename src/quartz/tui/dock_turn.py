@@ -277,31 +277,34 @@ def _bash_notice_summary(notice: str) -> str:
 
 
 async def run_bg_watcher_loop(dock: DockHost) -> None:
-    """Watch for completed background bash jobs while idle and trigger follow-up turns."""
+    """Watch for completed background bash jobs while idle and trigger follow-up turns.
+
+    Uses event-driven ``wait_kernel_event(timeout=None)`` raced against
+    ``stop_event.wait()`` so an idle dock performs zero polling wakeups and
+    only refreshes job counts when an actual wakeup occurs.
+    """
     if dock._stop_event is None:
         dock._stop_event = asyncio.Event()
     if dock._worker_lock is None:
         dock._worker_lock = asyncio.Lock()
     stop_event = dock._stop_event
+    dock._refresh_bg_count()
 
     while not stop_event.is_set():
-        dock._refresh_bg_count()
         with dock._lock:
             busy = dock._turn_running or dock.modal_open or getattr(dock, "_replaying", False)
-            bg = dock._bg_count
-        if not busy:
-            has_events = False
-            try:
-                if has_pending_kernel_events(dock.rt):
-                    has_events = True
-                elif bg > 0:
-                    has_events = await wait_kernel_event(dock.rt, timeout=0.25)
-            except asyncio.CancelledError:
-                break
-            except Exception:
-                has_events = False
+            turn_task = getattr(dock, "_turn_task", None)
 
-            if has_events and not stop_event.is_set() and not dock._worker_lock.locked():
+        pending = False
+        try:
+            pending = has_pending_kernel_events(dock.rt)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pending = False
+
+        if pending:
+            if not busy and not dock._worker_lock.locked():
                 async with dock._worker_lock:
                     notice = drain_runtime_bash_events(dock.rt)
                     if notice:
@@ -312,10 +315,68 @@ async def run_bg_watcher_loop(dock: DockHost) -> None:
                         )
                         dock._notify(title, _bash_notice_summary(notice))
                         await dock._execute_dock_turn()
+                dock._refresh_bg_count()
                 continue
-        wait_s = 0.25 if bg > 0 else 1.0
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+            # Events are pending while a turn/modal/worker lock is active.
+            # Prefer awaiting the active turn task rather than timer-polling.
+            if turn_task is not None and not turn_task.done():
+                stop_task = asyncio.create_task(stop_event.wait())
+                try:
+                    _done, pending_tasks = await asyncio.wait(
+                        {stop_task, turn_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError:
+                    stop_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stop_task
+                    break
+                if stop_task in pending_tasks:
+                    stop_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stop_task
+            else:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=0.25)
+            continue
+
+        # Idle (no pending events): park on stop_event vs wait_kernel_event(timeout=None).
+        stop_task = asyncio.create_task(stop_event.wait())
+        event_task = asyncio.create_task(wait_kernel_event(dock.rt, timeout=None))
+        try:
+            done, pending_tasks = await asyncio.wait(
+                {stop_task, event_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError:
+            for t in (stop_task, event_task):
+                if not t.done():
+                    t.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.gather(stop_task, event_task, return_exceptions=True)
+            break
+
+        for t in pending_tasks:
+            t.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+        if stop_task in done or stop_event.is_set():
+            break
+
+        has_events = False
+        try:
+            has_events = bool(event_task.result())
+        except Exception:
+            has_events = False
+        dock._refresh_bg_count()
+        if not has_events:
+            is_closed = getattr(dock.rt.kernel, "_is_wait_closed", None)
+            if callable(is_closed) and is_closed():
+                break
+            # Avoid tight spinning if a kernel returns False without closing.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop_event.wait(), timeout=0.25)
 
 
 def refresh_tick(dock: DockHost) -> None:

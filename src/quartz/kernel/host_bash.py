@@ -117,10 +117,9 @@ class HostBashManager:
         return None, det
 
     def running_count(self) -> int:
-        # len(running_jobs()) includes detached registry entries, so the count
-        # always matches the list /jobs shows (it previously counted tracked
-        # jobs only and hid detached ones).
-        return len(self.running_jobs())
+        # Count tracked + detached jobs without materializing full metadata dicts.
+        tracked = sum(1 for h in self._running.values() if h.running)
+        return tracked + self._detached.running_count(session_id=self.session_id)
 
     def running_jobs(self) -> list[dict[str, Any]]:
         now = time.monotonic()

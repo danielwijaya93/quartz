@@ -16,7 +16,10 @@ import logging
 import os
 import re
 import sys
+import tempfile
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -178,12 +181,105 @@ class _AcpTurnView(TurnView):
         self._emit(self._session_id, update)
 
 
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write *payload* as JSON to *path* using a unique temp file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_path, path)
+    except Exception:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+class _BatchedLineWriter:
+    """Non-blocking background writer that batches JSONL frames to stdout.
+
+    Callers enqueue lines in O(1) without ever blocking the asyncio event loop
+    on a full 64 KiB pipe. The daemon writer thread drains all queued lines
+    into a single UTF-8 write + flush per batch.
+    """
+
+    def __init__(self, write_batch: Callable[[bytes], None] | None = None) -> None:
+        self._write_batch = write_batch or self._write_stdout_batch
+        self._queue: deque[str] = deque()
+        self._cond = threading.Condition()
+        self._closed = False
+        self._broken = False
+        self._thread: threading.Thread | None = None
+
+    @staticmethod
+    def _write_stdout_batch(data: bytes) -> None:
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write(data)
+            buf.flush()
+            return
+        sys.stdout.write(data.decode("utf-8", errors="replace"))
+        sys.stdout.flush()
+
+    def _ensure_started_locked(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True, name="quartz-acp-stdout")
+        self._thread.start()
+
+    def enqueue(self, line: str) -> None:
+        with self._cond:
+            if self._closed or self._broken:
+                return
+            self._queue.append(line)
+            self._ensure_started_locked()
+            self._cond.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._queue and not self._closed:
+                    self._cond.wait()
+                if not self._queue and self._closed:
+                    return
+                batch = list(self._queue)
+                self._queue.clear()
+            payload = ("\n".join(batch) + "\n").encode("utf-8")
+            try:
+                self._write_batch(payload)
+            except BrokenPipeError, ConnectionResetError, OSError:
+                with self._cond:
+                    self._broken = True
+                    self._queue.clear()
+                return
+            except Exception:
+                logger.debug("ACP stdout writer batch failed", exc_info=True)
+
+    def close(self, timeout: float = 2.0) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+
 @dataclasses.dataclass
 class _SessionSlot:
     runtime: AgentRuntime
     lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
     abort: AbortSignal | None = None
     bg_task: asyncio.Task[None] | None = None
+    wake_signal: asyncio.Event | None = None
     # Signature of the pending-event batch already announced via a
     # `quartz_bg_wake` update; reset once a turn drains the queue.
     bg_wake_signature: tuple[tuple[str, ...], ...] | None = None
@@ -209,14 +305,21 @@ class AcpServer:
         self._model = model
         self._effort = effort
         self._build_runtime = runtime_builder
-        self._write_line = write_line or self._default_write_line
+        if write_line is None:
+            self._writer: _BatchedLineWriter | None = _BatchedLineWriter()
+            self._write_line: Callable[[str], None] = self._writer.enqueue
+        else:
+            self._writer = None
+            self._write_line = write_line
         self._sessions: dict[str, _SessionSlot] = {}
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
+        self._lifecycle_refs: dict[str, int] = {}
         self._tasks: set[asyncio.Task[None]] = set()
 
-    @staticmethod
-    def _default_write_line(line: str) -> None:
-        sys.stdout.write(line + "\n")
-        sys.stdout.flush()
+    def _default_write_line(self, line: str) -> None:
+        if self._writer is None:
+            self._writer = _BatchedLineWriter()
+        self._writer.enqueue(line)
 
     def _send(self, payload: dict[str, Any]) -> None:
         self._write_line(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
@@ -246,6 +349,24 @@ class AcpServer:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
         return cls._wake_dir() / f"{safe}.json"
 
+    def _prepare_wake_payload(
+        self, session_id: str, slot: _SessionSlot, *, pending: bool, next_due: float | None
+    ) -> tuple[Path, dict[str, Any]] | None:
+        state = (pending, next_due)
+        if state == slot.wake_state:
+            return None
+        previous = slot.wake_state
+        slot.wake_state = state
+        if not pending and next_due is None and previous == (False, None):
+            return None  # initial empty state before any cron/event: nothing to record
+        payload = {
+            "session_id": session_id,
+            "pending": pending,
+            "next_due": next_due,
+            "updated_at": time.time(),
+        }
+        return self._wake_file_path(session_id), payload
+
     def _write_wake_file(self, session_id: str, slot: _SessionSlot, *, pending: bool, next_due: float | None) -> None:
         """Persist (pending, next_due) for the gateway's reconciling scan.
 
@@ -253,27 +374,33 @@ class AcpServer:
         wake turn even when this process is dead (next_due passed while down)
         or a push was lost. Written atomically, only when the state changes.
         """
-        state = (pending, next_due)
-        if state == slot.wake_state:
+        prepared = self._prepare_wake_payload(session_id, slot, pending=pending, next_due=next_due)
+        if prepared is None:
             return
-        previous = slot.wake_state
-        slot.wake_state = state
-        if not pending and next_due is None and previous == (False, None):
-            return  # initial empty state before any cron/event: nothing to record
-        payload = {
-            "session_id": session_id,
-            "pending": pending,
-            "next_due": next_due,
-            "updated_at": time.time(),
-        }
+        path, payload = prepared
         try:
-            path = self._wake_file_path(session_id)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp, path)
+            _atomic_write_json(path, payload)
         except Exception:
             logger.debug("ACP wake file write failed for session %s", session_id, exc_info=True)
+
+    async def _write_wake_file_async(
+        self, session_id: str, slot: _SessionSlot, *, pending: bool, next_due: float | None
+    ) -> None:
+        """Offload atomic wake-file writes off the asyncio event loop."""
+        prepared = self._prepare_wake_payload(session_id, slot, pending=pending, next_due=next_due)
+        if prepared is None:
+            return
+        path, payload = prepared
+        try:
+            await asyncio.to_thread(_atomic_write_json, path, payload)
+        except Exception:
+            logger.debug("ACP wake file write failed for session %s", session_id, exc_info=True)
+
+    def notify_wake(self, session_id: str) -> None:
+        """Signal the idle background watcher for *session_id* to re-check state."""
+        slot = self._sessions.get(session_id)
+        if slot is not None and slot.wake_signal is not None:
+            slot.wake_signal.set()
 
     @staticmethod
     def _next_cron_due(kernel: Any) -> float | None:
@@ -292,6 +419,8 @@ class AcpServer:
 
     def _ensure_bg_watcher(self, session_id: str, slot: _SessionSlot) -> None:
         """Start the idle background-event watcher for *slot* if not running."""
+        if slot.wake_signal is None:
+            slot.wake_signal = asyncio.Event()
         if slot.bg_task is not None and not slot.bg_task.done():
             return
         slot.bg_task = asyncio.create_task(self._bg_watcher_loop(session_id, slot))
@@ -315,7 +444,13 @@ class AcpServer:
         While a turn is running this watcher stays silent because the loop
         drains events between iterations.
         """
+        if slot.wake_signal is None:
+            slot.wake_signal = asyncio.Event()
+        wake_signal = slot.wake_signal
+
         while self._sessions.get(session_id) is slot:
+            # Clear before peeking so any notify_wake() during peek/write is preserved.
+            wake_signal.clear()
             kernel = slot.runtime.kernel
             try:
                 peek = getattr(kernel, "peek_events", None)
@@ -324,7 +459,7 @@ class AcpServer:
                 logger.debug("ACP bg watcher peek failed for session %s", session_id, exc_info=True)
                 pending_events = []
             pending = bool(pending_events)
-            self._write_wake_file(session_id, slot, pending=pending, next_due=self._next_cron_due(kernel))
+            await self._write_wake_file_async(session_id, slot, pending=pending, next_due=self._next_cron_due(kernel))
             if not pending:
                 slot.bg_wake_signature = None
             elif not slot.lock.locked():
@@ -347,17 +482,43 @@ class AcpServer:
             try:
                 wait_event = getattr(kernel, "wait_event", None)
                 if callable(wait_event) and not pending:
-                    # Sleep until the first event lands (or timeout). When
-                    # events are already pending, wait_event would return
-                    # instantly, so timer-poll instead until a turn drains it.
-                    await wait_event(timeout=0.25)
-                    await asyncio.sleep(0.01)
+                    wake_task = asyncio.create_task(wake_signal.wait())
+                    ev_task = asyncio.create_task(wait_event(timeout=None))
+                    try:
+                        done, pending_tasks = await asyncio.wait(
+                            {wake_task, ev_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    except asyncio.CancelledError:
+                        for t in (wake_task, ev_task):
+                            if not t.done():
+                                t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await asyncio.gather(wake_task, ev_task, return_exceptions=True)
+                        raise
+                    for t in pending_tasks:
+                        t.cancel()
+                    if pending_tasks:
+                        await asyncio.gather(*pending_tasks, return_exceptions=True)
+                    if ev_task in done and wake_task not in done:
+                        try:
+                            ev_ready = bool(ev_task.result())
+                        except Exception:
+                            ev_ready = False
+                        if not ev_ready:
+                            is_closed = getattr(kernel, "_is_wait_closed", None)
+                            if callable(is_closed) and is_closed():
+                                return
+                            # Avoid tight spin if wait_event returned False without closing.
+                            await wake_signal.wait()
                 else:
-                    await asyncio.sleep(0.25)
+                    # Events are already pending (or kernel has no wait_event):
+                    # sleep until turn end, drain, cron change, or notify_wake().
+                    await wake_signal.wait()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                await asyncio.sleep(0.25)
+                await wake_signal.wait()
 
     def _resolve_cwd(self, params: dict[str, Any]) -> Path:
         raw = str(params.get("cwd") or "").strip()
@@ -388,6 +549,52 @@ class AcpServer:
             "configOptions": [],
         }
 
+    def _spawn_task(self, coro: Any) -> asyncio.Task[None]:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    @contextlib.asynccontextmanager
+    async def _lifecycle_lock(self, session_id: str) -> Any:
+        lock = self._lifecycle_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._lifecycle_locks[session_id] = lock
+        self._lifecycle_refs[session_id] = self._lifecycle_refs.get(session_id, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._lifecycle_refs.get(session_id, 1) - 1
+            if remaining <= 0:
+                self._lifecycle_refs.pop(session_id, None)
+                if self._lifecycle_locks.get(session_id) is lock and not lock.locked():
+                    self._lifecycle_locks.pop(session_id, None)
+            else:
+                self._lifecycle_refs[session_id] = remaining
+
+    def dispatch_message(self, msg: dict[str, Any]) -> None:
+        """Dispatch an incoming JSON-RPC message without head-of-line blocking stdin.
+
+        ``session/cancel`` executes synchronously inline so cancellation is
+        never delayed behind slow ``session/new`` or ``session/load`` calls.
+        All other methods run as tracked tasks in ``self._tasks``.
+        """
+        method = msg.get("method")
+        req_id = msg.get("id")
+        raw_params = msg.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        if not isinstance(method, str):
+            return
+        if method == "session/cancel":
+            self._handle_cancel(params)
+            return
+        if method == "session/prompt":
+            self._spawn_task(self._handle_prompt(req_id, params))
+            return
+        self._spawn_task(self._dispatch_sync_request(req_id, method, params))
+
     async def handle_message(self, msg: dict[str, Any]) -> None:
         method = msg.get("method")
         req_id = msg.get("id")
@@ -401,9 +608,7 @@ class AcpServer:
             return
 
         if method == "session/prompt":
-            task = asyncio.create_task(self._handle_prompt(req_id, params))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._spawn_task(self._handle_prompt(req_id, params))
             return
 
         await self._dispatch_sync_request(req_id, method, params)
@@ -453,18 +658,19 @@ class AcpServer:
         if not sid:
             self._send_error(req_id, -32602, "sessionId is required")
             return
-        existing = self._sessions.get(sid)
-        if existing is not None:
-            self._ensure_bg_watcher(sid, existing)
-            self._send_result(req_id, self._session_payload(existing.runtime))
-            return
-        try:
-            slot = await asyncio.to_thread(self._open_session, self._resolve_cwd(params), resume_id=sid)
-        except SessionNotFoundError as exc:
-            self._send_error(req_id, -32002, str(exc))
-            return
-        self._ensure_bg_watcher(sid, slot)
-        self._send_result(req_id, self._session_payload(slot.runtime))
+        async with self._lifecycle_lock(sid):
+            existing = self._sessions.get(sid)
+            if existing is not None:
+                self._ensure_bg_watcher(sid, existing)
+                self._send_result(req_id, self._session_payload(existing.runtime))
+                return
+            try:
+                slot = await asyncio.to_thread(self._open_session, self._resolve_cwd(params), resume_id=sid)
+            except SessionNotFoundError as exc:
+                self._send_error(req_id, -32002, str(exc))
+                return
+            self._ensure_bg_watcher(sid, slot)
+            self._send_result(req_id, self._session_payload(slot.runtime))
 
     async def _handle_close(self, req_id: Any, params: dict[str, Any]) -> None:
         sid = str(params.get("sessionId") or "").strip()
@@ -473,8 +679,9 @@ class AcpServer:
             self._cancel_bg_watcher(slot)
             if slot.abort is not None:
                 slot.abort.trigger("session closed")
-            with contextlib.suppress(Exception):
-                slot.runtime.kernel.close()
+            async with self._lifecycle_lock(sid):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(slot.runtime.kernel.close)
         self._send_result(req_id, {})
 
     def _handle_cancel(self, params: dict[str, Any]) -> None:
@@ -530,6 +737,7 @@ class AcpServer:
                 return
             finally:
                 slot.abort = None
+                self.notify_wake(sid)
 
             if outcome.status == TurnStatus.ERROR:
                 err_msg = str(outcome.error) if outcome.error else "Turn failed"
@@ -544,11 +752,15 @@ class AcpServer:
         for task in list(self._tasks):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        for slot in list(self._sessions.values()):
+        slots = list(self._sessions.values())
+        self._sessions.clear()
+        for slot in slots:
             self._cancel_bg_watcher(slot)
             with contextlib.suppress(Exception):
-                slot.runtime.kernel.close()
-        self._sessions.clear()
+                await asyncio.to_thread(slot.runtime.kernel.close)
+        if self._writer is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._writer.close)
 
     async def serve_stdio(self) -> None:
         loop = asyncio.get_running_loop()
@@ -568,7 +780,7 @@ class AcpServer:
                 except json.JSONDecodeError:
                     continue
                 if isinstance(msg, dict):
-                    await self.handle_message(msg)
+                    self.dispatch_message(msg)
         finally:
             await self.close()
 

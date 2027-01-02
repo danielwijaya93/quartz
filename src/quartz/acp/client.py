@@ -202,7 +202,7 @@ class AgyAcpClient:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise AcpClientError("ACP agent process is not running")
-        line = (json.dumps(obj, ensure_ascii=False) + chr(10)).encode("utf-8")
+        line = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + chr(10)).encode("utf-8")
         async with self._write_lock:
             try:
                 proc.stdin.write(line)

@@ -293,6 +293,18 @@ class DetachedJobRegistry:
             return True
         return meta.get("session_id") == session_id
 
+    def running_count(self, session_id: str | None = None) -> int:
+        """Count running detached jobs without materializing metadata dicts."""
+        count = 0
+        for job_dir, meta in self._metas():
+            if (
+                self._matches_session(meta, session_id)
+                and not (job_dir / "result.json").is_file()
+                and self._alive(job_dir, meta)
+            ):
+                count += 1
+        return count
+
     def running_detached(self, session_id: str | None = None) -> list[tuple[Path, dict[str, Any]]]:
         """Detached jobs with no ``result.json`` whose supervisor/child is still alive."""
         return [

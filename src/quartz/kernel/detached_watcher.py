@@ -21,7 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
+import errno
 import logging
+import os
+import platform
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -36,8 +41,84 @@ logger = logging.getLogger(__name__)
 __all__ = ["DetachedJobWatchers", "watch_detached_job"]
 
 _MAX_POLL_S = 1.0
+_POST_EXIT_POLL_S = 0.01
+_POST_EXIT_RETRIES = 3
 _DONE_TAIL_LINES = 30
 _DONE_TAIL_CHARS = 4000
+# __NR_pidfd_open is 434 on all common modern Linux ABIs.
+_SYS_PIDFD_OPEN = 434
+_LINUX_PIDFD_SYSCALL_ARCHES = frozenset(
+    {"x86_64", "amd64", "aarch64", "arm64", "armv7l", "riscv64", "ppc64le", "s390x"}
+)
+
+
+def _open_pidfd(pid: int) -> int | None:
+    """Open a Linux pidfd via ``os.pidfd_open`` or ``SYS_pidfd_open`` fallback.
+
+    Some CPython builds (e.g. python-build-standalone) omit ``os.pidfd_open``
+    even on modern Linux kernels that support the syscall natively. Raises
+    ``ProcessLookupError`` if *pid* is gone; returns ``None`` if unsupported.
+    """
+    pidfd_open = getattr(os, "pidfd_open", None)
+    if callable(pidfd_open):
+        try:
+            return int(pidfd_open(pid, 0))
+        except ProcessLookupError:
+            raise
+        except OSError, ValueError:
+            return None
+    if sys.platform != "linux" or platform.machine().lower() not in _LINUX_PIDFD_SYSCALL_ARCHES:
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        ctypes.set_errno(0)
+        fd = int(libc.syscall(_SYS_PIDFD_OPEN, pid, 0))
+    except OSError, AttributeError, ValueError:
+        return None
+    if fd >= 0:
+        return fd
+    err = ctypes.get_errno()
+    if err == errno.ESRCH:
+        raise ProcessLookupError(err, os.strerror(err))
+    return None
+
+
+async def _wait_pid_exit(pid: int) -> bool:
+    """Wait for *pid* to exit using Linux pidfd when available.
+
+    Returns ``True`` when the pidfd became readable (or the PID was already
+    gone), or ``False`` when pidfd is unavailable so the caller falls back to
+    periodic polling.
+    """
+    if pid <= 0:
+        return False
+    try:
+        pidfd = _open_pidfd(pid)
+    except ProcessLookupError:
+        return True
+    if pidfd is None:
+        return False
+    loop = asyncio.get_running_loop()
+    exited: asyncio.Future[bool] = loop.create_future()
+
+    def _on_readable() -> None:
+        if not exited.done():
+            exited.set_result(True)
+
+    try:
+        loop.add_reader(pidfd, _on_readable)
+    except NotImplementedError, OSError, ValueError:
+        with contextlib.suppress(OSError):
+            os.close(pidfd)
+        return False
+    try:
+        await exited
+        return True
+    finally:
+        with contextlib.suppress(Exception):
+            loop.remove_reader(pidfd)
+        with contextlib.suppress(OSError):
+            os.close(pidfd)
 
 
 def _done_event(
@@ -69,47 +150,59 @@ async def watch_detached_job(
     *,
     on_event: Callable[[dict[str, Any]], None],
 ) -> None:
-    """Poll one detached job until it finishes; emit ``bash_done`` once."""
+    """Wait for one detached job to finish and emit ``bash_done`` once."""
     pid = int(meta["pid"])
     command = str(meta.get("command", ""))
     started_at = float(meta.get("started_at") or time.time())
+    pidfd_failed = False
 
     def _emit(event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             on_event(event)
 
+    def _emit_from_result(result: dict[str, Any] | None) -> None:
+        _emit(
+            _done_event(
+                pid=pid,
+                command=command,
+                exit_code=int(result.get("exit_code", -1)) if result is not None else -1,
+                duration=(
+                    float(result.get("duration", 0.0)) if result is not None else max(0.0, time.time() - started_at)
+                ),
+                timed_out=bool(result.get("timed_out", False)) if result is not None else False,
+                tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES),
+            )
+        )
+
     while True:
         try:
             result = DetachedJobRegistry.read_result(job_dir)
             if result is not None:
-                _emit(
-                    _done_event(
-                        pid=pid,
-                        command=command,
-                        exit_code=int(result.get("exit_code", -1)),
-                        duration=float(result.get("duration", 0.0)),
-                        timed_out=bool(result.get("timed_out", False)),
-                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES),
-                    )
-                )
+                _emit_from_result(result)
                 return
             if not DetachedJobRegistry.is_alive(job_dir, meta):
-                result = DetachedJobRegistry.read_result(job_dir)
-                _emit(
-                    _done_event(
-                        pid=pid,
-                        command=command,
-                        exit_code=int(result.get("exit_code", -1)) if result is not None else -1,
-                        duration=(
-                            float(result.get("duration", 0.0))
-                            if result is not None
-                            else max(0.0, time.time() - started_at)
-                        ),
-                        timed_out=bool(result.get("timed_out", False)) if result is not None else False,
-                        tail=DetachedJobRegistry.tail(job_dir, _DONE_TAIL_LINES),
-                    )
-                )
+                _emit_from_result(DetachedJobRegistry.read_result(job_dir))
                 return
+            if not pidfd_failed:
+                waited = await _wait_pid_exit(pid)
+                if waited:
+                    for _ in range(_POST_EXIT_RETRIES):
+                        result = DetachedJobRegistry.read_result(job_dir)
+                        if result is not None:
+                            _emit_from_result(result)
+                            return
+                        if not DetachedJobRegistry.is_alive(job_dir, meta):
+                            await asyncio.sleep(_POST_EXIT_POLL_S)
+                        else:
+                            # Supervisor exited (e.g. SIGKILL) while child is still alive;
+                            # fall back to polling until child finishes or result appears.
+                            pidfd_failed = True
+                            break
+                    if not pidfd_failed:
+                        _emit_from_result(DetachedJobRegistry.read_result(job_dir))
+                        return
+                else:
+                    pidfd_failed = True
         except asyncio.CancelledError:
             raise
         except Exception:

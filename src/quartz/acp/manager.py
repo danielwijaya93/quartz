@@ -86,13 +86,27 @@ def _pick_allow_option(options: Sequence[PermissionOption]) -> str | None:
     return None
 
 
+def _bounded_json_preview(value: Any, limit: int = _SUMMARY_CAP_CHARS) -> str:
+    """Incrementally encode *value* to JSON and stop once *limit* chars are produced."""
+    parts: list[str] = []
+    size = 0
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=str)
+    for chunk in encoder.iterencode(value):
+        parts.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            break
+    return "".join(parts)[:limit]
+
+
 def _summary_text(update: dict[str, Any]) -> str:
     for key in ("rawOutput", "content", "rawInput", "args"):
         value = update.get(key)
         if value is None:
             continue
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-        return text[:_SUMMARY_CAP_CHARS]
+        if isinstance(value, str):
+            return value[:_SUMMARY_CAP_CHARS]
+        return _bounded_json_preview(value, _SUMMARY_CAP_CHARS)
     return ""
 
 
@@ -180,6 +194,7 @@ class AgyManager:
         self._spawn_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._session_locks: dict[str, asyncio.Lock] = {}
+        self._session_lock_refs: dict[str, int] = {}
         self._active_ops = 0
         self._idle_handle: asyncio.TimerHandle | None = None
         self._idle_close_task: asyncio.Task[None] | None = None
@@ -535,6 +550,14 @@ class AgyManager:
         self._touch()
         return handle
 
+    def _cleanup_session_lock_if_idle(self, session_key: str, lock: asyncio.Lock) -> None:
+        if session_key in self._sessions or lock.locked():
+            return
+        if self._session_lock_refs.get(session_key, 0) > 0:
+            return
+        if self._session_locks.get(session_key) is lock:
+            self._session_locks.pop(session_key, None)
+
     def _store_handle(self, handle: AcpSessionHandle, effective: SessionSettings, warnings: tuple[str, ...]) -> None:
         handle.model = effective.model
         handle.thought_level = effective.thought_level
@@ -545,8 +568,8 @@ class AgyManager:
         self._sessions.pop(handle.key, None)
         self._by_session_id.pop(handle.session_id, None)
         lock = self._session_locks.get(handle.key)
-        if lock is not None and not lock.locked():
-            self._session_locks.pop(handle.key, None)
+        if lock is not None:
+            self._cleanup_session_lock_if_idle(handle.key, lock)
         if close_remote and self._client is not None and self._client.is_alive:
             await self._client.close_session(handle.session_id)
 
@@ -574,31 +597,54 @@ class AgyManager:
     ) -> asyncio.Lock:
         lock = self.session_lock(session_key)
         if abort_event is not None and abort_event.is_set():
+            self._cleanup_session_lock_if_idle(session_key, lock)
             raise asyncio.CancelledError()
-        if abort_event is None or not lock.locked():
-            await lock.acquire()
-            return lock
-        acquire_task = asyncio.create_task(lock.acquire())
-        abort_task = asyncio.create_task(abort_event.wait())
-        done, _pending = await asyncio.wait({acquire_task, abort_task}, return_when=asyncio.FIRST_COMPLETED)
-        if acquire_task in done:
+        self._session_lock_refs[session_key] = self._session_lock_refs.get(session_key, 0) + 1
+        released_ref = False
+        try:
+            if abort_event is None or not lock.locked():
+                await lock.acquire()
+                released_ref = True
+                return lock
+            acquire_task = asyncio.create_task(lock.acquire())
+            abort_task = asyncio.create_task(abort_event.wait())
+            done, _pending = await asyncio.wait({acquire_task, abort_task}, return_when=asyncio.FIRST_COMPLETED)
+            if acquire_task in done:
+                abort_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await abort_task
+                released_ref = True
+                return lock
+            # Abort won the race. Cancel the acquisition, but if it still
+            # completed (lock freed concurrently) release what we took so
+            # the lock can never leak into a permanently locked state.
+            acquire_task.cancel()
+            acquired = False
+            with contextlib.suppress(asyncio.CancelledError):
+                acquired = bool(await acquire_task)
             abort_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await abort_task
-            return lock
-        # Abort won the race. Cancel the acquisition, but if it still
-        # completed (lock freed concurrently) release what we took so
-        # the lock can never leak into a permanently locked state.
-        acquire_task.cancel()
-        acquired = False
-        with contextlib.suppress(asyncio.CancelledError):
-            acquired = bool(await acquire_task)
-        abort_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await abort_task
-        if acquired:
-            lock.release()
-        raise asyncio.CancelledError()
+            if acquired:
+                lock.release()
+            raise asyncio.CancelledError()
+        finally:
+            if not released_ref:
+                remaining = self._session_lock_refs.get(session_key, 1) - 1
+                if remaining <= 0:
+                    self._session_lock_refs.pop(session_key, None)
+                    self._cleanup_session_lock_if_idle(session_key, lock)
+                else:
+                    self._session_lock_refs[session_key] = remaining
+
+    def _release_prompt_lock(self, session_key: str, lock: asyncio.Lock) -> None:
+        lock.release()
+        remaining = self._session_lock_refs.get(session_key, 1) - 1
+        if remaining <= 0:
+            self._session_lock_refs.pop(session_key, None)
+            self._cleanup_session_lock_if_idle(session_key, lock)
+        else:
+            self._session_lock_refs[session_key] = remaining
 
     async def run_turn(
         self,
@@ -630,7 +676,7 @@ class AgyManager:
                     handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
                 )
             finally:
-                lock.release()
+                self._release_prompt_lock(session_key, lock)
 
     async def prompt(
         self,
@@ -658,7 +704,7 @@ class AgyManager:
                     handle, blocks, timeout=timeout, abort_event=abort_event, on_update=on_update
                 )
             finally:
-                lock.release()
+                self._release_prompt_lock(handle.key, lock)
 
     async def _execute_prompt_locked(
         self,
