@@ -438,9 +438,19 @@ func SaveCredentials(path string, creds []StoredCredential) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, ".creds-*.tmp")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if _, err := f.Write(payload); err != nil {
@@ -457,9 +467,7 @@ func SaveCredentials(path string, creds []StoredCredential) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
+	cleanup = false
 	df, err := os.Open(dir)
 	if err == nil {
 		_ = df.Sync()
