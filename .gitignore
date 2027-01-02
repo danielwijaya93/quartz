@@ -20,6 +20,9 @@ wheels/
 Screenshot_*.jpg
 Screenshot_*.png
 
+# Visual inventory (regenerable local artifacts; not tracked in git)
+docs/visual-inventory/
+
 # Scratch commit messages
 .commit-msg.txt
 
