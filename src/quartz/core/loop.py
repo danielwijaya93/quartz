@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import json
 import logging
 import random
@@ -18,12 +17,14 @@ from quartz.core.compact import (
     DEFAULT_KEEP_RECENT_TOKENS,
     CompactionReason,
     CompactionResult,
+    StripCache,
+    _WireMessages,
     compact_messages,
     estimate_context_tokens,
-    strip_reasoning,
+    prepare_wire_messages,
 )
 from quartz.core.events import NO_OBSERVER, TurnObserver
-from quartz.core.images import MediaAttachment, prune_old_media
+from quartz.core.images import MediaAttachment
 from quartz.core.meter import meter_message
 from quartz.core.pricing import TurnUsage, lookup_pricing
 from quartz.core.progress import ProgressCheckpointer, announced_to_user
@@ -156,7 +157,7 @@ def _completion_to_dict(result: CompletionResult) -> ChatMessage:
     if result.reasoning_content:
         out["reasoning_content"] = result.reasoning_content
     if result.reasoning_details:
-        out["reasoning_details"] = copy.deepcopy(result.reasoning_details)
+        out["reasoning_details"] = result.reasoning_details
     if result.tool_calls:
         tc_list: list[ToolCallDict] = []
         for tc in result.tool_calls:
@@ -1041,6 +1042,7 @@ async def agent_loop(
     overflow_recoveries = 0
     loop_step = 0
     pending_meter: Mapping[str, Any] | None = None
+    strip_cache: StripCache = {}
     active_usage = usage_stats if usage_stats is not None else TurnUsage()
     known_cost = lookup_pricing(model) is not None
     raw_sid = getattr(todo_sink, "id", None) or getattr(observer, "session_id", None)
@@ -1072,11 +1074,14 @@ async def agent_loop(
                 )
                 if new_tokens is not None:
                     last_prompt_tokens, measured_count = new_tokens, len(messages)
+                strip_cache.clear()
             if (update_request := progress.take(user_was_told=announced_to_user(messages))) is not None:
                 messages.append(update_request)
 
-            wire_messages = strip_reasoning(prune_old_media(messages))
-            full_messages: list[Mapping[str, Any]] = [{"role": "system", "content": system_prompt}, *wire_messages]
+            wire_messages = prepare_wire_messages(messages, strip_cache=strip_cache)
+            full_messages: list[Mapping[str, Any]] = _WireMessages(
+                [{"role": "system", "content": system_prompt}, *wire_messages]
+            )
             if pending_meter is not None:
                 if update_request is not None and len(full_messages) >= 2:
                     full_messages.insert(-1, pending_meter)
@@ -1110,6 +1115,7 @@ async def agent_loop(
                 )
                 if new_tokens is not None:
                     last_prompt_tokens, measured_count = new_tokens, len(messages)
+                strip_cache.clear()
                 if forced.reason is not CompactionReason.SUMMARIZED:
                     raise
                 continue

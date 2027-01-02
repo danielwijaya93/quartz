@@ -194,11 +194,102 @@ def estimate_context_tokens(messages: list[dict[str, Any]]) -> int:
     return sum(message_tokens(message) for message in messages)
 
 
+class _WireMessages(list[Any]):
+    """List already stripped of display-only ``reasoning`` and pruned of old media."""
+
+    _quartz_wire_clean = True
+
+
+type StripCache = dict[int, tuple[dict[str, Any], dict[str, Any]]]
+
+
+def _strip_reasoning_dict(
+    msg: dict[str, Any],
+    strip_cache: StripCache | None,
+) -> dict[str, Any]:
+    if strip_cache is not None:
+        cached = strip_cache.get(id(msg))
+        if cached is not None and cached[0] is msg:
+            return cached[1]
+    cleaned = dict(msg)
+    del cleaned["reasoning"]
+    if strip_cache is not None:
+        strip_cache[id(msg)] = (msg, cleaned)
+    return cleaned
+
+
 def strip_reasoning(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return copies without ``reasoning`` (display-only field; never sent to models)."""
-    if not any("reasoning" in m for m in messages):
-        return messages
-    return [{k: v for k, v in m.items() if k != "reasoning"} for m in messages]
+    """Return messages without ``reasoning`` (display-only field; never sent to models).
+
+    Only allocates a new list or dict when a message actually contains ``reasoning``;
+    clean message dicts are reused by reference without copying.
+    """
+    out: list[dict[str, Any]] | None = None
+    for idx, m in enumerate(messages):
+        if "reasoning" not in m:
+            if out is not None:
+                out.append(m)
+            continue
+        if out is None:
+            out = messages[:idx]
+        cleaned = dict(m)
+        del cleaned["reasoning"]
+        out.append(cleaned)
+    return out if out is not None else messages
+
+
+def prepare_wire_messages(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent: int = 2,
+    strip_cache: StripCache | None = None,
+) -> list[dict[str, Any]]:
+    """Single-pass wire normalization: prune old media and strip display-only ``reasoning``.
+
+    Only copies the outer list/dicts for messages that actually need stripping or
+    media omission. When ``strip_cache`` is supplied, previously stripped dicts
+    are reused across turns without reallocating (identity-checked against ``id``
+    reuse after compaction/GC).
+    """
+    media_positions: list[tuple[int, int, str]] = []
+    out: list[dict[str, Any]] | None = None
+    for idx, msg in enumerate(messages):
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part_idx, part in enumerate(content):
+                if isinstance(part, dict):
+                    mod = media_part_modality(part)
+                    if mod is not None:
+                        media_positions.append((idx, part_idx, mod))
+        if "reasoning" in msg:
+            if out is None:
+                out = messages[:idx]
+            out.append(_strip_reasoning_dict(msg, strip_cache))
+        elif out is not None:
+            out.append(msg)
+
+    if len(media_positions) <= keep_recent:
+        return out if out is not None else messages
+
+    cutoff = len(media_positions) - max(0, keep_recent)
+    to_omit: dict[tuple[int, int], str] = {(m, p): mod for m, p, mod in media_positions[:cutoff]}
+    omit_msgs = {m for m, _ in to_omit}
+    result = out if out is not None else list(messages)
+    for msg_idx in omit_msgs:
+        msg = result[msg_idx]
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        new_parts = [
+            {"type": "text", "text": f"[omitted older {to_omit[(msg_idx, part_idx)]}]"}
+            if (msg_idx, part_idx) in to_omit
+            else part
+            for part_idx, part in enumerate(content)
+        ]
+        updated = dict(msg)
+        updated["content"] = new_parts
+        result[msg_idx] = updated
+    return result
 
 
 def _keep_boundary(messages: list[dict[str, Any]], keep_recent_tokens: int) -> int:

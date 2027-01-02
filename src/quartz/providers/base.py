@@ -7,7 +7,7 @@ import copy
 import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypeGuard, cast
 
 from quartz.errors import ProviderError, is_context_overflow, provider_error
 
@@ -54,6 +54,7 @@ class ReasoningContentDelta:
 @dataclasses.dataclass
 class ReasoningDetailsDelta:
     details: list[dict[str, Any]]
+    owned: bool = dataclasses.field(default=False, repr=False, compare=False)
 
 
 @dataclasses.dataclass
@@ -140,12 +141,9 @@ def _coerce_error_status(err: dict[str, Any], serialized: str) -> int:
     return 500
 
 
-def _parse_sse_frame(data_lines: list[str], *, provider: str) -> dict[str, Any] | None:
-    """Parse one flushed SSE data frame; return None on [DONE] or empty."""
-    data_str = "\n".join(data_lines).strip()
-    if not data_str:
-        return None
-    if data_str == "[DONE]":
+def _parse_sse_data_str(data_str: str, *, provider: str) -> dict[str, Any] | None:
+    """Parse one already-joined, stripped SSE data string; return None on [DONE] or empty."""
+    if not data_str or data_str == "[DONE]":
         return None
     try:
         payload = json.loads(data_str)
@@ -156,21 +154,28 @@ def _parse_sse_frame(data_lines: list[str], *, provider: str) -> dict[str, Any] 
             detail=data_str[:500],
         ) from exc
 
-    if isinstance(payload, dict) and payload.get("error") is not None:
-        err = payload["error"]
-        if isinstance(err, dict):
-            serialized = json.dumps(err)
-            code = _coerce_error_status(err, serialized)
-            raise provider_error(provider, code, serialized)
-        raise provider_error(provider, 500, str(err))
-
     if not isinstance(payload, dict):
         raise ProviderError(
             f"{provider} sent non-object SSE payload",
             provider=provider,
             detail=data_str[:500],
         )
+
+    err = payload.get("error")
+    if err is not None:
+        if isinstance(err, dict):
+            serialized = json.dumps(err)
+            code = _coerce_error_status(err, serialized)
+            raise provider_error(provider, code, serialized)
+        raise provider_error(provider, 500, str(err))
+
     return payload
+
+
+def _parse_sse_frame(data_lines: list[str], *, provider: str) -> dict[str, Any] | None:
+    """Parse one flushed SSE data frame; return None on [DONE] or empty."""
+    data_str = data_lines[0].strip() if len(data_lines) == 1 else "\n".join(data_lines).strip()
+    return _parse_sse_data_str(data_str, provider=provider)
 
 
 def _feed_sse_line(
@@ -183,14 +188,19 @@ def _feed_sse_line(
     if isinstance(raw_line, bytes):
         raw_line = raw_line.decode("utf-8", errors="replace")
     line = raw_line.rstrip("\r\n")
-    if line == "":
-        if data_lines:
-            frame = list(data_lines)
+    if not line:
+        if not data_lines:
+            return False, None
+        if len(data_lines) == 1:
+            data_str = data_lines.pop().strip()
+        else:
+            data_str = "\n".join(data_lines).strip()
             data_lines.clear()
-            if "\n".join(frame).strip() == "[DONE]":
-                return True, None
-            return False, _parse_sse_frame(frame, provider=provider)
-        return False, None
+        if not data_str:
+            return False, None
+        if data_str == "[DONE]":
+            return True, None
+        return False, _parse_sse_data_str(data_str, provider=provider)
     if line.startswith(":"):
         return False, None
     if line.startswith("data:"):
@@ -209,9 +219,8 @@ def _flush_sse_lines(
     """Flush any trailing buffered SSE lines at EOF."""
     if not data_lines:
         return None
-    if "\n".join(data_lines).strip() == "[DONE]":
-        return None
-    return _parse_sse_frame(data_lines, provider=provider)
+    data_str = data_lines[0].strip() if len(data_lines) == 1 else "\n".join(data_lines).strip()
+    return _parse_sse_data_str(data_str, provider=provider)
 
 
 async def aiter_sse_events(
@@ -303,44 +312,12 @@ def _same_nonempty_str(a: Any, b: Any) -> bool | None:
     return None
 
 
-def _find_matching_detail(
-    items: list[dict[str, Any]],
-    detail: dict[str, Any],
-    *,
-    single_item_delta: bool,
-    prior_count: int,
-) -> dict[str, Any] | None:
-    detail_id = detail.get("id")
-    if isinstance(detail_id, str) and detail_id:
-        for existing in reversed(items):
-            if existing.get("id") == detail_id:
-                return existing
+def _is_nonempty_str(val: Any) -> TypeGuard[str]:
+    return isinstance(val, str) and bool(val)
 
-    detail_idx = detail.get("index")
-    if isinstance(detail_idx, int) and not isinstance(detail_idx, bool):
-        detail_type = detail.get("type")
-        for existing in reversed(items):
-            if existing.get("index") != detail_idx:
-                continue
-            if _same_nonempty_str(existing.get("id"), detail_id) is False:
-                continue
-            if _same_nonempty_str(existing.get("type"), detail_type) is False:
-                continue
-            return existing
-        return None
 
-    detail_type = detail.get("type")
-    if single_item_delta and prior_count > 0 and detail_type in ("reasoning.text", "reasoning.summary"):
-        tail = items[prior_count - 1]
-        tail_idx = tail.get("index")
-        tail_id = tail.get("id")
-        if (
-            tail.get("type") == detail_type
-            and not (isinstance(tail_id, str) and tail_id)
-            and not (isinstance(tail_idx, int) and not isinstance(tail_idx, bool))
-        ):
-            return tail
-    return None
+def _is_valid_index(val: Any) -> TypeGuard[int]:
+    return isinstance(val, int) and not isinstance(val, bool)
 
 
 def _clone_value(val: Any) -> Any:
@@ -353,6 +330,8 @@ def _merge_reasoning_detail(
     target: dict[str, Any],
     delta: dict[str, Any],
     append_bufs: dict[str, list[str]] | None = None,
+    *,
+    take_ownership: bool = False,
 ) -> None:
     for key, val in delta.items():
         if key in _REASONING_APPEND_KEYS:
@@ -373,9 +352,9 @@ def _merge_reasoning_detail(
             else:
                 if append_bufs is not None:
                     append_bufs.pop(key, None)
-                target[key] = _clone_value(val)
+                target[key] = val if take_ownership else _clone_value(val)
         elif val is not None or key not in target:
-            target[key] = _clone_value(val)
+            target[key] = val if take_ownership else _clone_value(val)
 
 
 class ReasoningDetailsAccumulator:
@@ -384,42 +363,168 @@ class ReasoningDetailsAccumulator:
     def __init__(self) -> None:
         self._items: list[dict[str, Any]] = []
         self._append_bufs: dict[int, dict[str, list[str]]] = {}
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._by_index: dict[int, list[dict[str, Any]]] = {}
+        self._by_index_no_id: dict[int, list[dict[str, Any]]] = {}
+        self._by_index_type: dict[tuple[int, str], tuple[int, dict[str, Any]]] = {}
+        self._last_untyped_seq: dict[int, int] = {}
+        self._item_seq: dict[int, int] = {}
+        self._next_seq = 0
+
+    def _reset_indexes(self) -> None:
+        self._append_bufs.clear()
+        self._by_id.clear()
+        self._by_index.clear()
+        self._by_index_no_id.clear()
+        self._by_index_type.clear()
+        self._last_untyped_seq.clear()
+        self._item_seq.clear()
+        self._next_seq = 0
 
     def clear(self) -> None:
         self._items.clear()
-        self._append_bufs.clear()
+        self._reset_indexes()
 
-    def extend(self, details: Sequence[dict[str, Any]]) -> None:
+    def _index_new_item(self, item: dict[str, Any]) -> None:
+        seq = self._next_seq
+        self._next_seq = seq + 1
+        self._item_seq[id(item)] = seq
+        detail_id = item.get("id")
+        has_id = _is_nonempty_str(detail_id)
+        if has_id:
+            self._by_id[detail_id] = item
+        detail_idx = item.get("index")
+        if not _is_valid_index(detail_idx):
+            return
+        self._by_index.setdefault(detail_idx, []).append(item)
+        if not has_id:
+            self._by_index_no_id.setdefault(detail_idx, []).append(item)
+        detail_type = item.get("type")
+        if _is_nonempty_str(detail_type):
+            self._by_index_type[(detail_idx, detail_type)] = (seq, item)
+        else:
+            self._last_untyped_seq[detail_idx] = seq
+
+    def _update_item_indexes(
+        self,
+        item: dict[str, Any],
+        old_id: Any,
+        old_idx: Any,
+        old_type: Any,
+    ) -> None:
+        seq = self._item_seq.get(id(item), self._next_seq)
+        new_id = item.get("id")
+        new_idx = item.get("index")
+        new_type = item.get("type")
+        if new_id != old_id and _is_nonempty_str(new_id):
+            self._by_id[new_id] = item
+        if not _is_valid_index(new_idx):
+            return
+        if new_idx != old_idx:
+            self._by_index.setdefault(new_idx, []).append(item)
+            if not _is_nonempty_str(new_id):
+                self._by_index_no_id.setdefault(new_idx, []).append(item)
+        if _is_nonempty_str(new_type):
+            key = (new_idx, new_type)
+            prev = self._by_index_type.get(key)
+            if prev is None or seq >= prev[0]:
+                self._by_index_type[key] = (seq, item)
+        elif seq > self._last_untyped_seq.get(new_idx, -1):
+            self._last_untyped_seq[new_idx] = seq
+
+    def _find_target(
+        self,
+        detail: dict[str, Any],
+        *,
+        single_item_delta: bool,
+        prior_count: int,
+    ) -> dict[str, Any] | None:
+        detail_id = detail.get("id")
+        has_id = _is_nonempty_str(detail_id)
+        if has_id:
+            hit = self._by_id.get(detail_id)
+            if hit is not None:
+                return hit
+
+        detail_idx = detail.get("index")
+        if _is_valid_index(detail_idx):
+            detail_type = detail.get("type")
+            has_type = _is_nonempty_str(detail_type)
+            if not has_id:
+                if not has_type:
+                    bucket = self._by_index.get(detail_idx)
+                    return bucket[-1] if bucket else None
+                typed = self._by_index_type.get((detail_idx, detail_type))
+                if typed is not None and typed[0] > self._last_untyped_seq.get(detail_idx, -1):
+                    return typed[1]
+                bucket = self._by_index.get(detail_idx)
+                if not bucket:
+                    return None
+                for existing in reversed(bucket):
+                    if _same_nonempty_str(existing.get("type"), detail_type) is not False:
+                        return existing
+                return None
+            bucket = self._by_index_no_id.get(detail_idx)
+            if not bucket:
+                return None
+            for existing in reversed(bucket):
+                if _is_nonempty_str(existing.get("id")):
+                    continue
+                if _same_nonempty_str(existing.get("type"), detail_type) is not False:
+                    return existing
+            return None
+
+        detail_type = detail.get("type")
+        if single_item_delta and prior_count > 0 and detail_type in ("reasoning.text", "reasoning.summary"):
+            tail = self._items[prior_count - 1]
+            if (
+                tail.get("type") == detail_type
+                and not _is_nonempty_str(tail.get("id"))
+                and not _is_valid_index(tail.get("index"))
+            ):
+                return tail
+        return None
+
+    def extend(self, details: Sequence[dict[str, Any]], *, take_ownership: bool = False) -> None:
         prior_count = len(self._items)
         single_item = len(details) == 1
         for detail in details:
             if not isinstance(detail, dict):
                 continue
-            target = _find_matching_detail(
-                self._items,
+            target = self._find_target(
                 detail,
                 single_item_delta=single_item,
                 prior_count=prior_count,
             )
             if target is None:
-                self._items.append({k: _clone_value(v) for k, v in detail.items()})
+                item = detail if take_ownership else {k: _clone_value(v) for k, v in detail.items()}
+                self._items.append(item)
+                self._index_new_item(item)
             else:
+                old_id = target.get("id")
+                old_idx = target.get("index")
+                old_type = target.get("type")
                 bufs = self._append_bufs.setdefault(id(target), {})
-                _merge_reasoning_detail(target, detail, append_bufs=bufs)
+                _merge_reasoning_detail(target, detail, append_bufs=bufs, take_ownership=take_ownership)
+                if target.get("id") != old_id or target.get("index") != old_idx or target.get("type") != old_type:
+                    self._update_item_indexes(target, old_id, old_idx, old_type)
 
     def build(self) -> list[dict[str, Any]] | None:
         if not self._items:
             return None
-        items: list[dict[str, Any]] = []
-        for raw in self._items:
-            item = {k: _clone_value(v) for k, v in raw.items()}
-            bufs = self._append_bufs.get(id(raw))
-            if bufs:
-                for key, parts in bufs.items():
-                    item[key] = "".join(parts)
-            items.append(item)
-        if all(isinstance(item.get("index"), int) and not isinstance(item.get("index"), bool) for item in items):
+        items = self._items
+        append_bufs = self._append_bufs
+        if append_bufs:
+            for raw in items:
+                bufs = append_bufs.get(id(raw))
+                if bufs:
+                    for key, parts in bufs.items():
+                        raw[key] = "".join(parts)
+        if len(items) > 1 and all(_is_valid_index(item.get("index")) for item in items):
             items.sort(key=lambda item: int(item["index"]))
+        # Transfer ownership cleanly so callers cannot mutate accumulator state.
+        self._items = []
+        self._reset_indexes()
         return items
 
 
@@ -456,7 +561,7 @@ class _CompletionAccumulator:
             if event.text:
                 self.reasoning_content_parts.append(event.text)
         elif isinstance(event, ReasoningDetailsDelta):
-            self.reasoning_details_acc.extend(event.details)
+            self.reasoning_details_acc.extend(event.details, take_ownership=event.owned)
         elif isinstance(event, ToolCallDelta):
             entry = self.tc_acc.setdefault(
                 event.index,
