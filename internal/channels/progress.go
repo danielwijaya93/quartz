@@ -207,6 +207,20 @@ func WatchApprovalAfterTurn(
 	if statusClient == nil || strings.TrimSpace(rfcMsgID) == "" || strings.TrimSpace(reqID) == "" {
 		return
 	}
+	go watchApprovalAfterTurn(ctx, statusClient, rfcMsgID, reqID, sudoStatusFn, onResolved)
+}
+
+func watchApprovalAfterTurn(
+	ctx context.Context,
+	statusClient *StatusClient,
+	rfcMsgID string,
+	reqID string,
+	sudoStatusFn func(string) (map[string]any, error),
+	onResolved func(reqID string, res map[string]any),
+) {
+	if statusClient == nil || strings.TrimSpace(rfcMsgID) == "" || strings.TrimSpace(reqID) == "" {
+		return
+	}
 	if sudoStatusFn == nil {
 		sudoStatusFn = func(id string) (map[string]any, error) {
 			return sudo.IPCCall(sudo.DefaultReqSock, map[string]any{
@@ -215,42 +229,40 @@ func WatchApprovalAfterTurn(
 			}, 3*time.Second)
 		}
 	}
-	go func() {
-		watchCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
-		defer cancel()
-		ticker := time.NewTicker(defaultSudoPollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-watchCtx.Done():
-				return
-			case <-ticker.C:
-				res, err := sudoStatusFn(reqID)
-				if err != nil || res == nil {
-					continue
+	watchCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(defaultSudoPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-watchCtx.Done():
+			return
+		case <-ticker.C:
+			res, err := sudoStatusFn(reqID)
+			if err != nil || res == nil {
+				continue
+			}
+			st, _ := res["status"].(string)
+			ok, hasOK := res["ok"].(bool)
+			if (st != "" && st != "pending") || (hasOK && !ok) {
+				if err := statusClient.DeleteProgress(context.Background(), rfcMsgID); err != nil {
+					log.Printf("channels: post-approval delete progress failed for %s: %v", rfcMsgID, err)
 				}
-				st, _ := res["status"].(string)
-				ok, hasOK := res["ok"].(bool)
-				if (st != "" && st != "pending") || (hasOK && !ok) {
-					if err := statusClient.DeleteProgress(context.Background(), rfcMsgID); err != nil {
-						log.Printf("channels: post-approval delete progress failed for %s: %v", rfcMsgID, err)
-					}
-					if onResolved != nil {
-						onResolved(reqID, res)
-						return
-					}
-					nextStatus := "qz-done"
-					if st == "denied" || st == "expired" || st == "failed" {
-						nextStatus = "qz-error"
-					}
-					if err := statusClient.SetStatus(context.Background(), rfcMsgID, nextStatus); err != nil {
-						log.Printf("channels: post-approval set status %s failed for %s: %v", nextStatus, rfcMsgID, err)
-					}
+				if onResolved != nil {
+					onResolved(reqID, res)
 					return
 				}
+				nextStatus := "qz-done"
+				if st == "denied" || st == "expired" || st == "failed" {
+					nextStatus = "qz-error"
+				}
+				if err := statusClient.SetStatus(context.Background(), rfcMsgID, nextStatus); err != nil {
+					log.Printf("channels: post-approval set status %s failed for %s: %v", nextStatus, rfcMsgID, err)
+				}
+				return
 			}
 		}
-	}()
+	}
 }
 
 // Close stops all timers and background watchers and waits for any in-flight

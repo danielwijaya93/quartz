@@ -13,6 +13,7 @@ type ClientError struct {
 	Message string
 	Code    *int
 	Data    any
+	Err     error
 }
 
 func (e *ClientError) Error() string {
@@ -21,6 +22,8 @@ func (e *ClientError) Error() string {
 	}
 	return e.Message
 }
+
+func (e *ClientError) Unwrap() error { return e.Err }
 
 // PermissionPolicy defines master switches per ACP v1 tool-call kind for non-interactive replies.
 // Unknown kinds are always rejected.

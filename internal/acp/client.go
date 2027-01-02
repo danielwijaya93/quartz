@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -82,6 +83,8 @@ type Client struct {
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	stdin                  io.WriteCloser
+	stdout                 io.ReadCloser
+	stderr                 io.ReadCloser
 	alive                  bool
 	readerDone             chan struct{}
 	stderrDone             chan struct{}
@@ -209,6 +212,8 @@ func (c *Client) Start(ctx context.Context) error {
 	c.mu.Lock()
 	c.cmd = cmd
 	c.stdin = stdin
+	c.stdout = stdout
+	c.stderr = stderr
 	c.alive = true
 	c.readerDone = readerDone
 	c.stderrDone = stderrDone
@@ -230,8 +235,12 @@ func (c *Client) Close() error {
 	c.closed = true
 	cmd := c.cmd
 	stdin := c.stdin
+	stdout := c.stdout
+	stderr := c.stderr
 	c.cmd = nil
 	c.stdin = nil
+	c.stdout = nil
+	c.stderr = nil
 	c.alive = false
 	readerDone := c.readerDone
 	stderrDone := c.stderrDone
@@ -273,12 +282,51 @@ func (c *Client) Close() error {
 		}
 	}
 
-	if readerDone != nil {
-		<-readerDone
+	// Close stdout/stderr pipe read ends if a detached grandchild still holds
+	// the write ends open so readerDone/stderrDone cannot hang Close().
+	closedPipes := false
+	closeStuckPipes := func() {
+		if closedPipes {
+			return
+		}
+		closedPipes = true
+		if stdout != nil {
+			_ = stdout.Close()
+		}
+		if stderr != nil {
+			_ = stderr.Close()
+		}
 	}
-	if stderrDone != nil {
-		<-stderrDone
+	waitDoneOrClose := func(ch <-chan struct{}, deadline time.Time) {
+		if ch == nil {
+			return
+		}
+		if rem := time.Until(deadline); rem > 0 {
+			t := time.NewTimer(rem)
+			select {
+			case <-ch:
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		} else {
+			select {
+			case <-ch:
+				return
+			default:
+			}
+		}
+		closeStuckPipes()
+		t := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ch:
+			t.Stop()
+		case <-t.C:
+		}
 	}
+	pipeDeadline := time.Now().Add(200 * time.Millisecond)
+	waitDoneOrClose(readerDone, pipeDeadline)
+	waitDoneOrClose(stderrDone, pipeDeadline)
 	c.wg.Wait()
 	return nil
 }
@@ -308,8 +356,12 @@ func (c *Client) stderrLoop(r io.Reader, done chan struct{}) {
 }
 
 func (c *Client) readLoop(r io.Reader, done chan struct{}, cmd *exec.Cmd) {
+	var exitErr error
 	defer func() {
-		c.failPending(&ClientError{Message: "ACP agent process ended unexpectedly"})
+		if exitErr == nil {
+			exitErr = &ClientError{Message: "ACP agent process ended unexpectedly"}
+		}
+		c.failPending(exitErr)
 		c.mu.Lock()
 		if c.cmd == cmd {
 			c.alive = false
@@ -330,6 +382,15 @@ func (c *Client) readLoop(r io.Reader, done chan struct{}, cmd *exec.Cmd) {
 			continue
 		}
 		c.dispatch(msg)
+	}
+	if err := sc.Err(); err != nil {
+		c.mu.Lock()
+		wasClosed := c.closed
+		c.mu.Unlock()
+		if !wasClosed {
+			log.Printf("acp: readLoop scanner error: %v", err)
+		}
+		exitErr = &ClientError{Message: fmt.Sprintf("ACP reader error: %v", err), Err: err}
 	}
 }
 

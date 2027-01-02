@@ -174,14 +174,22 @@ func domainOf(address string) string {
 	return addr
 }
 
-func headerValue(headers map[string]string, name string) (string, bool) {
+func headerValueRaw(headers map[string]string, name string) (string, bool) {
 	target := strings.ToLower(name)
 	for k, v := range headers {
 		if strings.ToLower(k) == target {
-			return strings.ToLower(strings.TrimSpace(v)), true
+			return strings.TrimSpace(v), true
 		}
 	}
 	return "", false
+}
+
+func headerValue(headers map[string]string, name string) (string, bool) {
+	v, ok := headerValueRaw(headers, name)
+	if !ok {
+		return "", false
+	}
+	return strings.ToLower(v), true
 }
 
 func isAutoMessage(sender string, headers map[string]string) string {

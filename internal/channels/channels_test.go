@@ -5,7 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1152,5 +1155,128 @@ func TestGatewayWakeScanDueWakesCapsBatch(t *testing.T) {
 		if !req.Message.BackgroundWake {
 			t.Fatalf("scan turn not marked BackgroundWake: %+v", req.Message)
 		}
+	}
+}
+
+func TestGatewayMixedCaseMessageIDHeader(t *testing.T) {
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "status.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var mu sync.Mutex
+	var gotIDs []string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+				if id, ok := body["rfc_message_id"].(string); ok && id != "" {
+					mu.Lock()
+					gotIDs = append(gotIDs, id)
+					mu.Unlock()
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(dir, "channels.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress: "quartz@example.internal",
+		Allowlist:   []string{"alice@example.com"},
+		RequireAuth: true,
+	})
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		return TurnResponse{SessionID: "sess-hdr", Text: "ok"}, nil
+	}
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{Cwd: dir})
+	gw.statusClient = NewStatusClient(sockPath)
+
+	const wantID = "<MixedCase-123@Example.COM>"
+	msg := jmap.InboundMessage{
+		Channel:         "email",
+		ThreadID:        "T-hdr",
+		MessageID:       "M-hdr-1",
+		Sender:          "alice@example.com",
+		Text:            "hello",
+		IsAuthenticated: true,
+		Headers: map[string]string{
+			"Message-ID": wantID,
+		},
+	}
+	if err := gw.HandleInbound(context.Background(), msg); err != nil {
+		t.Fatalf("HandleInbound: %v", err)
+	}
+	gw.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotIDs) == 0 {
+		t.Fatalf("expected status client to receive rfc_message_id %q, got none", wantID)
+	}
+	for _, id := range gotIDs {
+		if id != wantID {
+			t.Fatalf("got rfc_message_id %q, want %q", id, wantID)
+		}
+	}
+}
+
+type blockingAckTransport struct {
+	*mockTransport
+	ackStarted  chan struct{}
+	ackCanceled chan struct{}
+	once        sync.Once
+}
+
+func (b *blockingAckTransport) SendReply(ctx context.Context, _ jmap.OutboundReply) (*string, error) {
+	b.once.Do(func() { close(b.ackStarted) })
+	<-ctx.Done()
+	close(b.ackCanceled)
+	return nil, ctx.Err()
+}
+
+func TestGatewayStopAckCancelsInFlightSendReply(t *testing.T) {
+	bt := &blockingAckTransport{
+		mockTransport: newMockTransport("quartz@example.internal"),
+		ackStarted:    make(chan struct{}),
+		ackCanceled:   make(chan struct{}),
+	}
+	gw := NewGateway(bt, nil, nil, nil, GatewayConfig{AckAfter: 10 * time.Millisecond})
+
+	stopAck := gw.startAckTimer(context.Background(), "T-ack", "M-ack-1", "alice@example.com", "subj", "sess-ack")
+
+	select {
+	case <-bt.ackStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ack SendReply did not start")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		stopAck()
+		close(done)
+	}()
+
+	select {
+	case <-bt.ackCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopAck did not cancel in-flight SendReply context")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopAck did not return promptly after canceling SendReply")
 	}
 }

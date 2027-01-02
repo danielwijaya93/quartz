@@ -280,6 +280,7 @@ func checkJMAPTransport(
 		VerifyTLS:          verifyTLS,
 		InsecureSkipVerify: !verifyTLS,
 	})
+	defer client.Close()
 	session, err := client.DiscoverSession(callCtx)
 	if err != nil {
 		report.Add("jmap_session", StatusFail,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1030,5 +1031,99 @@ func TestTurnAccumulatorCollectsAttachmentsFromMeta(t *testing.T) {
 	}
 	if atts[1].Path != "/tmp/b.txt" || atts[1].Filename != "b.txt" {
 		t.Fatalf("atts[1] = %+v, want /tmp/b.txt with basename filename", atts[1])
+	}
+}
+
+func TestClientCloseUnblocksDetachedGrandchildPipes(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	// Spawn a child that forks a detached grandchild in a new session holding
+	// stdout/stderr open. Write the PID from inside the detached session so
+	// Close() only runs after setsid() has moved it out of the parent's pgid.
+	script := fmt.Sprintf(`setsid sh -c 'echo $$ > %q; exec sleep 30' & sleep 0.5`, pidFile)
+	client := NewClient([]string{"sh", "-c", script})
+	if err := client.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	// Wait until the detached grandchild has written its PID file.
+	var grandchildPID int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				grandchildPID = pid
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if grandchildPID == 0 {
+		t.Fatal("detached grandchild did not write pid file")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Close()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Client.Close() hung on inherited stdout/stderr pipes held by grandchild")
+	}
+}
+
+type endlessBytesReader struct {
+	remaining int
+}
+
+func (r *endlessBytesReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, errors.New("unexpected EOF")
+	}
+	n := len(p)
+	if n > r.remaining {
+		n = r.remaining
+	}
+	for i := 0; i < n; i++ {
+		p[i] = 'x'
+	}
+	r.remaining -= n
+	return n, nil
+}
+
+func TestClientReadLoopPropagatesErrTooLong(t *testing.T) {
+	c := NewClient([]string{"unused"})
+	ch := make(chan rpcResponse, 1)
+	c.mu.Lock()
+	c.pending["1"] = ch
+	c.mu.Unlock()
+
+	done := make(chan struct{})
+	go c.readLoop(&endlessBytesReader{remaining: maxReadLineBytes + 1024}, done, nil)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readLoop did not exit after oversized token")
+	}
+
+	select {
+	case resp := <-ch:
+		if !errors.Is(resp.err, bufio.ErrTooLong) {
+			t.Fatalf("expected bufio.ErrTooLong, got %v", resp.err)
+		}
+	default:
+		t.Fatal("expected pending request to receive scanner error")
 	}
 }
