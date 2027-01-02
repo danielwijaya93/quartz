@@ -1324,3 +1324,72 @@ func TestGatewayWakeScanCachesUnchangedAndPrunesRemoved(t *testing.T) {
 		t.Fatal("expected deleted wake file pruned from wakeCache")
 	}
 }
+
+func TestGatewayRateLimitNoticeSentOnceAcrossIdleThreadQueue(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	mt := newMockTransport("quartz@example.internal")
+	guard := NewInboundGuard(GuardConfig{
+		SelfAddress:         "quartz@example.internal",
+		Allowlist:           []string{"peer@example.internal"},
+		RequireAuth:         true,
+		MaxRepliesPerWindow: 1,
+		RateLimitWindow:     5 * time.Minute,
+	})
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		return TurnResponse{SessionID: "sess-rl", Text: "normal reply"}, nil
+	}
+	gw := NewGateway(mt, store, guard, handler, GatewayConfig{
+		Cwd:                 dir,
+		MaxRepliesPerWindow: 1,
+		RateLimitWindow:     5 * time.Minute,
+		AckAfter:            time.Hour,
+	})
+
+	ctx := context.Background()
+	makeMsg := func(id string) jmap.InboundMessage {
+		return jmap.InboundMessage{
+			Channel:         "email",
+			ThreadID:        "T-rl",
+			MessageID:       id,
+			Sender:          "peer@example.internal",
+			Subject:         "Loop test",
+			Text:            "ping " + id,
+			IsAuthenticated: true,
+			Headers:         map[string]string{},
+		}
+	}
+
+	// 1st message: allowed, sends 1 normal reply and hits the 1/5m limit.
+	if err := gw.HandleInbound(ctx, makeMsg("M1")); err != nil {
+		t.Fatalf("HandleInbound M1: %v", err)
+	}
+	gw.Wait()
+
+	// 2nd message: rate-limited, sends 1 circuit-breaker notice, then threadQueue is deleted on idle.
+	if err := gw.HandleInbound(ctx, makeMsg("M2")); err != nil {
+		t.Fatalf("HandleInbound M2: %v", err)
+	}
+	gw.Wait()
+
+	// 3rd message after idle cleanup: must NOT send a second circuit-breaker notice.
+	if err := gw.HandleInbound(ctx, makeMsg("M3")); err != nil {
+		t.Fatalf("HandleInbound M3: %v", err)
+	}
+	gw.Wait()
+
+	mt.mu.Lock()
+	replies := append([]jmap.OutboundReply(nil), mt.sentReplies...)
+	mt.mu.Unlock()
+	if len(replies) != 2 {
+		t.Fatalf("expected 2 total replies (1 normal + 1 rate-limit notice), got %d: %+v", len(replies), replies)
+	}
+	if !strings.Contains(replies[1].Text, "circuit breaker tripped") {
+		t.Fatalf("expected second reply to be rate-limit notice, got %q", replies[1].Text)
+	}
+}

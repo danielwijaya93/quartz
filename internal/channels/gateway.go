@@ -198,7 +198,6 @@ type threadQueue struct {
 	mu      sync.Mutex
 	pending []jmap.InboundMessage
 	running bool
-	notice  bool // whether rate-limit notice has already been sent in this burst
 	cancel  context.CancelFunc
 }
 
@@ -214,7 +213,11 @@ type ChannelGateway struct {
 
 	mu      sync.Mutex
 	threads map[string]*threadQueue
-	wg      sync.WaitGroup
+	// rateLimitNoticed tracks thread IDs that have already received a circuit-breaker
+	// notice in the current burst; kept on ChannelGateway rather than threadQueue so
+	// notice deduplication survives idle threadQueue cleanup between sequential arrivals.
+	rateLimitNoticed map[string]bool
+	wg               sync.WaitGroup
 	// runCtx is the context passed to Run; wake turns run under it so gateway
 	// shutdown cancels them like any other turn.
 	runCtx context.Context
@@ -268,16 +271,17 @@ func NewGateway(
 		cfg.WakeDir = DefaultWakeDir()
 	}
 	return &ChannelGateway{
-		transport:    transport,
-		store:        store,
-		guard:        guard,
-		handler:      handler,
-		statusClient: NewStatusClient(statusSock),
-		cfg:          cfg,
-		channel:      ch,
-		threads:      make(map[string]*threadQueue),
-		wakeInflight: make(map[string]bool),
-		wakeCache:    make(map[string]cachedWakeFile),
+		transport:        transport,
+		store:            store,
+		guard:            guard,
+		handler:          handler,
+		statusClient:     NewStatusClient(statusSock),
+		cfg:              cfg,
+		channel:          ch,
+		threads:          make(map[string]*threadQueue),
+		rateLimitNoticed: make(map[string]bool),
+		wakeInflight:     make(map[string]bool),
+		wakeCache:        make(map[string]cachedWakeFile),
 	}
 }
 
@@ -709,15 +713,15 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		rateDecision := g.guard.CheckOutboundRate(recent)
 		if !rateDecision.Allowed() {
 			log.Printf("channels: skipping turn for rate-limited thread %s: %s", threadID, rateDecision.Reason)
-			g.sendRateLimitNoticeOnce(ctx, tq, threadID, msg.MessageID, sender, subject)
+			g.sendRateLimitNoticeOnce(ctx, threadID, msg.MessageID, sender, subject)
 			if err := g.store.UpdateInboundStatus(ch, msg.MessageID, "error"); err != nil {
 				log.Printf("channels: update inbound status=error failed for thread %s message %s: %v", threadID, msg.MessageID, err)
 			}
 			return
 		}
-		tq.mu.Lock()
-		tq.notice = false
-		tq.mu.Unlock()
+		g.mu.Lock()
+		delete(g.rateLimitNoticed, threadID)
+		g.mu.Unlock()
 	}
 
 	existing, err := g.store.GetThread(ch, threadID)
@@ -962,16 +966,15 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 
 func (g *ChannelGateway) sendRateLimitNoticeOnce(
 	ctx context.Context,
-	tq *threadQueue,
 	threadID, inReplyTo, recipient, subject string,
 ) {
-	tq.mu.Lock()
-	if tq.notice {
-		tq.mu.Unlock()
+	g.mu.Lock()
+	if g.rateLimitNoticed[threadID] {
+		g.mu.Unlock()
 		return
 	}
-	tq.notice = true
-	tq.mu.Unlock()
+	g.rateLimitNoticed[threadID] = true
+	g.mu.Unlock()
 
 	limit := g.guard.MaxRepliesPerWindow()
 	win := FormatRateLimitWindow(g.guard.RateLimitWindow())
@@ -992,7 +995,9 @@ func (g *ChannelGateway) sendRateLimitNoticeOnce(
 	if recipient != "" {
 		reply.Recipient = &recipient
 	}
-	_, _ = g.transport.SendReply(ctx, reply)
+	if _, err := g.transport.SendReply(ctx, reply); err != nil {
+		log.Printf("channels: send rate-limit notice failed for thread %s: %v", threadID, err)
+	}
 }
 
 func (g *ChannelGateway) threadScratchDir(threadID string) string {
