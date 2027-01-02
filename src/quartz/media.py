@@ -347,6 +347,36 @@ def media_part_modality(part: Mapping[str, Any]) -> MediaModality | None:
     return None
 
 
+def content_to_text(content: Any, *, image_placeholder: str = "[image]") -> str:
+    """Convert string or multimodal content list into a readable text summary."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text":
+                text = str(block.get("text", ""))
+                if text:
+                    parts.append(text)
+                continue
+            mod = media_part_modality(block)
+            if mod == "image":
+                parts.append(image_placeholder)
+            elif mod == "audio":
+                parts.append("[audio]")
+            elif mod == "video":
+                parts.append("[video]")
+            elif mod == "file":
+                file_obj = block.get("file")
+                fname = file_obj.get("filename") if isinstance(file_obj, dict) else None
+                parts.append(f"[file: {fname}]" if fname else "[file]")
+        return "\n".join(parts)
+    return str(content or "")
+
+
 def video_part_to_file_part(part: Mapping[str, Any]) -> dict[str, Any]:
     """Convert an OpenRouter-style ``video_url`` content part into a portable ``file`` part.
 

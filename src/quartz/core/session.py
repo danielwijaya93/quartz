@@ -329,7 +329,7 @@ class Session:
                 return cleaned
         except ValueError:
             pass
-        from quartz.core.session_index import get_session_index
+        from quartz.kernel.session_index import get_session_index
 
         return get_session_index(sessions_dir).resolve_by_name(root, cleaned, cwd)
 
@@ -351,7 +351,7 @@ class Session:
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return None
-        from quartz.core.session_index import get_session_index
+        from quartz.kernel.session_index import get_session_index
 
         idx = get_session_index(sessions_dir)
         if cwd is not None:
@@ -368,7 +368,7 @@ class Session:
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
             return []
-        from quartz.core.session_index import get_session_index
+        from quartz.kernel.session_index import get_session_index
 
         return get_session_index(sessions_dir).list_for_cwd(root, cwd, origins=origins)
 
@@ -395,7 +395,7 @@ class Session:
         ``cwdExists`` is computed here against this machine's filesystem: callers
         dim a folder whose directory has been deleted (worktrees get removed).
         """
-        from quartz.core.session_index import get_session_index
+        from quartz.kernel.session_index import get_session_index
 
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
@@ -413,7 +413,7 @@ class Session:
         sessions_dir: Path | None = None,
     ) -> list[dict[str, Any]]:
         """Full-text search across session titles and transcripts via SQLite FTS5."""
-        from quartz.core.session_index import get_session_index
+        from quartz.kernel.session_index import get_session_index
 
         root = (sessions_dir or default_sessions_dir()).resolve()
         if not root.is_dir():
@@ -488,7 +488,7 @@ class Session:
         on first read in a new process, so they must never break the append.
         """
         try:
-            from quartz.core.session_index import get_session_index
+            from quartz.kernel.session_index import get_session_index
 
             get_session_index(self.sessions_dir).sync_file(self.jsonl_path)
         except Exception:
@@ -498,29 +498,42 @@ class Session:
         with self._io_lock:
             if not messages and self._persisted_count == 0:
                 return
-            self._ensure_meta_written(sync=False)
+            pending_meta = self._pending_meta
             # Append-only invariant: persisted dicts are never mutated in place
             # (compaction/repair build replacements), so identity of the prefix
             # detects rewrites without re-hashing the whole transcript per save.
             prefix_changed = len(messages) < self._persisted_count or any(
                 id(messages[i]) != self._persisted_ids[i] for i in range(self._persisted_count)
             )
+            records_to_write: list[str] = []
+            if pending_meta is not None:
+                records_to_write.append(json.dumps(pending_meta, ensure_ascii=False) + "\n")
             if compacted or prefix_changed:
-                self._append_record({"type": "compaction", "messages": messages}, sync=sync)
+                records_to_write.append(
+                    json.dumps({"type": "compaction", "messages": messages}, ensure_ascii=False) + "\n"
+                )
+                with self.jsonl_path.open("a", encoding="utf-8") as f:
+                    f.write("".join(records_to_write))
+                self._pending_meta = None
                 self._persisted_count = len(messages)
                 self._persisted_ids = [id(m) for m in messages]
+                if sync:
+                    self._sync_index()
                 return
 
             new_msgs = messages[self._persisted_count :]
             if new_msgs:
-                lines_list = [
+                records_to_write.extend(
                     json.dumps({"type": "message", "message": msg}, ensure_ascii=False) + "\n" for msg in new_msgs
-                ]
+                )
+            if records_to_write:
                 with self.jsonl_path.open("a", encoding="utf-8") as f:
-                    f.write("".join(lines_list))
-                if sync:
+                    f.write("".join(records_to_write))
+                self._pending_meta = None
+                if new_msgs:
+                    self._persisted_ids.extend(id(m) for m in new_msgs)
+                if sync and new_msgs:
                     self._sync_index()
-                self._persisted_ids.extend(id(m) for m in new_msgs)
             self._persisted_count = len(messages)
 
     def save_usage(self, usage: dict[str, int], *, sync: bool = False) -> None:

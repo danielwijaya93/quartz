@@ -19,7 +19,6 @@ import pytest
 
 from quartz.asyncbridge import get_kernel_bridge
 from quartz.core.session import Session
-from quartz.core.session_index import get_session_index
 from quartz.kernel.base import CellExecutor, Kernel, KernelIntrospector
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
@@ -27,6 +26,7 @@ from quartz.kernel.history import list_sessions, read_session, search_history
 from quartz.kernel.host_bash import HostBashManager, is_worker_command
 from quartz.kernel.host_rpc import HostRpcHandler
 from quartz.kernel.intent import _describe_shell_command
+from quartz.kernel.session_index import get_session_index
 from quartz.mcp.pool import close_shared_host_mcp_pool, get_shared_host_mcp_pool
 
 # --- from test_async_client.py ---
@@ -617,6 +617,75 @@ def test_search_history_and_read_session(tmp_path: Path) -> None:
     assert tail["offset"] == 1
     assert len(tail["messages"]) == 1
     assert tail["messages"][0]["role"] == "assistant"
+
+
+def test_concurrent_search_history_and_sync_file_preserves_fts_rows(tmp_path: Path) -> None:
+    import threading
+
+    sessions_dir = tmp_path / "sessions"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    s = Session.create(proj, sessions_dir=sessions_dir)
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "alpha_anchor initial prompt"},
+        {"role": "assistant", "content": "initial reply"},
+    ]
+    s.save_messages(messages)
+
+    idx = get_session_index(sessions_dir)
+    idx.sync_dir(sessions_dir)
+    db_path = idx._db.path
+
+    total_writes = 30
+    done = threading.Event()
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        try:
+            for i in range(total_writes):
+                messages.append({"role": "user", "content": f"alpha_anchor token_{i}"})
+                s.save_messages(messages)
+                idx.sync_file(s.jsonl_path)
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+        finally:
+            done.set()
+
+    def reader() -> None:
+        try:
+            while not done.is_set():
+                hits = search_history("alpha_anchor", db_path=db_path, sessions_dir=sessions_dir)
+                assert len(hits) == 1
+                assert hits[0]["sessionId"] == s.id
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+
+    wt = threading.Thread(target=writer)
+    rt = threading.Thread(target=reader)
+    wt.start()
+    rt.start()
+    wt.join(timeout=15)
+    rt.join(timeout=15)
+
+    assert not errors
+    assert not wt.is_alive() and not rt.is_alive()
+
+    # Final search refreshes any last dirty write and sees the latest token and aligned FTS rowid.
+    latest_hits = search_history(f"token_{total_writes - 1}", db_path=db_path, sessions_dir=sessions_dir)
+    assert [h["sessionId"] for h in latest_hits] == [s.id]
+    pair = (
+        idx._db.read_connection()
+        .execute(
+            "SELECT i.rowid, f.rowid, i.content_chars FROM sessions_index i "
+            "JOIN sessions_fts f ON i.session_id = f.session_id WHERE i.session_id = ?",
+            (s.id,),
+        )
+        .fetchone()
+    )
+    assert pair is not None
+    assert int(pair[0]) == int(pair[1])
+    assert int(pair[2]) > 0
 
 
 # --- from test_worker_launch.py ---
