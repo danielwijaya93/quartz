@@ -53,10 +53,10 @@ _EDIT_CALLS = frozenset(
 _SEARCH_VALUE_FLAGS = frozenset({"-e", "-m", "-A", "-B", "-C", "-g", "--glob", "--max-count"})
 
 
-_BASH_CALL_RE = re.compile(r"\bbash\s*\(\s*([\"'])(.*?)\1", re.DOTALL)
+_BASH_CALL_RE = re.compile(r"\b(?:bash|spawn)\s*\(\s*([\"'])(.*?)\1", re.DOTALL)
 
 
-_SH_FALLBACK_RE = re.compile(r"\b(?:sh|bash)\s*\(\s*([\"'])(.*?)\1", re.DOTALL)
+_SH_FALLBACK_RE = re.compile(r"\b(?:sh|bash|spawn)\s*\(\s*([\"'])(.*?)\1", re.DOTALL)
 
 
 _SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
@@ -243,7 +243,7 @@ def _categories_for_call(node: ast.Call, chain: list[str]) -> set[str]:
     root, name = chain[0], chain[-1]
     if root == "mcp" or name == "call_mcp_tool":
         return {"mcp"}
-    if name == "bash":
+    if name in ("bash", "spawn"):
         return _categories_for_bash_call(node)
     if name == "open":
         mode = _arg_str(node, 1, "mode") or "r"

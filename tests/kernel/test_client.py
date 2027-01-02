@@ -88,7 +88,7 @@ class TestAsyncKernelClientNativeTransport:
         c1 = KernelClient(cwd=tmp_path)
         try:
             await c1.astart()
-            started = await c1.exec_cell('h = bash("sleep 30"); h.pid')
+            started = await c1.exec_cell('h = spawn("sleep 30"); h.pid')
             assert started.ok is True
             pid = int(started.result)
 
@@ -296,8 +296,8 @@ async def test_kernel_client_wait_event_bash_timeout_cancel(tmp_path: Path) -> N
             await waiter
         assert client._event_waiters == []
 
-        # Background bash() completion wakes wait_event immediately
-        r_bg = await client.exec_cell("h = bash('sleep 0.1 && echo ok-async')")
+        # Background spawn() completion wakes wait_event immediately
+        r_bg = await client.exec_cell("h = spawn('sleep 0.1 && echo ok-async')")
         assert r_bg.ok is True
 
         t0 = time.monotonic()
@@ -430,7 +430,7 @@ async def test_host_managed_background_bash_survives_cell_exit(tmp_path: Path) -
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r1 = await kernel.exec_cell("h = bash('sleep 0.25 && echo BG_SURVIVED')\nprint(h.pid)")
+        r1 = await kernel.exec_cell("h = spawn('sleep 0.25 && echo BG_SURVIVED')\nprint(h.pid)")
         assert r1.ok, r1.stderr
         pid = int(r1.stdout.strip())
         assert pid > 0
@@ -452,7 +452,7 @@ async def test_awaited_bash_inside_cell_emits_no_duplicate_done_event(tmp_path: 
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r = await kernel.exec_cell("res = await bash('echo INLINE_AWAIT')\nprint(res.exit_code, res.output.strip())")
+        r = await kernel.exec_cell("res = await spawn('echo INLINE_AWAIT')\nprint(res.exit_code, res.output.strip())")
         assert r.ok, r.stderr
         assert "0 INLINE_AWAIT" in r.stdout
         await asyncio.sleep(0.05)
@@ -467,7 +467,7 @@ async def test_remote_bash_handle_methods_inside_cell(tmp_path: Path) -> None:
     kernel.start()
     try:
         r = await kernel.exec_cell(
-            "h = bash('echo line1; sleep 0.2; echo line2')\n"
+            "h = spawn('echo line1; sleep 0.2; echo line2')\n"
             "assert h.pid > 0\n"
             "assert h.running\n"
             "res = await h\n"
@@ -488,7 +488,7 @@ async def test_headless_bash_runs_inline(tmp_path: Path) -> None:
     kernel.configure(headless=True)
     kernel.start()
     try:
-        r1 = await kernel.exec_cell("h = bash('echo HEADLESS_OK')")
+        r1 = await kernel.exec_cell("h = spawn('echo HEADLESS_OK')")
         assert r1.ok, r1.stderr
         assert "HEADLESS_OK" in r1.stdout
     finally:
@@ -753,7 +753,7 @@ async def test_detached_bash_survives_client_close(tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     c1 = KernelClient(cwd=tmp_path)
     await c1.astart()
-    r = await c1.exec_cell("h = bash('echo DET1; sleep 0.3; echo DET2', timeout=30, detach=True); print(h.pid)")
+    r = await c1.exec_cell("h = spawn('echo DET1; sleep 0.3; echo DET2', timeout=30, detach=True); print(h.pid)")
     assert r.ok, r.stderr
     pid = int(r.stdout.strip().splitlines()[-1])
     c1.close()
@@ -772,7 +772,7 @@ async def test_detached_bash_kill_job(tmp_path: Path, monkeypatch: pytest.Monkey
     client = KernelClient(cwd=tmp_path)
     await client.astart()
     try:
-        r = await client.exec_cell("h = bash('echo STARTED; sleep 20', timeout=None, detach=True); print(h.pid)")
+        r = await client.exec_cell("h = spawn('echo STARTED; sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         r2 = await client.exec_cell(
@@ -804,7 +804,7 @@ async def test_detached_bash_appears_in_jobs_same_session(tmp_path: Path, monkey
     await client.astart()
     pid: int | None = None
     try:
-        r = await client.exec_cell("h = bash('sleep 20', timeout=None, detach=True); print(h.pid)")
+        r = await client.exec_cell("h = spawn('sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         # Live query surfaces the detached job immediately, before any /jobs call.
@@ -841,7 +841,7 @@ async def test_detached_bash_appears_in_jobs_of_fresh_client(tmp_path: Path, mon
     c2: KernelClient | None = None
     pid: int | None = None
     try:
-        r = await c1.exec_cell("h = bash('sleep 20', timeout=None, detach=True); print(h.pid)")
+        r = await c1.exec_cell("h = spawn('sleep 20', timeout=None, detach=True); print(h.pid)")
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
         c2 = KernelClient(cwd=tmp_path)
@@ -874,7 +874,7 @@ async def test_detached_bash_completion_wakes_agent(tmp_path: Path, monkeypatch:
     await client.astart()
     try:
         r = await client.exec_cell(
-            "h = bash('echo DETDONE; sleep 0.3; echo FIN', timeout=30, detach=True); print(h.pid)"
+            "h = spawn('echo DETDONE; sleep 0.3; echo FIN', timeout=30, detach=True); print(h.pid)"
         )
         assert r.ok, r.stderr
         pid = int(r.stdout.strip().splitlines()[-1])
@@ -917,7 +917,9 @@ async def test_detached_bash_adoption_wakes_new_session(tmp_path: Path, monkeypa
     monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
     client_a = KernelClient(cwd=tmp_path)
     await client_a.astart()
-    r = await client_a.exec_cell("h = bash('echo ADOPT1; sleep 2; echo ADOPT2', timeout=30, detach=True); print(h.pid)")
+    r = await client_a.exec_cell(
+        "h = spawn('echo ADOPT1; sleep 2; echo ADOPT2', timeout=30, detach=True); print(h.pid)"
+    )
     assert r.ok, r.stderr
     pid = int(r.stdout.strip().splitlines()[-1])
     client_a.close()

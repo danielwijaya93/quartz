@@ -25,6 +25,7 @@ from .todo import update_todo
 PROTECTED_NAMES: frozenset[str] = frozenset(
     {
         "bash",
+        "spawn",
         "bash_jobs",
         "job_output",
         "wait_job",
@@ -232,12 +233,14 @@ def load_helpers(
 def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     if headless:
-        bash_wait = (
-            "Un-awaited jobs drain at cell end (up to 120s, then stay running for `await wait_job(pid)`); "
+        spawn_wait = (
+            "Un-awaited `spawn()` jobs drain at cell end (up to 120s, then stay running for `await wait_job(pid)`); "
             "for >120s waits raise both timeouts. `detach=True` survives exit."
         )
     else:
-        bash_wait = "Un-awaited jobs wake you (`[bash-done]`, never poll/sleep); `detach=True` survives exit."
+        spawn_wait = (
+            "Un-awaited `spawn()` jobs wake you (`[bash-done]`, never poll/sleep); `detach=True` survives exit."
+        )
     lines = [
         "## REPL Functions",
         "Explore first (read-only; before editing)",
@@ -248,12 +251,16 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `outline(path)`: class/function map for large files.",
         "- `read(*paths, start=1, end=200, raw=False)`: exact lines; `end=0` = EOF. Internal 16,000-char cap (not a parameter) — follow the continuation hint. `raw=True` only before `edit()`.",
         "Edit and write",
-        "- `edit(path, edits=[(old, new), ...])`: unique, non-overlapping, atomic; batch per file, short matches. Read first.",
-        "- `write(path, content)`: new/whole file only; small patch → `edit()`.",
+        "- `edit(path, edits=[(old, new), ...])`: unique, non-overlapping, atomic; batch per file, short matches. Read first; returns unified diff.",
+        "- `write(path, content)`: new/whole file only; small patch → `edit()`. Confirms chars written.",
         "Run, wait, schedule",
-        "- `bash(command, timeout=120, detach=False)`: foreground if short/needed now, detached if long/blocking. "
-        "Handle `.pid/.running/.tail(n=50)/.output()/.kill()`; later `bash_jobs()`, `job_output(pid)`, `await wait_job(pid, timeout=None)`, "
-        f"`kill_job(pid, sig=15, grace=5.0)`. {bash_wait} Never await daemons; workers via `bash('... quartz -p ...')`, never `Popen`.",
+        "- `bash(command, cwd=None, timeout=120, env=None)`: **blocking** shell command (`str`/argv list; fresh shell, prefer over `subprocess.run`). "
+        "Returns `BashResult(.exit_code, .output, .duration, .timed_out, .pid)` directly (no `await`); e.g. `print(bash('git status').output)`. "
+        "Timeout 120s stops foreground only (`nohup CMD > /tmp/name.log 2>&1 &` keeps running). "
+        "Output >24k chars keeps 1/3 head + 2/3 tail and saves full file.",
+        "- `spawn(command, cwd=None, timeout=120, env=None, detach=False)`: background job handle `.pid/.running/.tail(n)/.output()/.kill()`; "
+        "`bash_jobs()`, `job_output(pid)`, `await wait_job(pid, timeout=None)`, `kill_job(pid, sig=15, grace=5.0)`. "
+        f"{spawn_wait} Workers via `spawn('... quartz -p ...')`, never `Popen`.",
         "- `gather(*coros)`: independent async calls only.",
     ]
     if not headless:
@@ -272,7 +279,7 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "- Session history: `list_sessions(limit=20, offset=0, cwd=None)`, `search_history(query, limit=10)`, `read_session(session_id, limit=40, offset=0)`.",
             "- `update_todo(todos)`: checklist at 3+ steps (`pending|in_progress|completed`, or `[]`).",
             "- `scratch()`: temp files. `now(tz=None)`: time-sensitive answers.",
-            "- Cells: `os/sys/json/re/asyncio/time/shutil/Path` pre-injected; stdlib roots + `httpx2`/`yaml` auto-import on first dotted use — never import in cells. `.py` files DO import explicitly. "
+            "- Cells: `os/sys/json/re/asyncio/time/shutil/Path` pre-injected; stdlib roots (`pathlib`, `glob`, `datetime`, `urllib`, `subprocess`) + `httpx2`/`yaml` auto-import on first dotted use — never import in cells. `.py` files DO import explicitly. "
             "For HTTP in cells use `httpx2` instead of urllib — less boilerplate/output tokens and better performance (sync: `httpx2.get(url, timeout=30).json()`).",
         ]
     )

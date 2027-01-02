@@ -198,7 +198,7 @@ async def test_kernel_all_bash_jobs_includes_finished_and_output(tmp_path: Path)
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        res = await kernel.exec_cell("bg = bash('echo alpha; echo beta'); await bg")
+        res = await kernel.exec_cell("bg = spawn('echo alpha; echo beta'); await bg")
         assert res.ok
         all_jobs = kernel.all_bash_jobs()
         job = next(j for j in all_jobs if j.get("command") == "echo alpha; echo beta")
@@ -216,7 +216,7 @@ async def test_kernel_running_bash_jobs_roundtrip(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        res = await kernel.exec_cell("bg = bash('sleep 0.4 && echo jobs_ok')")
+        res = await kernel.exec_cell("bg = spawn('sleep 0.4 && echo jobs_ok')")
         assert res.ok
         # bg_jobs push follows bg_count; poll briefly for arrival.
         jobs: list[dict] = []
@@ -292,7 +292,7 @@ async def test_jobs_slash_command_lists_and_empty(tmp_path: Path, monkeypatch: p
         rt.kernel.start()
         assert await _handle_slash_command_async(rt, "/jobs") is False
         assert "No background jobs" in buf.getvalue()
-        await rt.kernel.exec_cell("bg = bash('sleep 0.4')")
+        await rt.kernel.exec_cell("bg = spawn('sleep 0.4')")
         jobs: list[dict] = []
         for _ in range(50):
             jobs = rt.kernel.running_bash_jobs()
@@ -522,7 +522,7 @@ async def test_bash_worker_command_uses_subagent_tracking(tmp_path: Path) -> Non
     kernel.start()
     try:
         r = await kernel.exec_cell(
-            "h = bash('sleep 5 # python -m quartz -p hi')\n"
+            "h = spawn('sleep 5 # python -m quartz -p hi')\n"
             "jobs = bash_jobs()\n"
             "mine = [j for j in jobs if j.get('pid') == h.pid]\n"
             "print(mine[0].get('kind') if mine else 'missing')\n"
@@ -683,7 +683,7 @@ class TestRecoveringACutoverJob:
 
 class TestBashResultErgonomics:
     def test_result_reports_pid_and_stopped(self) -> None:
-        """`await bash(...)` yields a finished result; .pid/.running must not raise."""
+        """`bash(...)` / `await spawn(...)` yields a finished result; .pid/.running must not raise."""
         res = BashResult(exit_code=0, output="hi", duration=0.1, pid=4321)
         assert res.pid == 4321
         assert res.running is False
@@ -695,6 +695,66 @@ class TestBashResultErgonomics:
 
 def test_default_budget_is_two_minutes() -> None:
     assert DEFAULT_INLINE_WAIT_S == 120.0
+
+
+async def test_blocking_bash_supports_cwd_env_argv_and_clean_cut(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        r = await kernel.exec_cell(
+            f"res = bash(['python3', '-c', 'import os; print(os.getcwd(), os.environ.get(\"QTEST\"))'], "
+            f"cwd={str(sub)!r}, env={{'QTEST': 'ok'}})\n"
+            "print(type(res).__name__, res.exit_code, res.output.strip())"
+        )
+        assert r.ok, r.stderr
+        assert "BashResult 0" in r.stdout and str(sub) in r.stdout and "ok" in r.stdout
+
+        # Clean cut: detach= is rejected on blocking bash(); await bash() raises TypeError.
+        r_det = await kernel.exec_cell("bash('echo x', detach=True)")
+        assert not r_det.ok and "TypeError" in r_det.stderr
+        r_aw = await kernel.exec_cell("await bash('echo x')")
+        assert not r_aw.ok and "TypeError" in r_aw.stderr
+    finally:
+        await kernel.aclose()
+
+
+def test_oppi_truncate_head_tail_and_collapse_cr() -> None:
+    from quartz.kernel.helpers._shared import _collapse_cr, _truncate
+
+    lines = [f"line-{i:04d}-" + ("x" * 20) for i in range(100)]
+    text = "\n".join(lines) + "\n"
+    t = _truncate(text, 600, full_path="/tmp/fake.log")
+    assert "chars truncated" in t and "lines " in t and "/tmp/fake.log" in t
+    assert t.startswith("line-0000-") and t.endswith(lines[-1] + "\n")
+    head_part, _, tail_part = t.partition("\n... [")
+    assert len(tail_part) > len(head_part)
+    assert _collapse_cr("10%\r50%\r100%\ndone\r\n") == "100%\ndone\n"
+
+
+async def test_bash_handle_timeout_keeps_background_daemon_alive(tmp_path: Path) -> None:
+    import contextlib
+    import os
+    import signal
+
+    from quartz.kernel.bash_jobs import BashHandle
+
+    pid_file = tmp_path / "daemon.pid"
+    handle = BashHandle(
+        f"nohup sleep 15 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 15",
+        timeout=1.0,
+        started_cell_id="daemon-test",
+        on_done_callback=lambda _h: None,
+    )
+    res = await handle
+    assert res.timed_out is True
+    dpid = int(pid_file.read_text(encoding="utf-8").strip())
+    try:
+        os.kill(dpid, 0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(dpid, signal.SIGKILL)
 
 
 # --- from test_actions.py ---

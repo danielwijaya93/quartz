@@ -528,10 +528,12 @@ def test_action_classifier_single_and_combined() -> None:
 
 
 def test_cell_intent_sh_bash() -> None:
-    from quartz.kernel.intent import describe_cell_intent
+    from quartz.kernel.intent import describe_cell_actions, describe_cell_intent
 
     assert describe_cell_intent("print(sh('uv run pytest -q'))") == "Run pytest"
     assert describe_cell_intent("bash('pytest -q')") == "Run pytest"
+    assert describe_cell_intent("spawn('pytest -q')") == "Run pytest"
+    assert describe_cell_actions("spawn('uv run pytest')") == "Run program or script"
     assert describe_cell_intent("bash('python -m pytest tests/')") == "Run pytest"
     assert describe_cell_intent("sh('git log --oneline -5')") == "git log"
     assert describe_cell_intent("sh('gh pr list')") == "gh pr list"

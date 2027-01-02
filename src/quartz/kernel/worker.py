@@ -2,7 +2,7 @@
 
 Each cell runs in a fresh `__main__` namespace at the session working directory
 with `PyCF_ALLOW_TOP_LEVEL_AWAIT`, stdlib auto-imports, built-in REPL helpers,
-and host-delegated `bash()` / `mcp` RPCs.
+and host-delegated `bash()` / `spawn()` / `mcp` RPCs.
 
 `KernelWorker` is the composition root: it owns the namespace and the MCP
 facade, and delegates. Cell evaluation lives in `exec_cell`, job operations in
@@ -111,7 +111,8 @@ class KernelWorker:
             "asyncio": asyncio,
             "time": time,
             "shutil": shutil,
-            "bash": self._jobs.start_bash,
+            "bash": self._jobs.run_bash,
+            "spawn": self._jobs.start_bash,
             "bash_jobs": self._jobs.bash_jobs,
             "job_output": self._jobs.job_output,
             "wait_job": self._jobs.wait_job,

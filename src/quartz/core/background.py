@@ -1,6 +1,6 @@
 """Rendering for the ``bash_done`` notices the loop injects.
 
-A background job is silent by construction -- ``bash()`` hands back a handle and
+A background job is silent by construction -- ``spawn()`` hands back a handle and
 the session moves on -- so the only thing that breaks the silence is the job
 finishing. The worker emits a ``bash_done`` event, and this module turns it into
 the ``[bash-done]`` harness notice the model reads on its next turn.

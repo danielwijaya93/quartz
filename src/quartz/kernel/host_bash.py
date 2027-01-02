@@ -12,10 +12,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from quartz.kernel.bash_jobs import BashHandle, BashResult
+from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult
 from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.detached_watcher import DetachedJobWatchers
-from quartz.kernel.helpers import _truncate
+from quartz.kernel.helpers._shared import _truncate
 from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S, DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
 
 __all__ = [
@@ -191,7 +191,7 @@ class HostBashManager:
                 "exit_code": handle._result.exit_code,
                 "duration": handle._result.duration,
                 "timed_out": handle._result.timed_out,
-                "tail": _truncate(handle.tail(30), 4000),
+                "tail": _truncate(handle.tail(30), 4000, full_path=str(handle.output_path)),
             }
         )
 
@@ -405,14 +405,15 @@ class HostBashManager:
             res = await self._await_inline(handle, chunks, cell_id=cell_id)
             if res is None:
                 continue
-            suffix = " · timed out (killed)" if res.timed_out else ""
+            suffix = " · timed out (foreground stopped)" if res.timed_out else ""
             chunks.append(f"[bash] {handle.command}\nexit: {res.exit_code} · {res.duration}s{suffix}\n")
             if res.output:
-                chunks.append(res.output if res.output.endswith("\n") else res.output + "\n")
+                shown = _truncate(res.output, MAX_OUTPUT_CHARS, full_path=str(handle.output_path))
+                chunks.append(shown if shown.endswith("\n") else shown + "\n")
             if res.timed_out:
                 chunks.append(
-                    "[hint] Bash job timed out and was killed. Re-run with "
-                    "bash(cmd, timeout=<larger>) if it needs longer, or split the work.\n"
+                    "[hint] Background job timed out (foreground command stopped; background jobs keep running). "
+                    "Re-run with spawn(cmd, timeout=<larger>) if it needs longer, or split the work.\n"
                 )
         return "".join(chunks)
 

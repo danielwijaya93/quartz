@@ -60,6 +60,7 @@ _KNOWN_HELPERS: frozenset[str] = frozenset(
         "rg",
         "scratch",
         "sh",
+        "spawn",
         "update_todo",
         "view_image",
         "view_media",

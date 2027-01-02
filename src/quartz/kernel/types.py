@@ -56,6 +56,7 @@ class HostRpcParams(TypedDict, total=False):
     tool: str
     args: list[str]
     cwd: str
+    extra_env: dict[str, str]
     server: str
     arguments: dict[str, Any]
     query: str

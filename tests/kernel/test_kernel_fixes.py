@@ -175,16 +175,17 @@ def test_host_bash_poll_dead_detached_without_result(tmp_path: Path, monkeypatch
     assert "boom" in polled["result"]["output"]
 
 
-def test_bash_handle_byte_cap_and_remote_pid_fallback() -> None:
+def test_bash_handle_byte_cap_and_remote_pid_fallback(tmp_path: Path) -> None:
+    log_path = tmp_path / "big.log"
+    log_path.write_text("H" * (1024 * 1024) + "M" * (4 * 1024 * 1024) + "T" * (1024 * 1024), encoding="utf-8")
     h = object.__new__(BashHandle)
-    h._lines = __import__("collections").deque(maxlen=BashHandle.MAX_LINES)
-    h._buffer_bytes = 0
+    h._output_path = log_path
     h.dropped_lines = 0
-    chunk = "x" * (1024 * 1024)
-    for _ in range(6):
-        h._append_line(chunk)
-    assert h._buffer_bytes <= BashHandle.MAX_BUFFER_BYTES
-    assert h.dropped_lines >= 2
+    snap = h._read_snapshot()
+    assert "bytes truncated" in snap
+    assert str(log_path) in snap
+    assert h.dropped_lines >= 1
+    assert snap.startswith("H") and snap.endswith("T")
 
     res = RemoteBashHandle._to_result({"exit_code": 0, "output": "ok", "duration": 0.1}, default_pid=777)
     assert res.pid == 777

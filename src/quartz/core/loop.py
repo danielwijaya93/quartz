@@ -85,11 +85,11 @@ TOOLS: list[ToolDef] = [
             "name": "ipython",
             "description": (
                 "Execute Python code in a fresh stateless CPython process with top-level `await`. "
-                "Variables do not persist across calls; batch related steps in one cell. "
+                "Variables, `cd`, and env do not persist across calls; batch related steps in one cell. "
                 "Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for "
-                "known long work (builds, tests, installs). On timeout the cell is killed: re-call "
-                "with a larger `timeout`, split the work, or run long commands via `bash(...)` "
-                "(never poll)."
+                "known long work (builds, tests, installs). For shell commands prefer blocking `bash(...)` "
+                "(supports `cwd`, `timeout`, `env`, and argv list) over `subprocess.run`; for background "
+                "jobs use `spawn(...)` and never poll."
             ),
             "parameters": {
                 "type": "object",

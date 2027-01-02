@@ -7,7 +7,7 @@ For privileged commands while away from the keyboard (mobile biometric approval 
 Run the *synchronous* call as a detached bash job and end the turn:
 
 ```python
-bash("sudo-req --reason '...' -- <abs-root-cmd>", timeout=600, detach=True)
+spawn("sudo-req --reason '...' -- <abs-root-cmd>", timeout=600, detach=True)
 ```
 
 - Tell the user approval is pending (window ~240s), then end your turn.
