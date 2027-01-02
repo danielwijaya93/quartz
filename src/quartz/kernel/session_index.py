@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from quartz._cache import TTLCache
-from quartz.core.session_index_parser import (
+from quartz.kernel.session_index_parser import (
     _MAX_FTS_CONTENT_CHARS,
     _CachedFileMeta,
     _normalize_meta,
@@ -29,6 +29,7 @@ __all__ = [
     "SessionIndex",
     "build_fts_query",
     "get_session_index",
+    "get_session_index_for_db",
 ]
 
 
@@ -317,10 +318,30 @@ class SessionIndex:
             sig = (root.stat().st_mtime_ns, len(os.listdir(root)))
         except OSError:
             sig = (-1, -1)
-        if self._initial_sync_done and self._synced_dir_sig.get(root) == sig:
-            return
+        with self._sync_lock:
+            if self._initial_sync_done and self._synced_dir_sig.get(root) == sig:
+                return
         self.sync_dir(root)
-        self._synced_dir_sig[root] = sig
+        with self._sync_lock:
+            self._synced_dir_sig[root] = sig
+
+    def _read_file_stat_row(self, session_id: str) -> sqlite3.Row | None:
+        return (
+            self._db.read_connection()
+            .execute(
+                "SELECT mtime_ns, file_size, inode FROM sessions_index WHERE session_id = ?",
+                (session_id,),
+            )
+            .fetchone()
+        )
+
+    @staticmethod
+    def _is_stat_fresh(row: sqlite3.Row | None, st: os.stat_result) -> bool:
+        if row is None or int(row["inode"]) != st.st_ino:
+            return False
+        cur_mtime = int(row["mtime_ns"])
+        cur_size = int(row["file_size"])
+        return cur_mtime > st.st_mtime_ns or (cur_mtime == st.st_mtime_ns and cur_size >= st.st_size)
 
     def sync_file(self, jsonl_path: Path) -> None:
         """Fold one file's latest append into the metadata index (the write-through path).
@@ -331,36 +352,51 @@ class SessionIndex:
         avoid O(N^2) delete+reinsert churn in ``sessions_fts``.
         """
         session_id = jsonl_path.stem
+        try:
+            st = jsonl_path.stat()
+        except OSError:
+            return
+        row = self._read_file_stat_row(session_id)
+        if row is not None and (
+            int(row["mtime_ns"]) == st.st_mtime_ns
+            and int(row["file_size"]) == st.st_size
+            and int(row["inode"]) == st.st_ino
+        ):
+            return
+
+        delta: _TailDelta | None = None
+        full_item: _ParsedSession | None = None
+        if row is not None and int(row["inode"]) == st.st_ino and st.st_size > int(row["file_size"]) > 0:
+            delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
+        if delta is None:
+            full_item = _parse_jsonl_for_index(jsonl_path, st)
+
         with self._sync_lock:
-            try:
-                st = jsonl_path.stat()
-            except OSError:
+            cur_row = self._read_file_stat_row(session_id)
+            if self._is_stat_fresh(cur_row, st):
                 return
-            row = (
-                self._db.read_connection()
-                .execute(
-                    "SELECT mtime_ns, file_size, inode FROM sessions_index WHERE session_id = ?",
-                    (session_id,),
-                )
-                .fetchone()
-            )
-            if row is not None and (
-                int(row["mtime_ns"]) == st.st_mtime_ns
-                and int(row["file_size"]) == st.st_size
-                and int(row["inode"]) == st.st_ino
+            if (
+                delta is not None
+                and cur_row is not None
+                and int(cur_row["file_size"]) == delta.prev_file_size
+                and int(cur_row["inode"]) == delta.inode
             ):
+                with self._db.write_transaction() as conn:
+                    if self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None:
+                        return
+            elif full_item is not None:
+                with self._db.write_transaction() as conn:
+                    self._upsert_full_locked(conn, full_item, update_fts=False)
                 return
-            delta: _TailDelta | None = None
-            full_item: _ParsedSession | None = None
-            if row is not None and int(row["inode"]) == st.st_ino and st.st_size > int(row["file_size"]) > 0:
-                delta = _parse_jsonl_tail(jsonl_path, int(row["file_size"]), st)
-            if delta is None:
-                full_item = _parse_jsonl_for_index(jsonl_path, st)
+
+        # Rare race: tail delta was invalidated between parse and lock acquisition;
+        # full-parse outside the lock before retrying the write.
+        full_item = _parse_jsonl_for_index(jsonl_path, st)
+        with self._sync_lock:
+            cur_row = self._read_file_stat_row(session_id)
+            if self._is_stat_fresh(cur_row, st):
+                return
             with self._db.write_transaction() as conn:
-                if delta is not None and self._apply_tail_delta_locked(conn, delta, update_fts=False) is not None:
-                    return
-                if full_item is None:
-                    full_item = _parse_jsonl_for_index(jsonl_path, st)
                 self._upsert_full_locked(conn, full_item, update_fts=False)
 
     def refresh_dirty_fts(self, sessions_dir: Path) -> None:
@@ -664,6 +700,18 @@ _SESSION_INDEXES_LOCK = threading.Lock()
 _SESSION_INDEXES: dict[Path, SessionIndex] = {}
 
 
+def get_session_index_for_db(db_path: Path) -> SessionIndex:
+    """Return the cached ``SessionIndex`` bound to ``db_path`` (sharing one lock per DB)."""
+    resolved_db = db_path.expanduser().resolve()
+    with _SESSION_INDEXES_LOCK:
+        cached = _SESSION_INDEXES.get(resolved_db)
+        if cached is not None and not cached._db.closed:
+            return cached
+        idx = SessionIndex(get_shared_db(resolved_db))
+        _SESSION_INDEXES[resolved_db] = idx
+        return idx
+
+
 def get_session_index(sessions_dir: Path | None = None) -> SessionIndex:
     """Return a cached ``SessionIndex`` backed by the shared SQLite DB for ``sessions_dir``."""
     env_dir = os.environ.get("SESSION_DIR", "").strip()
@@ -683,10 +731,4 @@ def get_session_index(sessions_dir: Path | None = None) -> SessionIndex:
             # `sessions_dir.iterdir()` only ever see session `.jsonl` / `.snapshot` entries.
             db_path = (resolved.parent / f".{resolved.name}-index.db").resolve()
 
-    with _SESSION_INDEXES_LOCK:
-        cached = _SESSION_INDEXES.get(db_path)
-        if cached is not None and not cached._db.closed:
-            return cached
-        idx = SessionIndex(get_shared_db(db_path))
-        _SESSION_INDEXES[db_path] = idx
-        return idx
+    return get_session_index_for_db(db_path)

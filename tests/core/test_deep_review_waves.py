@@ -16,11 +16,11 @@ from quartz.core.loop import TurnUsage
 from quartz.core.prompt import build_system_prompt
 from quartz.core.runtime import AgentRuntime
 from quartz.core.session import Session
-from quartz.core.session_index import SessionIndex
 from quartz.errors import SessionLockedError
 from quartz.kernel.client import KernelClient
 from quartz.kernel.fake import FakeKernel
 from quartz.kernel.helpers import read
+from quartz.kernel.session_index import SessionIndex
 from quartz.providers.openai import OpenAIProvider
 from quartz.providers.registry import provider_request_headers
 from quartz.storage.db import QuartzDB

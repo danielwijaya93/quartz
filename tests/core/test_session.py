@@ -18,7 +18,6 @@ import pytest
 from quartz.bootstrap import BootstrapOptions, build_runtime
 from quartz.core.commands.registry import COMMAND_REGISTRY
 from quartz.core.session import ORIGIN_CHANNEL, ORIGIN_CLI, Session
-from quartz.core.session_index import SessionIndex, get_session_index
 from quartz.kernel.records import (
     decode_line,
     decode_lines,
@@ -28,6 +27,7 @@ from quartz.kernel.records import (
     read_tail_bytes,
     type_of,
 )
+from quartz.kernel.session_index import SessionIndex, get_session_index
 from quartz.settings import Settings, clear_settings_cache, save_settings
 from quartz.storage import QuartzDB
 
@@ -743,7 +743,7 @@ class TestSessionIndex:
         import os
         import time
 
-        from quartz.core import session_index as si
+        from quartz.kernel import session_index as si
 
         sessions_dir = tmp_path / "sessions"
         ws = tmp_path / "ws"

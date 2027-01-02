@@ -8,7 +8,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from quartz.core.images import content_to_text
 from quartz.kernel.records import (
     COMPACTION,
     MESSAGE,
@@ -19,6 +18,7 @@ from quartz.kernel.records import (
     read_tail_bytes,
     type_of,
 )
+from quartz.media import content_to_text
 
 _MAX_FTS_CONTENT_CHARS = 256 * 1024
 _ORIGIN_CLI = "cli"

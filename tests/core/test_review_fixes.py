@@ -24,10 +24,10 @@ from quartz.core.loop import (
 )
 from quartz.core.pricing import lookup_pricing
 from quartz.core.session import Session
-from quartz.core.session_index_parser import _Scanner
 from quartz.core.session_naming import format_osc7501_session
 from quartz.core.turn import TurnStatus, TurnView, run_interactive_turn
 from quartz.errors import ProviderError
+from quartz.kernel.session_index_parser import _Scanner
 from quartz.providers.base import ReasoningDetailsAccumulator, _parse_sse_frame
 from quartz.providers.http_pool import close_shared_async_http_clients, get_shared_async_http_client
 from quartz.providers.openai import ModelDetails, OpenAIProvider

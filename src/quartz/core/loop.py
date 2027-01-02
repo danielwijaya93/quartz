@@ -216,6 +216,7 @@ async def _wait_preempt(
             asyncio.create_task(abort_event.wait()) if abort_event is not None else None
         )
         waiters = {steer_task, abort_task} if abort_task is not None else {steer_task}
+        pending: list[asyncio.Task[Any]] = []
         try:
             done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
             return "abort" if (abort_task is not None and abort_task in done) else "steer"
@@ -223,6 +224,9 @@ async def _wait_preempt(
             for t in waiters:
                 if not t.done():
                     t.cancel()
+                    pending.append(t)
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
     while True:
         if abort_event is not None and abort_event.is_set():
             return "abort"

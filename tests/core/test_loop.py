@@ -2190,3 +2190,27 @@ async def test_agent_loop_forwards_ipython_timeout_to_kernel() -> None:
     )
     assert kernel.executed == ["print(1)"]
     assert kernel.timeouts == [600.0]
+
+
+async def test_wait_preempt_awaits_cancelled_waiter_tasks() -> None:
+    from quartz.core.loop import SteeringQueue, _wait_preempt
+
+    # 1) When abort wins FIRST_COMPLETED, the steer waiter task is cancelled and awaited.
+    abort = asyncio.Event()
+    steer_q = SteeringQueue()
+    before_tasks = set(asyncio.all_tasks())
+    task = asyncio.create_task(_wait_preempt(abort, steer_q))
+    await asyncio.sleep(0)
+    abort.set()
+    assert await task == "abort"
+    assert set(asyncio.all_tasks()) == before_tasks
+
+    # 2) When _wait_preempt itself is cancelled, both waiter tasks are cancelled and awaited.
+    abort2 = asyncio.Event()
+    steer_q2 = SteeringQueue()
+    task2 = asyncio.create_task(_wait_preempt(abort2, steer_q2))
+    await asyncio.sleep(0)
+    task2.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task2
+    assert set(asyncio.all_tasks()) == before_tasks
