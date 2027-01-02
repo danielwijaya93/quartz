@@ -264,7 +264,7 @@ class TerminalSession:
                 if self._sigwinch_timer is not None:
                     self._sigwinch_timer.cancel()
                 if not loop.is_closed():
-                    self._sigwinch_timer = loop.call_later(0.08, _apply)
+                    self._sigwinch_timer = loop.call_later(0.016, _apply)
 
             def _on_sigwinch(_signum: int, _frame: Any) -> None:
                 if not loop.is_closed():

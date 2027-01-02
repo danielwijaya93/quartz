@@ -149,6 +149,7 @@ class MarkdownBlockStreamer:
         self._emit = emit
         self._tail_chunks: list[str] = []
         self._block_lines: list[str] = []
+        self._last_content_len: int = 0
         self._fence: tuple[str, int] | None = None
 
     @staticmethod
@@ -185,21 +186,55 @@ class MarkdownBlockStreamer:
                 elif ch == self._fence[0] and count >= self._fence[1] and rest == "":
                     self._fence = None
             self._block_lines.append(line)
+            if stripped:
+                self._last_content_len = len(self._block_lines)
             if self._fence is None and stripped == "":
                 block = "".join(self._block_lines).strip()
                 self._block_lines.clear()
+                self._last_content_len = 0
                 if block:
                     self._emit(block)
+
+    def preview_tail(self, max_lines: int = 12) -> list[str]:
+        """Return the last ``max_lines`` lines of buffered Markdown text in O(max_lines)."""
+        if max_lines <= 0 or (not self._block_lines and not self._tail_chunks):
+            return []
+        partial = "".join(self._tail_chunks) if self._tail_chunks else ""
+        partial_r = partial.rstrip()
+        if partial_r:
+            if "\r" in partial_r or "\x0b" in partial_r or "\x0c" in partial_r:
+                tail_parts = partial_r.splitlines()
+            else:
+                tail_parts = [partial_r]
+            if len(tail_parts) >= max_lines:
+                return tail_parts[-max_lines:]
+            need = max_lines - len(tail_parts)
+            start = max(0, len(self._block_lines) - need)
+            head = [ln[:-1] if ln.endswith("\n") else ln for ln in self._block_lines[start:]]
+            head.extend(tail_parts)
+            return head
+        end = self._last_content_len
+        if end <= 0:
+            return []
+        start = max(0, end - max_lines)
+        head = [ln[:-1] if ln.endswith("\n") else ln for ln in self._block_lines[start:end]]
+        head[-1] = head[-1].rstrip()
+        return head
 
     def preview(self) -> str:
         """Return the currently buffered (not yet emitted) Markdown text."""
         if not self._block_lines and not self._tail_chunks:
             return ""
+        if not self._block_lines:
+            return "".join(self._tail_chunks).rstrip()
+        if not self._tail_chunks:
+            return "".join(self._block_lines[: self._last_content_len]).rstrip()
         return ("".join(self._block_lines) + "".join(self._tail_chunks)).rstrip()
 
     def flush(self) -> None:
         block = ("".join(self._block_lines) + "".join(self._tail_chunks)).strip()
         self._block_lines.clear()
+        self._last_content_len = 0
         self._tail_chunks.clear()
         self._fence = None
         if block:

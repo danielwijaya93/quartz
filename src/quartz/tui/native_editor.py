@@ -54,6 +54,11 @@ def _wrap_line(line: str, width: int) -> tuple[tuple[int, int, str], ...]:
     width = max(1, width)
     if not line:
         return ((0, 0, ""),)
+    if line.isascii() and line.isprintable():
+        n = len(line)
+        if n <= width:
+            return ((0, n, line),)
+        return tuple((i, min(i + width, n), line[i : i + width]) for i in range(0, n, width))
     segments: list[tuple[int, int, str]] = []
     seg_start = 0
     seg_parts: list[str] = []
@@ -77,9 +82,14 @@ def _wrap_line(line: str, width: int) -> tuple[tuple[int, int, str], ...]:
 
 def _display_width_slice(line: str, start: int, end: int, initial_col: int = 0) -> int:
     """Display cell width of ``line[start:end]`` with tabs expanded and ZWJ clusters intact."""
+    sub = line[start:end]
+    if not sub:
+        return 0
+    if sub.isascii() and sub.isprintable():
+        return len(sub)
     col = initial_col
-    for s_idx, e_idx in _grapheme_spans(line[start:end]):
-        disp = _expand_display_cluster(line[start + s_idx : start + e_idx], col)
+    for s_idx, e_idx in _grapheme_spans(sub):
+        disp = _expand_display_cluster(sub[s_idx:e_idx], col)
         col += max(0, cell_len(disp))
     return col - initial_col
 
@@ -139,28 +149,53 @@ class TextBuffer:
         self._row = 0
         self._col = 0
         self._scroll_top = 0
-        self._undo_stack: list[tuple[list[str], int, int]] = []
+        # Delta undo entries: (start_row, end_row, old_slice, cursor_row, cursor_col)
+        self._undo_stack: list[tuple[int, int, tuple[str, ...], int, int]] = []
+        self._last_undo_end: tuple[str, int, int] | None = None
         self.document = _DocumentAdapter(self)
         if initial:
             self.load_text(initial)
 
-    def _push_undo(self) -> None:
-        snap = (list(self._lines), self._row, self._col)
-        if self._undo_stack and self._undo_stack[-1][0] == snap[0]:
+    def _push_undo_range(
+        self,
+        start_row: int,
+        end_row: int,
+        old_slice: tuple[str, ...],
+        *,
+        coalesce: tuple[str, int, int] | None = None,
+        next_end: tuple[str, int, int] | None = None,
+    ) -> None:
+        if coalesce is not None and self._undo_stack and self._last_undo_end == coalesce:
+            self._last_undo_end = next_end
             return
-        self._undo_stack.append(snap)
+        self._undo_stack.append((start_row, end_row, old_slice, self._row, self._col))
         if len(self._undo_stack) > 50:
             del self._undo_stack[:-50]
+        self._last_undo_end = next_end
+
+    def _push_undo(self) -> None:
+        self._push_undo_range(0, len(self._lines), tuple(self._lines))
 
     def undo(self) -> bool:
         """Restore the previous text snapshot (Ctrl+Z)."""
+        self._last_undo_end = None
         if not self._undo_stack:
             return False
-        lines, row, col = self._undo_stack.pop()
-        self._lines = lines
+        start_row, end_row, old_slice, row, col = self._undo_stack.pop()
+        self._lines[start_row:end_row] = old_slice
+        if not self._lines:
+            self._lines = [""]
         self._row = min(row, len(self._lines) - 1)
         self._col = min(col, len(self._lines[self._row]))
         return True
+
+    def text_before_cursor(self) -> str:
+        """Return text before the cursor without joining and re-splitting the buffer."""
+        if self._row <= 0:
+            return self._lines[0][: self._col] if self._lines else ""
+        parts = self._lines[: self._row]
+        parts.append(self._lines[self._row][: self._col])
+        return "\n".join(parts)
 
     @property
     def text(self) -> str:
@@ -180,7 +215,8 @@ class TextBuffer:
 
     def clear(self) -> None:
         if any(self._lines):
-            self._push_undo()
+            self._push_undo_range(0, 1, tuple(self._lines))
+        self._last_undo_end = None
         self._lines = [""]
         self._row = 0
         self._col = 0
@@ -194,17 +230,19 @@ class TextBuffer:
         self._row = len(self._lines) - 1
         self._col = len(self._lines[self._row])
         self._scroll_top = 0
+        self._last_undo_end = None
 
     def move_cursor(self, location: tuple[int, int]) -> None:
         row = max(0, min(location[0], len(self._lines) - 1))
         col = max(0, min(location[1], len(self._lines[row])))
+        if row != self._row or col != self._col:
+            self._last_undo_end = None
         self._row = row
         self._col = col
 
     def insert(self, text: str) -> None:
         if not text:
             return
-        self._push_undo()
         cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
         if not self._multiline:
             cleaned = cleaned.replace("\n", " ")
@@ -213,10 +251,22 @@ class TextBuffer:
         after = line[self._col :]
         parts = cleaned.split("\n")
         if len(parts) == 1:
-            self._lines[self._row] = before + parts[0] + after
-            self._col += len(parts[0])
+            part = parts[0]
+            if len(part) == 1:
+                self._push_undo_range(
+                    self._row,
+                    self._row + 1,
+                    (line,),
+                    coalesce=("insert", self._row, self._col),
+                    next_end=("insert", self._row, self._col + 1),
+                )
+            else:
+                self._push_undo_range(self._row, self._row + 1, (line,))
+            self._lines[self._row] = before + part + after
+            self._col += len(part)
             return
         new_lines = [before + parts[0], *parts[1:-1], parts[-1] + after]
+        self._push_undo_range(self._row, self._row + len(new_lines), (line,))
         self._lines[self._row : self._row + 1] = new_lines
         self._row += len(parts) - 1
         self._col = len(parts[-1])
@@ -226,26 +276,46 @@ class TextBuffer:
         e_row, e_col = max(0, min(end[0], len(self._lines) - 1)), max(0, end[1])
         if (s_row, s_col) > (e_row, e_col):
             s_row, s_col, e_row, e_col = e_row, e_col, s_row, s_col
+        old_slice = tuple(self._lines[s_row : e_row + 1])
         prefix = self._lines[s_row][:s_col]
         suffix = self._lines[e_row][e_col:]
-        self._lines[s_row : e_row + 1] = [prefix + suffix]
-        self._row = s_row
-        self._col = len(prefix)
-        self.insert(insert)
+        cleaned = insert.replace("\r\n", "\n").replace("\r", "\n")
+        if not self._multiline:
+            cleaned = cleaned.replace("\n", " ")
+        parts = cleaned.split("\n")
+        if len(parts) == 1:
+            new_lines = [prefix + parts[0] + suffix]
+            new_row = s_row
+            new_col = len(prefix) + len(parts[0])
+        else:
+            new_lines = [prefix + parts[0], *parts[1:-1], parts[-1] + suffix]
+            new_row = s_row + len(parts) - 1
+            new_col = len(parts[-1])
+        self._push_undo_range(s_row, s_row + len(new_lines), old_slice)
+        self._lines[s_row : e_row + 1] = new_lines
+        self._row = new_row
+        self._col = new_col
 
     # -- editing actions --------------------------------------------------
 
     def backspace(self) -> bool:
         if self._col > 0:
-            self._push_undo()
             line = self._lines[self._row]
+            self._push_undo_range(
+                self._row,
+                self._row + 1,
+                (line,),
+                coalesce=("backspace", self._row, self._col),
+                next_end=("backspace", self._row, self._col - 1),
+            )
             self._lines[self._row] = line[: self._col - 1] + line[self._col :]
             self._col -= 1
             return True
         if self._row > 0:
-            self._push_undo()
             prev = self._lines[self._row - 1]
-            cur = self._lines.pop(self._row)
+            cur = self._lines[self._row]
+            self._push_undo_range(self._row - 1, self._row, (prev, cur))
+            self._lines.pop(self._row)
             self._row -= 1
             self._col = len(prev)
             self._lines[self._row] = prev + cur
@@ -255,12 +325,13 @@ class TextBuffer:
     def delete_forward(self) -> bool:
         line = self._lines[self._row]
         if self._col < len(line):
-            self._push_undo()
+            self._push_undo_range(self._row, self._row + 1, (line,))
             self._lines[self._row] = line[: self._col] + line[self._col + 1 :]
             return True
         if self._row + 1 < len(self._lines):
-            self._push_undo()
-            nxt = self._lines.pop(self._row + 1)
+            nxt = self._lines[self._row + 1]
+            self._push_undo_range(self._row, self._row + 1, (line, nxt))
+            self._lines.pop(self._row + 1)
             self._lines[self._row] = line + nxt
             return True
         return False
@@ -269,7 +340,7 @@ class TextBuffer:
         line = self._lines[self._row]
         if self._col == 0:
             return self.backspace()
-        self._push_undo()
+        self._push_undo_range(self._row, self._row + 1, (line,))
         i = self._col
         while i > 0 and line[i - 1].isspace():
             i -= 1
@@ -282,7 +353,7 @@ class TextBuffer:
     def kill_to_end(self) -> bool:
         line = self._lines[self._row]
         if self._col < len(line):
-            self._push_undo()
+            self._push_undo_range(self._row, self._row + 1, (line,))
             self._lines[self._row] = line[: self._col]
             return True
         return self.delete_forward()
@@ -290,8 +361,8 @@ class TextBuffer:
     def kill_to_start(self) -> bool:
         if self._col == 0:
             return False
-        self._push_undo()
         line = self._lines[self._row]
+        self._push_undo_range(self._row, self._row + 1, (line,))
         self._lines[self._row] = line[self._col :]
         self._col = 0
         return True
@@ -427,18 +498,27 @@ class TextBuffer:
 
     # -- rendering --------------------------------------------------------
 
-    def render(self, width: int, *, max_height: int = 8) -> RenderedEditor:
-        """Render the buffer soft-wrapped to ``width`` columns, capped at ``max_height``."""
+    def render_plain(self, width: int, *, max_height: int = 8) -> tuple[list[str], tuple[int, int], bool]:
+        """Render visible rows as plain strings: ``(lines, cursor, is_placeholder)``."""
         width = max(1, width)
         if not self._multiline:
-            return self._render_single_line(width)
+            return self._render_single_line_plain(width)
         if len(self._lines) == 1 and not self._lines[0] and self._placeholder:
-            return RenderedEditor([Text(self._placeholder[:width], style="dim")], (0, 0))
+            return ([self._placeholder[:width]], (0, 0), True)
         visual_rows: list[str] = []
         cursor_vrow = 0
         cursor_vcol = 0
         for row_idx, line in enumerate(self._lines):
             display_line = "•" * len(line) if self._password else line
+            if len(display_line) <= width and (
+                not display_line or (display_line.isascii() and display_line.isprintable())
+            ):
+                vrow = len(visual_rows)
+                visual_rows.append(display_line)
+                if row_idx == self._row:
+                    cursor_vrow = vrow
+                    cursor_vcol = self._col if self._col < width else max(0, width - 1)
+                continue
             segs = _wrap_line(display_line, width)
             for seg_idx, (s_col, e_col, seg_text) in enumerate(segs):
                 vrow = len(visual_rows)
@@ -465,13 +545,25 @@ class TextBuffer:
             self._scroll_top = 0
             visible = visual_rows
 
-        return RenderedEditor([Text(row) for row in visible], (cursor_vrow, cursor_vcol))
+        return (visible, (cursor_vrow, cursor_vcol), False)
 
-    def _render_single_line(self, width: int) -> RenderedEditor:
+    def render(self, width: int, *, max_height: int = 8) -> RenderedEditor:
+        """Render the buffer soft-wrapped to ``width`` columns, capped at ``max_height``."""
+        visible, cursor, is_placeholder = self.render_plain(width, max_height=max_height)
+        if is_placeholder:
+            return RenderedEditor([Text(visible[0], style="dim")], cursor)
+        return RenderedEditor([Text(row) for row in visible], cursor)
+
+    def _render_single_line_plain(self, width: int) -> tuple[list[str], tuple[int, int], bool]:
         raw = self._lines[0] if self._lines else ""
         if not raw and self._placeholder:
-            return RenderedEditor([Text(self._placeholder[:width], style="dim")], (0, 0))
+            return ([self._placeholder[:width]], (0, 0), True)
         display = "•" * len(raw) if self._password else raw
+        if display.isascii() and display.isprintable():
+            if len(display) < width:
+                return ([display], (0, self._col), False)
+            start = max(0, self._col - width + 1)
+            return ([display[start : start + width]], (0, min(width - 1, self._col - start)), False)
         spans = _grapheme_spans(display)
         clusters: list[tuple[int, int, str, int]] = []
         total_w = 0
@@ -484,7 +576,7 @@ class TextBuffer:
             clusters.append((s_idx, e_idx, disp, w))
             total_w += w
         if total_w < width:
-            return RenderedEditor([Text("".join(c[2] for c in clusters))], (0, cursor_x))
+            return (["".join(c[2] for c in clusters)], (0, cursor_x), False)
         # Horizontal window keeping cursor visible on cluster boundaries.
         start_c = 0
         vis_cursor_x = cursor_x
@@ -498,4 +590,4 @@ class TextBuffer:
                 break
             out.append(disp)
             used += w
-        return RenderedEditor([Text("".join(out))], (0, min(width - 1, vis_cursor_x)))
+        return (["".join(out)], (0, min(width - 1, vis_cursor_x)), False)

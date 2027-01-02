@@ -706,3 +706,282 @@ def test_run_standalone_async_returns_none_when_not_tty(monkeypatch: Any) -> Non
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     result = asyncio.run(run_standalone_async(NativeOptionPicker("Pick", [("a", "A")])))
     assert result is None
+
+
+def test_markdown_streamer_preview_tail_matches_preview_splitlines() -> None:
+    from quartz.tui.render import MarkdownBlockStreamer
+
+    blocks: list[str] = []
+    streamer = MarkdownBlockStreamer(blocks.append)
+    assert streamer.preview_tail(12) == []
+
+    chunks = [
+        "```python\n",
+        "line1\nline2   \n\n",
+        "line4\n",
+        "partial",
+        " tail  ",
+        "\n   \n",
+        "last\n",
+        "```\n",
+    ]
+    for ch in chunks:
+        streamer.feed(ch)
+        assert streamer.preview_tail(3) == streamer.preview().splitlines()[-3:]
+        assert streamer.preview_tail(12) == streamer.preview().splitlines()[-12:]
+    assert streamer.preview_tail(0) == []
+
+
+def test_turn_view_delta_invalidates_once_when_clearing_status() -> None:
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from quartz.tui.render import MarkdownBlockStreamer, TurnProgressTracker
+    from quartz.tui.turn_view import TuiTurnView
+
+    snapshots: list[Any] = []
+    printer = SimpleNamespace(markdown=lambda _b: None, after_print=None, reset=lambda: None)
+    tracker = TurnProgressTracker(Console(width=80), printer, live_renderer=snapshots.append)  # type: ignore[arg-type]
+    rt = SimpleNamespace(plain_output=False, verbose=False, cell_history=[], active_session=SimpleNamespace(todos=[]))
+    view = TuiTurnView(rt, tracker, MarkdownBlockStreamer(printer.markdown))  # type: ignore[arg-type]
+
+    view.on_status("Retrying...")
+    before = len(snapshots)
+    view.on_text_delta("hello world\n")
+    assert len(snapshots) - before == 1
+    assert tracker.active_status_label is None
+    assert tracker.streaming_preview_lines == ("hello world",)
+    assert tracker.streaming_preview == "hello world"
+
+    view.on_status("Finalizing...")
+    before_finish = len(snapshots)
+    view.finish()
+    # One invalidation in finish() clearing both preview lines and status label.
+    assert len(snapshots) - before_finish == 1
+    assert tracker.streaming_preview_lines == ()
+    assert tracker.active_status_label is None
+
+
+def test_text_buffer_delta_undo_coalescing_and_text_before_cursor() -> None:
+    from quartz.tui.native_editor import TextBuffer
+
+    buf = TextBuffer("alpha\nbeta\ngamma", multiline=True)
+    buf.move_cursor((1, 2))
+    assert buf.text_before_cursor() == "alpha\nbe"
+    buf.move_cursor((0, 3))
+    assert buf.text_before_cursor() == "alp"
+
+    # Coalesces consecutive single-char inserts at the advancing cursor.
+    buf.move_cursor((1, 4))
+    for ch in "123":
+        buf.insert(ch)
+    assert buf.text == "alpha\nbeta123\ngamma"
+    assert len(buf._undo_stack) == 1
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+    # Moving cursor breaks coalescing.
+    buf.move_cursor((1, 0))
+    buf.insert("X")
+    buf.move_cursor((1, 2))
+    buf.insert("Y")
+    assert len(buf._undo_stack) == 2
+    assert buf.undo() is True
+    assert buf.text == "alpha\nXbeta\ngamma"
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+    # Multi-line insert, replace, line-join backspace, and clear undo cleanly.
+    buf.move_cursor((1, 2))
+    buf.insert("!\n?\n")
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+    buf.replace("BETA", (1, 0), (1, 4))
+    assert buf.text == "alpha\nBETA\ngamma"
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+    buf.move_cursor((1, 0))
+    assert buf.backspace() is True
+    assert buf.text == "alphabeta\ngamma"
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+    buf.clear()
+    assert buf.text == ""
+    assert buf.undo() is True
+    assert buf.text == "alpha\nbeta\ngamma"
+
+
+def test_text_buffer_ascii_fast_path_and_render_plain() -> None:
+    from quartz.tui.native_editor import TextBuffer, _display_width_slice, _wrap_line
+
+    assert _wrap_line("abcdef", 2) == ((0, 2, "ab"), (2, 4, "cd"), (4, 6, "ef"))
+    assert _display_width_slice("abcdef", 1, 5) == 4
+    buf = TextBuffer("hello\nworld", multiline=True)
+    buf.move_cursor((1, 5))
+    plain_lines, cursor, is_ph = buf.render_plain(5, max_height=8)
+    assert plain_lines == ["hello", "world"]
+    assert cursor == (1, 4)
+    assert is_ph is False
+
+
+def test_key_decoder_cursor_handles_mixed_sequences() -> None:
+    from quartz.tui.native_keys import KeyDecoder, KeyEvent, PasteEvent
+
+    dec = KeyDecoder()
+    # Feed split escape/UTF-8/paste boundaries with no data loss or stale cursor.
+    stream = b"a\x1b]0;title\x07\x1b[A\xc3\xa9\x1b[200~hi\r\nthere\x1b[201~z\x1b"
+    evts = dec.feed(stream[:1]) + dec.feed(stream[1:8]) + dec.feed(stream[8:15]) + dec.feed(stream[15:])
+    assert dec.has_pending_escape is True
+    evts.extend(dec.flush_escape())
+    assert evts == [
+        KeyEvent("a", text="a"),
+        KeyEvent("up"),
+        KeyEvent("é", text="é"),
+        PasteEvent("hi\nthere"),
+        KeyEvent("z", text="z"),
+        KeyEvent("escape"),
+    ]
+
+
+def test_native_dock_caches_dims_and_coalesces_paints(tmp_path: Any) -> None:
+    import asyncio
+    import io
+    from types import SimpleNamespace
+
+    from quartz.tui.native_dock import NativeDock
+
+    calls = 0
+
+    def size_fn() -> tuple[int, int]:
+        nonlocal calls
+        calls += 1
+        return (100, 30)
+
+    rt = SimpleNamespace(
+        model="gpt-5",
+        effort=None,
+        cwd=tmp_path,
+        usage_stats=SimpleNamespace(prompt_tokens=0, completion_tokens=0, cache_hit_tokens=0, cost_usd=0.0),
+        max_context_tokens=128000,
+        pending_images=[],
+        plain_output=False,
+        notifications=False,
+        active_session=None,
+        messages=[],
+    )
+    dock = NativeDock(rt, history_path=tmp_path / "history", stream=io.StringIO(), size_fn=size_fn)
+
+    async def _run() -> None:
+        dock._loop = asyncio.get_running_loop()
+        dock._app_thread = __import__("threading").get_ident()
+        dock._refresh_terminal_dims()
+        before = calls
+        assert dock.terminal_width == 100
+        assert dock.terminal_height == 30
+        assert dock.terminal_width == 100
+        assert calls == before
+
+        dock._paint_now()
+        assert calls == before
+
+        paint_count = 0
+        orig_paint = dock._paint_now
+
+        def _counting_paint(*, force: bool = False) -> None:
+            nonlocal paint_count
+            paint_count += 1
+            orig_paint(force=force)
+
+        dock._paint_now = _counting_paint  # type: ignore[method-assign]
+        dock._schedule_paint()
+        dock._schedule_paint()
+        dock._schedule_paint()
+        await asyncio.sleep(0.02)
+        assert paint_count == 1
+        dock._loop = None
+
+    asyncio.run(_run())
+
+
+def test_turn_inspector_and_activity_detail_caching() -> None:
+    from types import SimpleNamespace
+
+    from quartz.tui.native_screens import NativeActivityScreen, NativeTurnInspectorModal
+
+    cell = SimpleNamespace(ok=True, stdout="ok", stderr="", result=None)
+    rt = SimpleNamespace(cell_history=[("print(1)", cell, 0.1)])
+    modal = NativeTurnInspectorModal(rt)
+    first = modal._build_lines(60)
+    second = modal._build_lines(60)
+    assert first is second
+    wider = modal._build_lines(80)
+    assert wider is not first
+
+    # NativeActivityScreen fingerprint detects head changes and appends without full compare.
+    screen = object.__new__(NativeActivityScreen)
+    screen._detail_pid = 1
+    screen._detail_job = {"pid": 1, "command": "echo hi", "status": "running", "elapsed_s": 1.0}
+    screen._detail_output = "A" * 1000
+    screen._scroll = 0
+    screen._follow = False
+    screen._status = ""
+    screen._last_total_lines = 0
+    screen._host = None
+    screen._render_detail(80)
+    cached_lines = screen._detail_lines_cache[1]
+    screen._render_detail(80)
+    assert screen._detail_lines_cache[1] is cached_lines
+    screen._detail_output = "B" + "A" * 999
+    screen._render_detail(80)
+    assert screen._detail_lines_cache[1] is not cached_lines
+
+
+def test_terminal_write_lock_serializes_osc_and_inline_renderer() -> None:
+    import threading
+
+    from quartz import herdr
+    from quartz.tui.native_renderer import InlineRenderer
+
+    in_write = False
+    overlaps = 0
+    guard = threading.Lock()
+
+    class _CheckingStream:
+        def write(self, data: str) -> int:
+            nonlocal in_write, overlaps
+            with guard:
+                if in_write:
+                    overlaps += 1
+                in_write = True
+            try:
+                threading.Event().wait(0.0002)
+            finally:
+                with guard:
+                    in_write = False
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    stream = _CheckingStream()
+    renderer = InlineRenderer(stream)  # type: ignore[arg-type]
+
+    def _paint_worker() -> None:
+        for i in range(10):
+            renderer.paint([f"row {i}"], (0, 0), width=40, force=True)
+
+    def _osc_worker() -> None:
+        for _ in range(10):
+            herdr._write_osc("\x1b]7501;state=working\x1b\\", stream)  # type: ignore[arg-type]
+
+    t1 = threading.Thread(target=_paint_worker)
+    t2 = threading.Thread(target=_osc_worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert overlaps == 0

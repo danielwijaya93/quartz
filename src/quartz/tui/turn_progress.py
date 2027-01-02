@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from rich.console import Console, Group
@@ -80,7 +80,8 @@ class TurnProgressTracker:
         self.active_thinking_start: float | None = None
         self.active_status_label: str | None = None
         self.active_status_start: float | None = None
-        self.streaming_preview: str = ""
+        self._streaming_preview_override: str | None = ""
+        self.streaming_preview_lines: tuple[str, ...] = ()
         self.active_tool_code: str | None = None
         self.active_tool_start: float | None = None
         self._active_tool_intent: str | None = None
@@ -93,6 +94,17 @@ class TurnProgressTracker:
 
         if not self.plain_output and not self.verbose:
             self.printer.after_print = self._after_print
+
+    @property
+    def streaming_preview(self) -> str:
+        if self._streaming_preview_override is not None:
+            return self._streaming_preview_override
+        return "\n".join(self.streaming_preview_lines)
+
+    @streaming_preview.setter
+    def streaming_preview(self, text: str) -> None:
+        self._streaming_preview_override = text
+        self.streaming_preview_lines = tuple(text.splitlines()[-12:]) if text else ()
 
     def _after_print(self) -> None:
         with self.lock:
@@ -168,9 +180,8 @@ class TurnProgressTracker:
             spinner.append(f"{action}... {_fmt_stopwatch(elapsed_tool)}", style="dim")
             items.append(spinner)
 
-        if self.streaming_preview:
-            preview_lines = self.streaming_preview.splitlines()[-12:]
-            items.append(Text("\n".join(preview_lines)))
+        if self.streaming_preview_lines:
+            items.append(Text("\n".join(self.streaming_preview_lines)))
 
         for s_msg in self.steering_messages:
             preview = s_msg[:60] + ("..." if len(s_msg) > 60 else "")
@@ -214,15 +225,45 @@ class TurnProgressTracker:
             self.active_status_start = time.monotonic() if cleaned is not None else None
             self._render_current()
 
-    def set_streaming_preview(self, text: str) -> None:
+    def set_streaming_preview(self, text: str, *, clear_status: bool = False) -> None:
         """Show the currently incomplete Markdown block live until it commits to scrollback."""
         if self.plain_output or self.verbose:
             return
         with self.lock:
-            if text == self.streaming_preview:
-                return
-            self.streaming_preview = text
-            self._render_current()
+            changed = False
+            if clear_status and self.active_status_label is not None:
+                self.active_status_label = None
+                self.active_status_start = None
+                changed = True
+            if text != self._streaming_preview_override:
+                self._streaming_preview_override = text
+                self.streaming_preview_lines = tuple(text.splitlines()[-12:]) if text else ()
+                changed = True
+            if changed:
+                self._render_current()
+
+    def set_streaming_preview_lines(
+        self,
+        lines: Sequence[str],
+        *,
+        clear_status: bool = False,
+    ) -> None:
+        """Update the live preview tail lines (optionally clearing status) in one invalidation."""
+        if self.plain_output or self.verbose:
+            return
+        new_lines = tuple(lines)
+        with self.lock:
+            changed = False
+            if clear_status and self.active_status_label is not None:
+                self.active_status_label = None
+                self.active_status_start = None
+                changed = True
+            if new_lines != self.streaming_preview_lines or self._streaming_preview_override is not None:
+                self.streaming_preview_lines = new_lines
+                self._streaming_preview_override = None
+                changed = True
+            if changed:
+                self._render_current()
 
     def add_steering_message(self, text: str) -> None:
         if self.plain_output or self.verbose:
@@ -245,7 +286,8 @@ class TurnProgressTracker:
             self._cached_todo_panel = None
             self.active_status_label = None
             self.active_status_start = None
-            self.streaming_preview = ""
+            self._streaming_preview_override = ""
+            self.streaming_preview_lines = ()
             self.steering_messages.clear()
             if self._live_renderer is not None:
                 self._live_renderer(None)

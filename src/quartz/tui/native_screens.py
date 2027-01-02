@@ -631,7 +631,14 @@ class NativeActivityScreen(NativeModal):
             job.get("started_at"),
             job.get("cwd"),
         )
-        cache_key = (self._detail_pid, job_sig, self._detail_output, content_width)
+        output_text = self._detail_output
+        out_len = len(output_text)
+        output_sig = (
+            (out_len, hash(output_text))
+            if out_len <= 256
+            else (out_len, hash(output_text[:64]), hash(output_text[-256:]))
+        )
+        cache_key = (self._detail_pid, job_sig, output_sig, content_width)
         cached = getattr(self, "_detail_lines_cache", None)
         if cached is not None and cached[0] == cache_key:
             all_lines = cached[1]
@@ -946,6 +953,7 @@ class NativeTurnInspectorModal(NativeModal):
         self._rt = rt
         self._scroll = 0
         self._last_total = 0
+        self._lines_cache: tuple[tuple[int, int, int], list[Text]] | None = None
 
     def _viewport_height(self) -> int:
         from quartz.tui.native_terminal import terminal_size
@@ -976,10 +984,19 @@ class NativeTurnInspectorModal(NativeModal):
             self._scroll = max_scroll
 
     def _build_lines(self, content_width: int) -> list[Text]:
-        history = list(getattr(self._rt, "cell_history", None) or ())
+        raw_history = getattr(self._rt, "cell_history", None) or ()
+        hist_len = len(raw_history)
+        last_cell = raw_history[-1][1] if hist_len else None
+        cache_key = (hist_len, id(last_cell), content_width)
+        cached = self._lines_cache
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+        history = list(raw_history)
         if not history:
-            return [Text("No executed cells in this session yet.", style="dim")]
-        lines: list[Text] = []
+            lines = [Text("No executed cells in this session yet.", style="dim")]
+            self._lines_cache = (cache_key, lines)
+            return lines
+        lines = []
         recent = history[-10:]
         start_idx = len(history) - len(recent) + 1
         for offset, (code, cell, duration) in enumerate(recent):
@@ -1006,6 +1023,7 @@ class NativeTurnInspectorModal(NativeModal):
             if result is not None:
                 lines.append(Text(f"  result: {str(result)[:400]}", style="dim"))
             lines.append(Text(""))
+        self._lines_cache = (cache_key, lines)
         return lines
 
     def render(self, width: int) -> tuple[list[str], tuple[int, int] | None]:

@@ -89,9 +89,11 @@ class TuiTurnView(TurnView):
             sys.stdout.write(text)
             sys.stdout.flush()
         else:
-            self._tracker.set_status_label(None)
             self._md_streamer.feed(text)
-            self._tracker.set_streaming_preview(self._md_streamer.preview())
+            self._tracker.set_streaming_preview_lines(
+                self._md_streamer.preview_tail(12),
+                clear_status=True,
+            )
 
     def on_tool_call(self, tool_call_id: str, code: str) -> None:
         rt, tracker = self._rt, self._tracker
@@ -101,7 +103,7 @@ class TuiTurnView(TurnView):
                 sys.stdout.flush()
             else:
                 self._md_streamer.flush()
-                tracker.set_streaming_preview("")
+                tracker.set_streaming_preview_lines(())
             self.streamed_any[0] = False
         self.pending_cells[tool_call_id] = (code, time.monotonic())
         if rt.verbose:
@@ -156,8 +158,7 @@ class TuiTurnView(TurnView):
             # turn's single progress block so multi-paragraph streamed
             # answers are never split in half.
             self._md_streamer.flush()
-            self._tracker.set_streaming_preview("")
-            self._tracker.set_status_label(None)
+            self._tracker.set_streaming_preview_lines((), clear_status=True)
         if self._owns_tracker:
             self._tracker.close()
         else:
