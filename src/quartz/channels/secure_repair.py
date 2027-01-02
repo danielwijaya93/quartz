@@ -152,7 +152,6 @@ def generate_admin_repair_rotate_script(
         "SERVICE_WAS_STOPPED=1",
         "start_recovery",
         'run_quartz_provision channel provision-stalwart --phase add-accounts --allow-update --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
-        'run_quartz_provision channel provision-stalwart --phase raise-rate-limits --spec "${SPEC_FILE}" --url "${RECOVERY_URL}"',
         "stop_recovery",
         "echo '==> Installing rotated credentials...'",
     ]
@@ -173,6 +172,11 @@ def generate_admin_repair_rotate_script(
         'rm -rf "$WORK"',
         "echo '==> Restarting mail services...'",
         'systemctl start "$SERVICE_NAME"',
+        "echo '==> Raising local Stalwart MTA rate limits (post-start)...'",
+        'ADMIN_CRED="$(python3 -c \'kv=dict(l.split(":",1) for l in open("/etc/stalwart-admin/admin.txt") if ":" in l); u, p = "username", "password"; print(kv[u].strip() + ":" + kv[p].strip())\')"',
+        'export STALWART_RECOVERY_ADMIN="${ADMIN_CRED}"',
+        'run_quartz_provision channel provision-stalwart --phase raise-rate-limits --url "http://127.0.0.1:8080"',
+        "unset STALWART_RECOVERY_ADMIN ADMIN_CRED",
         "systemctl enable " + " ".join(dict.fromkeys(proxy_units)) + " quartz-mail.service >/dev/null 2>&1 || true",
         "systemctl restart " + " ".join(dict.fromkeys(proxy_units)) + " quartz-mail.service",
         'runuser -u "$HUMAN_USER" -- /usr/bin/env XDG_RUNTIME_DIR="/run/user/$(id -u "$HUMAN_USER")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$HUMAN_USER")/bus" /usr/bin/systemctl --user enable --now '

@@ -659,3 +659,33 @@ def test_setup_writes_channel_config_registry_and_acp_direct(tmp_path: Path) -> 
     assert reg["channels"]["agy"]["acp_direct"] is True
     assert reg["channels"]["agy"]["inbox"] == "agy@example.internal"
     assert reg["channels"]["email"]["inbox"] == "quartz@example.internal"
+
+
+def test_raise_rate_limits_runs_after_stalwart_normal_start(tmp_path: Path) -> None:
+    from quartz.channels.secure_repair import generate_admin_repair_rotate_script
+
+    apply_script = generate_native_apply_script(
+        hostname="box.tail123.ts.net",
+        spec_path=tmp_path / "spec.json",
+        service_name="stalwart.service",
+    )
+    _assert_bash_syntax_ok(apply_script, tmp_path, "apply-post-start.sh")
+    start_idx = apply_script.index('systemctl enable --now "${SERVICE_NAME}"')
+    raise_idx = apply_script.index("--phase raise-rate-limits")
+    assert raise_idx > start_idx, "raise-rate-limits must run after stalwart.service starts in normal mode"
+    assert '--phase raise-rate-limits --url "http://127.0.0.1:8080"' in apply_script
+
+    repair_script = generate_admin_repair_rotate_script(
+        hostname="box.tail123.ts.net",
+        domain="example.internal",
+        user_email="user@example.internal",
+        agent_inboxes=["quartz@example.internal"],
+        human_user="alice",
+        human_home=tmp_path,
+        quartz_bin="/usr/local/bin/quartz",
+    )
+    _assert_bash_syntax_ok(repair_script, tmp_path, "repair-post-start.sh")
+    r_start_idx = repair_script.index('systemctl start "$SERVICE_NAME"')
+    r_raise_idx = repair_script.index("--phase raise-rate-limits")
+    assert r_raise_idx > r_start_idx, "repair script must run raise-rate-limits after stalwart.service starts"
+    assert '--phase raise-rate-limits --url "http://127.0.0.1:8080"' in repair_script

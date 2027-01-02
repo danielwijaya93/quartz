@@ -22,6 +22,7 @@ from quartz.channels.stalwart_provision import (
     bootstrap_stalwart,
     configure_stalwart,
     load_provision_spec,
+    raise_local_rate_limits,
     wait_for_stalwart_jmap,
     write_provision_spec,
 )
@@ -595,3 +596,114 @@ async def test_add_stalwart_accounts_ignores_non_users_rejects_dups_and_clears_e
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(missing_resp_handler)) as client:
         with pytest.raises(StalwartProvisionError, match="did not return a response"):
             await add_stalwart_accounts("http://127.0.0.1:18080", "admin", "pw", spec_new, client=client)
+
+
+@pytest.mark.skipif(not STALWART_BIN.is_file(), reason="/usr/local/bin/stalwart not installed")
+async def test_live_stalwart_raise_local_rate_limits_in_normal_mode(tmp_path: Path) -> None:
+    """Stalwart seeds default 25/hr MTA throttles on first normal startup, not in recovery mode."""
+
+    def free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    recovery_port = free_port()
+    http_port = free_port()
+    https_port = free_port()
+    config_path = tmp_path / "config.json"
+    data_dir = tmp_path / "data"
+    log_dir = tmp_path / "logs"
+    data_dir.mkdir()
+    log_dir.mkdir()
+
+    recovery_pw = "live-recovery-secret-456"
+    recovery_url = f"http://127.0.0.1:{recovery_port}"
+    normal_url = f"http://127.0.0.1:{http_port}"
+    rec_env = {
+        **os.environ,
+        "STALWART_RECOVERY_MODE": "true",
+        "STALWART_RECOVERY_ADMIN": f"admin:{recovery_pw}",
+        "STALWART_RECOVERY_MODE_BIND": "127.0.0.1",
+        "STALWART_RECOVERY_MODE_PORT": str(recovery_port),
+    }
+    spec = StalwartProvisionSpec(
+        hostname="localhost.localdomain",
+        domain="example.internal",
+        data_dir=f"{data_dir}/",
+        log_dir=f"{log_dir}/",
+        cert_path=None,
+        key_path=None,
+        http_bind=f"127.0.0.1:{http_port}",
+        https_port=https_port,
+        accounts=(StalwartAccountSpec(name="user", password="live-pw-user-123", description="User test"),),
+    )
+
+    def spawn(proc_env: dict[str, str]) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            [str(STALWART_BIN), "--config", str(config_path)],
+            env=proc_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    async def stop(proc: subprocess.Popen[bytes]) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            await asyncio.to_thread(proc.wait, 10)
+
+    # Phase 1: bootstrap
+    p1 = spawn(rec_env)
+    try:
+        await wait_for_stalwart_jmap(recovery_url, "admin", recovery_pw, timeout_s=15.0)
+        creds = await bootstrap_stalwart(recovery_url, "admin", recovery_pw, spec)
+    finally:
+        await stop(p1)
+
+    # Phase 2: configure in recovery mode; remove privileged/shared listeners so normal mode binds only http_port
+    p2 = spawn(rec_env)
+    try:
+        await wait_for_stalwart_jmap(recovery_url, "admin", recovery_pw, timeout_s=15.0)
+        await configure_stalwart(recovery_url, "admin", recovery_pw, spec)
+        async with httpx2.AsyncClient(timeout=10.0) as client:
+            listed = await client.post(
+                f"{recovery_url}/jmap/",
+                auth=httpx2.BasicAuth("admin", recovery_pw),
+                json={
+                    "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
+                    "methodCalls": [
+                        ["x:NetworkListener/query", {}, "lq"],
+                        [
+                            "x:NetworkListener/get",
+                            {"#ids": {"resultOf": "lq", "name": "x:NetworkListener/query", "path": "/ids"}},
+                            "lg",
+                        ],
+                    ],
+                },
+            )
+            listeners = listed.json()["methodResponses"][1][1]["list"]
+            destroy_ids = [item["id"] for item in listeners if item.get("name") != "http"]
+            if destroy_ids:
+                await client.post(
+                    f"{recovery_url}/jmap/",
+                    auth=httpx2.BasicAuth("admin", recovery_pw),
+                    json={
+                        "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
+                        "methodCalls": [["x:NetworkListener/set", {"destroy": destroy_ids}, "ld"]],
+                    },
+                )
+    finally:
+        await stop(p2)
+
+    # Phase 3: normal-mode startup seeds the default 25/hr senderDomain+rcpt throttle; raise_local_rate_limits updates it
+    p3 = spawn(dict(os.environ))
+    try:
+        await wait_for_stalwart_jmap(normal_url, creds["username"], creds["secret"], timeout_s=15.0)
+        first = await raise_local_rate_limits(normal_url, creds["username"], creds["secret"])
+        assert first["inbound_found"] >= 1
+        assert first["inbound_updated"] >= 1
+
+        second = await raise_local_rate_limits(normal_url, creds["username"], creds["secret"])
+        assert second["inbound_found"] >= 1
+        assert second["inbound_updated"] == 0
+    finally:
+        await stop(p3)

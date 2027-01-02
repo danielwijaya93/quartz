@@ -470,8 +470,8 @@ def build_parser() -> argparse.ArgumentParser:
     provision_parser.add_argument(
         "--spec",
         type=Path,
-        required=True,
-        help="Path to the 0600 JSON provision spec file.",
+        default=None,
+        help="Path to the 0600 JSON provision spec file (required except for --phase raise-rate-limits).",
     )
     provision_parser.add_argument(
         "--url",
@@ -1254,7 +1254,7 @@ def _parse_recovery_admin_env(parser: argparse.ArgumentParser) -> tuple[str, str
 async def _execute_provision_stalwart(
     *,
     phase: str,
-    spec_path: Path,
+    spec_path: Path | None,
     url: str,
     admin_user: str,
     admin_pass: str,
@@ -1270,8 +1270,13 @@ async def _execute_provision_stalwart(
         wait_for_stalwart_jmap,
     )
 
-    spec = load_provision_spec(spec_path)
     await wait_for_stalwart_jmap(url, admin_user, admin_pass, timeout_s=timeout_s)
+    if phase == "raise-rate-limits":
+        summary = await raise_local_rate_limits(url, admin_user, admin_pass)
+        return {"phase": "raise-rate-limits", **summary}
+    if spec_path is None:
+        raise ValueError(f"--spec is required for --phase {phase}")
+    spec = load_provision_spec(spec_path)
     if phase == "bootstrap":
         res = await bootstrap_stalwart(url, admin_user, admin_pass, spec)
         username = res.get("username", "")
@@ -1287,9 +1292,6 @@ async def _execute_provision_stalwart(
                 )
                 result["admin_credentials_file"] = cred_file
         return result
-    if phase == "raise-rate-limits":
-        summary = await raise_local_rate_limits(url, admin_user, admin_pass)
-        return {"phase": "raise-rate-limits", **summary}
     if phase == "add-accounts":
         summary = await add_stalwart_accounts(url, admin_user, admin_pass, spec, allow_update=allow_update)
         return {"phase": "add-accounts", **summary}
@@ -1300,6 +1302,8 @@ async def _execute_provision_stalwart(
 def _run_provision_stalwart_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be greater than 0.")
+    if args.phase != "raise-rate-limits" and args.spec is None:
+        parser.error(f"--spec is required for --phase {args.phase}.")
     admin_user, admin_pass = _parse_recovery_admin_env(parser)
     result = asyncio.run(
         _execute_provision_stalwart(
