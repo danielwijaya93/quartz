@@ -24,8 +24,96 @@ const (
 	maxStderrTailBytes = 64 * 1024
 	// stderrTailDisplayBytes caps StderrTail() output.
 	stderrTailDisplayBytes = 4000
+	// maxPendingUpdatesPerSession bounds buffered session/update events per session.
+	maxPendingUpdatesPerSession = 512
+	// promptUpdateDrainGrace bounds how long Prompt waits for already-enqueued
+	// notifications to finish running on the async update worker before returning.
+	promptUpdateDrainGrace = 250 * time.Millisecond
 	defaultCancelGrace     = 3 * time.Second
 )
+
+// tailRing is a fixed-capacity ring buffer with zero allocations after init.
+type tailRing struct {
+	buf  []byte
+	pos  int
+	full bool
+}
+
+func newTailRing(capacity int) tailRing {
+	if capacity <= 0 {
+		return tailRing{}
+	}
+	return tailRing{buf: make([]byte, capacity)}
+}
+
+func (r *tailRing) write(p []byte) {
+	cap := len(r.buf)
+	if cap == 0 || len(p) == 0 {
+		return
+	}
+	if len(p) >= cap {
+		copy(r.buf, p[len(p)-cap:])
+		r.pos = 0
+		r.full = true
+		return
+	}
+	n := copy(r.buf[r.pos:], p)
+	if n < len(p) {
+		r.full = true
+		r.pos = copy(r.buf, p[n:])
+		return
+	}
+	r.pos += n
+	if r.pos == cap {
+		r.pos = 0
+		r.full = true
+	}
+}
+
+func (r *tailRing) tailString(maxBytes int) string {
+	cap := len(r.buf)
+	if cap == 0 || maxBytes <= 0 {
+		return ""
+	}
+	total := r.pos
+	if r.full {
+		total = cap
+	}
+	if total == 0 {
+		return ""
+	}
+	want := min(total, maxBytes)
+	if !r.full {
+		return string(r.buf[r.pos-want : r.pos])
+	}
+	start := (r.pos - want + cap) % cap
+	if start < r.pos {
+		return string(r.buf[start:r.pos])
+	}
+	out := make([]byte, want)
+	n := copy(out, r.buf[start:])
+	copy(out[n:], r.buf[:r.pos])
+	return string(out)
+}
+
+type updateEvent struct {
+	sessionID string
+	update    map[string]any
+	seq       uint64
+}
+
+type updateWaiter struct {
+	seq uint64
+	ch  chan struct{}
+}
+
+type sessionUpdateQueue struct {
+	items           []updateEvent
+	running         bool
+	lastEnqueuedSeq uint64
+	doneSeq         uint64
+	waiters         []updateWaiter
+}
 
 // SessionUpdateSink receives parsed session/update notifications.
 type SessionUpdateSink func(sessionID string, update map[string]any)
@@ -95,8 +183,14 @@ type Client struct {
 	initResult             *InitializeResult
 	closed                 bool
 
-	stderrMu  sync.Mutex
-	stderrBuf []byte
+	stderrMu   sync.Mutex
+	stderrRing tailRing
+
+	updateMu      sync.Mutex
+	updateQueues  map[string]*sessionUpdateQueue
+	nextUpdateSeq uint64
+	updatesClosed bool
+	updateWG      sync.WaitGroup
 
 	nextID atomic.Int64
 	wg     sync.WaitGroup
@@ -112,6 +206,8 @@ func NewClient(argv []string, opts ...ClientOption) *Client {
 		pending:                make(map[string]chan rpcResponse),
 		pendingPermissions:     make(map[string]map[string]pendingPerm),
 		cancelTimedOutSessions: make(map[string]bool),
+		stderrRing:             newTailRing(maxStderrTailBytes),
+		updateQueues:           make(map[string]*sessionUpdateQueue),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -143,14 +239,7 @@ func (c *Client) InitializeResult() *InitializeResult {
 func (c *Client) StderrTail() string {
 	c.stderrMu.Lock()
 	defer c.stderrMu.Unlock()
-	if len(c.stderrBuf) == 0 {
-		return ""
-	}
-	start := 0
-	if len(c.stderrBuf) > stderrTailDisplayBytes {
-		start = len(c.stderrBuf) - stderrTailDisplayBytes
-	}
-	return string(c.stderrBuf[start:])
+	return c.stderrRing.tailString(stderrTailDisplayBytes)
 }
 
 // Start spawns the ACP agent subprocess and starts the stdout/stderr reader goroutines.
@@ -327,18 +416,18 @@ func (c *Client) Close() error {
 	pipeDeadline := time.Now().Add(200 * time.Millisecond)
 	waitDoneOrClose(readerDone, pipeDeadline)
 	waitDoneOrClose(stderrDone, pipeDeadline)
+	c.updateMu.Lock()
+	c.updatesClosed = true
+	c.updateMu.Unlock()
+	c.updateWG.Wait()
 	c.wg.Wait()
 	return nil
 }
 
 func (c *Client) appendStderr(p []byte) {
 	c.stderrMu.Lock()
-	defer c.stderrMu.Unlock()
-	c.stderrBuf = append(c.stderrBuf, p...)
-	if len(c.stderrBuf) > maxStderrTailBytes {
-		excess := len(c.stderrBuf) - maxStderrTailBytes
-		c.stderrBuf = append([]byte(nil), c.stderrBuf[excess:]...)
-	}
+	c.stderrRing.write(p)
+	c.stderrMu.Unlock()
 }
 
 func (c *Client) stderrLoop(r io.Reader, done chan struct{}) {
@@ -469,8 +558,148 @@ func (c *Client) handleNotification(method string, params map[string]any) {
 	}
 	sessionID := asString(params["sessionId"])
 	update := asMap(params["update"])
-	defer func() { _ = recover() }()
-	c.onUpdate(sessionID, update)
+	c.enqueueUpdate(sessionID, update)
+}
+
+func (c *Client) enqueueUpdate(sessionID string, update map[string]any) {
+	c.updateMu.Lock()
+	if c.updatesClosed {
+		c.updateMu.Unlock()
+		return
+	}
+	q := c.updateQueues[sessionID]
+	if q == nil {
+		q = &sessionUpdateQueue{}
+		c.updateQueues[sessionID] = q
+	}
+	c.nextUpdateSeq++
+	ev := updateEvent{
+		sessionID: sessionID,
+		update:    update,
+		seq:       c.nextUpdateSeq,
+	}
+	if len(q.items) >= maxPendingUpdatesPerSession {
+		coalesced := false
+		if asString(update["sessionUpdate"]) == "tool_call_update" {
+			tid := asString(update["toolCallId"])
+			if tid == "" {
+				tid = asString(update["tool_call_id"])
+			}
+			if tid != "" {
+				for i := len(q.items) - 1; i >= 0; i-- {
+					if asString(q.items[i].update["sessionUpdate"]) != "tool_call_update" {
+						continue
+					}
+					existingID := asString(q.items[i].update["toolCallId"])
+					if existingID == "" {
+						existingID = asString(q.items[i].update["tool_call_id"])
+					}
+					if existingID == tid {
+						q.items[i].update = update
+						coalesced = true
+						break
+					}
+				}
+			}
+		}
+		if !coalesced {
+			dropIdx := 0
+			for i, item := range q.items {
+				if asString(item.update["sessionUpdate"]) != "agent_message_chunk" {
+					dropIdx = i
+					break
+				}
+			}
+			copy(q.items[dropIdx:], q.items[dropIdx+1:])
+			q.items[len(q.items)-1] = ev
+		}
+	} else {
+		q.items = append(q.items, ev)
+	}
+	q.lastEnqueuedSeq = ev.seq
+	if !q.running {
+		q.running = true
+		c.updateWG.Add(1)
+		go c.runSessionUpdates(sessionID)
+	}
+	c.updateMu.Unlock()
+}
+
+func notifyUpdateWaitersLocked(q *sessionUpdateQueue) {
+	if len(q.waiters) == 0 {
+		return
+	}
+	kept := q.waiters[:0]
+	for _, w := range q.waiters {
+		if q.doneSeq >= w.seq {
+			close(w.ch)
+			continue
+		}
+		kept = append(kept, w)
+	}
+	q.waiters = kept
+}
+
+func (c *Client) runSessionUpdates(sessionID string) {
+	defer c.updateWG.Done()
+	for {
+		c.updateMu.Lock()
+		q := c.updateQueues[sessionID]
+		if q == nil || len(q.items) == 0 {
+			if q != nil {
+				q.running = false
+				q.doneSeq = q.lastEnqueuedSeq
+				notifyUpdateWaitersLocked(q)
+				if len(q.waiters) == 0 {
+					delete(c.updateQueues, sessionID)
+				}
+			}
+			c.updateMu.Unlock()
+			return
+		}
+		ev := q.items[0]
+		q.items[0] = updateEvent{}
+		q.items = q.items[1:]
+		if len(q.items) == 0 {
+			q.items = q.items[:0]
+		}
+		c.updateMu.Unlock()
+
+		func() {
+			defer func() { _ = recover() }()
+			c.onUpdate(ev.sessionID, ev.update)
+		}()
+
+		c.updateMu.Lock()
+		if ev.seq > q.doneSeq {
+			q.doneSeq = ev.seq
+		}
+		notifyUpdateWaitersLocked(q)
+		c.updateMu.Unlock()
+	}
+}
+
+func (c *Client) waitUpdates(sessionID string, timeout time.Duration) {
+	c.updateMu.Lock()
+	q := c.updateQueues[sessionID]
+	if q == nil || !q.running || q.doneSeq >= q.lastEnqueuedSeq {
+		c.updateMu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	q.waiters = append(q.waiters, updateWaiter{seq: q.lastEnqueuedSeq, ch: ch})
+	c.updateMu.Unlock()
+
+	if timeout <= 0 {
+		<-ch
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
 }
 
 func (c *Client) handleReverse(rawID any, method string, params map[string]any) {
@@ -859,6 +1088,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, blocks []map[stri
 
 	select {
 	case resp := <-ch:
+		c.waitUpdates(sessionID, promptUpdateDrainGrace)
 		if resp.err != nil {
 			return "", resp.err
 		}
@@ -871,6 +1101,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, blocks []map[stri
 		defer timer.Stop()
 		select {
 		case resp := <-ch:
+			c.waitUpdates(sessionID, promptUpdateDrainGrace)
 			if resp.err != nil {
 				return "", resp.err
 			}

@@ -62,6 +62,9 @@ CREATE INDEX IF NOT EXISTS idx_outbox_window
 CREATE INDEX IF NOT EXISTS idx_threads_channel_session
     ON threads (channel, session_id);
 
+CREATE INDEX IF NOT EXISTS idx_threads_session_updated
+    ON threads (session_id, updated_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_inbound_channel_status
     ON inbound_messages (channel, status);
 """
@@ -113,6 +116,7 @@ class ChannelStore:
         with self._lock:
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA_SQL)
             cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(threads)").fetchall()}
             if "last_sender" not in cols:

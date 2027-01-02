@@ -66,6 +66,9 @@ CREATE INDEX IF NOT EXISTS idx_outbox_window
 CREATE INDEX IF NOT EXISTS idx_threads_channel_session
     ON threads (channel, session_id);
 
+CREATE INDEX IF NOT EXISTS idx_threads_session_updated
+    ON threads (session_id, updated_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_inbound_channel_status
     ON inbound_messages (channel, status);
 `
@@ -172,6 +175,9 @@ func (s *Store) init() error {
 	}
 	if _, err := s.db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		return fmt.Errorf("set journal_mode=WAL: %w", err)
+	}
+	if _, err := s.db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
+		return fmt.Errorf("set synchronous=NORMAL: %w", err)
 	}
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("init schema: %w", err)
@@ -632,7 +638,13 @@ func (s *Store) BindOutboundThread(channel, threadID, sessionID, subject, recipi
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ThreadRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rec, err := scanThread(tx.QueryRow(`
 		INSERT INTO threads (
 			channel, thread_id, session_id, subject, last_message_id,
 			last_sender, status, created_at, updated_at
@@ -644,28 +656,27 @@ func (s *Store) BindOutboundThread(channel, threadID, sessionID, subject, recipi
 			last_message_id = COALESCE(excluded.last_message_id, threads.last_message_id),
 			last_sender = COALESCE(excluded.last_sender, threads.last_sender),
 			status = 'idle',
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at
+		RETURNING channel, thread_id, session_id, subject, last_message_id,
+		          last_sender, status, created_at, updated_at`,
 		channel, threadID, sessionID, subject,
 		nullIfEmpty(messageID), nullIfEmpty(normRecipient),
 		nowISO, nowISO,
-	)
+	))
 	if err != nil {
 		return ThreadRecord{}, err
 	}
-	if _, err := s.db.Exec(`
+	if _, err := tx.Exec(`
 		INSERT INTO outbox (channel, thread_id, in_reply_to, provider_message_id, sent_at)
 		VALUES (?, ?, NULL, ?, ?)`,
 		channel, threadID, nullIfEmpty(messageID), ts,
 	); err != nil {
 		return ThreadRecord{}, err
 	}
-	return scanThread(s.db.QueryRow(`
-		SELECT channel, thread_id, session_id, subject, last_message_id,
-		       last_sender, status, created_at, updated_at
-		FROM threads
-		WHERE channel = ? AND thread_id = ?`,
-		channel, threadID,
-	))
+	if err := tx.Commit(); err != nil {
+		return ThreadRecord{}, err
+	}
+	return rec, nil
 }
 
 // CountRecentOutbound counts outbound replies sent in threadID during the trailing window.

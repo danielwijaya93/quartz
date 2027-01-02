@@ -1280,3 +1280,47 @@ func TestGatewayStopAckCancelsInFlightSendReply(t *testing.T) {
 		t.Fatal("stopAck did not return promptly after canceling SendReply")
 	}
 }
+
+func TestGatewayWakeScanCachesUnchangedAndPrunesRemoved(t *testing.T) {
+	dir := t.TempDir()
+	handler := func(_ context.Context, req TurnRequest) (TurnResponse, error) {
+		return TurnResponse{SessionID: req.SessionID, Text: "ok"}, nil
+	}
+	gw, store, _ := wakeTestGateway(t, dir, handler)
+	defer store.Close()
+
+	wakeDir := filepath.Join(dir, "wakes")
+	if err := os.MkdirAll(wakeDir, 0o755); err != nil {
+		t.Fatalf("mkdir wakes: %v", err)
+	}
+	futurePath := filepath.Join(wakeDir, "sess-future.json")
+	futureBody := []byte(fmt.Sprintf(`{"session_id":"sess-future","pending":false,"next_due":%d}`, time.Now().Add(time.Hour).Unix()))
+	if err := os.WriteFile(futurePath, futureBody, 0o644); err != nil {
+		t.Fatalf("write wake file: %v", err)
+	}
+
+	ctx := context.Background()
+	if n := gw.scanDueWakes(ctx); n != 0 {
+		t.Fatalf("expected 0 wakes, got %d", n)
+	}
+	gw.mu.Lock()
+	cached, ok := gw.wakeCache["sess-future.json"]
+	gw.mu.Unlock()
+	if !ok || !cached.ok || cached.wf.SessionID != "sess-future" {
+		t.Fatalf("expected wake file cached, got ok=%v cached=%+v", ok, cached)
+	}
+
+	// Corrupting the file bytes? Actually verify that removing the file prunes the cache.
+	if err := os.Remove(futurePath); err != nil {
+		t.Fatalf("remove wake file: %v", err)
+	}
+	if n := gw.scanDueWakes(ctx); n != 0 {
+		t.Fatalf("expected 0 wakes after delete, got %d", n)
+	}
+	gw.mu.Lock()
+	_, stillCached := gw.wakeCache["sess-future.json"]
+	gw.mu.Unlock()
+	if stillCached {
+		t.Fatal("expected deleted wake file pruned from wakeCache")
+	}
+}

@@ -69,14 +69,15 @@ type ProgressTracker struct {
 	resolvedSudo  map[string]bool
 	syncWatcherOn bool
 
-	dirty       bool
-	lastFlush   time.Time
-	flushTimer  *time.Timer
-	closed      bool
-	flushMu     sync.Mutex
-	inFlightWG  sync.WaitGroup
-	watcherWG   sync.WaitGroup
-	syntheticID int
+	dirty          bool
+	flushImmediate bool
+	lastFlush      time.Time
+	flushRunning   bool
+	flushWake      chan struct{}
+	closed         bool
+	flushWG        sync.WaitGroup
+	watcherWG      sync.WaitGroup
+	syntheticID    int
 }
 
 // NewProgressTracker creates a ProgressTracker bound to turnCtx.
@@ -136,6 +137,7 @@ func NewProgressTracker(turnCtx context.Context, sink ProgressSink, cfg Progress
 		statusLine:      "Working…",
 		seenSudoIDs:     make(map[string]bool),
 		resolvedSudo:    make(map[string]bool),
+		flushWake:       make(chan struct{}, 1),
 	}
 }
 
@@ -277,15 +279,11 @@ func (t *ProgressTracker) Close() {
 		return
 	}
 	t.closed = true
-	if t.flushTimer != nil {
-		t.flushTimer.Stop()
-		t.flushTimer = nil
-	}
 	t.mu.Unlock()
 
 	t.cancel()
 	t.watcherWG.Wait()
-	t.inFlightWG.Wait()
+	t.flushWG.Wait()
 }
 
 // HandleACPUpdate processes a raw ACP session/update notification payload.
@@ -301,15 +299,19 @@ func (t *ProgressTracker) HandleACPUpdate(update map[string]any) {
 	title := extractString(update, "title")
 	toolKind := extractString(update, "kind")
 	status := extractString(update, "status")
-	inputText := extractTextField(update, "rawInput", "args")
-	outputText := extractTextField(update, "rawOutput", "content")
+	inputVal := firstPresentField(update, "rawInput", "args")
+	outputVal := firstPresentField(update, "rawOutput", "content")
 
-	t.RecordToolCall(toolID, title, toolKind, status, inputText, outputText)
+	t.recordToolCall(toolID, title, toolKind, status, inputVal, outputVal)
 }
 
 // RecordToolCall records or updates an individual tool-call step and inspects
 // tool inputs/outputs for quartz sudo approval prompts.
 func (t *ProgressTracker) RecordToolCall(id, title, kind, status, inputText, outputText string) {
+	t.recordToolCall(id, title, kind, status, inputText, outputText)
+}
+
+func (t *ProgressTracker) recordToolCall(id, title, kind, status string, inputVal, outputVal any) {
 	if t == nil {
 		return
 	}
@@ -319,8 +321,8 @@ func (t *ProgressTracker) RecordToolCall(id, title, kind, status, inputText, out
 
 	var detectedReqID string
 	var detectedApproval *ProgressApproval
-	if outputText != "" {
-		detectedReqID, detectedApproval = DetectSudoApproval(outputText)
+	if outputVal != nil {
+		detectedReqID, detectedApproval = DetectSudoApprovalValue(outputVal)
 	}
 
 	startSyncWatch := false
@@ -355,12 +357,11 @@ func (t *ProgressTracker) RecordToolCall(id, title, kind, status, inputText, out
 		})
 	}
 
-	if stepState == "active" && !t.syncWatcherOn && looksLikeSyncSudoReq(title, inputText) {
+	if stepState == "active" && !t.syncWatcherOn && looksLikeSyncSudoReqValue(title, inputVal) {
 		t.syncWatcherOn = true
 		startSyncWatch = true
 	}
 
-	t.dirty = true
 	t.scheduleFlushLocked(false)
 	t.mu.Unlock()
 
@@ -516,6 +517,9 @@ func (t *ProgressTracker) startSyncSudoWatcher() {
 		}
 
 		// Quick initial check after a short grace period for the broker to register the request.
+		// Polling is kept here rather than adding a long-poll wait_status RPC on req.sock,
+		// because req.sock holds a small fixed connection semaphore (16 slots) and tracks
+		// activeConns for broker idle shutdown.
 		select {
 		case <-t.ctx.Done():
 			return
@@ -556,34 +560,90 @@ func (t *ProgressTracker) scheduleFlushLocked(immediate bool) {
 	if t.closed {
 		return
 	}
+	t.dirty = true
 	if immediate {
-		if t.flushTimer != nil {
-			t.flushTimer.Stop()
-			t.flushTimer = nil
-		}
-		go t.flushNow()
-		return
+		t.flushImmediate = true
 	}
-	since := time.Since(t.lastFlush)
-	if since >= t.flushInterval && t.flushTimer == nil {
-		go t.flushNow()
-		return
+	select {
+	case t.flushWake <- struct{}{}:
+	default:
 	}
-	if t.flushTimer == nil {
-		wait := t.flushInterval - since
-		if wait < 50*time.Millisecond {
-			wait = 50 * time.Millisecond
-		}
-		t.flushTimer = time.AfterFunc(wait, func() {
-			t.mu.Lock()
-			t.flushTimer = nil
-			dirty := t.dirty
-			closed := t.closed
-			t.mu.Unlock()
-			if dirty && !closed {
-				t.flushNow()
+	if !t.flushRunning {
+		t.flushRunning = true
+		t.flushWG.Add(1)
+		go t.flushLoop()
+	}
+}
+
+func (t *ProgressTracker) flushLoop() {
+	defer t.flushWG.Done()
+	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
-		})
+			timer = nil
+		}
+	}
+	defer stopTimer()
+
+	for {
+		t.mu.Lock()
+		if t.closed {
+			t.flushRunning = false
+			t.mu.Unlock()
+			return
+		}
+		if !t.dirty {
+			t.mu.Unlock()
+			select {
+			case <-t.ctx.Done():
+				t.mu.Lock()
+				t.flushRunning = false
+				t.mu.Unlock()
+				return
+			case <-t.flushWake:
+				continue
+			}
+		}
+		if !t.flushImmediate && !t.lastFlush.IsZero() {
+			wait := t.flushInterval - time.Since(t.lastFlush)
+			if wait > 0 {
+				t.mu.Unlock()
+				stopTimer()
+				timer = time.NewTimer(wait)
+				select {
+				case <-t.ctx.Done():
+					t.mu.Lock()
+					t.flushRunning = false
+					t.mu.Unlock()
+					return
+				case <-t.flushWake:
+					continue
+				case <-timer.C:
+					timer = nil
+					continue
+				}
+			}
+		}
+		if t.closed {
+			t.flushRunning = false
+			t.mu.Unlock()
+			return
+		}
+		payload := t.buildPayloadLocked()
+		t.dirty = false
+		t.flushImmediate = false
+		t.lastFlush = time.Now()
+		t.mu.Unlock()
+
+		if err := t.sink.UpsertProgress(t.ctx, payload); err != nil {
+			log.Printf("channels: progress upsert failed for %s: %v", t.rfcMessageID, err)
+		}
 	}
 }
 
@@ -631,26 +691,8 @@ func (t *ProgressTracker) buildPayloadLocked() ProgressDraftPayload {
 
 func (t *ProgressTracker) flushNow() {
 	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return
-	}
-	if t.flushTimer != nil {
-		t.flushTimer.Stop()
-		t.flushTimer = nil
-	}
-	payload := t.buildPayloadLocked()
-	t.dirty = false
-	t.lastFlush = time.Now()
-	t.inFlightWG.Add(1)
+	t.scheduleFlushLocked(true)
 	t.mu.Unlock()
-
-	defer t.inFlightWG.Done()
-	t.flushMu.Lock()
-	defer t.flushMu.Unlock()
-	if err := t.sink.UpsertProgress(t.ctx, payload); err != nil {
-		log.Printf("channels: progress upsert failed for %s: %v", t.rfcMessageID, err)
-	}
 }
 
 var (
@@ -658,45 +700,106 @@ var (
 	approveURLRe  = regexp.MustCompile(`(https?://[^\s"'<>]+/r/([a-zA-Z0-9_-]{8,}))`)
 )
 
+func detectSudoApprovalMap(obj map[string]any) (string, *ProgressApproval) {
+	if obj == nil {
+		return "", nil
+	}
+	reqID, _ := obj["request_id"].(string)
+	u, _ := obj["url"].(string)
+	u = normalizeApprovalURL(u, reqID)
+	if reqID != "" && u != "" && isSafeSudoURL(u) {
+		app := &ProgressApproval{URL: u}
+		enrichApprovalFromStatus(app, obj)
+		return reqID, app
+	}
+	return "", nil
+}
+
+// DetectSudoApprovalValue inspects a typed tool output value (string, map[string]any,
+// or []any) directly without json.Marshal / json.Unmarshal round-trips.
+func DetectSudoApprovalValue(v any) (string, *ProgressApproval) {
+	return detectSudoApprovalValueDepth(v, 0)
+}
+
+func detectSudoApprovalValueDepth(v any, depth int) (string, *ProgressApproval) {
+	if v == nil || depth > 4 {
+		return "", nil
+	}
+	switch t := v.(type) {
+	case string:
+		return DetectSudoApproval(t)
+	case map[string]any:
+		if id, app := detectSudoApprovalMap(t); id != "" {
+			return id, app
+		}
+		for _, key := range []string{"text", "output", "stdout", "stderr", "content", "result"} {
+			if sub, ok := t[key]; ok && sub != nil {
+				if id, app := detectSudoApprovalValueDepth(sub, depth+1); id != "" {
+					return id, app
+				}
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if id, app := detectSudoApprovalValueDepth(item, depth+1); id != "" {
+				return id, app
+			}
+		}
+	}
+	return "", nil
+}
+
 // DetectSudoApproval inspects tool output text for a quartz sudo pending approval
 // prompt (either `pending <req_id> <url>`, JSON `{"request_id":..., "url":...}`,
 // or an explicit `/r/<req_id>` approval URL).
 func DetectSudoApproval(output string) (string, *ProgressApproval) {
+	if output == "" {
+		return "", nil
+	}
+	hasReqID := strings.Contains(output, `"request_id"`)
+	hasURL := strings.Contains(output, `"url"`)
+	hasSlashR := strings.Contains(output, "/r/")
+	hasPending := strings.Contains(output, "pending") || strings.Contains(output, "PENDING") || strings.Contains(output, "Pending")
+	if !(hasReqID && hasURL) && !hasSlashR && !hasPending {
+		return "", nil
+	}
+
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return "", nil
 	}
 
 	// 1. Try JSON payload (e.g. `quartz sudo req --async --json`)
-	if idx := strings.IndexByte(trimmed, '{'); idx >= 0 {
-		var obj map[string]any
-		if json.Unmarshal([]byte(trimmed[idx:]), &obj) == nil && obj != nil {
-			reqID, _ := obj["request_id"].(string)
-			u, _ := obj["url"].(string)
-			u = normalizeApprovalURL(u, reqID)
-			if reqID != "" && u != "" && isSafeSudoURL(u) {
-				app := &ProgressApproval{URL: u}
-				enrichApprovalFromStatus(app, obj)
-				return reqID, app
+	if hasReqID && hasURL {
+		if idx := strings.IndexByte(trimmed, '{'); idx >= 0 {
+			var obj map[string]any
+			if json.Unmarshal([]byte(trimmed[idx:]), &obj) == nil && obj != nil {
+				if reqID, app := detectSudoApprovalMap(obj); reqID != "" {
+					return reqID, app
+				}
 			}
 		}
 	}
 
 	// 2. Try standard CLI async line: `pending <request_id> <url>`
-	if m := pendingLineRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		reqID := m[1]
-		u := normalizeApprovalURL(strings.TrimRight(m[2], ".,);]"), reqID)
-		if u != "" && isSafeSudoURL(u) {
-			return reqID, &ProgressApproval{URL: u}
+	if hasPending {
+		if m := pendingLineRe.FindStringSubmatch(trimmed); len(m) == 3 {
+			reqID := m[1]
+			u := normalizeApprovalURL(strings.TrimRight(m[2], ".,);]"), reqID)
+			if u != "" && isSafeSudoURL(u) {
+				return reqID, &ProgressApproval{URL: u}
+			}
 		}
 	}
 
 	// 3. Fallback: explicit `/r/<request_id>` URL
-	if m := approveURLRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		reqID := m[2]
-		u := normalizeApprovalURL(strings.TrimRight(m[1], ".,);]"), reqID)
-		if u != "" && isSafeSudoURL(u) {
-			return reqID, &ProgressApproval{URL: u}
+	if hasSlashR {
+		if m := approveURLRe.FindStringSubmatch(trimmed); len(m) == 3 {
+			reqID := m[2]
+			u := normalizeApprovalURL(strings.TrimRight(m[1], ".,);]"), reqID)
+			if u != "" && isSafeSudoURL(u) {
+				return reqID, &ProgressApproval{URL: u}
+			}
 		}
 	}
 
@@ -781,15 +884,49 @@ func enrichApprovalFromStatus(app *ProgressApproval, m map[string]any) {
 	}
 }
 
-func looksLikeSyncSudoReq(title, inputText string) bool {
-	combined := strings.ToLower(title + " " + inputText)
-	if !strings.Contains(combined, "sudo req") {
-		return false
+func looksLikeSyncSudoReqValue(title string, rawInput any) bool {
+	var hasSudoReq, hasAsync bool
+	scan := func(s string) {
+		if s == "" {
+			return
+		}
+		if strings.Contains(s, "sudo req") || strings.Contains(strings.ToLower(s), "sudo req") {
+			hasSudoReq = true
+		}
+		if strings.Contains(s, "--async") || strings.Contains(strings.ToLower(s), "--async") {
+			hasAsync = true
+		}
 	}
-	if strings.Contains(combined, "--async") {
-		return false
+	scan(title)
+	if !hasAsync && rawInput != nil {
+		var walk func(v any, depth int)
+		walk = func(v any, depth int) {
+			if hasAsync || depth > 3 || v == nil {
+				return
+			}
+			switch t := v.(type) {
+			case string:
+				scan(t)
+			case map[string]any:
+				for k, val := range t {
+					scan(k)
+					walk(val, depth+1)
+					if hasAsync {
+						return
+					}
+				}
+			case []any:
+				for _, item := range t {
+					walk(item, depth+1)
+					if hasAsync {
+						return
+					}
+				}
+			}
+		}
+		walk(rawInput, 0)
 	}
-	return true
+	return hasSudoReq && !hasAsync
 }
 
 func mapToolStatusToStepState(status string) string {
@@ -836,21 +973,17 @@ func extractString(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func extractTextField(m map[string]any, keys ...string) string {
+func firstPresentField(m map[string]any, keys ...string) any {
 	for _, k := range keys {
-		v, ok := m[k]
-		if !ok || v == nil {
-			continue
-		}
-		if s, isStr := v.(string); isStr {
-			if strings.TrimSpace(s) != "" {
-				return s
+		if v, ok := m[k]; ok && v != nil {
+			if s, isStr := v.(string); isStr {
+				if strings.TrimSpace(s) != "" {
+					return s
+				}
+				continue
 			}
-			continue
-		}
-		if b, err := json.Marshal(v); err == nil && len(b) > 0 {
-			return string(b)
+			return v
 		}
 	}
-	return ""
+	return nil
 }

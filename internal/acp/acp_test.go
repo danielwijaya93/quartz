@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -665,17 +666,27 @@ func TestManagerBackgroundWakeRouting(t *testing.T) {
 
 	var mu sync.Mutex
 	var wokeSession, wokeNotice string
+	wakeDone := make(chan struct{}, 1)
 	m.SetBackgroundWakeHandler(func(sessionID string, notice string) {
 		mu.Lock()
-		defer mu.Unlock()
 		wokeSession = sessionID
 		wokeNotice = notice
+		mu.Unlock()
+		select {
+		case wakeDone <- struct{}{}:
+		default:
+		}
 	})
 	var subUpdates []map[string]any
+	subDone := make(chan struct{}, 1)
 	unsub := m.Subscribe("sess-wake", func(update map[string]any) {
 		mu.Lock()
-		defer mu.Unlock()
 		subUpdates = append(subUpdates, update)
+		mu.Unlock()
+		select {
+		case subDone <- struct{}{}:
+		default:
+		}
 	})
 	defer unsub()
 
@@ -683,6 +694,12 @@ func TestManagerBackgroundWakeRouting(t *testing.T) {
 		"sessionUpdate": "quartz_bg_wake",
 		"notice":        "[cron id:cron-1]\nCheck progress",
 	})
+
+	select {
+	case <-wakeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async wake handler")
+	}
 
 	mu.Lock()
 	if wokeSession != "sess-wake" || wokeNotice != "[cron id:cron-1]\nCheck progress" {
@@ -695,6 +712,11 @@ func TestManagerBackgroundWakeRouting(t *testing.T) {
 
 	// Ordinary updates still reach subscribers.
 	m.onSessionUpdate("sess-wake", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hi"}})
+	select {
+	case <-subDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async subscriber update")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(subUpdates) != 1 {
@@ -1001,7 +1023,7 @@ func TestLoadConfigAndPolicyMatrix(t *testing.T) {
 }
 
 func TestTurnAccumulatorCollectsAttachmentsFromMeta(t *testing.T) {
-	acc := newTurnAccumulator(nil)
+	acc := newTurnAccumulator(nil, nil)
 	acc.feed(map[string]any{
 		"sessionUpdate": "tool_call_update",
 		"toolCallId":    "tc-1",
@@ -1125,5 +1147,96 @@ func TestClientReadLoopPropagatesErrTooLong(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected pending request to receive scanner error")
+	}
+}
+
+func TestSlowOnUpdateDoesNotBlockRPCResponse(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	c := NewClient([]string{"unused"}, WithOnUpdate(func(_ string, _ map[string]any) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+	}))
+
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go c.readLoop(pr, done, nil)
+
+	ch := make(chan rpcResponse, 1)
+	c.mu.Lock()
+	c.pending["42"] = ch
+	c.mu.Unlock()
+
+	// Emit a session/update notification that blocks onUpdate, then an RPC response.
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}`+"\n")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onUpdate did not start")
+	}
+
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":42,"result":{"ok":true}}`+"\n")
+	select {
+	case resp := <-ch:
+		if resp.err != nil {
+			t.Fatalf("unexpected RPC error: %v", resp.err)
+		}
+		if got, _ := resp.result["ok"].(bool); !got {
+			t.Fatalf("unexpected RPC result: %v", resp.result)
+		}
+	case <-time.After(1 * time.Second):
+		close(release)
+		_ = pw.Close()
+		<-done
+		t.Fatal("slow onUpdate blocked RPC response delivery on readLoop")
+	}
+
+	// Clean shutdown: release onUpdate and close pipe.
+	close(release)
+	_ = pw.Close()
+	<-done
+	_ = c.Close()
+}
+
+func TestTailRingWraparoundAndTruncate(t *testing.T) {
+	r := newTailRing(8)
+	if got := r.tailString(8); got != "" {
+		t.Fatalf("empty = %q", got)
+	}
+	r.write([]byte("abcd"))
+	if got := r.tailString(8); got != "abcd" {
+		t.Fatalf("partial = %q, want abcd", got)
+	}
+	r.write([]byte("efghij")) // wraps: cdefghij
+	if got := r.tailString(8); got != "cdefghij" {
+		t.Fatalf("wrapped = %q, want cdefghij", got)
+	}
+	if got := r.tailString(3); got != "hij" {
+		t.Fatalf("tail(3) = %q, want hij", got)
+	}
+	r.write([]byte("0123456789")) // larger than cap: 23456789
+	if got := r.tailString(8); got != "23456789" {
+		t.Fatalf("oversized = %q, want 23456789", got)
+	}
+}
+
+func TestSummaryTextBoundedEncoding(t *testing.T) {
+	huge := strings.Repeat("a", 2*1024*1024)
+	update := map[string]any{
+		"rawOutput": map[string]any{
+			"a": "hello",
+			"b": huge,
+		},
+	}
+	got := summaryText(update)
+	if len([]rune(got)) != summaryCapChars {
+		t.Fatalf("got %d runes, want %d", len([]rune(got)), summaryCapChars)
+	}
+	if !strings.HasPrefix(got, `{"a":"hello","b":"aaa`) {
+		t.Fatalf("unexpected prefix: %q", got[:min(40, len(got))])
 	}
 }

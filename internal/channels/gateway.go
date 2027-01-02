@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/danielwijaya93/quartz/internal/jmap"
@@ -140,6 +141,29 @@ type wakeFile struct {
 	NextDue   *float64 `json:"next_due"`
 }
 
+type wakeFileSig struct {
+	mtimeNS int64
+	size    int64
+	ino     uint64
+}
+
+type cachedWakeFile struct {
+	sig wakeFileSig
+	wf  wakeFile
+	ok  bool
+}
+
+func makeWakeFileSig(info os.FileInfo) wakeFileSig {
+	sig := wakeFileSig{
+		mtimeNS: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+		sig.ino = uint64(st.Ino)
+	}
+	return sig
+}
+
 // GatewayConfig configures ChannelGateway.
 type GatewayConfig struct {
 	Cwd                 string
@@ -197,6 +221,9 @@ type ChannelGateway struct {
 	// wakeInflight tracks thread IDs with a synthetic wake turn queued or
 	// running, so duplicate wakes (push + scan) coalesce into one turn.
 	wakeInflight map[string]bool
+	// wakeCache caches parsed wake files keyed by filename + (mtime, size, ino)
+	// so unchanged files skip os.ReadFile + json.Unmarshal on every scan.
+	wakeCache map[string]cachedWakeFile
 }
 
 // NewGateway constructs a ChannelGateway.
@@ -250,6 +277,7 @@ func NewGateway(
 		channel:      ch,
 		threads:      make(map[string]*threadQueue),
 		wakeInflight: make(map[string]bool),
+		wakeCache:    make(map[string]cachedWakeFile),
 	}
 }
 
@@ -513,30 +541,76 @@ func (g *ChannelGateway) scanDueWakes(ctx context.Context) int {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		g.mu.Lock()
+		if len(g.wakeCache) > 0 {
+			clear(g.wakeCache)
+		}
+		g.mu.Unlock()
 		return 0
 	}
+
+	present := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+			present[entry.Name()] = struct{}{}
+		}
+	}
+	g.mu.Lock()
+	for name := range g.wakeCache {
+		if _, ok := present[name]; !ok {
+			delete(g.wakeCache, name)
+		}
+	}
+	g.mu.Unlock()
+
 	now := float64(time.Now().UnixNano()) / 1e9
 	enqueued := 0
 	for _, entry := range entries {
 		if enqueued >= maxWakesPerScan || ctx.Err() != nil {
 			break
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
+		sig := makeWakeFileSig(info)
+
+		g.mu.Lock()
+		cached, hit := g.wakeCache[name]
+		g.mu.Unlock()
+
 		var wf wakeFile
-		if err := json.Unmarshal(data, &wf); err != nil {
-			log.Printf("channels: ignoring unreadable wake file %s: %v", entry.Name(), err)
-			continue
+		if hit && cached.sig == sig {
+			if !cached.ok {
+				continue
+			}
+			wf = cached.wf
+		} else {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			if err := json.Unmarshal(data, &wf); err != nil {
+				log.Printf("channels: ignoring unreadable wake file %s: %v", name, err)
+				g.mu.Lock()
+				g.wakeCache[name] = cachedWakeFile{sig: sig, ok: false}
+				g.mu.Unlock()
+				continue
+			}
+			ok := strings.TrimSpace(wf.SessionID) != ""
+			g.mu.Lock()
+			g.wakeCache[name] = cachedWakeFile{sig: sig, wf: wf, ok: ok}
+			g.mu.Unlock()
+			if !ok {
+				continue
+			}
 		}
+
 		sessionID := strings.TrimSpace(wf.SessionID)
-		if sessionID == "" {
-			continue
-		}
 		due := wf.Pending || (wf.NextDue != nil && *wf.NextDue <= now)
 		if !due {
 			continue

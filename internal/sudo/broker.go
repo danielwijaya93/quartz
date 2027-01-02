@@ -1122,33 +1122,78 @@ func (b *SudoBroker) CtrlWaitNotify(ctx context.Context, timeoutS float64) map[s
 // Command execution (no shell, TOCTOU re-check, bounded tail, process-group kill)
 // ---------------------------------------------------------------------------
 
+// tailRing is a fixed-capacity ring buffer with zero allocations after init.
+type tailRing struct {
+	buf       []byte
+	pos       int
+	full      bool
+	truncated bool
+}
+
+func (r *tailRing) write(p []byte) {
+	cap := len(r.buf)
+	if cap == 0 || len(p) == 0 {
+		return
+	}
+	if len(p) >= cap {
+		if len(p) > cap || r.full || r.pos > 0 {
+			r.truncated = true
+		}
+		copy(r.buf, p[len(p)-cap:])
+		r.pos = 0
+		r.full = true
+		return
+	}
+	if r.full || r.pos+len(p) > cap {
+		r.truncated = true
+	}
+	n := copy(r.buf[r.pos:], p)
+	if n < len(p) {
+		r.full = true
+		r.pos = copy(r.buf, p[n:])
+		return
+	}
+	r.pos += n
+	if r.pos == cap {
+		r.pos = 0
+		r.full = true
+	}
+}
+
+func (r *tailRing) result(prefix []byte) []byte {
+	if !r.full {
+		res := make([]byte, r.pos)
+		copy(res, r.buf[:r.pos])
+		return res
+	}
+	if !r.truncated {
+		prefix = nil
+	}
+	res := make([]byte, len(prefix)+len(r.buf))
+	n := copy(res, prefix)
+	n += copy(res[n:], r.buf[r.pos:])
+	copy(res[n:], r.buf[:r.pos])
+	return res
+}
+
 func drainStreamTail(r io.Reader, maxBytes int, out *[]byte, wg *sync.WaitGroup) {
 	defer wg.Done()
-	var buf []byte
-	truncated := false
+	if maxBytes <= 0 {
+		_, _ = io.Copy(io.Discard, r)
+		return
+	}
+	ring := tailRing{buf: make([]byte, maxBytes)}
 	chunk := make([]byte, 8192)
 	for {
 		n, err := r.Read(chunk)
 		if n > 0 {
-			buf = append(buf, chunk[:n]...)
-			if len(buf) > maxBytes {
-				buf = append([]byte(nil), buf[len(buf)-maxBytes:]...)
-				truncated = true
-			}
+			ring.write(chunk[:n])
 		}
 		if err != nil {
 			break
 		}
 	}
-	if truncated {
-		prefix := []byte("[...output truncated...]\n")
-		res := make([]byte, 0, len(prefix)+len(buf))
-		res = append(res, prefix...)
-		res = append(res, buf...)
-		*out = res
-		return
-	}
-	*out = buf
+	*out = ring.result([]byte("[...output truncated...]\n"))
 }
 
 func (b *SudoBroker) executeCommand(req *pendingRequest) map[string]any {
