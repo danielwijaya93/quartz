@@ -241,3 +241,52 @@ async def test_permission_selects_opaque_allow_once_kind_and_logs_denials(
         decision = manager._decide_permission(req)
     assert decision.outcome == "cancelled"
     assert any("mode_disallowed" in rec.message and "execute" in rec.message for rec in caplog.records)
+
+
+def test_summary_text_bounds_huge_json_without_full_dump() -> None:
+    from quartz.acp.manager import _summary_text
+
+    huge = {"items": ["x" * 100 for _ in range(50_000)]}
+    summary = _summary_text({"rawOutput": huge})
+    assert len(summary) == 300
+    assert summary.startswith('{"items":["xxxx')
+
+
+@pytest.mark.asyncio
+async def test_run_turn_cleans_session_lock_when_ensure_session_fails(tmp_path: Path) -> None:
+    from quartz.acp.client import AcpClientError
+    from quartz.acp.manager import AgyManager
+
+    mgr = AgyManager(cwd=tmp_path)
+
+    async def _boom(*_a: object, **_kw: object) -> object:
+        raise AcpClientError("spawn failed")
+
+    mgr._ensure_session_locked = _boom  # type: ignore[method-assign]
+    with pytest.raises(AcpClientError, match="spawn failed"):
+        await mgr.run_turn("ephemeral-key", [{"type": "text", "text": "hi"}])
+    assert "ephemeral-key" not in mgr._session_locks
+    assert "ephemeral-key" not in mgr._session_lock_refs
+    await mgr.aclose()
+
+
+@pytest.mark.asyncio
+async def test_acp_client_send_obj_uses_compact_json_separators() -> None:
+    from quartz.acp.client import AgyAcpClient
+
+    sent: list[bytes] = []
+
+    class _FakeStdin:
+        def write(self, data: bytes) -> None:
+            sent.append(data)
+
+        async def drain(self) -> None:
+            pass
+
+    class _FakeProc:
+        stdin = _FakeStdin()
+
+    client = AgyAcpClient(["noop"])
+    client._proc = _FakeProc()  # type: ignore[assignment]
+    await client._send_obj({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"a": 1, "b": 2}})
+    assert sent == [b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":1,"b":2}}\n']

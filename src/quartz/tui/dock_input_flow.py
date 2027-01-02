@@ -99,6 +99,23 @@ class DockInputFlowMixin:
             immediate=immediate,
         )
 
+    def _ensure_completion_ready_hook(self) -> None:
+        loop = getattr(self, "_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        setter = getattr(self._engine, "set_on_ready", None)
+        if not callable(setter) or getattr(self, "_completion_hook_engine", None) is self._engine:
+            return
+        self._completion_hook_engine = self._engine
+
+        def _on_ready() -> None:
+            cur_loop = getattr(self, "_loop", None)
+            if cur_loop is not None and not cur_loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    cur_loop.call_soon_threadsafe(self._run_completion_query)
+
+        setter(_on_ready)
+
     def _run_completion_query(self) -> None:
         if self.modal_open or self._completions.is_suppressed():
             self._close_completions()
@@ -107,6 +124,7 @@ class DockInputFlowMixin:
         if not is_completion_trigger(before):
             self._close_completions()
             return
+        self._ensure_completion_ready_hook()
         self._completions.update(before, self._engine.complete(before))
         self._paint_completions()
 

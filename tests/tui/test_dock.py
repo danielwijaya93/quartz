@@ -381,14 +381,30 @@ def test_completion_stale_cache_served_while_refreshing(tmp_path: Path) -> None:
     assert "src/other.py" in engine._files_cache  # type: ignore[arg-type]
 
 
-def test_completion_complete_waits_for_inflight_prewarm(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "app.py").write_text("")
-    engine = CompletionEngine(tmp_path, {})
+def test_completion_complete_nonblocking_while_prewarm_blocked(tmp_path: Path, monkeypatch) -> None:
+    import quartz.tui.completion as comp_mod
+
+    gate = threading.Event()
+    ready = threading.Event()
+    orig = comp_mod._iter_workspace_files
+
+    def _blocked_walk(cwd: Path, limit: int = 2000) -> list[str]:
+        gate.wait(timeout=2.0)
+        return ["src/app.py"]
+
+    monkeypatch.setattr(comp_mod, "_iter_workspace_files", _blocked_walk)
+    engine = CompletionEngine(tmp_path, {}, on_ready=ready.set)
     engine.prewarm()
-    # No cache yet, but a warm is in flight: complete() waits for it instead
-    # of starting a second scan, and still returns the right answer.
+    t0 = time.monotonic()
+    res = engine.complete("look at @app")
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert res == []
+    assert elapsed_ms < 5.0, f"complete() blocked for {elapsed_ms:.2f} ms while prewarm was running"
+
+    gate.set()
+    assert ready.wait(timeout=2.0)
     assert [c.value for c in engine.complete("look at @app")] == ["@src/app.py"]
+    monkeypatch.setattr(comp_mod, "_iter_workspace_files", orig)
 
 
 # --- from test_dock_status_wake.py ---
@@ -514,6 +530,46 @@ async def test_a_running_turn_is_not_interrupted_by_a_done_notice(tmp_path: Path
         assert kernel.has_pending_events()
     finally:
         kernel.close()
+
+
+async def test_bg_watcher_loop_zero_poll_when_idle(tmp_path: Path) -> None:
+    from quartz.kernel.base import BaseKernel
+
+    class _CountingKernel(BaseKernel):
+        def __init__(self, cwd: Path) -> None:
+            super().__init__(cwd)
+            self.wait_calls = 0
+
+        def start(self, timeout: float = 10.0) -> None:
+            pass
+
+        def close(self) -> None:
+            self.wake_event_waiters(result=False)
+
+        async def wait_event(self, timeout: float | None = None) -> bool:
+            self.wait_calls += 1
+            return await super().wait_event(timeout=timeout)
+
+    kernel = _CountingKernel(tmp_path)
+    rt = _runtime(kernel, tmp_path)  # type: ignore[arg-type]
+    dock = _dock(rt)
+    refresh_calls = 0
+
+    def _refresh() -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+
+    dock._refresh_bg_count = _refresh  # type: ignore[assignment]
+    task = asyncio.create_task(dock._bg_watcher_loop())
+    await asyncio.sleep(0.05)
+    refresh_calls = 0
+    kernel.wait_calls = 0
+    await asyncio.sleep(0.6)
+    assert refresh_calls == 0
+    assert kernel.wait_calls == 0
+    assert dock._stop_event is not None
+    dock._stop_event.set()
+    await asyncio.wait_for(task, timeout=1.0)
 
 
 # --- from test_inline_images.py ---

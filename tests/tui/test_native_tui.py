@@ -545,10 +545,12 @@ def test_native_dock_compose_frame_tracks_last_frame_and_rewraps_completions(tmp
 @pytest.mark.asyncio
 async def test_native_dock_debounces_rapid_typing_and_flushes_on_tab(tmp_path: Path) -> None:
     from quartz.tui.completion import CompletionEngine
+    from quartz.tui.dock_completions import CompletionDebouncer
 
     rt = _fake_rt(tmp_path)
     dock = NativeDock(rt, history_path=tmp_path / "hist", stream=io.StringIO(), size_fn=lambda: (80, 24))
     dock._loop = asyncio.get_running_loop()
+    dock._completion_debouncer = CompletionDebouncer(delay_s=0.05)
 
     engine = CompletionEngine(tmp_path, {"/help": "Show help", "/helpers": "List helpers"})
     queries: list[str] = []

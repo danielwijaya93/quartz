@@ -180,7 +180,8 @@ def test_acp_bg_watcher_pushes_wake_and_writes_wake_file(monkeypatch: pytest.Mon
                 "fired_at": "2026-12-31T15:00:00+00:00",
             }
         )
-        await asyncio.sleep(0.8)
+        srv.notify_wake("sess-bg")
+        await asyncio.sleep(0.2)
         wakes = _wakes()
         assert len(wakes) == 1
         assert "[cron id:cron-1" in wakes[0]["notice"]
@@ -192,7 +193,8 @@ def test_acp_bg_watcher_pushes_wake_and_writes_wake_file(monkeypatch: pytest.Mon
         assert len(_wakes()) == 1  # same batch does not re-push
 
         kernel.drain_events()
-        await asyncio.sleep(0.5)
+        srv.notify_wake("sess-bg")
+        await asyncio.sleep(0.2)
         saved = json.loads(wake_path.read_text(encoding="utf-8"))
         assert saved["pending"] is False
         await srv.close()
@@ -298,3 +300,157 @@ def test_acp_internal_wake_precheck_runs_turn_when_no_reply_disabled(
         if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
     ]
     assert "NO_REPLY" not in chunks
+
+
+def test_acp_batched_writer_backpressure_does_not_stall_cancel(tmp_path: Path) -> None:
+    """A blocked/slow stdout writer must not stall session/cancel on the event loop."""
+    import threading
+    import time
+
+    from quartz.acp_server import _BatchedLineWriter
+    from quartz.core.loop import AbortSignal
+
+    release_write = threading.Event()
+    write_started = threading.Event()
+    written_chunks: list[bytes] = []
+
+    def _slow_write(data: bytes) -> None:
+        write_started.set()
+        release_write.wait(timeout=2.0)
+        written_chunks.append(data)
+
+    writer = _BatchedLineWriter(write_batch=_slow_write)
+    rt = _make_fake_runtime(session_id="sess-bp")
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=lambda _opts: (rt, False),
+        write_line=writer.enqueue,
+    )
+    srv._writer = writer
+
+    async def _run() -> None:
+        await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        slot = srv._sessions["sess-bp"]
+        abort = AbortSignal()
+        slot.abort = abort
+
+        # Queue a burst of large messages (> 64 KiB total) while writer is stalled.
+        t0 = time.monotonic()
+        for i in range(10):
+            srv._emit_update(
+                "sess-bp",
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{i}:" + "x" * 16_384}},
+            )
+        enqueue_ms = (time.monotonic() - t0) * 1000
+        assert write_started.wait(timeout=1.0)
+        assert enqueue_ms < 50.0, f"enqueue stalled event loop for {enqueue_ms:.1f} ms"
+
+        # session/cancel must fire immediately while stdout write is still blocked.
+        t_cancel = time.monotonic()
+        srv.dispatch_message({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-bp"}})
+        cancel_ms = (time.monotonic() - t_cancel) * 1000
+        assert abort.is_set()
+        assert cancel_ms < 5.0, f"session/cancel stalled for {cancel_ms:.1f} ms"
+
+        release_write.set()
+        await srv.close()
+
+    asyncio.run(_run())
+    assert written_chunks
+    merged = b"".join(written_chunks).decode("utf-8")
+    assert '"sessionUpdate":"agent_message_chunk"' in merged
+
+
+def test_acp_stdin_no_head_of_line_blocking_for_cancel(tmp_path: Path) -> None:
+    """Slow session/new must not delay session/cancel via dispatch_message()."""
+    import threading
+    import time
+
+    from quartz.core.loop import AbortSignal
+
+    new_gate = threading.Event()
+    new_entered = threading.Event()
+    sent: list[dict[str, Any]] = []
+    existing_rt = _make_fake_runtime(session_id="sess-active")
+
+    def _builder(opts: BootstrapOptions) -> tuple[Any, bool]:
+        if opts.resume_id == "sess-active":
+            return existing_rt, True
+        new_entered.set()
+        new_gate.wait(timeout=2.0)
+        return _make_fake_runtime(session_id="sess-slow"), False
+
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=_builder,
+        write_line=lambda line: sent.append(json.loads(line)),
+    )
+
+    async def _run() -> None:
+        await srv.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "session/load", "params": {"sessionId": "sess-active"}}
+        )
+        abort = AbortSignal()
+        srv._sessions["sess-active"].abort = abort
+
+        srv.dispatch_message({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        await asyncio.sleep(0.02)
+        assert new_entered.is_set()
+
+        t0 = time.monotonic()
+        srv.dispatch_message({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-active"}})
+        cancel_ms = (time.monotonic() - t0) * 1000
+        assert abort.is_set()
+        assert cancel_ms < 20.0, f"cancel waited behind session/new: {cancel_ms:.1f} ms"
+
+        new_gate.set()
+        await asyncio.gather(*list(srv._tasks))
+        await srv.close()
+
+    asyncio.run(_run())
+    assert any(m.get("id") == 2 and m["result"]["sessionId"] == "sess-slow" for m in sent)
+
+
+def test_acp_bg_watcher_zero_poll_when_idle(tmp_path: Path) -> None:
+    """_bg_watcher_loop must perform zero polling wakeups while idle."""
+    from quartz.kernel.base import BaseKernel
+
+    class _CountingKernel(BaseKernel):
+        def __init__(self, cwd: Path) -> None:
+            super().__init__(cwd)
+            self.wait_calls = 0
+            self.peek_calls = 0
+
+        def start(self, timeout: float = 10.0) -> None:
+            pass
+
+        def close(self) -> None:
+            self.wake_event_waiters(result=False)
+
+        def peek_events(self) -> list[dict[str, Any]]:
+            self.peek_calls += 1
+            return super().peek_events()
+
+        async def wait_event(self, timeout: float | None = None) -> bool:
+            self.wait_calls += 1
+            return await super().wait_event(timeout=timeout)
+
+    kernel = _CountingKernel(tmp_path)
+    rt = _fake_rt_with_kernel(kernel, session_id="sess-zero-poll")
+    srv = AcpServer(
+        default_cwd=tmp_path,
+        runtime_builder=lambda _opts: (rt, False),
+        write_line=lambda _line: None,
+    )
+
+    async def _run() -> None:
+        await srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+        await asyncio.sleep(0.05)
+        kernel.wait_calls = 0
+        kernel.peek_calls = 0
+        await asyncio.sleep(0.6)
+        assert kernel.wait_calls == 0
+        assert kernel.peek_calls == 0
+        await srv.close()
+
+    asyncio.run(_run())
