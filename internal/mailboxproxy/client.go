@@ -394,23 +394,22 @@ func (c *Client) DownloadAttachment(ctx context.Context, msg jmap.InboundMessage
 	if filename == "" {
 		filename = att.Filename
 	}
-	dest := safeDestName(filename, att.AttachmentID, destDir)
 	data, err := base64.StdEncoding.DecodeString(stringArg(m, "data_b64"))
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(dest, data, 0o600); err != nil {
-		return "", err
-	}
-	return dest, nil
+	return writeFileUnique(filename, att.AttachmentID, destDir, data)
 }
 
-func safeDestName(filename, attachmentID, destDir string) string {
+func writeFileUnique(filename, attachmentID, destDir string, data []byte) (string, error) {
 	safe := jmap.SanitizeFilename(filename)
 	candidate := filepath.Join(destDir, safe)
-	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-		return candidate
+	if ok, err := tryWriteExclusive(candidate, data); err != nil {
+		return "", err
+	} else if ok {
+		return candidate, nil
 	}
+
 	ext := filepath.Ext(safe)
 	stem := strings.TrimSuffix(safe, ext)
 	var b strings.Builder
@@ -423,7 +422,7 @@ func safeDestName(filename, attachmentID, destDir string) string {
 		}
 	}
 	short := b.String()
-	for idx := 0; idx < 100; idx++ {
+	for idx := 0; idx < 1000; idx++ {
 		var name string
 		if short != "" {
 			name = fmt.Sprintf("%s_%s%d%s", stem, short, idx, ext)
@@ -431,11 +430,33 @@ func safeDestName(filename, attachmentID, destDir string) string {
 			name = fmt.Sprintf("%s-%d%s", stem, idx, ext)
 		}
 		trial := filepath.Join(destDir, name)
-		if _, err := os.Stat(trial); errors.Is(err, os.ErrNotExist) {
-			return trial
+		if ok, err := tryWriteExclusive(trial, data); err != nil {
+			return "", err
+		} else if ok {
+			return trial, nil
 		}
 	}
-	return filepath.Join(destDir, fmt.Sprintf("%s-%d%s", stem, os.Getpid(), ext))
+	return "", fmt.Errorf("could not allocate unique attachment path for %q in %s", safe, destDir)
+}
+
+func tryWriteExclusive(path string, data []byte) (bool, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return false, err
+	}
+	return true, nil
 }
 
 // Close stops any active subscription and closes the Unix socket connection.

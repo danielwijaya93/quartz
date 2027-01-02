@@ -2,6 +2,7 @@ package mailboxproxy
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,8 @@ type fakeAdapter struct {
 	marked        []string
 	keywordsCalls []map[string]*bool
 	closed        bool
+	onStart       func(ctx context.Context)
+	onStartExit   func()
 }
 
 func newFakeAdapter() *fakeAdapter {
@@ -114,6 +117,16 @@ func (f *fakeAdapter) CatchUp(ctx context.Context, onMessage jmap.MessageHandler
 }
 
 func (f *fakeAdapter) Start(ctx context.Context, onMessage jmap.MessageHandler) error {
+	f.mu.Lock()
+	onStart := f.onStart
+	onStartExit := f.onStartExit
+	f.mu.Unlock()
+	if onStart != nil {
+		onStart(ctx)
+	}
+	if onStartExit != nil {
+		defer onStartExit()
+	}
 	if err := onMessage(ctx, f.messages[0]); err != nil {
 		return err
 	}
@@ -404,5 +417,189 @@ func TestParseCLIFlags(t *testing.T) {
 	// Missing required flag fails.
 	if _, err := parseCLIFlags([]string{"--socket", "/tmp/a.sock"}); err == nil {
 		t.Fatal("expected error for missing --inbox")
+	}
+}
+
+func TestProxyStartReplacementNoDeadlock(t *testing.T) {
+	fake, _, cli1, sock := newPair(t, nil)
+	firstEntered := make(chan struct{})
+	firstExited := make(chan struct{})
+	secondEntered := make(chan struct{})
+	var startCount sync.Mutex
+	n := 0
+	fake.mu.Lock()
+	fake.onStart = func(_ context.Context) {
+		startCount.Lock()
+		n++
+		idx := n
+		startCount.Unlock()
+		if idx == 1 {
+			close(firstEntered)
+		} else if idx == 2 {
+			close(secondEntered)
+		}
+	}
+	fake.onStartExit = func() {
+		startCount.Lock()
+		idx := n
+		startCount.Unlock()
+		if idx == 1 {
+			close(firstExited)
+		}
+	}
+	fake.mu.Unlock()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	cli1Done := make(chan error, 1)
+	go func() {
+		cli1Done <- cli1.Start(ctx1, func(_ context.Context, _ jmap.InboundMessage) error {
+			return nil
+		})
+	}()
+	select {
+	case <-firstEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first start")
+	}
+
+	// Replace active start from a second client while also running catch_up.
+	cli2 := NewClient(sock, "email", "agent@q.network")
+	defer cli2.Close()
+	cli2.SetKnownCheck(func(id string) bool { return id == "m1" })
+
+	catchUpErr := make(chan error, 1)
+	go func() {
+		cli3 := NewClient(sock, "email", "agent@q.network")
+		defer cli3.Close()
+		_, err := cli3.CatchUp(context.Background(), func(_ context.Context, _ jmap.InboundMessage) error {
+			return nil
+		})
+		catchUpErr <- err
+	}()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cli2Done := make(chan error, 1)
+	go func() {
+		cli2Done <- cli2.Start(ctx2, func(_ context.Context, _ jmap.InboundMessage) error {
+			return nil
+		})
+	}()
+
+	select {
+	case <-firstExited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock or leak: first start did not exit on replacement")
+	}
+	select {
+	case <-secondEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for second start")
+	}
+	if err := <-catchUpErr; err != nil {
+		t.Fatalf("concurrent CatchUp failed: %v", err)
+	}
+
+	cancel2()
+	select {
+	case <-cli2Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second Start did not exit after cancel")
+	}
+	cancel1()
+	<-cli1Done
+}
+
+func TestProxyFilterUnknownFailsOpen(t *testing.T) {
+	fake := newFakeAdapter()
+	srv := NewServer(fake, filepath.Join(t.TempDir(), "unused.sock"), []int{os.Getuid()})
+
+	cases := []struct {
+		name string
+		resp any
+		err  error
+	}{
+		{name: "rpc_error", err: os.ErrClosed},
+		{name: "non_array", resp: "not-a-list"},
+		{name: "nil_resp", resp: nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientEnd, serverEnd := net.Pipe()
+			defer clientEnd.Close()
+			defer serverEnd.Close()
+
+			peer := newRPCConn(clientEnd, func(_ context.Context, method string, _ map[string]any) (any, error) {
+				if method != "filter_unknown" {
+					t.Fatalf("unexpected reverse method %q", method)
+				}
+				return tc.resp, tc.err
+			}, nil)
+			go peer.run()
+			defer peer.close()
+
+			srvConn := newRPCConn(serverEnd, nil, nil)
+			go srvConn.run()
+			defer srvConn.close()
+
+			fp := srv.installFilterBridges(srvConn, false, true)
+			ids := []string{"m1", "m2", "m3"}
+			got := fp.unknown(ids)
+			if !slices.Equal(got, ids) {
+				t.Fatalf("filter_unknown(%s) = %v, want fail-open %v", tc.name, got, ids)
+			}
+		})
+	}
+}
+
+func TestProxyDownloadAttachmentDoesNotOverwriteExisting(t *testing.T) {
+	_, _, cli, _ := newPair(t, nil)
+	ctx := context.Background()
+	dlDir := t.TempDir()
+	existing := filepath.Join(dlDir, "a.txt")
+	if err := os.WriteFile(existing, []byte("existing-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := testMsg("m1")
+	const downloads = 4
+	paths := make([]string, downloads)
+	errs := make([]error, downloads)
+	var wg sync.WaitGroup
+	for i := 0; i < downloads; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			paths[idx], errs[idx] = cli.DownloadAttachment(ctx, msg, msg.Attachments[0], dlDir)
+		}(i)
+	}
+	wg.Wait()
+
+	data, err := os.ReadFile(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "existing-bytes" {
+		t.Fatalf("existing file was overwritten: got %q", string(data))
+	}
+
+	seen := make(map[string]bool, downloads)
+	for i := 0; i < downloads; i++ {
+		if errs[i] != nil {
+			t.Fatalf("download %d failed: %v", i, errs[i])
+		}
+		if paths[i] == existing {
+			t.Fatalf("download %d returned existing path %q", i, paths[i])
+		}
+		if seen[paths[i]] {
+			t.Fatalf("duplicate download path %q", paths[i])
+		}
+		seen[paths[i]] = true
+		got, err := os.ReadFile(paths[i])
+		if err != nil || string(got) != "download-bytes" {
+			t.Fatalf("download %d content = %q, %v", i, string(got), err)
+		}
 	}
 }

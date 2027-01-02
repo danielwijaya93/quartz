@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/danielwijaya93/quartz/internal/jmap"
+	"github.com/danielwijaya93/quartz/internal/sudo"
 )
 
 // Adapter is the mailbox transport interface served by Server.
@@ -44,11 +45,15 @@ type Server struct {
 	adapter     Adapter
 	socketPath  string
 	allowedUIDs map[int]bool // nil means allow all (only when explicitly disabled)
+	allowedList []int        // sorted snapshot of allowedUIDs for rejection logging
 
 	mu                 sync.Mutex
 	listener           net.Listener
+	socketActivated    bool
 	connections        map[*rpcConn]bool
 	opMu               sync.Mutex
+	startMu            sync.Mutex
+	catchUpActive      bool
 	activeStartConn    *rpcConn
 	activeStartCancel  context.CancelFunc
 	activeStartDone    chan struct{}
@@ -61,34 +66,69 @@ type Server struct {
 // If allowedUIDs is non-nil, every accepted connection must match one of the listed UIDs via SO_PEERCRED.
 func NewServer(adapter Adapter, socketPath string, allowedUIDs []int) *Server {
 	var allowed map[int]bool
+	var allowedList []int
 	if allowedUIDs != nil {
 		allowed = make(map[int]bool, len(allowedUIDs))
 		for _, u := range allowedUIDs {
-			allowed[u] = true
+			if !allowed[u] {
+				allowed[u] = true
+				allowedList = append(allowedList, u)
+			}
 		}
+		sort.Ints(allowedList)
 	}
 	return &Server{
 		adapter:     adapter,
 		socketPath:  socketPath,
 		allowedUIDs: allowed,
+		allowedList: allowedList,
 		connections: make(map[*rpcConn]bool),
 	}
 }
 
-// Start creates the parent directory, removes any stale socket, binds, chmods 0666, and begins accepting.
+// Start reuses a systemd-activated socket when LISTEN_PID/LISTEN_FDS are set,
+// or otherwise creates the parent directory, removes any stale socket, binds,
+// chmods 0666, and begins accepting.
 func (s *Server) Start() error {
-	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0o755); err != nil {
-		return err
-	}
-	_ = os.Remove(s.socketPath)
-	ln, err := net.Listen("unix", s.socketPath)
+	sdListeners, activated, err := sudo.SystemdListeners()
 	if err != nil {
 		return err
 	}
-	_ = os.Chmod(s.socketPath, 0o666) // peer UID is checked via SO_PEERCRED on every accept
+	var ln net.Listener
+	if activated {
+		names := make([]string, 0, len(sdListeners))
+		for name := range sdListeners {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for i, name := range names {
+			if i == 0 {
+				ln = sdListeners[name]
+			} else {
+				_ = sdListeners[name].Close()
+			}
+		}
+		if ln == nil {
+			return errors.New("systemd activation provided no listener for mailbox proxy")
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(s.socketPath), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(s.socketPath)
+		ln, err = net.Listen("unix", s.socketPath)
+		if err != nil {
+			return err
+		}
+		if err := os.Chmod(s.socketPath, 0o666); err != nil { // peer UID is checked via SO_PEERCRED on every accept
+			_ = ln.Close()
+			return err
+		}
+	}
 
 	s.mu.Lock()
 	s.listener = ln
+	s.socketActivated = activated
 	s.mu.Unlock()
 
 	s.wg.Add(1)
@@ -110,6 +150,12 @@ func (s *Server) acceptLoop(ln net.Listener) {
 			if closed {
 				return
 			}
+			continue
+		}
+		uid, err := PeerUID(conn)
+		if err != nil || !s.closeAllowed(uid) {
+			log.Printf("mailbox proxy rejected peer uid=%d err=%v (allowed=%v)", uid, err, s.allowedList)
+			_ = conn.Close()
 			continue
 		}
 		s.wg.Add(1)
@@ -147,11 +193,13 @@ func (s *Server) installFilterBridges(conn *rpcConn, hasKnown, hasUnknown bool) 
 			defer cancel()
 			res, err := conn.call(ctx, "filter_unknown", map[string]any{"ids": ids})
 			if err != nil {
-				return nil
+				log.Printf("mailbox proxy filter_unknown failed, failing open: %v", err)
+				return ids
 			}
 			arr, ok := res.([]any)
 			if !ok {
-				return nil
+				log.Printf("mailbox proxy filter_unknown returned unexpected type %T, failing open", res)
+				return ids
 			}
 			out := make([]string, 0, len(arr))
 			for _, item := range arr {
@@ -171,18 +219,6 @@ func (s *Server) restoreFilterBridges(fp filterPair) {
 }
 
 func (s *Server) handleClient(netConn net.Conn) {
-	uid, err := PeerUID(netConn)
-	if err != nil || !s.closeAllowed(uid) {
-		allowedList := make([]int, 0, len(s.allowedUIDs))
-		for u := range s.allowedUIDs {
-			allowedList = append(allowedList, u)
-		}
-		sort.Ints(allowedList)
-		log.Printf("mailbox proxy rejected peer uid=%d err=%v (allowed=%v)", uid, err, allowedList)
-		_ = netConn.Close()
-		return
-	}
-
 	var (
 		stateMu     sync.Mutex
 		startCancel context.CancelFunc
@@ -215,12 +251,15 @@ func (s *Server) handleClient(netConn net.Conn) {
 		case "catch_up":
 			s.opMu.Lock()
 			defer s.opMu.Unlock()
+			s.mu.Lock()
+			s.catchUpActive = true
 			s.installFilterBridges(conn, boolArg(args, "has_known"), boolArg(args, "has_unknown"))
+			s.mu.Unlock()
 			defer func() {
 				s.mu.Lock()
-				restore := s.activeStartFilters
+				s.catchUpActive = false
+				s.restoreFilterBridges(s.activeStartFilters)
 				s.mu.Unlock()
-				s.restoreFilterBridges(restore)
 			}()
 			count, err := s.adapter.CatchUp(ctx, pushHandler)
 			if err != nil {
@@ -229,6 +268,9 @@ func (s *Server) handleClient(netConn net.Conn) {
 			return map[string]any{"count": count}, nil
 
 		case "start":
+			s.startMu.Lock()
+			defer s.startMu.Unlock()
+
 			stateMu.Lock()
 			if startCancel != nil {
 				select {
@@ -242,7 +284,6 @@ func (s *Server) handleClient(netConn net.Conn) {
 			}
 			stateMu.Unlock()
 
-			s.opMu.Lock()
 			s.mu.Lock()
 			prevCancel := s.activeStartCancel
 			prevDone := s.activeStartDone
@@ -254,40 +295,40 @@ func (s *Server) handleClient(netConn net.Conn) {
 				}
 			}
 
-			fp := s.installFilterBridges(conn, boolArg(args, "has_known"), boolArg(args, "has_unknown"))
 			runCtx, cancel := context.WithCancel(conn.baseCtx)
 			done := make(chan struct{})
 
+			s.opMu.Lock()
 			s.mu.Lock()
+			fp := s.installFilterBridges(conn, boolArg(args, "has_known"), boolArg(args, "has_unknown"))
 			s.activeStartConn = conn
 			s.activeStartCancel = cancel
 			s.activeStartDone = done
 			s.activeStartFilters = fp
 			s.mu.Unlock()
+			s.opMu.Unlock()
 
 			stateMu.Lock()
 			startCancel = cancel
 			startDone = done
 			stateMu.Unlock()
 
-			s.opMu.Unlock()
-
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
 				defer func() {
 					cancel()
-					s.opMu.Lock()
 					s.mu.Lock()
-					if s.activeStartConn == conn {
+					if s.activeStartDone == done {
 						s.activeStartConn = nil
 						s.activeStartCancel = nil
 						s.activeStartDone = nil
 						s.activeStartFilters = filterPair{}
-						s.restoreFilterBridges(filterPair{})
+						if !s.catchUpActive {
+							s.restoreFilterBridges(filterPair{})
+						}
 					}
 					s.mu.Unlock()
-					s.opMu.Unlock()
 					stateMu.Lock()
 					if startDone == done {
 						startCancel = nil
@@ -494,7 +535,9 @@ func (s *Server) Close() error {
 		_ = s.adapter.Close()
 	}
 	s.wg.Wait()
-	_ = os.Remove(s.socketPath)
+	if !s.socketActivated {
+		_ = os.Remove(s.socketPath)
+	}
 	return nil
 }
 

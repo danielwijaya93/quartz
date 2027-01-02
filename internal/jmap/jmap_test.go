@@ -634,3 +634,66 @@ func TestDownloadAttachmentRedirectLimitError(t *testing.T) {
 		t.Fatalf("expected maximum redirects error, got %v", err)
 	}
 }
+
+func TestSetKeywordsReturnsErrors(t *testing.T) {
+	tr := true
+	kw := map[string]*bool{"$seen": &tr}
+
+	t.Run("notUpdated", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"methodResponses": []any{
+					[]any{"Email/set", map[string]any{
+						"notUpdated": map[string]any{
+							"m1": map[string]any{"type": "notFound"},
+						},
+					}, "kw"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c := New(Config{ServerURL: srv.URL, Username: "u", Password: "p"})
+		c.mu.Lock()
+		c.session = &Session{AccountID: "acc-1", APIURL: srv.URL + "/api"}
+		c.mu.Unlock()
+
+		err := c.SetKeywords(context.Background(), "m1", kw)
+		if err == nil || !strings.Contains(err.Error(), "notUpdated") {
+			t.Fatalf("expected notUpdated error, got %v", err)
+		}
+	})
+
+	t.Run("method_error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"methodResponses": []any{
+					[]any{"error", map[string]any{"type": "forbidden"}, "kw"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c := New(Config{ServerURL: srv.URL, Username: "u", Password: "p"})
+		c.mu.Lock()
+		c.session = &Session{AccountID: "acc-1", APIURL: srv.URL + "/api"}
+		c.mu.Unlock()
+
+		err := c.SetKeywords(context.Background(), "m1", kw)
+		if err == nil || !strings.Contains(err.Error(), "keywords failed") {
+			t.Fatalf("expected keywords failed error, got %v", err)
+		}
+	})
+
+	t.Run("session_error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+
+		c := New(Config{ServerURL: srv.URL, Username: "u", Password: "wrong"})
+		if err := c.SetKeywords(context.Background(), "m1", kw); err == nil {
+			t.Fatal("expected error when ensureSession fails")
+		}
+	})
+}
