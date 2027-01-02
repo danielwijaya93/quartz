@@ -37,6 +37,13 @@ _ASYNC_POOL_LOCK = threading.Lock()
 _ASYNC_POOL: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[Any, ...], httpx2.AsyncClient]] = (
     weakref.WeakKeyDictionary()
 )
+_PENDING_CLOSE_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _schedule_close_on_loop(target_lp: asyncio.AbstractEventLoop, client: httpx2.AsyncClient) -> None:
+    task = target_lp.create_task(client.aclose())
+    _PENDING_CLOSE_TASKS.add(task)
+    task.add_done_callback(_PENDING_CLOSE_TASKS.discard)
 
 
 def _timeout_key(timeout: httpx2.Timeout | float) -> tuple[Any, ...]:
@@ -110,4 +117,4 @@ async def close_shared_async_http_clients() -> None:
     for lp, clients in other_loops:
         for client in clients:
             with contextlib.suppress(RuntimeError):
-                lp.call_soon_threadsafe(lambda c=client, target_lp=lp: target_lp.create_task(c.aclose()))
+                lp.call_soon_threadsafe(_schedule_close_on_loop, lp, client)

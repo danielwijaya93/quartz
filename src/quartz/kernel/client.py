@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 # Raised above asyncio's default 64 KiB StreamReader limit so large stdout dumps
 # and base64 image/file frames never fail with LimitOverrunError.
 _STREAM_READER_LIMIT = 64 * 1024 * 1024
+_PKG_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 
 __all__ = [
     "_HOST_IMAGE_SINK",
@@ -66,6 +67,9 @@ class KernelClient(BaseKernel):
         self._closed = False
         self._interrupted_cells = set()
         self._stderr_tail = deque(maxlen=40)
+        self._env_raw_cache: Any = None
+        self._env_rev = 0
+        self._worker_env_cache: tuple[tuple[Any, ...], dict[str, str]] | None = None
         self._warm_pool = WarmWorkerPool(
             enabled=prewarm,
             idle_ttl=warm_idle_ttl,
@@ -119,19 +123,45 @@ class KernelClient(BaseKernel):
     def _host_mcp_enabled(self) -> bool:
         return True if self._host_mcp_override is None else self._host_mcp_override
 
+    def _environ_revision(self) -> int:
+        raw = getattr(os.environ, "_data", None)
+        if isinstance(raw, dict):
+            if self._env_raw_cache is None or raw != self._env_raw_cache:
+                self._env_raw_cache = raw.copy()
+                self._env_rev += 1
+            return self._env_rev
+        snap = frozenset(os.environ.items())
+        if self._env_raw_cache is None or snap != self._env_raw_cache:
+            self._env_raw_cache = snap
+            self._env_rev += 1
+        return self._env_rev
+
     def _build_env(self, *, for_worker: bool) -> dict[str, str]:
-        env = os.environ.copy()
-        if self._scratch_dir is not None:
-            env["QUARTZ_SCRATCH_DIR"] = str(self._scratch_dir)
+        env_rev = self._environ_revision()
+        scratch = str(self._scratch_dir) if self._scratch_dir is not None else None
         env_session_id = self._session_id or self._bash_manager.session_id
+        if for_worker:
+            host_mcp = self._host_mcp_enabled()
+            cache_key = (env_rev, scratch, env_session_id, host_mcp)
+            cached = self._worker_env_cache
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
+            env = os.environ.copy()
+            if scratch is not None:
+                env["QUARTZ_SCRATCH_DIR"] = scratch
+            if env_session_id:
+                env["QUARTZ_SESSION_ID"] = env_session_id
+            existing_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{_PKG_ROOT}{os.pathsep}{existing_pp}" if existing_pp else _PKG_ROOT
+            if host_mcp:
+                env["QUARTZ_HOST_MCP"] = "1"
+            self._worker_env_cache = (cache_key, env)
+            return env
+        env = os.environ.copy()
+        if scratch is not None:
+            env["QUARTZ_SCRATCH_DIR"] = scratch
         if env_session_id:
             env["QUARTZ_SESSION_ID"] = env_session_id
-        if for_worker:
-            pkg_root = str(Path(__file__).resolve().parent.parent.parent)
-            existing_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
-            if self._host_mcp_enabled():
-                env["QUARTZ_HOST_MCP"] = "1"
         return env
 
     def _build_spawn_cmd_and_env(self) -> tuple[list[str], dict[str, str]]:
@@ -333,8 +363,7 @@ class KernelClient(BaseKernel):
     async def _spawn_oneshot_proc(self) -> Any:
         cmd, env = self._build_spawn_cmd_and_env()
         if zygote_supported() and cmd == [sys.executable, "-m", "quartz.kernel.worker"]:
-            pkg_root = str(Path(__file__).resolve().parent.parent.parent)
-            zygote = get_shared_zygote(pkg_root)
+            zygote = get_shared_zygote(_PKG_ROOT)
             if not zygote.unavailable:
                 try:
                     return await zygote.spawn(
@@ -356,11 +385,14 @@ class KernelClient(BaseKernel):
         )
 
     def _warm_spawn_fingerprint(self) -> tuple[Any, ...]:
-        env = self._build_env(for_worker=True)
+        scratch = str(self._scratch_dir) if self._scratch_dir is not None else None
+        sid = self._session_id or self._bash_manager.session_id
         return (
             str(self.cwd),
+            scratch,
+            sid,
             self._host_mcp_enabled(),
-            tuple(sorted(env.items())),
+            self._environ_revision(),
         )
 
     async def _run_oneshot_cell_on_loop(self, cell_id: str, code: str, timeout: float | None) -> KernelRpcFrame:

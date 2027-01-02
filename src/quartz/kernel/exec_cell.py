@@ -185,7 +185,9 @@ async def eval_cell(
     on_stdout: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one cell in *namespace*; returns the `exec_result` frame."""
-    os.chdir(base_cwd)
+    target_cwd = os.fspath(base_cwd)
+    if target_cwd != "." and os.getcwd() != target_cwd:
+        os.chdir(target_cwd)
     stdout_buf: io.StringIO = _StreamingStringIO(on_stdout) if on_stdout is not None else io.StringIO()
     stderr_buf = io.StringIO()
     cell_images: list[dict[str, str]] = []

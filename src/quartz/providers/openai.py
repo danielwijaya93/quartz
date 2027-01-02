@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import dataclasses
 import json
 from collections.abc import Iterator, Mapping, Sequence
@@ -30,7 +29,7 @@ from quartz.providers.base import (
     UsageEvent,
 )
 from quartz.providers.config import resolve_http_timeout
-from quartz.providers.http_pool import build_async_http_client, get_shared_async_http_client
+from quartz.providers.http_pool import _schedule_close_on_loop, build_async_http_client, get_shared_async_http_client
 
 
 @dataclasses.dataclass
@@ -256,7 +255,7 @@ def _openai_events(payload: dict[str, Any]) -> Iterator[StreamEvent]:
     if isinstance(details, list):
         valid_details = [d for d in details if isinstance(d, dict)]
         if valid_details:
-            yield ReasoningDetailsDelta(details=valid_details)
+            yield ReasoningDetailsDelta(details=valid_details, owned=True)
         for detail in valid_details:
             if detail.get("type") != "reasoning.summary":
                 continue
@@ -297,7 +296,7 @@ def _parse_completion_payload(payload: dict[str, Any]) -> CompletionResult:
             reasoning_content = raw_rc
         raw_rd = raw_msg.get("reasoning_details")
         if isinstance(raw_rd, list):
-            cleaned_rd = [copy.deepcopy(d) for d in raw_rd if isinstance(d, dict)]
+            cleaned_rd = [d for d in raw_rd if isinstance(d, dict)]
             if cleaned_rd:
                 reasoning_details = cleaned_rd
         for tc in raw_msg.get("tool_calls") or []:
@@ -386,7 +385,7 @@ class OpenAIProvider:
                 and not old_loop.is_closed()
             ):
                 with contextlib.suppress(RuntimeError):
-                    old_loop.call_soon_threadsafe(old_loop.create_task, old_client.aclose())
+                    old_loop.call_soon_threadsafe(_schedule_close_on_loop, old_loop, old_client)
         self._async_loop = loop
         return client
 
@@ -398,23 +397,27 @@ class OpenAIProvider:
         }
 
     def _prepare_messages(self, messages: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
-        rewritten: list[Mapping[str, Any]] | None = None
         rewrite_video = self.capabilities.video_as_file
+        if not rewrite_video and getattr(messages, "_quartz_wire_clean", False):
+            return messages
+        rewritten: list[Mapping[str, Any]] | None = None
         for idx, msg in enumerate(messages):
             has_display_reasoning = "reasoning" in msg
-            content = msg.get("content")
-            has_video = (
-                rewrite_video
-                and isinstance(content, list)
-                and any(isinstance(p, Mapping) and p.get("type") == "video_url" for p in content)
-            )
+            has_video = False
+            content: Any = None
+            if rewrite_video:
+                content = msg.get("content")
+                has_video = isinstance(content, list) and any(
+                    isinstance(p, Mapping) and p.get("type") == "video_url" for p in content
+                )
             if not has_display_reasoning and not has_video:
                 if rewritten is not None:
                     rewritten.append(msg)
                 continue
             if rewritten is None:
                 rewritten = list(messages[:idx])
-            cleaned: dict[str, Any] = {k: v for k, v in msg.items() if k != "reasoning"}
+            cleaned = dict(msg)
+            cleaned.pop("reasoning", None)
             if has_video and isinstance(content, list):
                 cleaned["content"] = [
                     video_part_to_file_part(p) if isinstance(p, Mapping) and p.get("type") == "video_url" else p

@@ -39,6 +39,7 @@ _SCM_RIGHTS_SUPPORTED = (
 )
 _FD_COUNT = 4  # stdin_r, stdout_w, stderr_w, status_w
 _MAX_CTRL_BYTES = 1024 * 1024
+_FRAME_HEADER = struct.Struct("!I")
 _SANDBOX_BLOCKED_ERRNOS = frozenset({errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT, errno.ENOSYS})
 
 
@@ -146,6 +147,9 @@ class ZygoteClient:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._sock: socket.socket | None = None
+        self._base_env: dict[str, str] | None = None
+        self._last_env_ref: dict[str, str] | None = None
+        self._last_env_delta: dict[str, Any] = {}
         self._closed = False
         self._unavailable = False
         self._active_children = 0
@@ -203,8 +207,38 @@ class ZygoteClient:
             raise
         self._proc = proc
         self._sock = parent_sock
+        self._base_env = env
+        self._last_env_ref = None
+        self._last_env_delta = {}
         self._closed = False
         return parent_sock
+
+    def _encode_fork_frame(self, *, cwd: str, env: dict[str, str]) -> bytes:
+        req: dict[str, Any] = {"cwd": cwd}
+        base_env = self._base_env
+        if base_env is not None:
+            if env is self._last_env_ref:
+                delta = self._last_env_delta
+            elif env == base_env:
+                delta = {}
+                self._last_env_ref = env
+                self._last_env_delta = delta
+            else:
+                env_set = {k: v for k, v in env.items() if base_env.get(k) != v}
+                env_del = [k for k in base_env if k not in env]
+                delta = {}
+                if env_set:
+                    delta["env_set"] = env_set
+                if env_del:
+                    delta["env_del"] = env_del
+                self._last_env_ref = env
+                self._last_env_delta = delta
+            if delta:
+                req.update(delta)
+        else:
+            req["env"] = env
+        body = json.dumps(req, ensure_ascii=False).encode("utf-8")
+        return _FRAME_HEADER.pack(len(body)) + body
 
     def _request_fork(
         self,
@@ -213,13 +247,13 @@ class ZygoteClient:
         env: dict[str, str],
         pass_fds: tuple[int, int, int, int],
     ) -> int:
-        payload = json.dumps({"cwd": cwd, "env": env}, ensure_ascii=False).encode("utf-8") + b"\n"
         cmsg = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", pass_fds))]
         with self._lock:
             if self._closed:
                 raise RuntimeError("ZygoteClient is closed")
             for attempt in range(2):
                 sock = self._ensure_started_locked()
+                payload = self._encode_fork_frame(cwd=cwd, env=env)
                 try:
                     sent = sock.sendmsg([payload], cmsg)
                     if sent < len(payload):
@@ -342,6 +376,9 @@ class ZygoteClient:
         proc = self._proc
         self._sock = None
         self._proc = None
+        self._base_env = None
+        self._last_env_ref = None
+        self._last_env_delta = {}
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.close()
@@ -405,24 +442,35 @@ def _recv_line(sock: socket.socket) -> bytes:
             raise ValueError("Zygote control frame exceeded limit")
 
 
+def _recv_exact(sock: socket.socket, n: int, initial: bytes = b"") -> bytes:
+    if len(initial) >= n:
+        return initial
+    buf = bytearray(initial)
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("Zygote socket closed mid-frame")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def _recv_fork_request(sock: socket.socket) -> tuple[dict[str, Any], list[int]] | None:
     fds = array.array("i")
-    data, ancdata, _flags, _addr = sock.recvmsg(_MAX_CTRL_BYTES, socket.CMSG_SPACE(_FD_COUNT * fds.itemsize))
-    if not data:
+    header, ancdata, _flags, _addr = sock.recvmsg(_FRAME_HEADER.size, socket.CMSG_SPACE(_FD_COUNT * fds.itemsize))
+    if not header:
         return None
     for cmsg_level, cmsg_type, cmsg_data in ancdata:
         if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
             fds.frombytes(cmsg_data[: len(cmsg_data) - (len(cmsg_data) % fds.itemsize)])
     fd_list = list(fds)
     try:
-        while not data.endswith(b"\n"):
-            if len(data) > _MAX_CTRL_BYTES:
-                raise ValueError("Zygote fork request exceeded limit")
-            more = sock.recv(65536)
-            if not more:
-                break
-            data += more
-        return json.loads(data.decode("utf-8")), fd_list
+        if len(header) < _FRAME_HEADER.size:
+            header = _recv_exact(sock, _FRAME_HEADER.size, header)
+        (length,) = _FRAME_HEADER.unpack(header)
+        if length <= 0 or length > _MAX_CTRL_BYTES:
+            raise ValueError(f"Zygote fork request length out of range: {length}")
+        body = _recv_exact(sock, length)
+        return json.loads(body.decode("utf-8")), fd_list
     except Exception:
         _close_fds(*fd_list)
         raise
@@ -444,6 +492,13 @@ def _reap_children(children: dict[int, int]) -> None:
             _close_fds(status_w)
 
 
+def _add_pythonpath_entries(py_path: str, cwd: str | None) -> None:
+    insert_at = 1 if (isinstance(cwd, str) and cwd and sys.path and sys.path[0] == cwd) else 0
+    for entry in reversed(py_path.split(os.pathsep)):
+        if entry and entry not in sys.path:
+            sys.path.insert(insert_at, entry)
+
+
 def _run_forked_child(
     *,
     req: dict[str, Any],
@@ -452,6 +507,7 @@ def _run_forked_child(
     stderr_w: int,
     close_fds: list[int],
     worker_main: Any,
+    base_cwd: str | None = None,
 ) -> None:
     try:
         signal.set_wakeup_fd(-1)
@@ -469,22 +525,40 @@ def _run_forked_child(
         sys.stderr = os.fdopen(2, "w", encoding="utf-8", buffering=1, closefd=False)
         cwd = req.get("cwd")
         if isinstance(cwd, str) and cwd:
-            os.chdir(cwd)
+            if base_cwd is None or cwd != base_cwd:
+                os.chdir(cwd)
             if sys.path:
-                sys.path[0] = cwd
+                if sys.path[0] != cwd:
+                    sys.path[0] = cwd
             else:
                 sys.path.insert(0, cwd)
+        env_set = req.get("env_set")
+        env_del = req.get("env_del")
         env = req.get("env")
         if isinstance(env, dict):
             os.environ.clear()
             os.environ.update({str(k): str(v) for k, v in env.items()})
             py_path = env.get("PYTHONPATH")
             if isinstance(py_path, str) and py_path:
-                insert_at = 1 if (isinstance(cwd, str) and cwd and sys.path and sys.path[0] == cwd) else 0
-                for entry in reversed(py_path.split(os.pathsep)):
-                    if entry and entry not in sys.path:
-                        sys.path.insert(insert_at, entry)
-        importlib.invalidate_caches()
+                _add_pythonpath_entries(py_path, cwd if isinstance(cwd, str) else None)
+            importlib.invalidate_caches()
+        else:
+            py_path_changed = False
+            if isinstance(env_del, list) and env_del:
+                for key in env_del:
+                    skey = str(key)
+                    os.environ.pop(skey, None)
+                    if skey == "PYTHONPATH":
+                        py_path_changed = True
+            if isinstance(env_set, dict) and env_set:
+                for k, v in env_set.items():
+                    os.environ[str(k)] = str(v)
+                py_path = env_set.get("PYTHONPATH")
+                if isinstance(py_path, str) and py_path:
+                    _add_pythonpath_entries(py_path, cwd if isinstance(cwd, str) else None)
+                    py_path_changed = True
+            if py_path_changed:
+                importlib.invalidate_caches()
         asyncio.run(worker_main())
         with contextlib.suppress(Exception):
             sys.stdout.flush()
@@ -516,6 +590,7 @@ def _serve_zygote(ctrl_fd: int) -> None:
     signal.signal(signal.SIGCHLD, lambda _s, _f: None)
     signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
 
+    base_cwd = os.getcwd()
     children: dict[int, int] = {}
     sel = selectors.DefaultSelector()
     sel.register(ctrl_sock, selectors.EVENT_READ, "ctrl")
@@ -557,6 +632,7 @@ def _serve_zygote(ctrl_fd: int) -> None:
                         stderr_w=stderr_w,
                         close_fds=to_close,
                         worker_main=_main_oneshot,
+                        base_cwd=base_cwd,
                     )
                 _close_fds(stdin_r, stdout_w, stderr_w)
                 children[pid] = status_w
