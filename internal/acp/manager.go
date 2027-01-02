@@ -253,6 +253,7 @@ type Manager struct {
 	idleGen       uint64
 	nextEphemeral atomic.Int64
 	closed        bool
+	evictWG       sync.WaitGroup
 }
 
 // NewManager creates a Manager rooted at cwd. If cfg is nil, LoadConfig("") is used.
@@ -358,10 +359,12 @@ func (m *Manager) Close() error {
 	m.accumulators = make(map[string]*turnAccumulator)
 	m.stateMu.Unlock()
 
+	var closeErr error
 	if client != nil {
-		return client.Close()
+		closeErr = client.Close()
 	}
-	return nil
+	m.evictWG.Wait()
+	return closeErr
 }
 
 // EnsureSession returns the live handle for sessionKey, creating or loading/resuming as needed.
@@ -373,9 +376,7 @@ func (m *Manager) EnsureSession(ctx context.Context, sessionKey, cwd string, set
 	lock.Lock()
 	defer lock.Unlock()
 
-	m.stateMu.Lock()
-	defer m.stateMu.Unlock()
-	return m.ensureSessionLocked(ctx, sessionKey, cwd, settings, resumeSessionID)
+	return m.ensureSession(ctx, sessionKey, cwd, settings, resumeSessionID)
 }
 
 // RunPrompt ensures/loads the session (creating one if sessionID is empty or unavailable),
@@ -409,9 +410,7 @@ func (m *Manager) RunPrompt(
 		}
 	}()
 
-	m.stateMu.Lock()
-	handle, err := m.ensureSessionLocked(ctx, sessionKey, cwd, settings, sessionID)
-	m.stateMu.Unlock()
+	handle, err := m.ensureSession(ctx, sessionKey, cwd, settings, sessionID)
 	if err != nil {
 		return PromptResult{}, err
 	}
@@ -702,7 +701,7 @@ func (m *Manager) policyDenialReason(kind, mode string) string {
 	return ""
 }
 
-func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd string, settings *SessionSettings, resumeSessionID string) (*SessionHandle, error) {
+func (m *Manager) ensureSession(ctx context.Context, sessionKey, cwd string, settings *SessionSettings, resumeSessionID string) (*SessionHandle, error) {
 	var base SessionSettings
 	if settings != nil {
 		base = *settings
@@ -721,34 +720,61 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 		}
 	}
 
-	m.stateMu.Unlock()
 	client, err := m.ensureClient(ctx)
-	m.stateMu.Lock()
 	if err != nil {
 		return nil, err
 	}
 
-	cached := m.sessions[sessionKey]
-	if cached != nil && cached.Cwd == cwdStr && client.IsAlive() && cached.clientRef == client {
-		if needsSettingsUpdate(cached, target) {
-			modes := cached.AvailableModes
-			if len(modes) == 0 && cached.Mode != "" {
-				modes = []string{cached.Mode}
+	var (
+		cached      *SessionHandle
+		reuseCached bool
+		needUpdate  bool
+		probe       SessionResult
+		candidateID = resumeSessionID
+	)
+	func() {
+		m.stateMu.Lock()
+		defer m.stateMu.Unlock()
+
+		cached = m.sessions[sessionKey]
+		if cached != nil && cached.Cwd == cwdStr && client.IsAlive() && cached.clientRef == client {
+			reuseCached = true
+			if needsSettingsUpdate(cached, target) {
+				needUpdate = true
+				modes := append([]string(nil), cached.AvailableModes...)
+				if len(modes) == 0 && cached.Mode != "" {
+					modes = []string{cached.Mode}
+				}
+				probe = SessionResult{
+					SessionID:      cached.SessionID,
+					Models:         cached.AvailableModels,
+					CurrentModelID: cached.Model,
+					Modes:          modes,
+					CurrentModeID:  cached.Mode,
+					ConfigOptions:  cached.ConfigOptions,
+				}
+			} else {
+				cached.LastUsed = time.Now()
 			}
-			probe := SessionResult{
-				SessionID:      cached.SessionID,
-				Models:         cached.AvailableModels,
-				CurrentModelID: cached.Model,
-				Modes:          modes,
-				CurrentModeID:  cached.Mode,
-				ConfigOptions:  cached.ConfigOptions,
+			return
+		}
+
+		if cached != nil {
+			if candidateID == "" {
+				candidateID = cached.SessionID
 			}
-			m.stateMu.Unlock()
+			delete(m.sessions, cached.Key)
+			delete(m.bySessionID, cached.SessionID)
+		}
+	}()
+
+	if reuseCached {
+		if needUpdate {
 			effective, warnings, opts, err := m.applySettings(ctx, client, probe, target)
-			m.stateMu.Lock()
 			if err != nil {
 				return nil, err
 			}
+			m.stateMu.Lock()
 			cached.Model = effective.Model
 			cached.ThoughtLevel = effective.ThoughtLevel
 			if effective.Mode != "" {
@@ -759,21 +785,12 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 			if len(probe.Modes) > 0 {
 				cached.AvailableModes = probe.Modes
 			}
+			cached.LastUsed = time.Now()
+			m.stateMu.Unlock()
 		}
-		cached.LastUsed = time.Now()
 		return cached, nil
 	}
 
-	candidateID := resumeSessionID
-	if cached != nil {
-		if candidateID == "" {
-			candidateID = cached.SessionID
-		}
-		delete(m.sessions, cached.Key)
-		delete(m.bySessionID, cached.SessionID)
-	}
-
-	m.stateMu.Unlock()
 	var res *SessionResult
 	if candidateID != "" {
 		if loaded, err := client.LoadSession(ctx, candidateID, cwdStr, nil); err == nil {
@@ -785,13 +802,11 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 	if res == nil {
 		created, err := client.NewSession(ctx, cwdStr, nil)
 		if err != nil {
-			m.stateMu.Lock()
 			return nil, err
 		}
 		res = &created
 	}
 	effective, warnings, opts, err := m.applySettings(ctx, client, *res, target)
-	m.stateMu.Lock()
 	if err != nil {
 		return nil, err
 	}
@@ -822,6 +837,9 @@ func (m *Manager) ensureSessionLocked(ctx context.Context, sessionKey, cwd strin
 		AvailableModes:  modes,
 		clientRef:       client,
 	}
+
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	m.sessions[storedKey] = handle
 	m.bySessionID[handle.SessionID] = handle
 	m.evictOverCapacityLocked(ctx, handle)
@@ -1000,8 +1018,10 @@ func (m *Manager) evictOverCapacityLocked(_ context.Context, keep *SessionHandle
 		}
 		delete(m.sessions, stale.Key)
 		delete(m.bySessionID, stale.SessionID)
-		if m.client != nil && m.client.IsAlive() {
+		if !m.closed && m.client != nil && m.client.IsAlive() {
+			m.evictWG.Add(1)
 			go func(c *Client, sid string) {
+				defer m.evictWG.Done()
 				_ = c.CloseSession(context.Background(), sid)
 			}(m.client, stale.SessionID)
 		}

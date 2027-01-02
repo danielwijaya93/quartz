@@ -568,7 +568,9 @@ func (g *ChannelGateway) enqueue(ctx context.Context, msg jmap.InboundMessage) {
 		if ch == "" {
 			ch = g.channel
 		}
-		_ = g.store.MarkProcessed(ch, msg.MessageID)
+		if err := g.store.MarkProcessed(ch, msg.MessageID); err != nil {
+			log.Printf("channels: ERROR mark_processed failed for abort message %s: %v", msg.MessageID, err)
+		}
 		return
 	}
 
@@ -634,7 +636,9 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		if !rateDecision.Allowed() {
 			log.Printf("channels: skipping turn for rate-limited thread %s: %s", threadID, rateDecision.Reason)
 			g.sendRateLimitNoticeOnce(ctx, tq, threadID, msg.MessageID, sender, subject)
-			_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+			if err := g.store.UpdateInboundStatus(ch, msg.MessageID, "error"); err != nil {
+				log.Printf("channels: update inbound status=error failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+			}
 			return
 		}
 		tq.mu.Lock()
@@ -665,7 +669,7 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 
 	prompt := FormatInboundPrompt(msg, downloaded, skipped, isFirstTurn)
 	start := time.Now()
-	rfcMsgID := strings.TrimSpace(msg.Headers["message-id"])
+	rfcMsgID, _ := headerValueRaw(msg.Headers, "message-id")
 	agentName := "Quartz"
 	agentEmail := ""
 	if g.transport != nil {
@@ -737,7 +741,9 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		if errors.Is(turnErr, context.Canceled) && turnCtx.Err() != nil {
 			// Mid-turn user abort via ClassifyMidTurn.
 			log.Printf("channels: turn aborted by user for thread %s message %s", threadID, msg.MessageID)
-			_ = g.store.MarkProcessed(ch, msg.MessageID)
+			if err := g.store.MarkProcessed(ch, msg.MessageID); err != nil {
+				log.Printf("channels: ERROR mark_processed failed for aborted thread %s message %s: %v", threadID, msg.MessageID, err)
+			}
 			if existing != nil {
 				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
 			}
@@ -748,7 +754,9 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 			return
 		}
 		log.Printf("channels: turn failed for thread %s message %s: %v", threadID, msg.MessageID, turnErr)
-		_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+		if err := g.store.UpdateInboundStatus(ch, msg.MessageID, "error"); err != nil {
+			log.Printf("channels: update inbound status=error failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+		}
 		if existing != nil {
 			_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
 		}
@@ -803,7 +811,9 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		sentID, sendErr := g.transport.SendReply(ctx, reply)
 		if sendErr != nil {
 			log.Printf("channels: send_reply failed for thread %s: %v", threadID, sendErr)
-			_ = g.store.UpdateInboundStatus(ch, msg.MessageID, "error")
+			if err := g.store.UpdateInboundStatus(ch, msg.MessageID, "error"); err != nil {
+				log.Printf("channels: update inbound status=error failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+			}
 			if existing != nil {
 				_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
 			}
@@ -821,7 +831,9 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 		if sentID != nil {
 			providerID = *sentID
 		}
-		_ = g.store.RecordOutbound(ch, threadID, msg.MessageID, providerID)
+		if err := g.store.RecordOutbound(ch, threadID, msg.MessageID, providerID); err != nil {
+			log.Printf("channels: ERROR record outbound failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+		}
 	}
 
 	// Solidify: if the turn ended with an unresolved quartz sudo approval, keep the
@@ -830,16 +842,20 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 	if g.statusClient != nil && rfcMsgID != "" {
 		if pendingApprovalReqID != "" {
 			origMsg := msg
-			WatchApprovalAfterTurn(ctx, g.statusClient, rfcMsgID, pendingApprovalReqID, nil, func(reqID string, res map[string]any) {
-				if ctx.Err() != nil {
-					return
-				}
-				resumeMsg := origMsg
-				resumeMsg.Text = FormatSudoResolutionPrompt(reqID, res)
-				resumeMsg.RawText = resumeMsg.Text
-				resumeMsg.Attachments = nil
-				g.enqueue(ctx, resumeMsg)
-			})
+			g.wg.Add(1)
+			go func() {
+				defer g.wg.Done()
+				watchApprovalAfterTurn(ctx, g.statusClient, rfcMsgID, pendingApprovalReqID, nil, func(reqID string, res map[string]any) {
+					if ctx.Err() != nil {
+						return
+					}
+					resumeMsg := origMsg
+					resumeMsg.Text = FormatSudoResolutionPrompt(reqID, res)
+					resumeMsg.RawText = resumeMsg.Text
+					resumeMsg.Attachments = nil
+					g.enqueue(ctx, resumeMsg)
+				})
+			}()
 		} else {
 			if err := g.statusClient.DeleteProgress(ctx, rfcMsgID); err != nil {
 				log.Printf("channels: delete progress failed for %s: %v", rfcMsgID, err)
@@ -852,15 +868,21 @@ func (g *ChannelGateway) processMessage(ctx context.Context, threadID string, tq
 
 	// Commit processed state locally before best-effort JMAP mark_processed to avoid
 	// duplicate replies if the process dies or JMAP fails after SendReply succeeded.
-	_ = g.store.MarkProcessed(ch, msg.MessageID)
+	if err := g.store.MarkProcessed(ch, msg.MessageID); err != nil {
+		log.Printf("channels: ERROR local mark_processed failed for thread %s message %s: %v (duplicate reply risk on retry)", threadID, msg.MessageID, err)
+	}
 	if err := g.transport.MarkProcessed(ctx, msg); err != nil {
 		log.Printf("channels: mark_processed failed for %s: %v", msg.MessageID, err)
 	}
 
 	if newSessionID != "" || isFirstTurn {
-		_, _ = g.store.UpsertThread(ch, threadID, newSessionID, title, msg.MessageID, sender, "idle")
+		if _, err := g.store.UpsertThread(ch, threadID, newSessionID, title, msg.MessageID, sender, "idle"); err != nil {
+			log.Printf("channels: ERROR upsert thread failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+		}
 	} else {
-		_ = g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender)
+		if err := g.store.SetThreadStatus(ch, threadID, "idle", msg.MessageID, sender); err != nil {
+			log.Printf("channels: set thread status=idle failed for thread %s message %s: %v", threadID, msg.MessageID, err)
+		}
 	}
 }
 
@@ -918,7 +940,7 @@ func (g *ChannelGateway) startAckTimer(
 	if g.cfg.AckAfter <= 0 || (inReplyTo == "" && recipient == "") {
 		return func() {}
 	}
-	done := make(chan struct{})
+	ackCtx, cancelAck := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -926,9 +948,7 @@ func (g *ChannelGateway) startAckTimer(
 		timer := time.NewTimer(g.cfg.AckAfter)
 		defer timer.Stop()
 		select {
-		case <-done:
-			return
-		case <-ctx.Done():
+		case <-ackCtx.Done():
 			return
 		case <-timer.C:
 		}
@@ -954,12 +974,12 @@ func (g *ChannelGateway) startAckTimer(
 			r := recipient
 			reply.Recipient = &r
 		}
-		if _, err := g.transport.SendReply(ctx, reply); err != nil {
+		if _, err := g.transport.SendReply(ackCtx, reply); err != nil && ackCtx.Err() == nil {
 			log.Printf("channels: interim ack email failed for thread %s: %v", threadID, err)
 		}
 	}()
 	return func() {
-		close(done)
+		cancelAck()
 		wg.Wait()
 	}
 }
