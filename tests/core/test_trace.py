@@ -463,3 +463,77 @@ async def test_agent_loop_emits_cell_traces_without_altering_tool_output(
     assert t2.helpers == ("bash",)
     assert "ValueError: bad" in t2.stderr_preview
     assert t2.duration_ms >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_exec_cell_reports_helper_calls_and_loop_skips_reparse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quartz.kernel.exec_cell import eval_cell
+
+    trace_file = tmp_path / "no_reparse.jsonl"
+    monkeypatch.setenv("QUARTZ_TRACE_FILE", str(trace_file))
+
+    def _fail_reparse(_code: str) -> tuple[str, ...]:
+        raise AssertionError("extract_helper_calls must not be called when CellResult provides helper_calls")
+
+    monkeypatch.setattr("quartz.core.loop.extract_helper_calls", _fail_reparse)
+
+    frame = await eval_cell(
+        cell_id="cell-h1",
+        code="def f():\n    return read('a.py')\nx = 1 + 1\nx",
+        namespace={"read": lambda _p: ""},
+        base_cwd=tmp_path,
+    )
+    assert frame["ok"] is True
+    assert frame["helper_calls"] == ["read"]
+
+    precomputed = CellResult(ok=True, stdout="hi\n", stderr="", result=None, helper_calls=("rg", "read"))
+    kernel = _ScriptedKernel(tmp_path, [precomputed])
+    provider = _TwoStepProvider()
+    sess = Session.create(tmp_path)
+    observer = SimpleNamespace(
+        run_id="run-pre",
+        on_status=lambda _s: None,
+        on_text_delta=lambda _t: None,
+        on_thinking_delta=lambda _t: None,
+        on_tool_call=lambda _id, _c: None,
+        on_tool_result=lambda _id, _r: None,
+        on_compaction=lambda _r: None,
+        on_bash_notice=lambda _n: None,
+        on_steering=lambda _s: None,
+        on_todo=lambda _t: None,
+    )
+    # Use a single-cell provider so _responses has enough items.
+    provider.calls = 0
+
+    class _OneCellProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(self, model: str, messages: list[dict[str, Any]], **kwargs: Any) -> CompletionResult:
+            self.calls += 1
+            if self.calls == 1:
+                return CompletionResult(
+                    text="",
+                    tool_calls=[
+                        ToolCall(id="call_pre", name="ipython", arguments=json.dumps({"code": "read('x')"})),
+                    ],
+                    usage=Usage(input_tokens=5, output_tokens=2),
+                )
+            return CompletionResult(text="Done.", tool_calls=[], usage=Usage(input_tokens=5, output_tokens=2))
+
+    await agent_loop(
+        _OneCellProvider(),  # type: ignore[arg-type]
+        "test-model",
+        "sys",
+        [{"role": "user", "content": "go"}],
+        kernel,
+        observer=observer,  # type: ignore[arg-type]
+        stream=False,
+        meter=False,
+        todo_sink=sess,
+    )
+    traces = read_cell_traces(trace_path=trace_file, limit=5)
+    assert len(traces) == 1
+    assert traces[0].helpers == ("rg", "read")

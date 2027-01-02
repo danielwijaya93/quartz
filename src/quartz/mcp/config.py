@@ -11,11 +11,39 @@ import json
 import logging
 import os
 import re
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+type _StatSig = tuple[int, int, int] | None
+
+_CACHE_LOCK = threading.Lock()
+_TOOL_CACHE_MEM: dict[str, tuple[_StatSig, dict[str, list[dict[str, Any]]]]] = {}
+_RAW_CONFIG_MEM: dict[str, tuple[_StatSig, dict[str, dict[str, Any]]]] = {}
+_PENDING_INVALIDATIONS: dict[str, dict[str, int]] = {}
+_INVALIDATION_GEN = 0
+
+
+def _stat_sig(path: Path) -> _StatSig:
+    """Return ``(st_ino, st_mtime_ns, st_size)`` or ``None`` if absent/unreadable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _apply_pending_invalidations(
+    path_key: str,
+    data: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    pending = _PENDING_INVALIDATIONS.get(path_key)
+    if not pending:
+        return dict(data)
+    return {k: v for k, v in data.items() if k not in pending}
 
 
 def default_mcp_config_path() -> Path:
@@ -32,15 +60,30 @@ def default_mcp_cache_path() -> Path:
 
 
 def load_mcp_tool_cache(cache_path: Path | None = None) -> dict[str, list[dict[str, Any]]]:
-    """Load cached MCP tool names and parameter lists by server name."""
+    """Load cached MCP tool names and parameter lists by server name.
+
+    Cached in memory and invalidated when ``(st_ino, st_mtime_ns, st_size)`` changes
+    or when an in-memory invalidation is pending disk flush.
+    """
     path = cache_path or default_mcp_cache_path()
-    if not path.is_file():
+    path_key = str(path)
+    sig = _stat_sig(path)
+    with _CACHE_LOCK:
+        cached = _TOOL_CACHE_MEM.get(path_key)
+        if cached is not None and cached[0] == sig:
+            return _apply_pending_invalidations(path_key, cached[1])
+    if sig is None:
+        with _CACHE_LOCK:
+            _TOOL_CACHE_MEM.pop(path_key, None)
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        data: dict[str, list[dict[str, Any]]] = raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
+    with _CACHE_LOCK:
+        _TOOL_CACHE_MEM[path_key] = (sig, data)
+        return _apply_pending_invalidations(path_key, data)
 
 
 def save_mcp_tool_cache(
@@ -51,18 +94,60 @@ def save_mcp_tool_cache(
     from quartz._io import atomic_update_json
 
     path = cache_path or default_mcp_cache_path()
+    path_key = str(path)
     try:
         atomic_update_json(path, lambda existing: existing.update(updates), mode=0o600)
+        with _CACHE_LOCK:
+            pending = _PENDING_INVALIDATIONS.get(path_key)
+            if pending:
+                for srv in updates:
+                    pending.pop(srv, None)
+                if not pending:
+                    _PENDING_INVALIDATIONS.pop(path_key, None)
+            _TOOL_CACHE_MEM.pop(path_key, None)
     except Exception:
         logger.debug("Failed to save MCP tool cache", exc_info=True)
 
 
-def invalidate_mcp_tool_cache(server: str, cache_path: Path | None = None) -> None:
+def mark_mcp_tool_cache_dirty(server: str, cache_path: Path | None = None) -> int:
+    """Immediately invalidate ``server`` in memory without touching the filesystem.
+
+    Returns the invalidation generation token for this ``(path, server)`` pair so
+    an off-loop disk flush does not clear a newer invalidation.
+    """
+    global _INVALIDATION_GEN
+    path = cache_path or default_mcp_cache_path()
+    path_key = str(path)
+    with _CACHE_LOCK:
+        _INVALIDATION_GEN += 1
+        gen = _INVALIDATION_GEN
+        pending = _PENDING_INVALIDATIONS.setdefault(path_key, {})
+        pending[server] = gen
+        cached = _TOOL_CACHE_MEM.get(path_key)
+        if cached is not None and server in cached[1]:
+            cached[1].pop(server, None)
+        return gen
+
+
+def invalidate_mcp_tool_cache(
+    server: str,
+    cache_path: Path | None = None,
+    *,
+    generation: int | None = None,
+) -> None:
     """Remove cached tool entries for `server` so the next lookup refreshes from the server."""
     from quartz._io import atomic_update_json
 
     path = cache_path or default_mcp_cache_path()
+    path_key = str(path)
+    gen = mark_mcp_tool_cache_dirty(server, path) if generation is None else generation
     if not path.is_file():
+        with _CACHE_LOCK:
+            pending = _PENDING_INVALIDATIONS.get(path_key)
+            if pending and pending.get(server) == gen:
+                pending.pop(server, None)
+                if not pending:
+                    _PENDING_INVALIDATIONS.pop(path_key, None)
         return
 
     def _drop(existing: dict[str, Any]) -> bool:
@@ -73,6 +158,13 @@ def invalidate_mcp_tool_cache(server: str, cache_path: Path | None = None) -> No
 
     try:
         atomic_update_json(path, _drop, mode=0o600, write_if=bool)
+        with _CACHE_LOCK:
+            pending = _PENDING_INVALIDATIONS.get(path_key)
+            if pending and pending.get(server) == gen:
+                pending.pop(server, None)
+                if not pending:
+                    _PENDING_INVALIDATIONS.pop(path_key, None)
+            _TOOL_CACHE_MEM.pop(path_key, None)
     except Exception:
         logger.debug("Failed to invalidate MCP tool cache", exc_info=True)
 
@@ -87,18 +179,30 @@ def expand_env_vars(value: str, env: Mapping[str, str] | None = None) -> str:
 
 
 def load_raw_mcp_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Read all server entries from the MCP config file without filtering disabled ones."""
+    """Read all server entries from the MCP config file without filtering disabled ones.
+
+    Cached in memory and invalidated when ``(st_ino, st_mtime_ns, st_size)`` changes.
+    """
     path = config_path or default_mcp_config_path()
-    if not path.is_file():
+    path_key = str(path)
+    sig = _stat_sig(path)
+    with _CACHE_LOCK:
+        cached = _RAW_CONFIG_MEM.get(path_key)
+        if cached is not None and cached[0] == sig:
+            return dict(cached[1])
+    if sig is None:
+        with _CACHE_LOCK:
+            _RAW_CONFIG_MEM.pop(path_key, None)
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError, json.JSONDecodeError:
         return {}
     mcp_servers = data.get("mcpServers")
-    if not isinstance(mcp_servers, dict):
-        return {}
-    return {str(k): v for k, v in mcp_servers.items() if isinstance(v, dict)}
+    parsed = {str(k): v for k, v in mcp_servers.items() if isinstance(v, dict)} if isinstance(mcp_servers, dict) else {}
+    with _CACHE_LOCK:
+        _RAW_CONFIG_MEM[path_key] = (sig, parsed)
+    return dict(parsed)
 
 
 def add_mcp_server(name: str, spec: dict[str, Any], config_path: Path | None = None) -> Path:
@@ -115,6 +219,8 @@ def add_mcp_server(name: str, spec: dict[str, Any], config_path: Path | None = N
         mcp_servers[name] = spec
 
     atomic_update_json(path, _add, mode=0o600)
+    with _CACHE_LOCK:
+        _RAW_CONFIG_MEM.pop(str(path), None)
     invalidate_mcp_tool_cache(name)
     return path
 
@@ -136,6 +242,8 @@ def remove_mcp_server(name: str, config_path: Path | None = None) -> bool:
 
     removed = atomic_update_json(path, _remove, mode=0o600, write_if=bool)
     if removed:
+        with _CACHE_LOCK:
+            _RAW_CONFIG_MEM.pop(str(path), None)
         invalidate_mcp_tool_cache(name)
     return removed
 
@@ -158,7 +266,11 @@ def set_mcp_server_enabled(name: str, enabled: bool, config_path: Path | None = 
             mcp_servers[name]["enabled"] = False
         return True
 
-    return atomic_update_json(path, _set_enabled, mode=0o600, write_if=bool)
+    updated = atomic_update_json(path, _set_enabled, mode=0o600, write_if=bool)
+    if updated:
+        with _CACHE_LOCK:
+            _RAW_CONFIG_MEM.pop(str(path), None)
+    return updated
 
 
 def project_mcp_config_path(cwd: Path) -> Path:

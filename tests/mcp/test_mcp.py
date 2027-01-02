@@ -937,7 +937,7 @@ def test_shared_mcp_pool_concurrent_reload_does_not_evict_newer_manager_with_sta
             t.join()
 
         assert not errors
-        assert lock_held_checks and all(lock_held_checks)
+        assert lock_held_checks and not any(lock_held_checks)
         assert pool.manager_count() == 1
         final_sig = orig_config_sig(None)
         assert pool._signatures["__global__"] == final_sig

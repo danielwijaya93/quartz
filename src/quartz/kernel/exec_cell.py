@@ -44,6 +44,9 @@ from quartz.kernel.pycheck import (
     dotted_chains as _dotted_chains,
 )
 from quartz.kernel.pycheck import (
+    extract_helper_calls_from_ast as _extract_helper_calls_from_ast,
+)
+from quartz.kernel.pycheck import (
     unresolved_global_names,
 )
 
@@ -138,8 +141,9 @@ def result_frame(
     images: list[dict[str, str]],
     files: list[dict[str, Any]],
     running: int,
+    helper_calls: tuple[str, ...] | list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    frame: dict[str, Any] = {
         "type": "exec_result",
         "id": cell_id,
         "ok": ok,
@@ -150,6 +154,9 @@ def result_frame(
         "files": files,
         "running_bash": running,
     }
+    if helper_calls is not None:
+        frame["helper_calls"] = list(helper_calls)
+    return frame
 
 
 class _StreamingStringIO(io.StringIO):
@@ -184,6 +191,7 @@ async def eval_cell(
     cell_images: list[dict[str, str]] = []
     cell_files: list[dict[str, Any]] = []
     result_repr: str | None = None
+    helper_calls: tuple[str, ...] | None = ()
     ok = True
     if on_enter is not None:
         on_enter(cell_id)
@@ -194,6 +202,7 @@ async def eval_cell(
         for w in syntax_warnings:
             if issubclass(w.category, SyntaxWarning):
                 stderr_buf.write(f"<ipython>:{w.lineno}: {w.category.__name__}: {w.message}\n")
+        helper_calls = _extract_helper_calls_from_ast(tree)
         _auto_import_for_ast(tree, code, namespace)
         tok = bind_cell_output(stdout_buf, stderr_buf)
         tok_cid = bind_cell_scope(cell_id)
@@ -239,4 +248,5 @@ async def eval_cell(
         images=cell_images,
         files=cell_files,
         running=0,
+        helper_calls=helper_calls,
     )

@@ -412,3 +412,109 @@ async def test_retry_transport_handles_streaming_request_not_read() -> None:
     resp = await transport.handle_async_request(req)
     assert resp.status_code == 503
     assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_transport_large_post_checks_method_without_full_scan() -> None:
+    calls = 0
+
+    class _FakeInner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx2.Response(503, request=request)
+            return httpx2.Response(200, request=request, content=b"ok")
+
+        async def aclose(self) -> None:
+            return None
+
+    transport = _build_retry_transport(max_retries=2, base_delay=0.0, inner=_FakeInner())
+    # Large non-mutating POST containing literal "tools/call" deep in payload should still retry.
+    safe_body = b'{"jsonrpc":"2.0","method":"tools/list","params":{"pad":"' + (b"x" * 200_000) + b'tools/call"}}'
+    resp = await transport.handle_async_request(httpx2.Request("POST", "https://example.com/mcp", content=safe_body))
+    assert resp.status_code == 200
+    assert calls == 2
+
+    # Large tools/call POST must not retry.
+    calls = 0
+    call_body = b'{"jsonrpc":"2.0","method":"tools/call","params":{"pad":"' + (b"x" * 200_000) + b'"}}'
+    resp2 = await transport.handle_async_request(httpx2.Request("POST", "https://example.com/mcp", content=call_body))
+    assert resp2.status_code == 503
+    assert calls == 1
+
+    # Explicit extension tag overrides body inspection.
+    calls = 0
+    tagged_req = httpx2.Request(
+        "POST",
+        "https://example.com/mcp",
+        content=call_body,
+        extensions={"quartz_retryable": True},
+    )
+    resp3 = await transport.handle_async_request(tagged_req)
+    assert resp3.status_code == 200
+    assert calls == 2
+
+
+def test_mark_mcp_tool_cache_dirty_is_immediate_in_memory(tmp_path: Path) -> None:
+    import json
+
+    from quartz.mcp.config import mark_mcp_tool_cache_dirty
+
+    cache_path = tmp_path / "mcp_cache.json"
+    save_mcp_tool_cache(
+        {
+            "a": [{"name": "t1", "description": "", "args": []}],
+            "b": [{"name": "t2", "description": "", "args": []}],
+        },
+        cache_path=cache_path,
+    )
+    assert "a" in load_mcp_tool_cache(cache_path=cache_path)
+
+    gen = mark_mcp_tool_cache_dirty("a", cache_path=cache_path)
+    # In-memory lookup drops 'a' immediately while disk file still has it.
+    assert "a" not in load_mcp_tool_cache(cache_path=cache_path)
+    assert "a" in json.loads(cache_path.read_text(encoding="utf-8"))
+
+    # Off-loop persistence clears both disk entry and pending marker.
+    invalidate_mcp_tool_cache("a", cache_path=cache_path, generation=gen)
+    assert "a" not in json.loads(cache_path.read_text(encoding="utf-8"))
+    assert "b" in load_mcp_tool_cache(cache_path=cache_path)
+
+
+def test_mcp_manager_caches_servers_and_invalidates_on_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    cfg_path = tmp_path / "mcp.json"
+    cfg_path.write_text(json.dumps({"mcpServers": {"one": {"url": "https://one.example/mcp"}}}), encoding="utf-8")
+    monkeypatch.setenv("MCP_CONFIG", str(cfg_path))
+
+    mgr = MCPManager(cwd=tmp_path)
+    assert mgr.list_servers() == ["one"]
+
+    calls = 0
+    orig_loader = sys.modules["quartz.mcp.client"].load_mcp_servers
+
+    def _counting_loader(cwd: Path | None = None) -> dict[str, dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        return orig_loader(cwd)
+
+    monkeypatch.setattr("quartz.mcp.client.load_mcp_servers", _counting_loader)
+    assert mgr.list_servers() == ["one"]
+    assert mgr.list_servers() == ["one"]
+    assert calls == 0
+
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "one": {"url": "https://one.example/mcp"},
+                    "two": {"url": "https://two.example/mcp"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert mgr.list_servers() == ["one", "two"]
+    assert calls == 1

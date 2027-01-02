@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import errno
 import os
+import platform
 import re
 import signal
+import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -20,22 +24,114 @@ _SIGINT_BIT = 1 << 1
 _STOP_FOREGROUND_GRACE_S = 2.0
 
 
-def _output_spill_dir() -> Path:
-    import tempfile
+_SPILL_DIR_LOCK = threading.Lock()
+_SPILL_DIR_CACHE: dict[tuple[str, int], Path] = {}
+_SPILL_CLEANUP_DONE: set[Path] = set()
 
-    uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
-    spill_dir = Path(tempfile.gettempdir()) / f"quartz_outputs{uid_suffix}"
-    if spill_dir.is_symlink():
-        spill_dir = Path(tempfile.mkdtemp(prefix="quartz_outputs_"))
-    else:
-        spill_dir.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(spill_dir, 0o700)
-    cutoff = time.time() - 86_400
+_SYS_PIDFD_OPEN = 434
+_PIDFD_ARCHES = frozenset(
+    {"x86_64", "amd64", "aarch64", "arm64", "armv7l", "armv8l", "riscv64", "ppc64le", "s390x", "i686", "i386"}
+)
+_PIDFD_LOCK = threading.Lock()
+_PIDFD_SYSCALL_UNAVAILABLE = False
+_LIBC_SYSCALL: Any = None
+
+
+def _get_libc_syscall() -> Any:
+    global _LIBC_SYSCALL, _PIDFD_SYSCALL_UNAVAILABLE
+    if _LIBC_SYSCALL is not None:
+        return _LIBC_SYSCALL
+    if _PIDFD_SYSCALL_UNAVAILABLE:
+        return None
+    with _PIDFD_LOCK:
+        if _LIBC_SYSCALL is not None:
+            return _LIBC_SYSCALL
+        if _PIDFD_SYSCALL_UNAVAILABLE:
+            return None
+        if sys.platform != "linux" or platform.machine().lower() not in _PIDFD_ARCHES:
+            _PIDFD_SYSCALL_UNAVAILABLE = True
+            return None
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL(None, use_errno=True)
+            _LIBC_SYSCALL = libc.syscall
+            return _LIBC_SYSCALL
+        except Exception:
+            _PIDFD_SYSCALL_UNAVAILABLE = True
+            return None
+
+
+def _open_pidfd(pid: int) -> int | None:
+    """Open a Linux pidfd for ``pid``, using ``os.pidfd_open`` or ``SYS_pidfd_open`` fallback."""
+    global _PIDFD_SYSCALL_UNAVAILABLE
+    if sys.platform != "linux":
+        return None
+    native = getattr(os, "pidfd_open", None)
+    if callable(native):
+        return int(native(pid, 0))
+    syscall = _get_libc_syscall()
+    if syscall is None:
+        return None
+    import ctypes
+
+    ctypes.set_errno(0)
+    fd = int(syscall(ctypes.c_long(_SYS_PIDFD_OPEN), ctypes.c_int(pid), ctypes.c_uint(0)))
+    if fd >= 0:
+        return fd
+    err = ctypes.get_errno()
+    if err == errno.ESRCH:
+        raise ProcessLookupError(err, os.strerror(err))
+    if err in (errno.ENOSYS, errno.EPERM, errno.EACCES):
+        _PIDFD_SYSCALL_UNAVAILABLE = True
+        return None
+    raise OSError(err, os.strerror(err))
+
+
+def cleanup_output_spill_dir(spill_dir: Path | None = None, *, max_age_s: float = 86_400) -> int:
+    """Delete spill files older than ``max_age_s`` seconds. Returns number removed."""
+    target = spill_dir if spill_dir is not None else _output_spill_dir()
+    cutoff = time.time() - max_age_s
+    removed = 0
     with contextlib.suppress(OSError):
-        for old in spill_dir.iterdir():
+        for old in target.iterdir():
             if old.is_file() and old.stat().st_mtime < cutoff:
                 old.unlink(missing_ok=True)
+                removed += 1
+    return removed
+
+
+def _output_spill_dir(*, refresh: bool = False) -> Path:
+    import tempfile
+
+    tmp_root = tempfile.gettempdir()
+    uid = os.getuid() if hasattr(os, "getuid") else -1
+    cache_key = (tmp_root, uid)
+    if not refresh:
+        cached = _SPILL_DIR_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    with _SPILL_DIR_LOCK:
+        if not refresh:
+            cached = _SPILL_DIR_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+        uid_suffix = f"_{uid}" if uid >= 0 else ""
+        spill_dir = Path(tmp_root) / f"quartz_outputs{uid_suffix}"
+        if spill_dir.is_symlink():
+            spill_dir = Path(tempfile.mkdtemp(prefix="quartz_outputs_"))
+        else:
+            spill_dir.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                os.chmod(spill_dir, 0o700)
+        _SPILL_DIR_CACHE[cache_key] = spill_dir
+        should_clean = spill_dir not in _SPILL_CLEANUP_DONE
+        if should_clean:
+            _SPILL_CLEANUP_DONE.add(spill_dir)
+
+    if should_clean:
+        cleanup_output_spill_dir(spill_dir)
     return spill_dir
 
 
@@ -83,7 +179,12 @@ def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id or "cell")
     spill_dir = _output_spill_dir()
     spill_path = spill_dir / f"{safe_id}_{kind}.txt"
-    spill_path.write_text(text, encoding="utf-8")
+    try:
+        spill_path.write_text(text, encoding="utf-8")
+    except FileNotFoundError:
+        spill_dir = _output_spill_dir(refresh=True)
+        spill_path = spill_dir / f"{safe_id}_{kind}.txt"
+        spill_path.write_text(text, encoding="utf-8")
     return _truncate(text, limit, full_path=str(spill_path))
 
 
@@ -164,13 +265,17 @@ class BashHandle:
         use_shell = argv is None
         import subprocess
 
-        out_fd = os.open(
-            self._output_path,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            if output_path is not None
-            else os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-            0o600,
+        open_flags = (
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND if output_path is not None else os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         )
+        try:
+            out_fd = os.open(self._output_path, open_flags, 0o600)
+        except FileNotFoundError:
+            if output_path is not None:
+                raise
+            spill_dir = _output_spill_dir(refresh=True)
+            self._output_path = spill_dir / self._output_path.name
+            out_fd = os.open(self._output_path, open_flags, 0o600)
         try:
             self._proc = subprocess.Popen(
                 spawn_cmd,
@@ -251,7 +356,33 @@ class BashHandle:
     def tail(self, n: int = 50) -> str:
         if n <= 0:
             return ""
-        text = self._result.output if self._result is not None else self._read_snapshot()
+        if self._result is not None:
+            return "".join(self._result.output.splitlines(keepends=True)[-n:])
+        try:
+            with self._output_path.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                pos = fh.tell()
+                if pos <= 0:
+                    return ""
+                chunks: list[bytes] = []
+                newlines = 0
+                bytes_read = 0
+                while pos > 0 and newlines <= n and bytes_read < self.MAX_BUFFER_BYTES:
+                    read_size = min(self._READ_CHUNK, pos)
+                    pos -= read_size
+                    fh.seek(pos)
+                    chunk = fh.read(read_size)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    bytes_read += len(chunk)
+                    newlines += chunk.count(b"\n")
+        except OSError:
+            return ""
+        if not chunks:
+            return ""
+        raw = b"".join(reversed(chunks))
+        text = _collapse_cr(raw.decode("utf-8", errors="replace"))
         return "".join(text.splitlines(keepends=True)[-n:])
 
     def poll(self) -> BashResult | None:
@@ -308,11 +439,60 @@ class BashHandle:
         if self.running:
             self._signal_targets(signal.SIGKILL)
 
+    async def _wait_exit_pidfd(self, pidfd: int) -> int:
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[None] = loop.create_future()
+        registered = False
+
+        def _cleanup() -> None:
+            nonlocal registered
+            if registered:
+                with contextlib.suppress(Exception):
+                    loop.remove_reader(pidfd)
+                registered = False
+
+        def _on_exit() -> None:
+            _cleanup()
+            if not fut.done():
+                fut.set_result(None)
+
+        try:
+            loop.add_reader(pidfd, _on_exit)
+            registered = True
+            code = self._proc.poll()
+            if code is not None:
+                return code
+            await fut
+        finally:
+            _cleanup()
+            with contextlib.suppress(OSError):
+                os.close(pidfd)
+        code = self._proc.poll()
+        if code is not None:
+            return code
+        return await asyncio.to_thread(self._proc.wait)
+
     async def _wait_exit(self) -> int:
         code = self._proc.poll()
-        if code is None:
-            code = await asyncio.to_thread(self._proc.wait)
-        return code
+        if code is not None:
+            return code
+        if sys.platform == "linux":
+            try:
+                pidfd = _open_pidfd(self._proc.pid)
+            except ProcessLookupError, ChildProcessError:
+                code = self._proc.poll()
+                if code is not None:
+                    return code
+            except OSError:
+                pidfd = None
+            if pidfd is not None:
+                try:
+                    return await self._wait_exit_pidfd(pidfd)
+                except NotImplementedError, OSError, ValueError:
+                    code = self._proc.poll()
+                    if code is not None:
+                        return code
+        return await asyncio.to_thread(self._proc.wait)
 
     async def _monitor(self) -> BashResult:
         exit_code = -1

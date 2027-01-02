@@ -8,16 +8,19 @@ import inspect
 import json
 import logging
 import os
+import re
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
-from quartz.mcp.config import expand_env_vars, invalidate_mcp_tool_cache
+from quartz.mcp.config import expand_env_vars, invalidate_mcp_tool_cache, mark_mcp_tool_cache_dirty
 
 logger = logging.getLogger(__name__)
 
 _TRANSPORT_ERROR_CODES = frozenset({-32001, -32000})  # REQUEST_TIMEOUT, CONNECTION_CLOSED
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_METHOD_FIELD_RE = re.compile(rb'"method"\s*:\s*"([^"]{0,64})"')
+_SMALL_BODY_LIMIT = 8_192
 _STDERR_TAIL_MAX_BYTES = 4096
 _STDERR_TAIL_MAX_LINES = 20
 _STDERR_RING_MAX_BYTES = 16_384
@@ -76,6 +79,28 @@ def _unwrap_tool_result(
     return parsed_items[0] if len(parsed_items) == 1 else parsed_items
 
 
+def _is_non_retryable_post(request: Any, body: bytes) -> bool:
+    """True for mutating ``tools/call`` POSTs without linearly scanning multi-MB payloads."""
+    if request.method.upper() != "POST":
+        return False
+    retryable_ext = request.extensions.get("quartz_retryable")
+    if isinstance(retryable_ext, bool):
+        return not retryable_ext
+    if not body:
+        return False
+    if len(body) <= _SMALL_BODY_LIMIT:
+        try:
+            parsed = json.loads(body)
+        except ValueError, UnicodeDecodeError:
+            return False
+        return isinstance(parsed, dict) and parsed.get("method") == "tools/call"
+    # Large body: check only head and tail for the JSON-RPC method field (O(1)).
+    match = _METHOD_FIELD_RE.search(body[:1024]) or _METHOD_FIELD_RE.search(body[-1024:])
+    if match is None:
+        return True
+    return match.group(1) == b"tools/call"
+
+
 def _build_retry_transport(
     max_retries: int = 2,
     base_delay: float = 0.5,
@@ -95,7 +120,7 @@ def _build_retry_transport(
             except httpx2.RequestNotRead:
                 body = b""
                 is_streaming = True
-            is_tool_call = request.method.upper() == "POST" and b'"tools/call"' in body
+            is_tool_call = _is_non_retryable_post(request, body)
             non_retryable = is_tool_call or is_streaming
             for attempt in range(max_retries + 1):
                 try:
@@ -323,6 +348,8 @@ class _ServerHandle:
         self._connect_timeout = connect_timeout
         self._errlog: Any = None
         self._close_event = asyncio.Event()
+        self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._invalidate_pending_gen: int | None = None
         loop = asyncio.get_running_loop()
         self._ready: asyncio.Future[Any] = loop.create_future()
         self._owner_task: asyncio.Task[None] = asyncio.create_task(self._run(), name=f"mcp-server-{server}")
@@ -399,10 +426,22 @@ class _ServerHandle:
         else:
             raise ValueError(f"MCP server {server!r} must define either 'command' or 'url'")
 
+        async def _flush_invalidation() -> None:
+            while self._invalidate_pending_gen is not None:
+                gen = self._invalidate_pending_gen
+                self._invalidate_pending_gen = None
+                await asyncio.to_thread(invalidate_mcp_tool_cache, server, generation=gen)
+
         async def _on_message(message: Any) -> None:
             root_msg = getattr(message, "root", message)
             if getattr(root_msg, "method", None) == "notifications/tools/list_changed":
-                invalidate_mcp_tool_cache(server)
+                gen = mark_mcp_tool_cache_dirty(server)
+                was_pending = self._invalidate_pending_gen is not None
+                self._invalidate_pending_gen = gen
+                if not was_pending:
+                    task = asyncio.create_task(_flush_invalidation())
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
 
         session_kwargs: dict[str, Any] = {}
         if "message_handler" in inspect.signature(ClientSession).parameters:

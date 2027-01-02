@@ -113,8 +113,7 @@ class HostRpcHandler:
     def _invalidate_server_cache(self) -> None:
         self._server_cache = None
 
-    def list_allowed_mcp_servers(self) -> list[str]:
-        mgr = self.get_host_mcp()
+    def _list_allowed_mcp_servers_for(self, mgr: Any) -> list[str]:
         mtimes = self._mcp_config_mtimes()
         allowed_key = frozenset(self.allowed_mcps) if self.allowed_mcps is not None else None
         mgr_id = id(mgr)
@@ -124,6 +123,9 @@ class HostRpcHandler:
         servers = list(self._filter_mcp_servers(mgr.list_servers()))
         self._server_cache = (mgr_id, mtimes, allowed_key, servers)
         return list(servers)
+
+    def list_allowed_mcp_servers(self) -> list[str]:
+        return self._list_allowed_mcp_servers_for(self.get_host_mcp())
 
     async def _handle_history_rpc(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         from quartz.kernel.history import list_sessions, read_session, search_history
@@ -311,7 +313,7 @@ class HostRpcHandler:
                     "id": req_id,
                     "ok": True,
                     "result": result,
-                    "servers": self._filter_mcp_servers(mgr.list_servers()),
+                    "servers": self._list_allowed_mcp_servers_for(mgr),
                     "images": images,
                 }
             )
@@ -323,7 +325,7 @@ class HostRpcHandler:
                     "ok": False,
                     "error": str(exc),
                     "error_type": type(exc).__name__,
-                    "servers": self._filter_mcp_servers(mgr.list_servers()),
+                    "servers": self._list_allowed_mcp_servers_for(mgr),
                 }
             )
         finally:
