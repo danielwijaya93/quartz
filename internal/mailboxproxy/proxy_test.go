@@ -2,9 +2,13 @@ package mailboxproxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -602,4 +606,267 @@ func TestProxyDownloadAttachmentDoesNotOverwriteExisting(t *testing.T) {
 			t.Fatalf("download %d content = %q, %v", i, string(got), err)
 		}
 	}
+}
+
+type streamingFakeAdapter struct {
+	fakeAdapter
+	lastUploadHash string
+	lastUploadSize int64
+	downloadSource string
+	downloadEmpty  bool
+	downloadErr    error
+}
+
+func fileSHA256(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func writeDeterministicFile(t testing.TB, path string, size int64) string {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	chunk := make([]byte, 1024*1024)
+	for i := range chunk {
+		chunk[i] = byte((i*31 + 17) & 0xff)
+	}
+	rem := size
+	var block byte
+	for rem > 0 {
+		n := int64(len(chunk))
+		if n > rem {
+			n = rem
+		}
+		chunk[0] = block
+		block++
+		if _, err := f.Write(chunk[:n]); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = h.Write(chunk[:n])
+		rem -= n
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (f *streamingFakeAdapter) SendNewThread(_ context.Context, msg jmap.OutboundMessage) (jmap.OutboundSent, error) {
+	if len(msg.Attachments) > 0 {
+		sum, n, err := fileSHA256(msg.Attachments[0].Path)
+		if err != nil {
+			return jmap.OutboundSent{}, err
+		}
+		f.mu.Lock()
+		f.lastUploadHash = sum
+		f.lastUploadSize = n
+		f.mu.Unlock()
+	}
+	mid := "m-stream"
+	return jmap.OutboundSent{ThreadID: "t-stream", MessageID: &mid}, nil
+}
+
+func (f *streamingFakeAdapter) DownloadAttachment(_ context.Context, _ jmap.InboundMessage, _ jmap.InboundAttachment, _ string) (string, error) {
+	f.mu.Lock()
+	err := f.downloadErr
+	empty := f.downloadEmpty
+	src := f.downloadSource
+	f.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if empty {
+		return "", nil
+	}
+	return src, nil
+}
+
+func newStreamingPair(t testing.TB) (*streamingFakeAdapter, *Server, *Client) {
+	t.Helper()
+	fake := &streamingFakeAdapter{
+		fakeAdapter: *newFakeAdapter(),
+	}
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	srv := NewServer(fake, sock, []int{os.Getuid()})
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	cli := NewClient(sock, "email", "agent@q.network")
+	t.Cleanup(func() {
+		_ = cli.Close()
+		_ = srv.Close()
+	})
+	return fake, srv, cli
+}
+
+func TestProxy50MiBAttachmentRoundTrip(t *testing.T) {
+	const size = 50 * 1024 * 1024
+	fake, _, cli := newStreamingPair(t)
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "big.bin")
+	wantHash := writeDeterministicFile(t, src, size)
+
+	fake.mu.Lock()
+	fake.downloadSource = src
+	fake.mu.Unlock()
+
+	ctx := context.Background()
+	runtime.GC()
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	t0 := time.Now()
+	_, err := cli.SendNewThread(ctx, jmap.OutboundMessage{
+		Recipient:   "human@q.network",
+		Subject:     "50 MiB",
+		Text:        "binary stream",
+		Attachments: []jmap.OutboundAttachment{{Path: src, Filename: "big.bin", ContentType: "application/octet-stream"}},
+	})
+	upDur := time.Since(t0)
+	runtime.ReadMemStats(&m1)
+	if err != nil {
+		t.Fatalf("SendNewThread 50 MiB failed: %v", err)
+	}
+	fake.mu.Lock()
+	gotUpHash, gotUpSize := fake.lastUploadHash, fake.lastUploadSize
+	fake.mu.Unlock()
+	if gotUpSize != size || gotUpHash != wantHash {
+		t.Fatalf("upload mismatch: size=%d (want %d) hash=%s (want %s)", gotUpSize, size, gotUpHash, wantHash)
+	}
+
+	dlDir := filepath.Join(tmp, "dl")
+	msg := testMsg("m-big")
+	att := jmap.InboundAttachment{AttachmentID: "att-big", Filename: "big.bin", ContentType: "application/octet-stream"}
+	runtime.GC()
+	var m2, m3 runtime.MemStats
+	runtime.ReadMemStats(&m2)
+	t1 := time.Now()
+	dlPath, err := cli.DownloadAttachment(ctx, msg, att, dlDir)
+	dlDur := time.Since(t1)
+	runtime.ReadMemStats(&m3)
+	if err != nil {
+		t.Fatalf("DownloadAttachment 50 MiB failed: %v", err)
+	}
+	gotDlHash, gotDlSize, err := fileSHA256(dlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDlSize != size || gotDlHash != wantHash {
+		t.Fatalf("download mismatch: size=%d (want %d) hash=%s (want %s)", gotDlSize, size, gotDlHash, wantHash)
+	}
+	t.Logf("50 MiB upload: %v (%.1f MiB/s) totalAlloc=%.2f MiB mallocs=%d",
+		upDur, 50.0/upDur.Seconds(), float64(m1.TotalAlloc-m0.TotalAlloc)/1024/1024, m1.Mallocs-m0.Mallocs)
+	t.Logf("50 MiB download: %v (%.1f MiB/s) totalAlloc=%.2f MiB mallocs=%d",
+		dlDur, 50.0/dlDur.Seconds(), float64(m3.TotalAlloc-m2.TotalAlloc)/1024/1024, m3.Mallocs-m2.Mallocs)
+}
+
+func TestProxyEmptyAttachmentAndMissingDownloadAndPartialAbort(t *testing.T) {
+	fake, _, cli := newStreamingPair(t)
+	tmp := t.TempDir()
+	emptyFile := filepath.Join(tmp, "empty.bin")
+	if err := os.WriteFile(emptyFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.downloadSource = emptyFile
+	fake.mu.Unlock()
+
+	ctx := context.Background()
+	if _, err := cli.SendNewThread(ctx, jmap.OutboundMessage{
+		Recipient:   "human@q.network",
+		Subject:     "empty",
+		Text:        "body",
+		Attachments: []jmap.OutboundAttachment{{Path: emptyFile, Filename: "empty.bin", ContentType: "application/octet-stream"}},
+	}); err != nil {
+		t.Fatalf("SendNewThread 0-byte failed: %v", err)
+	}
+	fake.mu.Lock()
+	gotSize := fake.lastUploadSize
+	fake.mu.Unlock()
+	if gotSize != 0 {
+		t.Fatalf("expected 0-byte upload, got %d", gotSize)
+	}
+
+	dlDir := filepath.Join(tmp, "dl")
+	msg := testMsg("m-empty")
+	att := jmap.InboundAttachment{AttachmentID: "att-empty", Filename: "empty.bin", ContentType: "application/octet-stream"}
+	dlPath, err := cli.DownloadAttachment(ctx, msg, att, dlDir)
+	if err != nil {
+		t.Fatalf("DownloadAttachment 0-byte failed: %v", err)
+	}
+	info, err := os.Stat(dlPath)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("expected 0-byte download file, got info=%v err=%v", info, err)
+	}
+
+	// Server returning empty path must not create a file.
+	fake.mu.Lock()
+	fake.downloadEmpty = true
+	fake.mu.Unlock()
+	dlNoneDir := filepath.Join(tmp, "dl-none")
+	gotNone, err := cli.DownloadAttachment(ctx, msg, att, dlNoneDir)
+	if err != nil || gotNone != "" {
+		t.Fatalf("expected empty path when server skipped attachment, got %q err=%v", gotNone, err)
+	}
+	if _, err := os.Stat(dlNoneDir); !os.IsNotExist(err) {
+		t.Fatalf("expected dest dir not created when server skipped attachment, err=%v", err)
+	}
+
+	// Partial upload failure (valid + missing) must abort cleanly and return error.
+	missing := filepath.Join(tmp, "does-not-exist.bin")
+	if _, err := cli.SendReply(ctx, jmap.OutboundReply{
+		ThreadID: "t1",
+		Text:     "hi",
+		Attachments: []jmap.OutboundAttachment{
+			{Path: emptyFile, Filename: "empty.bin", ContentType: "application/octet-stream"},
+			{Path: missing, Filename: "missing.bin", ContentType: "application/octet-stream"},
+		},
+	}); err == nil {
+		t.Fatal("expected SendReply with missing attachment to return error")
+	}
+}
+
+func benchmarkProxyUpload(b *testing.B, mb int64) {
+	fake, _, cli := newStreamingPair(b)
+	size := mb * 1024 * 1024
+	src := filepath.Join(b.TempDir(), "bench.bin")
+	wantHash := writeDeterministicFile(b, src, size)
+	ctx := context.Background()
+	msg := jmap.OutboundMessage{
+		Recipient:   "human@q.network",
+		Subject:     "bench",
+		Text:        "body",
+		Attachments: []jmap.OutboundAttachment{{Path: src, Filename: "bench.bin", ContentType: "application/octet-stream"}},
+	}
+	b.SetBytes(size)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cli.SendNewThread(ctx, msg); err != nil {
+			b.Fatalf("SendNewThread: %v", err)
+		}
+		fake.mu.Lock()
+		h := fake.lastUploadHash
+		fake.mu.Unlock()
+		if h != wantHash {
+			b.Fatalf("hash mismatch: got %s want %s", h, wantHash)
+		}
+	}
+}
+
+func BenchmarkProxyAttachment10MiB(b *testing.B) {
+	benchmarkProxyUpload(b, 10)
+}
+
+func BenchmarkProxyAttachment50MiB(b *testing.B) {
+	benchmarkProxyUpload(b, 50)
 }

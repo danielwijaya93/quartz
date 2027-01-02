@@ -1,6 +1,11 @@
 // Package mailboxproxy implements the Unix socket JSON-RPC mailbox proxy
-// daemon and client wire-compatible with Quartz's Python MailboxProxyServer
-// and ProxyMailboxAdapter.
+// daemon and client wire-compatible with Quartz's Python ProxyMailboxAdapter.
+//
+// Wire framing uses an 8-byte big-endian uint64 length header:
+//   - Bit 63 clear (0): UTF-8 JSON-RPC frame (max MaxFrameBytes).
+//   - Bit 63 set   (1): Raw binary stream frame whose payload is
+//     [stream_id:8BE][flags:1][raw bytes...], allowing bounded-memory
+//     attachment streaming interleaved cleanly with JSON-RPC frames.
 package mailboxproxy
 
 import (
@@ -12,15 +17,47 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 )
 
 const (
-	// MaxFrameBytes is the maximum permitted frame payload size (64 MiB), matching Python _MAX_FRAME_BYTES.
+	// MaxFrameBytes is the maximum permitted JSON frame payload size (64 MiB), matching Python _MAX_FRAME_BYTES.
 	MaxFrameBytes = 64 * 1024 * 1024
 	headerSize    = 8
+
+	// binaryFrameFlag sets bit 63 of the 8-byte length header to mark a binary stream frame.
+	binaryFrameFlag = uint64(1) << 63
+	// binaryHeaderSize is the size of [stream_id:8BE][flags:1] inside a binary frame payload.
+	binaryHeaderSize = 9
+	// StreamChunkBytes is the chunk size used when streaming attachments (1 MiB).
+	StreamChunkBytes = 1024 * 1024
+	// MaxBinaryFrameBytes is the maximum permitted binary frame payload size (4 MiB + binary header).
+	MaxBinaryFrameBytes = 4*1024*1024 + binaryHeaderSize
+
+	binFlagData  byte = 0
+	binFlagEOF   byte = 1
+	binFlagAbort byte = 2
 )
+
+var streamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, StreamChunkBytes)
+		return &b
+	},
+}
+
+func getStreamBuf() *[]byte {
+	return streamBufPool.Get().(*[]byte)
+}
+
+func putStreamBuf(b *[]byte) {
+	if b != nil && cap(*b) >= StreamChunkBytes {
+		*b = (*b)[:StreamChunkBytes]
+		streamBufPool.Put(b)
+	}
+}
 
 // ErrClosed is returned when operating on a closed RPC connection.
 var ErrClosed = errors.New("mailbox proxy connection closed")
@@ -34,6 +71,8 @@ type rpcConn struct {
 	conn      net.Conn
 	onRequest func(ctx context.Context, method string, args map[string]any) (any, error)
 	onEvent   func(ctx context.Context, obj map[string]any)
+	onBinary  func(streamID uint64, flags byte, data []byte)
+	onClose   func()
 
 	writeMu sync.Mutex
 
@@ -41,7 +80,10 @@ type rpcConn struct {
 	pending map[int64]chan pendingResult
 	closed  bool
 
-	nextID atomic.Int64
+	nextID       atomic.Int64
+	nextStreamID atomic.Uint64
+
+	binBuf []byte // reader-goroutine-only reusable buffer for binary frames
 
 	eventMu    sync.Mutex
 	eventCond  *sync.Cond
@@ -72,6 +114,10 @@ func newRPCConn(
 	return rc
 }
 
+func (c *rpcConn) allocStreamID() uint64 {
+	return c.nextStreamID.Add(1)
+}
+
 func (c *rpcConn) isClosed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -86,40 +132,107 @@ func (c *rpcConn) writeFrame(obj map[string]any) error {
 	if len(payload) > MaxFrameBytes {
 		return fmt.Errorf("mailbox proxy frame too large: %d", len(payload))
 	}
-	frame := make([]byte, headerSize+len(payload))
-	binary.BigEndian.PutUint64(frame[:headerSize], uint64(len(payload)))
-	copy(frame[headerSize:], payload)
+	var hdr [headerSize]byte
+	binary.BigEndian.PutUint64(hdr[:], uint64(len(payload)))
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	for len(frame) > 0 {
-		n, err := c.conn.Write(frame)
-		if err != nil {
-			return err
-		}
-		frame = frame[n:]
-	}
-	return nil
+	bufs := net.Buffers{hdr[:], payload}
+	_, err = bufs.WriteTo(c.conn)
+	return err
 }
 
-func (c *rpcConn) readFrame() (map[string]any, error) {
+func (c *rpcConn) writeBinaryFrame(streamID uint64, flags byte, data []byte) error {
+	payloadLen := binaryHeaderSize + len(data)
+	if payloadLen > MaxBinaryFrameBytes {
+		return fmt.Errorf("mailbox proxy binary frame too large: %d", payloadLen)
+	}
+	var hdr [headerSize + binaryHeaderSize]byte
+	binary.BigEndian.PutUint64(hdr[:headerSize], binaryFrameFlag|uint64(payloadLen))
+	binary.BigEndian.PutUint64(hdr[headerSize:headerSize+8], streamID)
+	hdr[headerSize+8] = flags
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	var bufs net.Buffers
+	if len(data) > 0 {
+		bufs = net.Buffers{hdr[:], data}
+	} else {
+		bufs = net.Buffers{hdr[:]}
+	}
+	_, err := bufs.WriteTo(c.conn)
+	return err
+}
+
+// streamFile streams the regular file at path over streamID in StreamChunkBytes chunks
+// followed by a binFlagEOF frame. It returns the total bytes sent.
+func (c *rpcConn) streamFile(streamID uint64, path string) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	buf := getStreamBuf()
+	defer putStreamBuf(buf)
+
+	var total int64
+	for {
+		n, readErr := f.Read(*buf)
+		if n > 0 {
+			if err := c.writeBinaryFrame(streamID, binFlagData, (*buf)[:n]); err != nil {
+				return total, err
+			}
+			total += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return total, readErr
+		}
+	}
+	if err := c.writeBinaryFrame(streamID, binFlagEOF, nil); err != nil {
+		return total, err
+	}
+	return total, nil
+}
+
+func (c *rpcConn) readNextFrame() (isBinary bool, streamID uint64, flags byte, data []byte, obj map[string]any, err error) {
 	var hdr [headerSize]byte
 	if _, err := io.ReadFull(c.conn, hdr[:]); err != nil {
-		return nil, err
+		return false, 0, 0, nil, nil, err
 	}
-	size := binary.BigEndian.Uint64(hdr[:])
-	if size > MaxFrameBytes {
-		return nil, fmt.Errorf("mailbox proxy frame too large: %d", size)
+	rawLen := binary.BigEndian.Uint64(hdr[:])
+	if rawLen&binaryFrameFlag != 0 {
+		size := rawLen &^ binaryFrameFlag
+		if size < binaryHeaderSize || size > MaxBinaryFrameBytes {
+			return false, 0, 0, nil, nil, fmt.Errorf("mailbox proxy invalid binary frame size: %d", size)
+		}
+		if cap(c.binBuf) < int(size) {
+			c.binBuf = make([]byte, size)
+		} else {
+			c.binBuf = c.binBuf[:size]
+		}
+		if _, err := io.ReadFull(c.conn, c.binBuf); err != nil {
+			return false, 0, 0, nil, nil, err
+		}
+		streamID = binary.BigEndian.Uint64(c.binBuf[:8])
+		flags = c.binBuf[8]
+		data = c.binBuf[binaryHeaderSize:size]
+		return true, streamID, flags, data, nil, nil
 	}
-	payload := make([]byte, size)
+	if rawLen > MaxFrameBytes {
+		return false, 0, 0, nil, nil, fmt.Errorf("mailbox proxy frame too large: %d", rawLen)
+	}
+	payload := make([]byte, rawLen)
 	if _, err := io.ReadFull(c.conn, payload); err != nil {
-		return nil, err
+		return false, 0, 0, nil, nil, err
 	}
-	var obj map[string]any
 	if err := json.Unmarshal(payload, &obj); err != nil {
-		return nil, err
+		return false, 0, 0, nil, nil, err
 	}
-	return obj, nil
+	return false, 0, 0, nil, obj, nil
 }
 
 func (c *rpcConn) call(ctx context.Context, method string, args map[string]any) (any, error) {
@@ -243,9 +356,15 @@ func (c *rpcConn) run() {
 	defer c.close()
 
 	for !c.isClosed() {
-		obj, err := c.readFrame()
+		isBin, streamID, flags, data, obj, err := c.readNextFrame()
 		if err != nil {
 			return
+		}
+		if isBin {
+			if c.onBinary != nil {
+				c.onBinary(streamID, flags, data)
+			}
+			continue
 		}
 		kind, _ := obj["type"].(string)
 		switch kind {
@@ -321,11 +440,15 @@ func (c *rpcConn) close() {
 	c.closed = true
 	pending := c.pending
 	c.pending = make(map[int64]chan pendingResult)
+	onClose := c.onClose
 	c.mu.Unlock()
 
 	c.baseCancel()
 	for _, ch := range pending {
 		ch <- pendingResult{err: ErrClosed}
+	}
+	if onClose != nil {
+		onClose()
 	}
 	c.eventMu.Lock()
 	c.eventDone = true

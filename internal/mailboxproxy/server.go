@@ -2,7 +2,6 @@ package mailboxproxy
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,12 +218,162 @@ func (s *Server) restoreFilterBridges(fp filterPair) {
 	s.adapter.SetUnknownFilter(fp.unknown)
 }
 
+type uploadState struct {
+	mu          sync.Mutex
+	path        string
+	file        *os.File
+	filename    string
+	contentType string
+	eof         bool
+	err         error
+}
+
+func (u *uploadState) handleFrame(flags byte, data []byte) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch flags {
+	case binFlagData:
+		if u.err != nil || u.eof || u.file == nil {
+			return
+		}
+		if _, err := u.file.Write(data); err != nil {
+			u.abortLocked(err)
+		}
+	case binFlagEOF:
+		if u.err != nil || u.eof {
+			return
+		}
+		if u.file != nil {
+			if err := u.file.Close(); err != nil {
+				u.file = nil
+				_ = os.Remove(u.path)
+				u.path = ""
+				u.err = err
+				return
+			}
+			u.file = nil
+		}
+		u.eof = true
+	case binFlagAbort:
+		msg := strings.TrimSpace(string(data))
+		if msg == "" {
+			msg = "attachment upload aborted"
+		}
+		u.abortLocked(errors.New(msg))
+	}
+}
+
+func (u *uploadState) abortLocked(err error) {
+	if u.err == nil {
+		u.err = err
+	}
+	if u.file != nil {
+		_ = u.file.Close()
+		u.file = nil
+	}
+	if u.path != "" {
+		_ = os.Remove(u.path)
+		u.path = ""
+	}
+}
+
+func (u *uploadState) cleanup() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.file != nil {
+		_ = u.file.Close()
+		u.file = nil
+	}
+	if u.path != "" {
+		_ = os.Remove(u.path)
+		u.path = ""
+	}
+}
+
 func (s *Server) handleClient(netConn net.Conn) {
 	var (
 		stateMu     sync.Mutex
 		startCancel context.CancelFunc
 		startDone   chan struct{}
+
+		uploadsMu sync.Mutex
+		uploads   = make(map[uint64]*uploadState)
 	)
+
+	claimAttachments := func(raw any) ([]jmap.OutboundAttachment, func(), error) {
+		items, ok := raw.([]any)
+		if !ok || len(items) == 0 {
+			return nil, func() {}, nil
+		}
+		out := make([]jmap.OutboundAttachment, 0, len(items))
+		var tempPaths []string
+		cleanup := func() {
+			for _, p := range tempPaths {
+				_ = os.Remove(p)
+			}
+		}
+		for idx, entry := range items {
+			m, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			sid, ok := uint64Arg(m, "stream_id")
+			if !ok || sid == 0 {
+				cleanup()
+				return nil, func() {}, fmt.Errorf("missing stream_id for attachment %d", idx)
+			}
+			uploadsMu.Lock()
+			u := uploads[sid]
+			delete(uploads, sid)
+			uploadsMu.Unlock()
+			if u == nil {
+				cleanup()
+				return nil, func() {}, fmt.Errorf("unknown attachment upload stream_id %d", sid)
+			}
+			u.mu.Lock()
+			uErr := u.err
+			eof := u.eof
+			path := u.path
+			filename := u.filename
+			contentType := u.contentType
+			if u.file != nil {
+				_ = u.file.Close()
+				u.file = nil
+			}
+			u.path = ""
+			u.mu.Unlock()
+
+			if path != "" {
+				tempPaths = append(tempPaths, path)
+			}
+			if uErr != nil {
+				cleanup()
+				return nil, func() {}, fmt.Errorf("attachment upload %q failed: %w", filename, uErr)
+			}
+			if !eof || path == "" {
+				cleanup()
+				return nil, func() {}, fmt.Errorf("attachment upload %q incomplete", filename)
+			}
+			if fn := stringArg(m, "filename"); fn != "" {
+				filename = fn
+			}
+			if filename == "" {
+				filename = fmt.Sprintf("attachment-%d", idx)
+			}
+			if ct := stringArg(m, "content_type"); ct != "" {
+				contentType = ct
+			}
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			out = append(out, jmap.OutboundAttachment{
+				Path:        path,
+				Filename:    filename,
+				ContentType: contentType,
+			})
+		}
+		return out, cleanup, nil
+	}
 
 	var conn *rpcConn
 	pushHandler := func(_ context.Context, msg jmap.InboundMessage) error {
@@ -368,16 +518,33 @@ func (s *Server) handleClient(netConn net.Conn) {
 			}
 			return map[string]any{"stopped": true}, nil
 
+		case "begin_upload":
+			f, err := os.CreateTemp("", "quartz-proxy-up-*")
+			if err != nil {
+				return nil, err
+			}
+			filename := stringArg(args, "filename")
+			ct := stringArg(args, "content_type")
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			sid := conn.allocStreamID()
+			uploadsMu.Lock()
+			uploads[sid] = &uploadState{
+				path:        f.Name(),
+				file:        f,
+				filename:    filename,
+				contentType: ct,
+			}
+			uploadsMu.Unlock()
+			return map[string]any{"stream_id": sid}, nil
+
 		case "send_reply":
-			td, err := os.MkdirTemp("", "quartz-proxy-*")
+			atts, cleanup, err := claimAttachments(args["attachments"])
 			if err != nil {
 				return nil, err
 			}
-			defer os.RemoveAll(td)
-			atts, err := materializeAttachments(args["attachments"], td)
-			if err != nil {
-				return nil, err
-			}
+			defer cleanup()
 			reply := jmap.OutboundReply{
 				ThreadID:    stringArg(args, "thread_id"),
 				InReplyTo:   optionalStringArg(args, "in_reply_to"),
@@ -394,15 +561,11 @@ func (s *Server) handleClient(netConn net.Conn) {
 			return map[string]any{"message_id": msgID}, nil
 
 		case "send_new_thread":
-			td, err := os.MkdirTemp("", "quartz-proxy-*")
+			atts, cleanup, err := claimAttachments(args["attachments"])
 			if err != nil {
 				return nil, err
 			}
-			defer os.RemoveAll(td)
-			atts, err := materializeAttachments(args["attachments"], td)
-			if err != nil {
-				return nil, err
-			}
+			defer cleanup()
 			msg := jmap.OutboundMessage{
 				Recipient:   stringArg(args, "recipient"),
 				Subject:     stringArg(args, "subject"),
@@ -468,15 +631,20 @@ func (s *Server) handleClient(netConn net.Conn) {
 			if savedPath == "" {
 				return map[string]any{"path": nil}, nil
 			}
-			data, err := os.ReadFile(savedPath)
+			sid, ok := uint64Arg(args, "stream_id")
+			if !ok || sid == 0 {
+				return nil, errors.New("RuntimeError: download_attachment requires stream_id")
+			}
+			size, err := conn.streamFile(sid, savedPath)
 			if err != nil {
+				_ = conn.writeBinaryFrame(sid, binFlagAbort, []byte(err.Error()))
 				return nil, err
 			}
 			return map[string]any{
 				"path":         att.Filename,
 				"filename":     att.Filename,
 				"content_type": att.ContentType,
-				"data_b64":     base64.StdEncoding.EncodeToString(data),
+				"size":         size,
 			}, nil
 
 		default:
@@ -485,6 +653,26 @@ func (s *Server) handleClient(netConn net.Conn) {
 	}
 
 	conn = newRPCConn(netConn, dispatch, nil)
+	conn.onBinary = func(streamID uint64, flags byte, data []byte) {
+		uploadsMu.Lock()
+		u := uploads[streamID]
+		if flags == binFlagAbort && u != nil {
+			delete(uploads, streamID)
+		}
+		uploadsMu.Unlock()
+		if u != nil {
+			u.handleFrame(flags, data)
+		}
+	}
+	conn.onClose = func() {
+		uploadsMu.Lock()
+		pending := uploads
+		uploads = make(map[uint64]*uploadState)
+		uploadsMu.Unlock()
+		for _, u := range pending {
+			u.cleanup()
+		}
+	}
 	s.mu.Lock()
 	s.connections[conn] = true
 	s.mu.Unlock()
@@ -649,44 +837,35 @@ func inboundFromMap(data map[string]any) jmap.InboundMessage {
 	}
 }
 
-func materializeAttachments(raw any, tmpdir string) ([]jmap.OutboundAttachment, error) {
-	items, ok := raw.([]any)
-	if !ok {
-		return nil, nil
+func uint64Arg(m map[string]any, key string) (uint64, bool) {
+	if m == nil {
+		return 0, false
 	}
-	out := make([]jmap.OutboundAttachment, 0, len(items))
-	for idx, entry := range items {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		filename := stringArg(m, "filename")
-		if filename == "" {
-			filename = fmt.Sprintf("attachment-%d", idx)
-		}
-		safe := filepath.Base(filename)
-		if safe == "" || safe == "." || safe == ".." {
-			safe = fmt.Sprintf("attachment-%d", idx)
-		}
-		data, err := base64.StdEncoding.DecodeString(stringArg(m, "data_b64"))
-		if err != nil {
-			return nil, fmt.Errorf("invalid base64 attachment %q: %w", filename, err)
-		}
-		path := filepath.Join(tmpdir, fmt.Sprintf("%d-%s", idx, safe))
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			return nil, err
-		}
-		ct := stringArg(m, "content_type")
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		out = append(out, jmap.OutboundAttachment{
-			Path:        path,
-			Filename:    filename,
-			ContentType: ct,
-		})
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
 	}
-	return out, nil
+	switch x := v.(type) {
+	case float64:
+		if x < 0 {
+			return 0, false
+		}
+		return uint64(x), true
+	case int64:
+		if x < 0 {
+			return 0, false
+		}
+		return uint64(x), true
+	case uint64:
+		return x, true
+	case int:
+		if x < 0 {
+			return 0, false
+		}
+		return uint64(x), true
+	default:
+		return 0, false
+	}
 }
 
 func stringArg(m map[string]any, key string) string {
