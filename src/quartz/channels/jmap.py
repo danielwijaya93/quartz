@@ -104,6 +104,8 @@ _PARENT_GET_PROPERTIES = (
     "replyTo",
 )
 
+_DOWNLOAD_FLUSH_BYTES = 1024 * 1024
+
 _LIGHTWEIGHT_HEADER_PROPERTIES = (
     "id",
     "mailboxIds",
@@ -1715,13 +1717,14 @@ class JmapAdapter:
         dest_dir: Path,
         label: str,
     ) -> Path | None:
+        limit = self._config.max_inbound_attachment_bytes
         raw_cl = resp.headers.get("content-length", "").strip()
-        if raw_cl.isdigit() and int(raw_cl) > self._config.max_inbound_attachment_bytes:
+        if raw_cl.isdigit() and int(raw_cl) > limit:
             logger.warning(
                 "Skipping oversized inbound attachment %s (Content-Length %s exceeds %d bytes)",
                 label,
                 raw_cl,
-                self._config.max_inbound_attachment_bytes,
+                limit,
             )
             return None
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1729,20 +1732,38 @@ class JmapAdapter:
         tmp_path = Path(tmp_name)
         total = 0
         try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "wb") as fh:
+            try:
+                os.fchmod(fd, 0o600)
+                fh = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            buf = bytearray()
+            with fh:
                 async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
                     total += len(chunk)
-                    if total > self._config.max_inbound_attachment_bytes:
+                    if total > limit:
                         logger.warning(
                             "Skipping oversized inbound attachment %s (exceeds %d bytes)",
                             label,
-                            self._config.max_inbound_attachment_bytes,
+                            limit,
                         )
+                        buf.clear()
                         fh.close()
                         tmp_path.unlink(missing_ok=True)
                         return None
-                    await asyncio.to_thread(fh.write, chunk)
+                    if not buf and len(chunk) >= _DOWNLOAD_FLUSH_BYTES:
+                        await asyncio.to_thread(fh.write, chunk)
+                        continue
+                    buf.extend(chunk)
+                    if len(buf) >= _DOWNLOAD_FLUSH_BYTES:
+                        await asyncio.to_thread(fh.write, buf)
+                        buf.clear()
+                if buf:
+                    await asyncio.to_thread(fh.write, buf)
+                    buf.clear()
             return tmp_path
         except BaseException:
             tmp_path.unlink(missing_ok=True)

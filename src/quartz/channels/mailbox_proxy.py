@@ -14,9 +14,9 @@ bridge blocks a thread on a ``run_coroutine_threadsafe`` future).
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import dataclasses
+import errno
 import itertools
 import json
 import logging
@@ -27,7 +27,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .jmap import JmapSession
 from .types import (
@@ -49,6 +49,13 @@ __all__ = [
 
 _HEADER = struct.Struct("!Q")
 _MAX_FRAME_BYTES = 64 * 1024 * 1024
+_BINARY_FLAG = 1 << 63
+_BINARY_HEADER = struct.Struct("!QB")  # stream_id (uint64 BE), flags (uint8)
+_STREAM_CHUNK_BYTES = 1024 * 1024
+_MAX_BINARY_FRAME_BYTES = 4 * 1024 * 1024 + _BINARY_HEADER.size
+_BIN_FLAG_DATA = 0
+_BIN_FLAG_EOF = 1
+_BIN_FLAG_ABORT = 2
 _SO_PEERCRED = 17  # Linux
 _Ucred = struct.Struct("3i")
 
@@ -125,14 +132,6 @@ def _inbound_from_dict(data: Mapping[str, Any]) -> InboundMessage:
     )
 
 
-def _attachment_to_dict(att: OutboundAttachment, data: bytes) -> dict[str, Any]:
-    return {
-        "filename": att.filename,
-        "content_type": att.content_type,
-        "data_b64": base64.b64encode(data).decode("ascii"),
-    }
-
-
 def _session_to_dict(session: JmapSession) -> dict[str, Any]:
     return {
         "account_id": session.account_id,
@@ -176,13 +175,18 @@ class _RpcConnection:
         *,
         on_request: Callable[[str, dict[str, Any]], Any] | None = None,
         on_event: Callable[[dict[str, Any]], Any] | None = None,
+        on_binary: Callable[[int, int, bytes], Any] | None = None,
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         self._reader = reader
         self._writer = writer
         self._on_request = on_request
         self._on_event = on_event
+        self._on_binary = on_binary
+        self._on_close = on_close
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._ids = itertools.count(1)
+        self._stream_ids = itertools.count(1)
         self._id_lock = threading.Lock()
         self._send_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -190,29 +194,75 @@ class _RpcConnection:
         self._event_task: asyncio.Task[Any] | None = None
         self.closed = False
 
+    def alloc_stream_id(self) -> int:
+        with self._id_lock:
+            return next(self._stream_ids)
+
     async def _write(self, obj: Mapping[str, Any]) -> None:
         payload = json.dumps(obj).encode("utf-8")
         if len(payload) > _MAX_FRAME_BYTES:
             raise ValueError("mailbox proxy frame too large")
-        frame = _HEADER.pack(len(payload)) + payload
+        header = _HEADER.pack(len(payload))
         async with self._send_lock:
-            self._writer.write(frame)
+            self._writer.writelines((header, payload))
             await self._writer.drain()
 
-    async def _read_frame(self) -> dict[str, Any] | None:
+    async def write_binary(self, stream_id: int, flags: int, data: bytes | memoryview = b"") -> None:
+        payload_len = _BINARY_HEADER.size + len(data)
+        if payload_len > _MAX_BINARY_FRAME_BYTES:
+            raise ValueError(f"mailbox proxy binary frame too large: {payload_len}")
+        header = _HEADER.pack(_BINARY_FLAG | payload_len)
+        bin_hdr = _BINARY_HEADER.pack(stream_id, flags)
+        async with self._send_lock:
+            if data:
+                self._writer.writelines((header, bin_hdr, data))
+            else:
+                self._writer.writelines((header, bin_hdr))
+            await self._writer.drain()
+
+    async def stream_file(self, stream_id: int, path: Path) -> int:
+        total = 0
+
+        def _open() -> IO[bytes]:
+            return open(path, "rb")
+
+        fh = await asyncio.to_thread(_open)
+        try:
+            while True:
+                chunk = await asyncio.to_thread(fh.read, _STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                await self.write_binary(stream_id, _BIN_FLAG_DATA, chunk)
+                total += len(chunk)
+        finally:
+            await asyncio.to_thread(fh.close)
+        await self.write_binary(stream_id, _BIN_FLAG_EOF)
+        return total
+
+    async def _read_next(self) -> tuple[str, Any] | None:
         try:
             header = await self._reader.readexactly(_HEADER.size)
         except asyncio.IncompleteReadError, ConnectionError:
             return None
-        (size,) = _HEADER.unpack(header)
-        if size < 0 or size > _MAX_FRAME_BYTES:
-            raise ConnectionError(f"mailbox proxy frame too large: {size}")
+        (raw_len,) = _HEADER.unpack(header)
+        if raw_len & _BINARY_FLAG:
+            size = raw_len & ~_BINARY_FLAG
+            if size < _BINARY_HEADER.size or size > _MAX_BINARY_FRAME_BYTES:
+                raise ConnectionError(f"mailbox proxy invalid binary frame size: {size}")
+            try:
+                payload = await self._reader.readexactly(size)
+            except asyncio.IncompleteReadError, ConnectionError:
+                return None
+            stream_id, flags = _BINARY_HEADER.unpack_from(payload, 0)
+            return ("binary", (stream_id, flags, payload[_BINARY_HEADER.size :]))
+        if raw_len > _MAX_FRAME_BYTES:
+            raise ConnectionError(f"mailbox proxy frame too large: {raw_len}")
         try:
-            payload = await self._reader.readexactly(size)
+            payload = await self._reader.readexactly(raw_len)
         except asyncio.IncompleteReadError, ConnectionError:
             return None
         obj = json.loads(payload.decode("utf-8"))
-        return obj if isinstance(obj, dict) else None
+        return ("json", obj) if isinstance(obj, dict) else None
 
     async def call(self, method: str, args: dict[str, Any] | None = None, *, timeout: float | None = None) -> Any:
         if self.closed:
@@ -259,9 +309,18 @@ class _RpcConnection:
             self._event_task = asyncio.create_task(self._run_events())
         try:
             while not self.closed:
-                obj = await self._read_frame()
-                if obj is None:
+                frame = await self._read_next()
+                if frame is None:
                     break
+                frame_kind, frame_body = frame
+                if frame_kind == "binary":
+                    if self._on_binary is not None:
+                        stream_id, flags, data = frame_body
+                        result = self._on_binary(stream_id, flags, data)
+                        if asyncio.iscoroutine(result):
+                            await result
+                    continue
+                obj = frame_body
                 kind = obj.get("type")
                 if kind == "response":
                     req_id = obj.get("id")
@@ -307,6 +366,9 @@ class _RpcConnection:
             if not fut.done():
                 fut.set_exception(ConnectionError("mailbox proxy connection closed"))
         self._pending.clear()
+        if self._on_close is not None:
+            with contextlib.suppress(Exception):
+                self._on_close()
         for task in list(self._tasks):
             task.cancel()
         if self._event_task is not None and not self._event_task.done():
@@ -369,48 +431,120 @@ def _restore_filter_bridges(adapter: Any, prev_known: Any, prev_unknown: Any) ->
             set_unknown(prev_unknown)
 
 
-def _materialize_attachments(items: Any, tmpdir: Path) -> tuple[OutboundAttachment, ...]:
-    out: list[OutboundAttachment] = []
-    if not isinstance(items, list):
-        return ()
-    for idx, item in enumerate(items):
-        if not isinstance(item, Mapping):
-            continue
-        filename = str(item.get("filename") or f"attachment-{idx}")
-        safe = Path(filename).name or f"attachment-{idx}"
-        data = base64.b64decode(str(item.get("data_b64") or ""))
-        path = tmpdir / f"{idx}-{safe}"
-        path.write_bytes(data)
-        out.append(
-            OutboundAttachment(
-                path=path,
-                filename=filename,
-                content_type=str(item.get("content_type") or "application/octet-stream"),
-            )
-        )
-    return tuple(out)
-
-
 # --------------------------------------------------------------------------
 # Client adapter (worker side)
 # --------------------------------------------------------------------------
 
 
-def _safe_dest_name(filename: str, attachment_id: str, dest_dir: Path) -> Path:
+def _open_file_unique(filename: str, attachment_id: str, dest_dir: Path) -> tuple[IO[bytes], Path]:
     from .format import sanitize_filename
 
+    dest_dir.mkdir(parents=True, exist_ok=True)
     safe = sanitize_filename(filename)
+
+    def _try_open(path: Path) -> IO[bytes] | None:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except OSError as exc:
+            if exc.errno == errno.EEXIST:
+                return None
+            raise
+        try:
+            return os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            path.unlink(missing_ok=True)
+            raise
+
     candidate = dest_dir / safe
-    if not candidate.exists():
-        return candidate
+    fh = _try_open(candidate)
+    if fh is not None:
+        return fh, candidate
     stem = Path(safe).stem
     suffix = Path(safe).suffix
     short = "".join(ch for ch in attachment_id if ch.isalnum())[:12]
-    for idx in range(100):
+    for idx in range(1000):
         trial = dest_dir / (f"{stem}_{short}{idx}{suffix}" if short else f"{stem}-{idx}{suffix}")
-        if not trial.exists():
-            return trial
-    return dest_dir / f"{stem}-{os.getpid()}{suffix}"
+        fh = _try_open(trial)
+        if fh is not None:
+            return fh, trial
+    raise OSError(f"could not allocate unique attachment path for {safe!r} in {dest_dir}")
+
+
+class _DownloadSink:
+    """Lazy exclusive-create file sink for one streamed download_attachment call."""
+
+    def __init__(self, dest_dir: Path, filename: str, attachment_id: str) -> None:
+        self.dest_dir = dest_dir
+        self.filename = filename
+        self.attachment_id = attachment_id
+        self.path: Path | None = None
+        self._fh: IO[bytes] | None = None
+        self._lock = threading.Lock()
+        self.eof = False
+        self.error: Exception | None = None
+
+    def _open_and_write_sync(self, data: bytes) -> None:
+        with self._lock:
+            if self.error is not None or self.eof:
+                return
+            if self._fh is None:
+                self._fh, self.path = _open_file_unique(self.filename, self.attachment_id, self.dest_dir)
+            if data:
+                self._fh.write(data)
+
+    def _finish_sync(self) -> None:
+        with self._lock:
+            if self.error is not None or self.eof:
+                return
+            if self._fh is None:
+                self._fh, self.path = _open_file_unique(self.filename, self.attachment_id, self.dest_dir)
+            fh = self._fh
+            self._fh = None
+            fh.close()
+            self.eof = True
+
+    def _abort_sync(self) -> None:
+        with self._lock:
+            fh = self._fh
+            self._fh = None
+            if fh is not None:
+                with contextlib.suppress(Exception):
+                    fh.close()
+            if self.path is not None:
+                with contextlib.suppress(Exception):
+                    self.path.unlink(missing_ok=True)
+                self.path = None
+
+    async def handle_frame(self, flags: int, data: bytes) -> None:
+        if flags == _BIN_FLAG_DATA:
+            if self.error is not None or self.eof:
+                return
+            try:
+                await asyncio.to_thread(self._open_and_write_sync, data)
+            except Exception as exc:
+                self.error = exc
+                await asyncio.to_thread(self._abort_sync)
+        elif flags == _BIN_FLAG_EOF:
+            if self.error is not None or self.eof:
+                return
+            try:
+                await asyncio.to_thread(self._finish_sync)
+            except Exception as exc:
+                self.error = exc
+                await asyncio.to_thread(self._abort_sync)
+        elif flags == _BIN_FLAG_ABORT:
+            msg = data.decode("utf-8", errors="replace").strip() or "mailbox proxy attachment stream aborted"
+            if self.error is None:
+                self.error = RuntimeError(msg)
+            await asyncio.to_thread(self._abort_sync)
+
+    def abort_now(self, exc: Exception) -> None:
+        if self.eof:
+            return
+        if self.error is None:
+            self.error = exc
+        self._abort_sync()
 
 
 class ProxyMailboxAdapter:
@@ -439,6 +573,7 @@ class ProxyMailboxAdapter:
         self._stopping = False
         self._is_known: Callable[[str], bool] | None = None
         self._filter_unknown: Callable[[Sequence[str]], list[str]] | None = None
+        self._downloads: dict[int, _DownloadSink] = {}
 
     # -- filter registration (mirrors JmapAdapter setters) --
     def set_known_check(self, fn: Callable[[str], bool] | None) -> None:
@@ -472,6 +607,18 @@ class ProxyMailboxAdapter:
                 logger.warning("mailbox proxy stream closed with error: %s", err)
             self._closed_event.set()
 
+    async def _on_binary(self, stream_id: int, flags: int, data: bytes) -> None:
+        sink = self._downloads.get(stream_id)
+        if sink is not None:
+            await sink.handle_frame(flags, data)
+
+    def _on_conn_close(self) -> None:
+        pending = self._downloads
+        self._downloads = {}
+        err = ConnectionError("mailbox proxy connection closed")
+        for sink in pending.values():
+            sink.abort_now(err)
+
     async def _ensure_connected(self) -> _RpcConnection:
         if self._conn is not None and not self._conn.closed:
             return self._conn
@@ -479,7 +626,14 @@ class ProxyMailboxAdapter:
             if self._conn is not None and not self._conn.closed:
                 return self._conn
             reader, writer = await asyncio.open_unix_connection(str(self._socket_path))
-            conn = _RpcConnection(reader, writer, on_request=self._handle_reverse, on_event=self._on_event)
+            conn = _RpcConnection(
+                reader,
+                writer,
+                on_request=self._handle_reverse,
+                on_event=self._on_event,
+                on_binary=self._on_binary,
+                on_close=self._on_conn_close,
+            )
             self._conn = conn
             self._reader_task = asyncio.create_task(conn.run())
             self._reader_task.add_done_callback(lambda _t: self._closed_event.set())
@@ -566,39 +720,93 @@ class ProxyMailboxAdapter:
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2.0, 15.0)
 
-    async def _serialize_attachments(self, attachments: tuple[OutboundAttachment, ...]) -> list[dict[str, Any]]:
+    async def _upload_attachments(
+        self,
+        conn: _RpcConnection,
+        attachments: tuple[OutboundAttachment, ...],
+    ) -> tuple[list[dict[str, Any]], list[int]]:
+        if not attachments:
+            return [], []
         out: list[dict[str, Any]] = []
+        opened: list[int] = []
+
+        async def _abort_all() -> None:
+            for sid in opened:
+                with contextlib.suppress(Exception):
+                    await conn.write_binary(sid, _BIN_FLAG_ABORT)
+
         for att in attachments:
-            data = await asyncio.to_thread(Path(att.path).read_bytes)
-            out.append(_attachment_to_dict(att, data))
-        return out
+            att_path = Path(att.path)
+            if not await asyncio.to_thread(att_path.is_file):
+                await _abort_all()
+                raise FileNotFoundError(str(att_path))
+            try:
+                res = await conn.call(
+                    "begin_upload",
+                    {"filename": att.filename, "content_type": att.content_type},
+                    timeout=self._request_timeout,
+                )
+                sid = int((res or {}).get("stream_id") or 0)
+                if sid <= 0:
+                    raise RuntimeError("mailbox proxy begin_upload returned invalid stream_id")
+                opened.append(sid)
+                await conn.stream_file(sid, att_path)
+            except BaseException:
+                await _abort_all()
+                raise
+            out.append(
+                {
+                    "stream_id": sid,
+                    "filename": att.filename,
+                    "content_type": att.content_type,
+                }
+            )
+        return out, opened
 
     async def send_reply(self, reply: OutboundReply) -> str | None:
-        result = await self._call(
-            "send_reply",
-            {
-                "thread_id": reply.thread_id,
-                "in_reply_to": reply.in_reply_to,
-                "text": reply.text,
-                "html": reply.html,
-                "subject": reply.subject,
-                "recipient": reply.recipient,
-                "attachments": await self._serialize_attachments(reply.attachments),
-            },
-        )
+        conn = await self._ensure_connected()
+        atts, opened = await self._upload_attachments(conn, reply.attachments)
+        try:
+            result = await conn.call(
+                "send_reply",
+                {
+                    "thread_id": reply.thread_id,
+                    "in_reply_to": reply.in_reply_to,
+                    "text": reply.text,
+                    "html": reply.html,
+                    "subject": reply.subject,
+                    "recipient": reply.recipient,
+                    "attachments": atts,
+                },
+                timeout=self._request_timeout,
+            )
+        except BaseException:
+            for sid in opened:
+                with contextlib.suppress(Exception):
+                    await conn.write_binary(sid, _BIN_FLAG_ABORT)
+            raise
         return (result or {}).get("message_id")
 
     async def send_new_thread(self, message: OutboundMessage) -> OutboundSent:
-        result = await self._call(
-            "send_new_thread",
-            {
-                "recipient": message.recipient,
-                "subject": message.subject,
-                "text": message.text,
-                "html": message.html,
-                "attachments": await self._serialize_attachments(message.attachments),
-            },
-        )
+        conn = await self._ensure_connected()
+        atts, opened = await self._upload_attachments(conn, message.attachments)
+        try:
+            result = await conn.call(
+                "send_new_thread",
+                {
+                    "recipient": message.recipient,
+                    "subject": message.subject,
+                    "text": message.text,
+                    "html": message.html,
+                    "attachments": atts,
+                },
+                timeout=self._request_timeout,
+            )
+        except BaseException:
+            for sid in opened:
+                with contextlib.suppress(Exception):
+                    await conn.write_binary(sid, _BIN_FLAG_ABORT)
+            raise
         result = result or {}
         return OutboundSent(thread_id=str(result.get("thread_id") or ""), message_id=result.get("message_id"))
 
@@ -614,18 +822,35 @@ class ProxyMailboxAdapter:
         attachment: InboundAttachment,
         dest_dir: Path,
     ) -> Path | None:
-        result = await self._call(
-            "download_attachment",
-            {"message": _inbound_to_dict(message), "attachment": dataclasses.asdict(attachment)},
-        )
+        conn = await self._ensure_connected()
+        filename = attachment.filename or "attachment"
+        stream_id = conn.alloc_stream_id()
+        sink = _DownloadSink(Path(dest_dir), filename, attachment.attachment_id)
+        self._downloads[stream_id] = sink
+        try:
+            result = await conn.call(
+                "download_attachment",
+                {
+                    "message": _inbound_to_dict(message),
+                    "attachment": dataclasses.asdict(attachment),
+                    "stream_id": stream_id,
+                },
+                timeout=self._request_timeout,
+            )
+        except BaseException as exc:
+            await asyncio.to_thread(sink.abort_now, exc if isinstance(exc, Exception) else RuntimeError(str(exc)))
+            raise
+        finally:
+            self._downloads.pop(stream_id, None)
         if not result or result.get("path") is None:
+            await asyncio.to_thread(sink.abort_now, RuntimeError("no attachment returned"))
             return None
-        dest_dir = Path(dest_dir)
-        await asyncio.to_thread(dest_dir.mkdir, parents=True, exist_ok=True)
-        dest = _safe_dest_name(str(result.get("filename") or attachment.filename), attachment.attachment_id, dest_dir)
-        data = base64.b64decode(str(result.get("data_b64") or ""))
-        await asyncio.to_thread(dest.write_bytes, data)
-        return dest
+        if sink.error is not None:
+            raise sink.error
+        if not sink.eof or sink.path is None:
+            await asyncio.to_thread(sink.abort_now, RuntimeError("incomplete attachment stream"))
+            raise RuntimeError("mailbox proxy returned incomplete attachment stream")
+        return sink.path
 
     async def close(self) -> None:
         self._stopping = True

@@ -1338,22 +1338,120 @@ func (c *Client) Start(ctx context.Context, onMessage MessageHandler) error {
 	return ctx.Err()
 }
 
+func (c *Client) doUploadFileWithRetry(
+	ctx context.Context,
+	uploadURL string,
+	path string,
+	size int64,
+	firstFile *os.File,
+	contentType string,
+) ([]byte, error) {
+	attempts := max(1, c.cfg.SendRetryAttempts)
+	lastAttempt := attempts - 1
+	for attempt := 0; attempt < attempts; attempt++ {
+		var body io.Reader = http.NoBody
+		var getBody func() (io.ReadCloser, error)
+		if size > 0 {
+			var f *os.File
+			if attempt == 0 && firstFile != nil {
+				f = firstFile
+				firstFile = nil
+			} else {
+				var openErr error
+				f, openErr = os.Open(path)
+				if openErr != nil {
+					if firstFile != nil {
+						_ = firstFile.Close()
+						firstFile = nil
+					}
+					return nil, openErr
+				}
+			}
+			body = f
+			getBody = func() (io.ReadCloser, error) {
+				return os.Open(path)
+			}
+		} else if firstFile != nil {
+			_ = firstFile.Close()
+			firstFile = nil
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, body)
+		if err != nil {
+			if rc, ok := body.(io.Closer); ok && body != http.NoBody {
+				_ = rc.Close()
+			}
+			if firstFile != nil {
+				_ = firstFile.Close()
+				firstFile = nil
+			}
+			return nil, err
+		}
+		req.ContentLength = size
+		if getBody != nil {
+			req.GetBody = getBody
+		}
+		req.Header.Set("Content-Type", contentType)
+		c.applyAuth(req, false)
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if attempt >= lastAttempt {
+				return nil, err
+			}
+			if c.sleepCtx(ctx, c.retryDelay(attempt)) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if isRetryableStatus(resp.StatusCode) && attempt < lastAttempt {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+			_ = resp.Body.Close()
+			if c.sleepCtx(ctx, c.retryDelay(attempt)) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		c.invalidateSessionIfNeeded(resp.StatusCode)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("JMAP POST %s returned HTTP %d", uploadURL, resp.StatusCode)
+		}
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
+		_ = resp.Body.Close()
+		if len(b) > maxResponseBodyBytes {
+			return nil, fmt.Errorf("JMAP POST %s response exceeded %d bytes", uploadURL, maxResponseBodyBytes)
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		return b, nil
+	}
+	return nil, errors.New("unreachable upload retry loop termination")
+}
+
 func (c *Client) uploadAttachment(ctx context.Context, session *Session, att OutboundAttachment) (map[string]string, string, error) {
 	if session.UploadURL == "" {
 		return nil, "", errors.New("JMAP session missing uploadUrl")
 	}
 	safeName := SanitizeFilename(att.Filename)
-	info, err := os.Stat(att.Path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Sprintf("[Note: Skipped missing attachment '%s'.]", safeName), nil
-	}
-	if info.Size() > c.cfg.MaxAttachmentBytes {
-		limitMB := float64(c.cfg.MaxAttachmentBytes) / (1024 * 1024)
-		return nil, fmt.Sprintf("[Note: Skipped attachment '%s' (exceeds %.0f MB limit).]", safeName, limitMB), nil
-	}
-	data, err := os.ReadFile(att.Path)
+	f, err := os.Open(att.Path)
 	if err != nil {
 		return nil, fmt.Sprintf("[Note: Skipped missing attachment '%s'.]", safeName), nil
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Sprintf("[Note: Skipped missing attachment '%s'.]", safeName), nil
+	}
+	size := info.Size()
+	if size > c.cfg.MaxAttachmentBytes {
+		_ = f.Close()
+		limitMB := float64(c.cfg.MaxAttachmentBytes) / (1024 * 1024)
+		return nil, fmt.Sprintf("[Note: Skipped attachment '%s' (exceeds %.0f MB limit).]", safeName, limitMB), nil
 	}
 	contentType := att.ContentType
 	if contentType == "" {
@@ -1362,9 +1460,7 @@ func (c *Client) uploadAttachment(ctx context.Context, session *Session, att Out
 	uploadURL := expandURLTemplate(session.UploadURL, map[string]string{
 		"accountId": url.PathEscape(session.AccountID),
 	})
-	respBody, _, err := c.doWithRetry(ctx, http.MethodPost, uploadURL, data, map[string]string{
-		"Content-Type": contentType,
-	}, false)
+	respBody, err := c.doUploadFileWithRetry(ctx, uploadURL, att.Path, size, f, contentType)
 	if err != nil {
 		return nil, "", err
 	}

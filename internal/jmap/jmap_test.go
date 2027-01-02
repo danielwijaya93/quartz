@@ -878,3 +878,86 @@ func TestSSESlowOnMessageNoReconnectAndUsesChangesOnReconnect(t *testing.T) {
 		t.Fatalf("expected reconnect Email/changes sinceState=s2, got %v", changesSince)
 	}
 }
+
+func TestUploadAttachmentStreamsAndRetries(t *testing.T) {
+	var attempts atomic.Int32
+	var received [][]byte
+	var contentLengths []int64
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		mu.Lock()
+		received = append(received, body)
+		contentLengths = append(contentLengths, r.ContentLength)
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"blobId": fmt.Sprintf("blob-%d", n),
+			"type":   r.Header.Get("Content-Type"),
+		})
+	}))
+	defer srv.Close()
+
+	cli := New(Config{
+		ServerURL:         srv.URL,
+		Username:          "u",
+		Password:          "p",
+		SelfAddress:       "u@example.com",
+		SendRetryAttempts: 3,
+		SendRetryBase:     time.Millisecond,
+	})
+	defer cli.Close()
+
+	tmp := t.TempDir()
+	payload := strings.Repeat("streamed-upload-payload-", 4096)
+	p := filepath.Join(tmp, "doc.txt")
+	if err := os.WriteFile(p, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{AccountID: "acc-1", UploadURL: srv.URL + "/upload/{accountId}/"}
+	ref, note, err := cli.uploadAttachment(context.Background(), sess, OutboundAttachment{
+		Path:        p,
+		Filename:    "doc.txt",
+		ContentType: "text/plain",
+	})
+	if err != nil || note != "" || ref["blobId"] != "blob-2" {
+		t.Fatalf("uploadAttachment retry = ref=%v note=%q err=%v", ref, note, err)
+	}
+	mu.Lock()
+	if len(received) != 2 || string(received[0]) != payload || string(received[1]) != payload {
+		t.Fatalf("expected both retry attempts to stream full payload (len=%d)", len(received))
+	}
+	if contentLengths[0] != int64(len(payload)) || contentLengths[1] != int64(len(payload)) {
+		t.Fatalf("expected explicit Content-Length=%d on both attempts, got %v", len(payload), contentLengths)
+	}
+	mu.Unlock()
+
+	// 0-byte attachment uploads cleanly with Content-Length: 0.
+	emptyPath := filepath.Join(tmp, "empty.bin")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref, note, err = cli.uploadAttachment(context.Background(), sess, OutboundAttachment{
+		Path:        emptyPath,
+		Filename:    "empty.bin",
+		ContentType: "application/octet-stream",
+	})
+	if err != nil || note != "" || ref["blobId"] != "blob-3" {
+		t.Fatalf("uploadAttachment empty = ref=%v note=%q err=%v", ref, note, err)
+	}
+	mu.Lock()
+	if len(received[2]) != 0 || contentLengths[2] != 0 {
+		t.Fatalf("expected 0-byte upload with Content-Length=0, got len=%d cl=%d", len(received[2]), contentLengths[2])
+	}
+	mu.Unlock()
+}

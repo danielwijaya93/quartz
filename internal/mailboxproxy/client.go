@@ -2,7 +2,6 @@ package mailboxproxy
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -16,6 +15,159 @@ import (
 	"github.com/danielwijaya93/quartz/internal/jmap"
 )
 
+// downloadSink receives binary stream frames for one download_attachment call.
+// The destination file is opened lazily with O_CREATE|O_EXCL|O_WRONLY on the first
+// data or EOF frame, preserving atomic no-overwrite semantics while avoiding
+// creating empty files when the server reports no attachment ({path: nil}).
+type downloadSink struct {
+	mu           sync.Mutex
+	destDir      string
+	filename     string
+	attachmentID string
+	file         *os.File
+	path         string
+	eof          bool
+	err          error
+}
+
+func (s *downloadSink) ensureOpenLocked() error {
+	if s.file != nil {
+		return nil
+	}
+	if err := os.MkdirAll(s.destDir, 0o755); err != nil {
+		return err
+	}
+	f, path, err := openFileUnique(s.filename, s.attachmentID, s.destDir)
+	if err != nil {
+		return err
+	}
+	s.file = f
+	s.path = path
+	return nil
+}
+
+func (s *downloadSink) handleFrame(flags byte, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch flags {
+	case binFlagData:
+		if s.err != nil || s.eof {
+			return
+		}
+		if err := s.ensureOpenLocked(); err != nil {
+			s.err = err
+			return
+		}
+		if _, err := s.file.Write(data); err != nil {
+			s.abortLocked(err)
+		}
+	case binFlagEOF:
+		if s.err != nil || s.eof {
+			return
+		}
+		if err := s.ensureOpenLocked(); err != nil {
+			s.err = err
+			return
+		}
+		if err := s.file.Close(); err != nil {
+			s.file = nil
+			_ = os.Remove(s.path)
+			s.path = ""
+			s.err = err
+			return
+		}
+		s.file = nil
+		s.eof = true
+	case binFlagAbort:
+		msg := strings.TrimSpace(string(data))
+		if msg == "" {
+			msg = "mailbox proxy attachment stream aborted"
+		}
+		s.abortLocked(errors.New(msg))
+	}
+}
+
+func (s *downloadSink) abortLocked(err error) {
+	if s.err == nil {
+		s.err = err
+	}
+	if s.file != nil {
+		_ = s.file.Close()
+		s.file = nil
+	}
+	if s.path != "" {
+		_ = os.Remove(s.path)
+		s.path = ""
+	}
+}
+
+func (s *downloadSink) abort(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.eof {
+		s.abortLocked(err)
+	}
+}
+
+func (s *downloadSink) result() (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.path, s.eof, s.err
+}
+
+// clientConn wraps an rpcConn with its per-connection download sink table.
+type clientConn struct {
+	rpc         *rpcConn
+	downloadsMu sync.Mutex
+	downloads   map[uint64]*downloadSink
+}
+
+func newClientConn(
+	netConn net.Conn,
+	onRequest func(ctx context.Context, method string, args map[string]any) (any, error),
+	onEvent func(ctx context.Context, obj map[string]any),
+) *clientConn {
+	cc := &clientConn{
+		downloads: make(map[uint64]*downloadSink),
+	}
+	rpc := newRPCConn(netConn, onRequest, onEvent)
+	rpc.onBinary = cc.onBinary
+	rpc.onClose = cc.onClose
+	cc.rpc = rpc
+	return cc
+}
+
+func (cc *clientConn) onBinary(streamID uint64, flags byte, data []byte) {
+	cc.downloadsMu.Lock()
+	sink := cc.downloads[streamID]
+	cc.downloadsMu.Unlock()
+	if sink != nil {
+		sink.handleFrame(flags, data)
+	}
+}
+
+func (cc *clientConn) onClose() {
+	cc.downloadsMu.Lock()
+	pending := cc.downloads
+	cc.downloads = make(map[uint64]*downloadSink)
+	cc.downloadsMu.Unlock()
+	for _, sink := range pending {
+		sink.abort(ErrClosed)
+	}
+}
+
+func (cc *clientConn) registerDownload(streamID uint64, sink *downloadSink) {
+	cc.downloadsMu.Lock()
+	cc.downloads[streamID] = sink
+	cc.downloadsMu.Unlock()
+}
+
+func (cc *clientConn) unregisterDownload(streamID uint64) {
+	cc.downloadsMu.Lock()
+	delete(cc.downloads, streamID)
+	cc.downloadsMu.Unlock()
+}
+
 // Client speaks the mailbox proxy Unix socket JSON-RPC protocol to a Server.
 type Client struct {
 	socketPath     string
@@ -25,7 +177,7 @@ type Client struct {
 	mu            sync.Mutex
 	name          string
 	selfAddress   string
-	conn          *rpcConn
+	conn          *clientConn
 	handler       jmap.MessageHandler
 	isKnown       func(string) bool
 	filterUnknown func([]string) []string
@@ -78,9 +230,9 @@ func (c *Client) SetUnknownFilter(fn func([]string) []string) {
 	c.mu.Unlock()
 }
 
-func (c *Client) ensureConnected(ctx context.Context) (*rpcConn, error) {
+func (c *Client) ensureConnected(ctx context.Context) (*clientConn, error) {
 	c.mu.Lock()
-	if c.conn != nil && !c.conn.isClosed() {
+	if c.conn != nil && !c.conn.rpc.isClosed() {
 		conn := c.conn
 		c.mu.Unlock()
 		return conn, nil
@@ -91,7 +243,7 @@ func (c *Client) ensureConnected(ctx context.Context) (*rpcConn, error) {
 	defer c.connectMu.Unlock()
 
 	c.mu.Lock()
-	if c.conn != nil && !c.conn.isClosed() {
+	if c.conn != nil && !c.conn.rpc.isClosed() {
 		conn := c.conn
 		c.mu.Unlock()
 		return conn, nil
@@ -103,7 +255,7 @@ func (c *Client) ensureConnected(ctx context.Context) (*rpcConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn := newRPCConn(netConn, c.handleReverse, c.onEvent)
+	conn := newClientConn(netConn, c.handleReverse, c.onEvent)
 	closedCh := make(chan struct{})
 
 	c.mu.Lock()
@@ -113,14 +265,14 @@ func (c *Client) ensureConnected(ctx context.Context) (*rpcConn, error) {
 	c.mu.Unlock()
 
 	go func() {
-		conn.run()
+		conn.rpc.run()
 		close(closedCh)
 	}()
 
 	if needInfo {
 		infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if res, err := conn.call(infoCtx, "info", nil); err == nil {
+		if res, err := conn.rpc.call(infoCtx, "info", nil); err == nil {
 			if m, ok := res.(map[string]any); ok {
 				c.mu.Lock()
 				if c.name == "" {
@@ -195,7 +347,7 @@ func (c *Client) onEvent(ctx context.Context, obj map[string]any) {
 		case <-ch:
 		default:
 			if conn != nil {
-				conn.close()
+				conn.rpc.close()
 			}
 		}
 	}
@@ -208,7 +360,7 @@ func (c *Client) call(ctx context.Context, method string, args map[string]any) (
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
-	return conn.call(callCtx, method, args)
+	return conn.rpc.call(callCtx, method, args)
 }
 
 // DiscoverSession requests session discovery from the proxy server.
@@ -241,14 +393,14 @@ func (c *Client) CatchUp(ctx context.Context, onMessage jmap.MessageHandler) (in
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
-	res, err := conn.call(callCtx, "catch_up", map[string]any{
+	res, err := conn.rpc.call(callCtx, "catch_up", map[string]any{
 		"has_known":   hasKnown,
 		"has_unknown": hasUnknown,
 	})
 	if err != nil {
 		return 0, err
 	}
-	if err := conn.drainEvents(ctx); err != nil {
+	if err := conn.rpc.drainEvents(ctx); err != nil {
 		return 0, err
 	}
 	m, _ := res.(map[string]any)
@@ -288,29 +440,66 @@ func (c *Client) Start(ctx context.Context, onMessage jmap.MessageHandler) error
 	}
 }
 
-func serializeAttachments(atts []jmap.OutboundAttachment) ([]map[string]any, error) {
+func (c *Client) uploadAttachments(ctx context.Context, conn *clientConn, atts []jmap.OutboundAttachment) ([]map[string]any, []uint64, error) {
+	if len(atts) == 0 {
+		return []map[string]any{}, nil, nil
+	}
 	out := make([]map[string]any, 0, len(atts))
-	for _, att := range atts {
-		data, err := os.ReadFile(att.Path)
-		if err != nil {
-			return nil, err
+	opened := make([]uint64, 0, len(atts))
+	abortAll := func() {
+		for _, sid := range opened {
+			_ = conn.rpc.writeBinaryFrame(sid, binFlagAbort, nil)
 		}
-		out = append(out, map[string]any{
+	}
+	for _, att := range atts {
+		// Verify local file is readable before asking the server to allocate a temp file.
+		if _, err := os.Stat(att.Path); err != nil {
+			abortAll()
+			return nil, nil, err
+		}
+		callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+		res, err := conn.rpc.call(callCtx, "begin_upload", map[string]any{
 			"filename":     att.Filename,
 			"content_type": att.ContentType,
-			"data_b64":     base64.StdEncoding.EncodeToString(data),
+		})
+		cancel()
+		if err != nil {
+			abortAll()
+			return nil, nil, err
+		}
+		m, _ := res.(map[string]any)
+		sid, ok := uint64Arg(m, "stream_id")
+		if !ok || sid == 0 {
+			abortAll()
+			return nil, nil, errors.New("mailbox proxy begin_upload returned invalid stream_id")
+		}
+		opened = append(opened, sid)
+		if _, err := conn.rpc.streamFile(sid, att.Path); err != nil {
+			abortAll()
+			return nil, nil, err
+		}
+		out = append(out, map[string]any{
+			"stream_id":    sid,
+			"filename":     att.Filename,
+			"content_type": att.ContentType,
 		})
 	}
-	return out, nil
+	return out, opened, nil
 }
 
-// SendReply sends a reply via the proxy server.
+// SendReply sends a reply via the proxy server, streaming attachments in binary chunks.
 func (c *Client) SendReply(ctx context.Context, reply jmap.OutboundReply) (*string, error) {
-	atts, err := serializeAttachments(reply.Attachments)
+	conn, err := c.ensureConnected(ctx)
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.call(ctx, "send_reply", map[string]any{
+	atts, opened, err := c.uploadAttachments(ctx, conn, reply.Attachments)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	res, err := conn.rpc.call(callCtx, "send_reply", map[string]any{
 		"thread_id":   reply.ThreadID,
 		"in_reply_to": reply.InReplyTo,
 		"text":        reply.Text,
@@ -320,19 +509,28 @@ func (c *Client) SendReply(ctx context.Context, reply jmap.OutboundReply) (*stri
 		"attachments": atts,
 	})
 	if err != nil {
+		for _, sid := range opened {
+			_ = conn.rpc.writeBinaryFrame(sid, binFlagAbort, nil)
+		}
 		return nil, err
 	}
 	m, _ := res.(map[string]any)
 	return optionalStringArg(m, "message_id"), nil
 }
 
-// SendNewThread sends a new email thread via the proxy server.
+// SendNewThread sends a new email thread via the proxy server, streaming attachments in binary chunks.
 func (c *Client) SendNewThread(ctx context.Context, msg jmap.OutboundMessage) (jmap.OutboundSent, error) {
-	atts, err := serializeAttachments(msg.Attachments)
+	conn, err := c.ensureConnected(ctx)
 	if err != nil {
 		return jmap.OutboundSent{}, err
 	}
-	res, err := c.call(ctx, "send_new_thread", map[string]any{
+	atts, opened, err := c.uploadAttachments(ctx, conn, msg.Attachments)
+	if err != nil {
+		return jmap.OutboundSent{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	res, err := conn.rpc.call(callCtx, "send_new_thread", map[string]any{
 		"recipient":   msg.Recipient,
 		"subject":     msg.Subject,
 		"text":        msg.Text,
@@ -340,6 +538,9 @@ func (c *Client) SendNewThread(ctx context.Context, msg jmap.OutboundMessage) (j
 		"attachments": atts,
 	})
 	if err != nil {
+		for _, sid := range opened {
+			_ = conn.rpc.writeBinaryFrame(sid, binFlagAbort, nil)
+		}
 		return jmap.OutboundSent{}, err
 	}
 	m, _ := res.(map[string]any)
@@ -374,40 +575,59 @@ func (c *Client) MarkProcessed(ctx context.Context, msg jmap.InboundMessage) err
 	return err
 }
 
-// DownloadAttachment downloads an attachment into destDir via the proxy server.
+// DownloadAttachment streams an attachment into a unique exclusive file in destDir via the proxy server.
 func (c *Client) DownloadAttachment(ctx context.Context, msg jmap.InboundMessage, att jmap.InboundAttachment, destDir string) (string, error) {
-	res, err := c.call(ctx, "download_attachment", map[string]any{
+	conn, err := c.ensureConnected(ctx)
+	if err != nil {
+		return "", err
+	}
+	filename := att.Filename
+	if filename == "" {
+		filename = "attachment"
+	}
+	streamID := conn.rpc.allocStreamID()
+	sink := &downloadSink{
+		destDir:      destDir,
+		filename:     filename,
+		attachmentID: att.AttachmentID,
+	}
+	conn.registerDownload(streamID, sink)
+	defer conn.unregisterDownload(streamID)
+
+	callCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	res, err := conn.rpc.call(callCtx, "download_attachment", map[string]any{
 		"message":    msg,
 		"attachment": att,
+		"stream_id":  streamID,
 	})
 	if err != nil {
+		sink.abort(err)
 		return "", err
 	}
 	m, _ := res.(map[string]any)
 	if m == nil || m["path"] == nil {
+		sink.abort(errors.New("no attachment returned"))
 		return "", nil
 	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", err
+	savedPath, eof, sinkErr := sink.result()
+	if sinkErr != nil {
+		return "", sinkErr
 	}
-	filename := stringArg(m, "filename")
-	if filename == "" {
-		filename = att.Filename
+	if !eof || savedPath == "" {
+		sink.abort(errors.New("incomplete attachment stream"))
+		return "", errors.New("mailbox proxy returned incomplete attachment stream")
 	}
-	data, err := base64.StdEncoding.DecodeString(stringArg(m, "data_b64"))
-	if err != nil {
-		return "", err
-	}
-	return writeFileUnique(filename, att.AttachmentID, destDir, data)
+	return savedPath, nil
 }
 
-func writeFileUnique(filename, attachmentID, destDir string, data []byte) (string, error) {
+func openFileUnique(filename, attachmentID, destDir string) (*os.File, string, error) {
 	safe := jmap.SanitizeFilename(filename)
 	candidate := filepath.Join(destDir, safe)
-	if ok, err := tryWriteExclusive(candidate, data); err != nil {
-		return "", err
-	} else if ok {
-		return candidate, nil
+	if f, err := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+		return f, candidate, nil
+	} else if !errors.Is(err, os.ErrExist) {
+		return nil, "", err
 	}
 
 	ext := filepath.Ext(safe)
@@ -430,33 +650,13 @@ func writeFileUnique(filename, attachmentID, destDir string, data []byte) (strin
 			name = fmt.Sprintf("%s-%d%s", stem, idx, ext)
 		}
 		trial := filepath.Join(destDir, name)
-		if ok, err := tryWriteExclusive(trial, data); err != nil {
-			return "", err
-		} else if ok {
-			return trial, nil
+		if f, err := os.OpenFile(trial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			return f, trial, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, "", err
 		}
 	}
-	return "", fmt.Errorf("could not allocate unique attachment path for %q in %s", safe, destDir)
-}
-
-func tryWriteExclusive(path string, data []byte) (bool, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return false, err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return false, err
-	}
-	return true, nil
+	return nil, "", fmt.Errorf("could not allocate unique attachment path for %q in %s", safe, destDir)
 }
 
 // Close stops any active subscription and closes the Unix socket connection.
@@ -466,11 +666,11 @@ func (c *Client) Close() error {
 	conn := c.conn
 	c.conn = nil
 	c.mu.Unlock()
-	if conn != nil && !conn.isClosed() {
+	if conn != nil && !conn.rpc.isClosed() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _ = conn.call(ctx, "stop", nil)
+		_, _ = conn.rpc.call(ctx, "stop", nil)
 		cancel()
-		conn.close()
+		conn.rpc.close()
 	}
 	return nil
 }
