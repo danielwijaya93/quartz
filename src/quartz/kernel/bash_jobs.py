@@ -3,28 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import contextlib
 import dataclasses
 import os
 import re
 import signal
 import time
-from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from quartz.kernel.helpers import _truncate
+from quartz.kernel.helpers._shared import _collapse_cr, _truncate
 
 MAX_OUTPUT_CHARS = 24_000
+_SIGINT_BIT = 1 << 1
+_STOP_FOREGROUND_GRACE_S = 2.0
 
 
-def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
-    """Return text if within limit, otherwise spill full text to disk and truncate inline."""
-    if len(text) <= limit:
-        return text
-    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id or "cell")
+def _output_spill_dir() -> Path:
     import tempfile
 
     uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
@@ -35,18 +31,60 @@ def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
         spill_dir.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(spill_dir, 0o700)
-    # Prune stale spill files (> 24h old) so /tmp/quartz_outputs stays bounded.
     cutoff = time.time() - 86_400
     with contextlib.suppress(OSError):
         for old in spill_dir.iterdir():
             if old.is_file() and old.stat().st_mtime < cutoff:
                 old.unlink(missing_ok=True)
+    return spill_dir
+
+
+def _group_members(pgid: int) -> list[int]:
+    """Return pids belonging to process group ``pgid``."""
+    proc_root = Path("/proc")
+    if (proc_root / "self" / "stat").is_file():
+        pids: list[int] = []
+        with contextlib.suppress(OSError):
+            for entry in proc_root.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat = (entry / "stat").read_text(encoding="ascii", errors="ignore")
+                    fields = stat[stat.rfind(")") + 2 :].split(" ")
+                    if len(fields) > 2 and int(fields[2]) == pgid:
+                        pids.append(int(entry.name))
+                except OSError, ValueError:
+                    continue
+        return pids
+    return []
+
+
+def _is_background_job(pid: int) -> bool:
+    """True when ``pid`` ignores SIGINT (shell async jobs ``cmd &`` keep SigIgn across exec)."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return False
+    m = re.search(r"SigIgn:\s*([0-9a-fA-F]+)", status)
+    if not m:
+        return False
+    return (int(m.group(1), 16) & _SIGINT_BIT) != 0
+
+
+def _safe_kill(pid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.kill(pid, sig)
+
+
+def spill_or_truncate(text: str, limit: int, kind: str, cell_id: str) -> str:
+    """Return text if within limit, otherwise spill full text to disk and truncate inline."""
+    if len(text) <= limit:
+        return text
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", cell_id or "cell")
+    spill_dir = _output_spill_dir()
     spill_path = spill_dir / f"{safe_id}_{kind}.txt"
     spill_path.write_text(text, encoding="utf-8")
-    return (
-        f"{_truncate(text, limit)}\n"
-        f"[full {kind} ({len(text):,} chars) saved to {spill_path}; use read()/rg() to inspect]"
-    )
+    return _truncate(text, limit, full_path=str(spill_path))
 
 
 @dataclasses.dataclass
@@ -64,15 +102,18 @@ class BashResult:
 
     @property
     def running(self) -> bool:
-        """A finished result never runs; mirrors BashHandle so `await bash(...)` misuse stays harmless."""
+        """A finished result is never running."""
         return False
 
 
 class BashHandle:
     """Handle to a background shell command running in its own process group.
 
-    The child is spawned synchronously (so `.pid` is available immediately) and its
-    output is drained by an asyncio task over a non-blocking pipe: zero OS threads.
+    Stdout and stderr go directly to a file on disk (oppi-style) instead of a
+    raw pipe: a background child started with ``cmd &`` / ``nohup`` cannot
+    block command exit waiting for pipe EOF and cannot die of SIGPIPE when
+    the call finishes. On timeout only foreground members of the process group
+    are stopped (processes ignoring SIGINT survive).
     """
 
     MAX_LINES = 20_000
@@ -101,43 +142,56 @@ class BashHandle:
         self._timeout = timeout
         self._started_cell_id = started_cell_id
         self._on_done_callback = on_done_callback
-        self._lines: deque[str] = deque(maxlen=self.MAX_LINES)
-        self._buffer_bytes = 0
         self.dropped_lines = 0
-        self._partial = ""
         self._start_time = time.monotonic()
         self._started_wall = time.time()
         self._result: BashResult | None = None
         self._awaited = False
         self._timed_out = False
         self._max_output_bytes = max(0, int(max_output_bytes)) if max_output_bytes is not None else None
-        self._output_bytes_written = 0
-        self._output_sink = output_path.open("ab") if output_path is not None else None
+        self._owns_output_file = False
+
+        if output_path is not None:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            self._output_path: Path = output_path
+        else:
+            spill_dir = _output_spill_dir()
+            nonce = os.urandom(4).hex()
+            self._output_path = spill_dir / f"bash-{os.getpid()}-{nonce}.log"
+            self._owns_output_file = True
 
         spawn_cmd: str | list[str] = argv if argv is not None else command
         use_shell = argv is None
         import subprocess
 
+        out_fd = os.open(
+            self._output_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            if output_path is not None
+            else os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
         try:
             self._proc = subprocess.Popen(
                 spawn_cmd,
                 shell=use_shell,
-                stdout=subprocess.PIPE,
+                stdout=out_fd,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
                 cwd=str(cwd) if cwd is not None else os.getcwd(),
                 env=env if env is not None else os.environ.copy(),
             )
-        except BaseException:
-            if self._output_sink is not None:
-                with contextlib.suppress(OSError):
-                    self._output_sink.close()
-                self._output_sink = None
-            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(out_fd)
         self.pid = self._proc.pid
         self._task = asyncio.create_task(self._monitor())
         self._escalate_task: asyncio.Task[None] | None = None
+
+    @property
+    def output_path(self) -> Path:
+        return self._output_path
 
     @property
     def running(self) -> bool:
@@ -150,17 +204,55 @@ class BashHandle:
             raise RuntimeError("Command still running; use `await handle` to wait for BashResult")
         return self._result.exit_code
 
+    def _read_snapshot(self, *, max_bytes: int | None = None) -> str:
+        """Read bytes written so far to ``_output_path`` without blocking on open writers."""
+        limit = self.MAX_BUFFER_BYTES if max_bytes is None else max_bytes
+        try:
+            st = self._output_path.stat()
+            size = st.st_size
+            if size <= 0:
+                return ""
+            with self._output_path.open("rb") as fh:
+                if size <= limit:
+                    data = fh.read(size)
+                    text = data.decode("utf-8", errors="replace")
+                    return _collapse_cr(text)
+                head_bytes = limit // 3
+                tail_bytes = limit - head_bytes
+                head = fh.read(head_bytes).decode("utf-8", errors="replace")
+                fh.seek(max(0, size - tail_bytes))
+                tail = fh.read(tail_bytes).decode("utf-8", errors="replace")
+                self.dropped_lines = max(self.dropped_lines, 1)
+                omitted = size - head_bytes - tail_bytes
+                return (
+                    f"{_collapse_cr(head)}\n"
+                    f"... [{omitted:,} bytes truncated; full output saved to {self._output_path}; use read()/rg() to inspect] ...\n"
+                    f"{_collapse_cr(tail)}"
+                )
+        except OSError:
+            return ""
+
+    def _cap_output_file(self, cap: int) -> None:
+        """Trim an explicit output log file to ``cap`` bytes with a notice line."""
+        with contextlib.suppress(OSError):
+            st = self._output_path.stat()
+            if st.st_size <= cap:
+                return
+            with self._output_path.open("r+b") as fh:
+                fh.truncate(cap)
+                fh.seek(cap)
+                fh.write(f"\n... [output log capped at {cap:,} bytes; further output suppressed]\n".encode())
+
     def output(self) -> str:
         if self._result is not None:
             return self._result.output
-        return "".join(self._lines) + self._partial
+        return self._read_snapshot()
 
     def tail(self, n: int = 50) -> str:
         if n <= 0:
             return ""
-        if self._result is not None:
-            return "".join(self._result.output.splitlines(keepends=True)[-n:])
-        return "".join(list(self._lines)[-n:])
+        text = self._result.output if self._result is not None else self._read_snapshot()
+        return "".join(text.splitlines(keepends=True)[-n:])
 
     def poll(self) -> BashResult | None:
         return self._result
@@ -168,6 +260,22 @@ class BashHandle:
     def _signal_targets(self, sig: int) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(self.pid, sig)
+
+    async def _stop_foreground(self, grace: float = _STOP_FOREGROUND_GRACE_S) -> None:
+        """Stop foreground command on timeout while leaving `&`/`nohup` daemons alive (oppi-style)."""
+        self._signal_targets(signal.SIGINT)
+        deadline = time.monotonic() + max(0.0, grace)
+        while self._proc.poll() is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        members = _group_members(self.pid)
+        if members:
+            for member_pid in members:
+                if not _is_background_job(member_pid):
+                    _safe_kill(member_pid, signal.SIGKILL)
+        elif self._proc.poll() is None:
+            # Non-/proc fallback: ensure the shell itself does not hang forever.
+            self._signal_targets(signal.SIGKILL)
+        _safe_kill(self.pid, signal.SIGKILL)
 
     def kill(self, sig: int = signal.SIGTERM, grace: float = 5.0) -> None:
         """Send `sig` to the process group, escalating to SIGKILL."""
@@ -200,82 +308,7 @@ class BashHandle:
         if self.running:
             self._signal_targets(signal.SIGKILL)
 
-    def _append_line(self, line: str) -> None:
-        line_bytes = len(line.encode("utf-8", errors="ignore"))
-        if self._lines.maxlen is not None and len(self._lines) == self._lines.maxlen:
-            evicted = self._lines.popleft()
-            self._buffer_bytes -= len(evicted.encode("utf-8", errors="ignore"))
-            self.dropped_lines += 1
-        while self._lines and self._buffer_bytes + line_bytes > self.MAX_BUFFER_BYTES:
-            evicted = self._lines.popleft()
-            self._buffer_bytes -= len(evicted.encode("utf-8", errors="ignore"))
-            self.dropped_lines += 1
-        self._lines.append(line)
-        self._buffer_bytes += line_bytes
-
-    def _write_output_sink(self, text: str) -> None:
-        sink = self._output_sink
-        if sink is None or not text:
-            return
-        data = text.encode("utf-8", errors="replace")
-        cap = self._max_output_bytes
-        try:
-            if cap is not None and self._output_bytes_written + len(data) > cap:
-                remaining = max(0, cap - self._output_bytes_written)
-                if remaining > 0:
-                    sink.write(data[:remaining])
-                    self._output_bytes_written += remaining
-                notice = f"\n... [output log capped at {cap:,} bytes; further output suppressed]\n"
-                sink.write(notice.encode("utf-8"))
-                sink.flush()
-                sink.close()
-                self._output_sink = None
-                return
-            sink.write(data)
-            sink.flush()
-            self._output_bytes_written += len(data)
-        except OSError:
-            pass
-
-    def _feed(self, text: str) -> None:
-        """Split decoded text into complete newline-delimited lines, keeping any trailing partial."""
-        if self._output_sink is not None:
-            self._write_output_sink(text)
-        buf = (self._partial + text).replace("\r\n", "\n")
-        self._partial = ""
-        parts = buf.split("\n")
-        for line in parts[:-1]:
-            if "\r" in line:
-                line = line.rsplit("\r", 1)[-1]
-            self._append_line(line + "\n")
-        tail = parts[-1]
-        if tail:
-            if "\r" in tail:
-                tail = tail.rsplit("\r", 1)[-1]
-            if len(tail) > self._MAX_PARTIAL_CHARS:
-                self._append_line(tail[: self._MAX_PARTIAL_CHARS] + "\n")
-                tail = tail[self._MAX_PARTIAL_CHARS :]
-            self._partial = tail
-
-    def _flush_partial(self) -> None:
-        if self._partial:
-            self._append_line(self._partial)
-            self._partial = ""
-
-    async def _drain_output(self) -> int:
-        """Read the child's merged stdout/stderr until EOF, then reap it."""
-        assert self._proc.stdout is not None
-        loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=self._READ_CHUNK * 2)
-        transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), self._proc.stdout)
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        try:
-            while chunk := await reader.read(self._READ_CHUNK):
-                self._feed(decoder.decode(chunk))
-            self._feed(decoder.decode(b"", final=True))
-            self._flush_partial()
-        finally:
-            transport.close()
+    async def _wait_exit(self) -> int:
         code = self._proc.poll()
         if code is None:
             code = await asyncio.to_thread(self._proc.wait)
@@ -283,7 +316,7 @@ class BashHandle:
 
     async def _monitor(self) -> BashResult:
         exit_code = -1
-        waiter = asyncio.create_task(self._drain_output())
+        waiter = asyncio.create_task(self._wait_exit())
         try:
             try:
                 if self._timeout is not None:
@@ -292,13 +325,9 @@ class BashHandle:
                     exit_code = await waiter
             except TimeoutError:
                 self._timed_out = True
-                self.kill(signal.SIGTERM, grace=3.0)
-                try:
-                    exit_code = await asyncio.wait_for(asyncio.shield(waiter), timeout=5.0)
-                except TimeoutError:
-                    self.kill(signal.SIGKILL, grace=0.0)
-                    with contextlib.suppress(TimeoutError):
-                        exit_code = await asyncio.wait_for(asyncio.shield(waiter), timeout=1.0)
+                await self._stop_foreground(grace=_STOP_FOREGROUND_GRACE_S)
+                with contextlib.suppress(TimeoutError):
+                    exit_code = await asyncio.wait_for(asyncio.shield(waiter), timeout=1.0)
         finally:
             if not waiter.done():
                 waiter.cancel()
@@ -306,20 +335,16 @@ class BashHandle:
                     await waiter
             if self._escalate_task is not None and not self._escalate_task.done():
                 self._escalate_task.cancel()
-            if self._output_sink is not None:
-                with contextlib.suppress(OSError):
-                    self._output_sink.close()
-                self._output_sink = None
-            self._flush_partial()
+            if not self._owns_output_file and self._max_output_bytes is not None:
+                self._cap_output_file(self._max_output_bytes)
+            out_text = self._read_snapshot()
             self._result = BashResult(
                 exit_code=exit_code,
-                output="".join(self._lines),
+                output=out_text,
                 duration=round(time.monotonic() - self._start_time, 3),
                 timed_out=self._timed_out,
                 pid=self.pid,
             )
-            self._lines.clear()
-            self._buffer_bytes = 0
             try:
                 self._on_done_callback(self)
             except Exception:

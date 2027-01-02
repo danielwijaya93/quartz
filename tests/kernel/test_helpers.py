@@ -330,8 +330,8 @@ async def test_custom_helper_can_call_bash_in_kernel(tmp_path: Path, monkeypatch
     project_file = project_dir / "helpers.py"
     project_file.write_text(
         "async def custom_pwd():\n"
-        '    """Run pwd using bash helper."""\n'
-        "    h = bash('pwd')\n"
+        '    """Run pwd using spawn helper."""\n'
+        "    h = spawn('pwd')\n"
         "    res = await h\n"
         "    return res.output.strip()\n",
         encoding="utf-8",
@@ -444,7 +444,7 @@ def test_format_helpers_for_prompt_headless_vs_interactive_bash_guidance(tmp_pat
 
     assert "`[bash-done]`" in interactive and "never poll/sleep" in interactive
     assert "Sync in `-p`." not in headless
-    assert "Un-awaited jobs drain at cell end" in headless
+    assert "Un-awaited `spawn()` jobs drain at cell end" in headless
     assert "await wait_job(pid)" in headless
     assert "raise both timeouts" in headless
 
@@ -1321,7 +1321,8 @@ def test_single_ipython_tool_and_headless_prompt(tmp_path: Path) -> None:
     stale_helper = "launch_worker("
     assert stale_helper not in interactive
     assert stale_helper not in headless
-    assert "bash('... quartz -p ...')" in interactive
+    assert "spawn('... quartz -p ...')" in interactive
+    assert "print(bash('git status').output)" in interactive
 
 
 async def test_parallel_cells_isolate_trailing_expr(tmp_path: Path) -> None:

@@ -72,12 +72,58 @@ def _guess_mime_type(path: Path) -> str:
     return guessed or "application/octet-stream"
 
 
-def _truncate(text: str, limit: int) -> str:
+def _collapse_cr(text: str) -> str:
+    """Keep what a terminal shows: text after the last non-empty CR per line (progress bars)."""
+    if "\r" not in text:
+        return text
+    lines: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if "\r" in line:
+            parts = line.split("\r")
+            line = next((p for p in reversed(parts) if p != ""), "")
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _count_lines(text: str) -> int:
+    if not text:
+        return 0
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+
+def _truncate(text: str, limit: int, *, full_path: str | None = None) -> str:
+    """Truncate to ~`limit` chars keeping 1/3 head + 2/3 tail on line boundaries (oppi-style)."""
     if len(text) <= limit:
         return text
-    half = limit // 2
-    omitted = len(text) - limit
-    return f"{text[:half]}\n... [{omitted} chars truncated] ...\n{text[-half:]}"
+    head_budget = limit // 3
+    tail_budget = limit - head_budget
+    head_end = text.rfind("\n", 0, head_budget)
+    if head_end < head_budget // 2:
+        head_end = head_budget
+    else:
+        head_end += 1
+    tail_anchor = len(text) - tail_budget
+    tail_start = text.find("\n", tail_anchor)
+    if tail_start == -1 or (tail_start - tail_anchor) > tail_budget // 2:
+        tail_start = tail_anchor
+    else:
+        tail_start += 1
+    head = text[:head_end]
+    tail = text[tail_start:]
+    omitted = max(0, tail_start - head_end)
+    line_note = ""
+    if "\n" in text:
+        total_lines = _count_lines(text)
+        first_omitted = _count_lines(head) + (1 if head.endswith("\n") or not head else 0)
+        last_omitted = (
+            total_lines
+            - _count_lines(tail)
+            + (0 if tail.startswith("\n") or (tail_start > 0 and text[tail_start - 1] == "\n") else 1)
+        )
+        line_note = f" (lines {first_omitted}-{max(first_omitted, last_omitted)} of {total_lines})"
+    where = f"; full output saved to {full_path}; use read()/rg() to inspect" if full_path else ""
+    sep = "" if not head or head.endswith("\n") else "\n"
+    return f"{head}{sep}... [{omitted} chars truncated{line_note}{where}] ...\n{tail}"
 
 
 def _closest_path_hint(p: Path) -> str:

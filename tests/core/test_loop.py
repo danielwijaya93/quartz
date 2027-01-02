@@ -79,7 +79,7 @@ async def test_kernel_bash_await_and_chdir(tmp_path: Path) -> None:
     kernel.start()
     try:
         r1 = await kernel.exec_cell(
-            f"import os\nos.chdir({str(sub)!r})\nh = bash('pwd')\nres = await h\n(res.exit_code, res.output.strip())"
+            f"import os\nos.chdir({str(sub)!r})\nres = bash('pwd')\n(res.exit_code, res.output.strip())"
         )
         assert r1.ok
         assert f"(0, {str(sub)!r})" == r1.result
@@ -93,7 +93,7 @@ async def test_kernel_bash_background_event(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r = await kernel.exec_cell("bg = bash('sleep 0.15 && echo bg_ok')")
+        r = await kernel.exec_cell("bg = spawn('sleep 0.15 && echo bg_ok')")
         assert r.ok
         # Wait for the background command to finish after the cell ended
         events = []
@@ -118,7 +118,7 @@ async def test_kernel_wait_for_events_and_running_count(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r = await kernel.exec_cell("bg = bash('sleep 0.25 && echo wake_test')")
+        r = await kernel.exec_cell("bg = spawn('sleep 0.25 && echo wake_test')")
         assert r.ok
         assert kernel.running_bash_count() == 1
         events = kernel.wait_for_events(timeout=3.0)
@@ -134,7 +134,7 @@ async def test_kernel_bash_timeout(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        r = await kernel.exec_cell("res = await bash('sleep 10', timeout=0.2)\nres.timed_out")
+        r = await kernel.exec_cell("res = bash('sleep 10', timeout=0.2)\nres.timed_out")
         assert r.ok
         assert r.result == "True"
     finally:
@@ -347,7 +347,7 @@ async def test_kernel_close_cleans_up_child_processes(tmp_path: Path) -> None:
 
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
-    res = await kernel.exec_cell("h = bash('sleep 60'); h.pid")
+    res = await kernel.exec_cell("h = spawn('sleep 60'); h.pid")
     assert res.ok and res.result
     child_pid = int(res.result)
     kernel.close()
@@ -525,7 +525,7 @@ async def test_bash_handle_pruned_and_output_preserved(tmp_path: Path) -> None:
     kernel.start()
     try:
         res = await kernel.exec_cell(
-            "h = bash('echo hello_world')\nr = await h\n(r.output.strip(), h.output().strip(), h.tail(1).strip())"
+            "h = spawn('echo hello_world')\nr = await h\n(r.output.strip(), h.output().strip(), h.tail(1).strip())"
         )
         assert res.ok
         assert res.result == "('hello_world', 'hello_world', 'hello_world')"
@@ -830,17 +830,17 @@ async def test_bash_handle_api_zero_threads_and_dropped_lines(tmp_path: Path) ->
         code = (
             "import threading\n"
             "before = threading.active_count()\n"
-            "h = bash('for i in $(seq 1 20500); do echo line$i; done')\n"
+            "h = spawn('for i in $(seq 1 20500); do echo line$i; done')\n"
             "same_threads = threading.active_count() == before\n"
             "r = await h\n"
             "(same_threads, r.exit_code, h.dropped_lines, r.output.count('\\n'), r.output.splitlines()[-1], h.poll() is r)\n"
         )
         res = await kernel.exec_cell(code)
         assert res.ok, res.stderr
-        assert res.result == "(True, 0, 500, 20000, 'line20500', True)"
+        assert res.result == "(True, 0, 0, 20500, 'line20500', True)"
 
         res = await kernel.exec_cell(
-            "h2 = bash('printf partial; sleep 5'); await asyncio.sleep(0.5); h2.kill(); r2 = await h2; (r2.output, h2.running)"
+            "h2 = spawn('printf partial; sleep 5'); await asyncio.sleep(0.5); h2.kill(); r2 = await h2; (r2.output, h2.running)"
         )
         assert res.ok, res.stderr
         assert res.result == "('partial', False)"
@@ -1772,7 +1772,7 @@ async def test_running_bash_count_push_does_not_kill_sync_cell(tmp_path: Path) -
         assert all(c == 0 for c in counts)
 
         # Now start a background bash job and verify bg_count push updates start -> 1 -> finish -> 0.
-        res_start = await kernel.exec_cell("h = bash('sleep 0.3')")
+        res_start = await kernel.exec_cell("h = spawn('sleep 0.3')")
         assert res_start.ok, res_start.stderr
         deadline = time.monotonic() + 3.0
         saw_one = False

@@ -465,7 +465,7 @@ async def test_idle_session_wakes_on_a_done_notice(tmp_path: Path, monkeypatch) 
     kernel.start()
     try:
         rt = _runtime(kernel, tmp_path)
-        assert (await kernel.exec_cell("bg = bash('echo alive')")).ok
+        assert (await kernel.exec_cell("bg = spawn('echo alive')")).ok
 
         dock = _dock(rt)
         notifications: list[tuple[str, str]] = []
@@ -496,7 +496,7 @@ async def test_a_running_turn_is_not_interrupted_by_a_done_notice(tmp_path: Path
     kernel.start()
     try:
         rt = _runtime(kernel, tmp_path)
-        assert (await kernel.exec_cell("bg = bash('echo alive')")).ok
+        assert (await kernel.exec_cell("bg = spawn('echo alive')")).ok
         # Let the done event actually arrive before checking the busy path.
         import time
 

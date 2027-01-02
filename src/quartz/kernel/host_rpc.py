@@ -166,11 +166,14 @@ class HostRpcHandler:
         if bm is None:
             raise RuntimeError("Host bash manager is not configured")
         if method == "bash.start":
+            raw_env = params.get("extra_env")
+            extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, Mapping) else None
             return bm.start_bash(
                 str(params.get("command", "")),
                 timeout=params.get("timeout", DEFAULT_BASH_TIMEOUT_S),
                 cell_id=params.get("cell_id"),
                 cwd=params.get("cwd"),
+                extra_env=extra_env,
                 detach=bool(params.get("detach", False)),
             )
         if method == "bash.wait":

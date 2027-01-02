@@ -123,7 +123,7 @@ def _is_prompt_indirection(prompt: str) -> bool:
 
 
 def _describe_quartz_command(args: list[str]) -> str:
-    """Label a ``quartz`` invocation (e.g. forked workers launched by bash())."""
+    """Label a ``quartz`` invocation (e.g. forked workers launched by spawn())."""
     prompt: str | None = None
     prompt_present = False
     cwd: str | None = None
@@ -447,7 +447,7 @@ def _describe_call_intent(node: ast.Call) -> str | None:
     if name == "cron_cancel":
         job_id = _arg_str(node, 0, "job_id")
         return f"Cancel cron {job_id}" if job_id else "Cancel cron"
-    if name in ("sh", "bash"):
+    if name in ("sh", "bash", "spawn"):
         cmd = _intent_const(node.args[0]) if node.args else None
         return _describe_shell_command(cmd) if cmd is not None else None
     if name == "read":

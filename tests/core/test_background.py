@@ -123,7 +123,7 @@ async def test_drain_reports_done(tmp_path: Path) -> None:
     kernel = KernelClient(cwd=tmp_path)
     kernel.start()
     try:
-        assert (await kernel.exec_cell("bg = bash('sleep 1')")).ok
+        assert (await kernel.exec_cell("bg = spawn('sleep 1')")).ok
         messages: list[dict] = []
         notice = None
         deadline = time.monotonic() + 10.0
