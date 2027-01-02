@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,9 +18,12 @@ import (
 )
 
 const (
-	maxSessions     = 32
-	textCapChars    = 24000
-	summaryCapChars = 300
+	maxSessions       = 32
+	textCapChars      = 24000
+	summaryCapChars   = 300
+	maxSummaryDepth   = 6
+	maxSubQueueItems  = 512
+	maxWakeQueueItems = 64
 )
 
 var (
@@ -67,9 +71,141 @@ func (h *SessionHandle) Settings() SessionSettings {
 	}
 }
 
+type asyncSink struct {
+	sink    UpdateSink
+	wg      *sync.WaitGroup
+	mu      sync.Mutex
+	items   []map[string]any
+	running bool
+	closed  bool
+	lastSeq uint64
+	doneSeq uint64
+	waiters []updateWaiter
+}
+
+func newAsyncSink(sink UpdateSink, wg *sync.WaitGroup) *asyncSink {
+	return &asyncSink{sink: sink, wg: wg}
+}
+
+func (s *asyncSink) enqueue(update map[string]any) {
+	if s == nil || s.sink == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.items) >= maxSubQueueItems {
+		dropIdx := 0
+		for i, item := range s.items {
+			if asString(item["sessionUpdate"]) != "agent_message_chunk" {
+				dropIdx = i
+				break
+			}
+		}
+		copy(s.items[dropIdx:], s.items[dropIdx+1:])
+		s.items[len(s.items)-1] = update
+	} else {
+		s.items = append(s.items, update)
+	}
+	s.lastSeq++
+	if !s.running {
+		s.running = true
+		if s.wg != nil {
+			s.wg.Add(1)
+		}
+		go s.run()
+	}
+	s.mu.Unlock()
+}
+
+func (s *asyncSink) run() {
+	if s.wg != nil {
+		defer s.wg.Done()
+	}
+	for {
+		s.mu.Lock()
+		if len(s.items) == 0 {
+			s.running = false
+			s.doneSeq = s.lastSeq
+			for _, w := range s.waiters {
+				close(w.ch)
+			}
+			s.waiters = nil
+			s.mu.Unlock()
+			return
+		}
+		u := s.items[0]
+		s.items[0] = nil
+		s.items = s.items[1:]
+		if len(s.items) == 0 {
+			s.items = s.items[:0]
+		}
+		s.mu.Unlock()
+
+		func() {
+			defer func() { _ = recover() }()
+			s.sink(u)
+		}()
+
+		s.mu.Lock()
+		s.doneSeq++
+		kept := s.waiters[:0]
+		for _, w := range s.waiters {
+			if s.doneSeq >= w.seq {
+				close(w.ch)
+				continue
+			}
+			kept = append(kept, w)
+		}
+		s.waiters = kept
+		s.mu.Unlock()
+	}
+}
+
+func (s *asyncSink) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}
+
+func (s *asyncSink) drain(timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.running || s.doneSeq >= s.lastSeq {
+		s.mu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	s.waiters = append(s.waiters, updateWaiter{seq: s.lastSeq, ch: ch})
+	s.mu.Unlock()
+
+	if timeout <= 0 {
+		<-ch
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
+}
+
+type wakeEvent struct {
+	sessionID string
+	notice    string
+}
+
 type turnAccumulator struct {
 	mu             sync.Mutex
-	extraSink      UpdateSink
+	extraSink      *asyncSink
 	textParts      strings.Builder
 	postToolParts  strings.Builder
 	tools          map[string]*toolRecord
@@ -87,9 +223,13 @@ type toolRecord struct {
 	summary string
 }
 
-func newTurnAccumulator(extraSink UpdateSink) *turnAccumulator {
+func newTurnAccumulator(extraSink UpdateSink, wg *sync.WaitGroup) *turnAccumulator {
+	var sink *asyncSink
+	if extraSink != nil {
+		sink = newAsyncSink(extraSink, wg)
+	}
 	return &turnAccumulator{
-		extraSink:      extraSink,
+		extraSink:      sink,
 		tools:          make(map[string]*toolRecord),
 		attachmentSeen: make(map[string]bool),
 	}
@@ -123,10 +263,7 @@ func (a *turnAccumulator) feed(update map[string]any) {
 	a.mu.Unlock()
 
 	if sink != nil {
-		func() {
-			defer func() { _ = recover() }()
-			sink(update)
-		}()
+		sink.enqueue(update)
 	}
 }
 
@@ -225,7 +362,7 @@ func WithCommandArgv(argv []string) ManagerOption {
 
 type subscriber struct {
 	id   uint64
-	sink UpdateSink
+	sink *asyncSink
 }
 
 // Manager owns one lazily spawned ACP agent subprocess and routes concurrent sessions over it.
@@ -244,9 +381,15 @@ type Manager struct {
 	accumulators map[string]*turnAccumulator
 	subscribers  map[string][]subscriber
 	nextSubID    uint64
+	subWG        sync.WaitGroup
 
 	wakeHandlerMu sync.RWMutex
 	wakeHandler   BackgroundWakeHandler
+	wakeMu        sync.Mutex
+	wakeQueue     []wakeEvent
+	wakeRunning   bool
+	wakeClosed    bool
+	wakeWG        sync.WaitGroup
 
 	activeOps     int
 	idleTimer     *time.Timer
@@ -325,18 +468,20 @@ func (m *Manager) Subscribe(sessionID string, sink UpdateSink) func() {
 	if sink == nil {
 		return func() {}
 	}
+	sub := subscriber{sink: newAsyncSink(sink, &m.subWG)}
 	m.stateMu.Lock()
 	m.nextSubID++
-	id := m.nextSubID
-	m.subscribers[sessionID] = append(m.subscribers[sessionID], subscriber{id: id, sink: sink})
+	sub.id = m.nextSubID
+	m.subscribers[sessionID] = append(m.subscribers[sessionID], sub)
 	m.stateMu.Unlock()
 
 	return func() {
+		sub.sink.close()
 		m.stateMu.Lock()
 		defer m.stateMu.Unlock()
 		subs := m.subscribers[sessionID]
 		for i, s := range subs {
-			if s.id == id {
+			if s.id == sub.id {
 				m.subscribers[sessionID] = append(subs[:i], subs[i+1:]...)
 				if len(m.subscribers[sessionID]) == 0 {
 					delete(m.subscribers, sessionID)
@@ -344,6 +489,21 @@ func (m *Manager) Subscribe(sessionID string, sink UpdateSink) func() {
 				return
 			}
 		}
+	}
+}
+
+func (m *Manager) drainSubscribers(sessionID string, timeout time.Duration) {
+	m.stateMu.Lock()
+	var sinks []*asyncSink
+	if len(m.subscribers[sessionID]) > 0 {
+		sinks = make([]*asyncSink, len(m.subscribers[sessionID]))
+		for i, s := range m.subscribers[sessionID] {
+			sinks[i] = s.sink
+		}
+	}
+	m.stateMu.Unlock()
+	for _, s := range sinks {
+		s.drain(timeout)
 	}
 }
 
@@ -356,13 +516,26 @@ func (m *Manager) Close() error {
 	m.client = nil
 	m.sessions = make(map[string]*SessionHandle)
 	m.bySessionID = make(map[string]*SessionHandle)
+	for _, acc := range m.accumulators {
+		acc.extraSink.close()
+	}
 	m.accumulators = make(map[string]*turnAccumulator)
+	for _, subs := range m.subscribers {
+		for _, s := range subs {
+			s.sink.close()
+		}
+	}
 	m.stateMu.Unlock()
 
 	var closeErr error
 	if client != nil {
 		closeErr = client.Close()
 	}
+	m.wakeMu.Lock()
+	m.wakeClosed = true
+	m.wakeMu.Unlock()
+	m.wakeWG.Wait()
+	m.subWG.Wait()
 	m.evictWG.Wait()
 	return closeErr
 }
@@ -621,19 +794,76 @@ func (m *Manager) closeClientClearSessionsLocked() *Client {
 	return client
 }
 
+func (m *Manager) enqueueBackgroundWake(sessionID, notice string) {
+	if m.backgroundWakeHandler() == nil {
+		return
+	}
+	m.wakeMu.Lock()
+	if m.wakeClosed {
+		m.wakeMu.Unlock()
+		return
+	}
+	coalesced := false
+	for i := range m.wakeQueue {
+		if m.wakeQueue[i].sessionID == sessionID {
+			if notice != "" {
+				m.wakeQueue[i].notice = notice
+			}
+			coalesced = true
+			break
+		}
+	}
+	if !coalesced {
+		if len(m.wakeQueue) >= maxWakeQueueItems {
+			copy(m.wakeQueue, m.wakeQueue[1:])
+			m.wakeQueue[len(m.wakeQueue)-1] = wakeEvent{sessionID: sessionID, notice: notice}
+		} else {
+			m.wakeQueue = append(m.wakeQueue, wakeEvent{sessionID: sessionID, notice: notice})
+		}
+	}
+	if !m.wakeRunning {
+		m.wakeRunning = true
+		m.wakeWG.Add(1)
+		go m.runBackgroundWakes()
+	}
+	m.wakeMu.Unlock()
+}
+
+func (m *Manager) runBackgroundWakes() {
+	defer m.wakeWG.Done()
+	for {
+		m.wakeMu.Lock()
+		if len(m.wakeQueue) == 0 {
+			m.wakeRunning = false
+			m.wakeMu.Unlock()
+			return
+		}
+		ev := m.wakeQueue[0]
+		m.wakeQueue[0] = wakeEvent{}
+		m.wakeQueue = m.wakeQueue[1:]
+		if len(m.wakeQueue) == 0 {
+			m.wakeQueue = m.wakeQueue[:0]
+		}
+		m.wakeMu.Unlock()
+
+		if h := m.backgroundWakeHandler(); h != nil {
+			func() {
+				defer func() { _ = recover() }()
+				h(ev.sessionID, ev.notice)
+			}()
+		}
+	}
+}
+
 func (m *Manager) onSessionUpdate(sessionID string, update map[string]any) {
 	updateKind := asString(update["sessionUpdate"])
 	if updateKind == "quartz_bg_wake" {
 		// Idle background wake: never feed the turn accumulator or the
 		// per-turn subscribers (there is no active turn to attribute it to).
-		// Route it to the registered handler, which starts a follow-up turn.
-		if h := m.backgroundWakeHandler(); h != nil {
-			notice, _ := update["notice"].(string)
-			func() {
-				defer func() { _ = recover() }()
-				h(sessionID, notice)
-			}()
-		}
+		// Route it asynchronously to the registered handler so a slow lookup
+		// never stalls update delivery or stdout reading.
+		notice, _ := update["notice"].(string)
+		m.enqueueBackgroundWake(sessionID, notice)
 		return
 	}
 	m.stateMu.Lock()
@@ -662,10 +892,7 @@ func (m *Manager) onSessionUpdate(sessionID string, update map[string]any) {
 		acc.feed(update)
 	}
 	for _, sub := range subs {
-		func() {
-			defer func() { _ = recover() }()
-			sub.sink(update)
-		}()
+		sub.sink.enqueue(update)
 	}
 }
 
@@ -958,12 +1185,13 @@ func (m *Manager) executePromptLocked(ctx context.Context, handle *SessionHandle
 		return PromptResult{}, err
 	}
 
-	acc := newTurnAccumulator(onUpdate)
+	acc := newTurnAccumulator(onUpdate, &m.subWG)
 	m.stateMu.Lock()
 	m.accumulators[handle.SessionID] = acc
 	m.stateMu.Unlock()
 
 	defer func() {
+		acc.extraSink.close()
 		m.stateMu.Lock()
 		delete(m.accumulators, handle.SessionID)
 		m.stateMu.Unlock()
@@ -978,6 +1206,8 @@ func (m *Manager) executePromptLocked(ctx context.Context, handle *SessionHandle
 
 	started := time.Now()
 	stopReason, err := client.Prompt(promptCtx, handle.SessionID, sendBlocks)
+	acc.extraSink.drain(promptUpdateDrainGrace)
+	m.drainSubscribers(handle.SessionID, promptUpdateDrainGrace)
 	if err != nil {
 		if client.ConsumeCancelTimedOut(handle.SessionID) {
 			m.stateMu.Lock()
@@ -1141,25 +1371,188 @@ func pickAllowOption(options []PermissionOption) string {
 	return ""
 }
 
+type boundedRuneWriter struct {
+	buf       strings.Builder
+	remaining int
+	full      bool
+}
+
+func newBoundedRuneWriter(maxRunes int) *boundedRuneWriter {
+	w := &boundedRuneWriter{remaining: maxRunes}
+	if maxRunes <= 0 {
+		w.full = true
+		return w
+	}
+	w.buf.Grow(min(maxRunes*2, 1024))
+	return w
+}
+
+func (w *boundedRuneWriter) writeRune(r rune) {
+	if w.full {
+		return
+	}
+	w.buf.WriteRune(r)
+	w.remaining--
+	if w.remaining <= 0 {
+		w.full = true
+	}
+}
+
+func (w *boundedRuneWriter) writeASCII(s string) {
+	for i := 0; i < len(s) && !w.full; i++ {
+		w.buf.WriteByte(s[i])
+		w.remaining--
+		if w.remaining <= 0 {
+			w.full = true
+		}
+	}
+}
+
+func (w *boundedRuneWriter) writeJSONString(s string) {
+	w.writeRune('"')
+	for _, r := range s {
+		if w.full {
+			return
+		}
+		switch r {
+		case '"':
+			w.writeASCII(`\"`)
+		case '\\':
+			w.writeASCII(`\\`)
+		case '\n':
+			w.writeASCII(`\n`)
+		case '\r':
+			w.writeASCII(`\r`)
+		case '\t':
+			w.writeASCII(`\t`)
+		default:
+			if r < 0x20 {
+				w.writeASCII(`\u00`)
+				const hex = "0123456789abcdef"
+				w.writeRune(rune(hex[(r>>4)&0xf]))
+				w.writeRune(rune(hex[r&0xf]))
+			} else {
+				w.writeRune(r)
+			}
+		}
+	}
+	w.writeRune('"')
+}
+
+func (w *boundedRuneWriter) writeValue(v any, depth int) {
+	if w.full {
+		return
+	}
+	if depth > maxSummaryDepth {
+		w.writeASCII(`"..."`)
+		return
+	}
+	switch t := v.(type) {
+	case nil:
+		w.writeASCII("null")
+	case bool:
+		if t {
+			w.writeASCII("true")
+		} else {
+			w.writeASCII("false")
+		}
+	case string:
+		w.writeJSONString(t)
+	case float64:
+		w.writeASCII(strconv.FormatFloat(t, 'f', -1, 64))
+	case float32:
+		w.writeASCII(strconv.FormatFloat(float64(t), 'f', -1, 32))
+	case int:
+		w.writeASCII(strconv.Itoa(t))
+	case int64:
+		w.writeASCII(strconv.FormatInt(t, 10))
+	case uint:
+		w.writeASCII(strconv.FormatUint(uint64(t), 10))
+	case uint64:
+		w.writeASCII(strconv.FormatUint(t, 10))
+	case json.Number:
+		w.writeASCII(t.String())
+	case []any:
+		w.writeRune('[')
+		for i, item := range t {
+			if w.full {
+				return
+			}
+			if i > 0 {
+				w.writeRune(',')
+			}
+			w.writeValue(item, depth+1)
+		}
+		w.writeRune(']')
+	case map[string]any:
+		w.writeRune('{')
+		first := true
+		if len(t) <= 64 {
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				if w.full {
+					return
+				}
+				if !first {
+					w.writeRune(',')
+				}
+				first = false
+				w.writeJSONString(k)
+				w.writeRune(':')
+				w.writeValue(t[k], depth+1)
+			}
+		} else {
+			for k, val := range t {
+				if w.full {
+					return
+				}
+				if !first {
+					w.writeRune(',')
+				}
+				first = false
+				w.writeJSONString(k)
+				w.writeRune(':')
+				w.writeValue(val, depth+1)
+			}
+		}
+		w.writeRune('}')
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			for _, r := range fmt.Sprint(v) {
+				if w.full {
+					return
+				}
+				w.writeRune(r)
+			}
+			return
+		}
+		for _, r := range string(b) {
+			if w.full {
+				return
+			}
+			w.writeRune(r)
+		}
+	}
+}
+
 func summaryText(update map[string]any) string {
 	for _, key := range []string{"rawOutput", "content", "rawInput", "args"} {
 		v, ok := update[key]
 		if !ok || v == nil {
 			continue
 		}
-		var text string
 		if s, isStr := v.(string); isStr {
-			text = s
-		} else {
-			b, err := json.Marshal(v)
-			if err != nil {
-				text = fmt.Sprint(v)
-			} else {
-				text = string(b)
-			}
+			truncated, _ := truncateRunes(s, summaryCapChars)
+			return truncated
 		}
-		truncated, _ := truncateRunes(text, summaryCapChars)
-		return truncated
+		w := newBoundedRuneWriter(summaryCapChars)
+		w.writeValue(v, 0)
+		return w.buf.String()
 	}
 	return ""
 }

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -98,11 +101,7 @@ func (c *StatusClient) available() bool {
 	if c.remoteURL != "" && c.bearerToken != "" {
 		return true
 	}
-	if c.socketPath == "" {
-		return false
-	}
-	_, err := os.Stat(c.socketPath)
-	return err == nil
+	return c.socketPath != ""
 }
 
 func (c *StatusClient) doJSON(ctx context.Context, method, path string, payload any) error {
@@ -117,10 +116,11 @@ func (c *StatusClient) doJSON(ctx context.Context, method, path string, payload 
 	defer cancel()
 
 	var (
-		req    *http.Request
-		client *http.Client
+		req      *http.Request
+		client   *http.Client
+		isRemote = c.remoteURL != "" && c.bearerToken != ""
 	)
-	if c.remoteURL != "" && c.bearerToken != "" {
+	if isRemote {
 		subpath := strings.TrimPrefix(path, "/v1")
 		req, err = http.NewRequestWithContext(reqCtx, method, c.remoteURL+subpath, bytes.NewReader(body))
 		if err != nil {
@@ -138,9 +138,15 @@ func (c *StatusClient) doJSON(ctx context.Context, method, path string, payload 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
+		if !isRemote && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT)) {
+			return nil
+		}
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("status api %s %s HTTP %d", method, path, resp.StatusCode)
 	}

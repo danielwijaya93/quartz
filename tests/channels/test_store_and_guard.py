@@ -153,7 +153,28 @@ class TestChannelStore:
                 str(r[0]) for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
             }
             assert "idx_threads_channel_session" in indexes
+            assert "idx_threads_session_updated" in indexes
             assert "idx_inbound_channel_status" in indexes
+
+            sync_mode = int(store._conn.execute("PRAGMA synchronous").fetchone()[0])
+            assert sync_mode == 1  # NORMAL
+
+            plan = [
+                str(r[3])
+                for r in store._conn.execute(
+                    """
+                    EXPLAIN QUERY PLAN
+                    SELECT channel, thread_id, session_id, subject, last_message_id,
+                           last_sender, status, created_at, updated_at
+                    FROM threads
+                    WHERE session_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    ("s1",),
+                ).fetchall()
+            ]
+            assert any("idx_threads_session_updated" in detail for detail in plan), f"unexpected plan: {plan}"
 
             # Outbox pruning deletes rows older than 7 days while preserving recent ones
             now = 1_000_000.0

@@ -221,9 +221,20 @@ func New(cfg Config) *Client {
 		cfg.CatchupPageSize = 50
 	}
 	// Fail-safe TLS verification: verify certificates unless InsecureSkipVerify is explicitly set.
-	baseTransport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify},
+	// Clone http.DefaultTransport to preserve HTTP/2, ProxyFromEnvironment, dial/TLS/expect-continue
+	// timeouts, and keepalive settings.
+	var baseTransport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		baseTransport = dt.Clone()
+	} else {
+		baseTransport = &http.Transport{}
 	}
+	if baseTransport.TLSClientConfig == nil {
+		baseTransport.TLSClientConfig = &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify}
+	} else {
+		baseTransport.TLSClientConfig.InsecureSkipVerify = cfg.InsecureSkipVerify
+	}
+	baseTransport.MaxIdleConnsPerHost = 32
 	noRedirect := func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -419,15 +430,17 @@ func (c *Client) requestOnceFollowingRedirects(
 	return nil, "", fmt.Errorf("too many redirects (%d) requesting %s", maxRedirects, rawURL)
 }
 
-func (c *Client) doWithRetry(
+func (c *Client) doWithRetryDecode(
 	ctx context.Context,
 	method string,
 	rawURL string,
 	body []byte,
 	extraHeaders map[string]string,
 	followSafeRedirects bool,
-) ([]byte, string, error) {
-	attempts := max(1, c.cfg.SendRetryAttempts)
+	attempts int,
+	consume func(io.Reader) error,
+) (string, error) {
+	attempts = max(1, attempts)
 	lastAttempt := attempts - 1
 	for attempt := 0; attempt < attempts; attempt++ {
 		var (
@@ -455,103 +468,119 @@ func (c *Client) doWithRetry(
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, "", ctx.Err()
+				return "", ctx.Err()
 			}
 			if attempt >= lastAttempt {
-				return nil, "", err
+				return "", err
 			}
 			if c.sleepCtx(ctx, c.retryDelay(attempt)) {
-				return nil, "", ctx.Err()
+				return "", ctx.Err()
 			}
 			continue
 		}
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
-		resp.Body.Close()
-		if len(respBody) > maxResponseBodyBytes {
-			return nil, "", fmt.Errorf("JMAP %s %s response exceeded %d bytes", method, rawURL, maxResponseBodyBytes)
-		}
 		if isRetryableStatus(resp.StatusCode) && attempt < lastAttempt {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+			_ = resp.Body.Close()
 			if c.sleepCtx(ctx, c.retryDelay(attempt)) {
-				return nil, "", ctx.Err()
+				return "", ctx.Err()
 			}
 			continue
 		}
 		c.invalidateSessionIfNeeded(resp.StatusCode)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, "", fmt.Errorf("JMAP %s %s returned HTTP %d", method, rawURL, resp.StatusCode)
+			_ = resp.Body.Close()
+			return "", fmt.Errorf("JMAP %s %s returned HTTP %d", method, rawURL, resp.StatusCode)
 		}
-		if readErr != nil {
-			return nil, "", readErr
+		consumeErr := consume(resp.Body)
+		_ = resp.Body.Close()
+		if consumeErr != nil {
+			return "", consumeErr
 		}
-		return respBody, finalURL, nil
+		return finalURL, nil
 	}
-	return nil, "", errors.New("unreachable retry loop termination")
+	return "", errors.New("unreachable retry loop termination")
+}
+
+func (c *Client) doWithRetry(
+	ctx context.Context,
+	method string,
+	rawURL string,
+	body []byte,
+	extraHeaders map[string]string,
+	followSafeRedirects bool,
+) ([]byte, string, error) {
+	var respBody []byte
+	finalURL, err := c.doWithRetryDecode(ctx, method, rawURL, body, extraHeaders, followSafeRedirects, c.cfg.SendRetryAttempts, func(r io.Reader) error {
+		b, err := io.ReadAll(io.LimitReader(r, maxResponseBodyBytes+1))
+		if len(b) > maxResponseBodyBytes {
+			return fmt.Errorf("JMAP %s %s response exceeded %d bytes", method, rawURL, maxResponseBodyBytes)
+		}
+		if err != nil {
+			return err
+		}
+		respBody = b
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return respBody, finalURL, nil
+}
+
+func (c *Client) doJSONWithAttempts(
+	ctx context.Context,
+	method string,
+	rawURL string,
+	body []byte,
+	extraHeaders map[string]string,
+	followSafeRedirects bool,
+	attempts int,
+	invalidMsg string,
+) (map[string]any, string, error) {
+	var out map[string]any
+	finalURL, err := c.doWithRetryDecode(ctx, method, rawURL, body, extraHeaders, followSafeRedirects, attempts, func(r io.Reader) error {
+		lr := &io.LimitedReader{R: r, N: maxResponseBodyBytes + 1}
+		if err := json.NewDecoder(lr).Decode(&out); err != nil {
+			if lr.N <= 0 {
+				return fmt.Errorf("JMAP %s %s response exceeded %d bytes", method, rawURL, maxResponseBodyBytes)
+			}
+			return fmt.Errorf("%s: %w", invalidMsg, err)
+		}
+		if lr.N <= 0 {
+			return fmt.Errorf("JMAP %s %s response exceeded %d bytes", method, rawURL, maxResponseBodyBytes)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return out, finalURL, nil
+}
+
+func (c *Client) jmapCallWithAttempts(ctx context.Context, session *Session, methodCalls []any, using []string, attempts int) (map[string]any, error) {
+	if len(using) == 0 {
+		using = []string{CoreCapability, MailCapability}
+	}
+	payload := map[string]any{
+		"using":       using,
+		"methodCalls": methodCalls,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := c.doJSONWithAttempts(ctx, http.MethodPost, session.APIURL, body, map[string]string{
+		"Content-Type": "application/json",
+	}, false, attempts, "invalid JMAP JSON response")
+	return out, err
 }
 
 func (c *Client) jmapCallOnce(ctx context.Context, session *Session, methodCalls []any, using []string) (map[string]any, error) {
-	if len(using) == 0 {
-		using = []string{CoreCapability, MailCapability}
-	}
-	payload := map[string]any{
-		"using":       using,
-		"methodCalls": methodCalls,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, session.APIURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.applyAuth(req, false)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
-	c.invalidateSessionIfNeeded(resp.StatusCode)
-	if len(respBody) > maxResponseBodyBytes {
-		return nil, fmt.Errorf("JMAP POST %s response exceeded %d bytes", session.APIURL, maxResponseBodyBytes)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("JMAP POST %s returned HTTP %d", session.APIURL, resp.StatusCode)
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return nil, fmt.Errorf("invalid JMAP JSON response: %w", err)
-	}
-	return out, nil
+	return c.jmapCallWithAttempts(ctx, session, methodCalls, using, 1)
 }
 
 func (c *Client) jmapCall(ctx context.Context, session *Session, methodCalls []any, using []string) (map[string]any, error) {
-	if len(using) == 0 {
-		using = []string{CoreCapability, MailCapability}
-	}
-	payload := map[string]any{
-		"using":       using,
-		"methodCalls": methodCalls,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	respBody, _, err := c.doWithRetry(ctx, http.MethodPost, session.APIURL, body, map[string]string{
-		"Content-Type": "application/json",
-	}, false)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return nil, fmt.Errorf("invalid JMAP JSON response: %w", err)
-	}
-	return out, nil
+	return c.jmapCallWithAttempts(ctx, session, methodCalls, using, c.cfg.SendRetryAttempts)
 }
 
 // DiscoverSession discovers the JMAP session, mailbox role IDs, and sender identity.
@@ -560,13 +589,9 @@ func (c *Client) DiscoverSession(ctx context.Context) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	respBody, finalSessionURL, err := c.doWithRetry(ctx, http.MethodGet, sessionURL, nil, nil, true)
+	data, finalSessionURL, err := c.doJSONWithAttempts(ctx, http.MethodGet, sessionURL, nil, nil, true, c.cfg.SendRetryAttempts, "invalid JMAP session payload")
 	if err != nil {
 		return nil, err
-	}
-	var data map[string]any
-	if err := json.Unmarshal(respBody, &data); err != nil {
-		return nil, fmt.Errorf("invalid JMAP session payload: %w", err)
 	}
 	primaryAccounts, ok := data["primaryAccounts"].(map[string]any)
 	if !ok {
@@ -1205,7 +1230,17 @@ func (c *Client) consumeSSEStream(ctx context.Context, session *Session, onMessa
 		c.mu.Unlock()
 		line := strings.TrimSuffix(msg.text, "\r")
 		if line == "" {
-			if err := dispatchEvent(); err != nil {
+			// Pause idleTimer while processing a state-change batch so large
+			// fetches or slow onMessage handlers never trigger reconnect storms.
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			err := dispatchEvent()
+			idleTimer.Reset(idleTimeout)
+			if err != nil {
 				return err
 			}
 			continue
@@ -1253,9 +1288,28 @@ func (c *Client) Start(ctx context.Context, onMessage MessageHandler) error {
 		if err == nil {
 			c.mu.Lock()
 			reconnecting := c.sseConnectedOnce
+			lastStatePtr := c.lastEmailState
 			c.mu.Unlock()
 			if reconnecting {
-				_, err = c.CatchUp(ctx, onMessage)
+				inboxID := session.MailboxesByRole["inbox"]
+				if lastStatePtr != nil && *lastStatePtr != "" && inboxID != "" {
+					changedEmails, reportedState, ok, ferr := c.fetchChangesSince(ctx, session, *lastStatePtr, inboxID)
+					if ferr != nil {
+						err = ferr
+					} else if ok {
+						if reportedState != "" {
+							st := reportedState
+							c.mu.Lock()
+							c.lastEmailState = &st
+							c.mu.Unlock()
+						}
+						_, err = c.dispatchEmails(ctx, session, changedEmails, onMessage)
+					} else {
+						_, err = c.CatchUp(ctx, onMessage)
+					}
+				} else {
+					_, err = c.CatchUp(ctx, onMessage)
+				}
 			}
 		}
 		if err == nil {

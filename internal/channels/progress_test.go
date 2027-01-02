@@ -328,3 +328,94 @@ func TestProgressTrackerCloseStopsLateFlushes(t *testing.T) {
 		t.Fatalf("expected no flushes after Close(), got %d -> %d", afterClose, sink.count())
 	}
 }
+
+func TestDetectSudoApprovalValueTypedAndNested(t *testing.T) {
+	id, app := DetectSudoApprovalValue(map[string]any{
+		"request_id":      "typedreq1234",
+		"url":             "https://sudo.example.com/r/typedreq1234",
+		"resolved_binary": "/usr/bin/systemctl",
+		"reason":          "reload",
+		"expires_in":      120,
+	})
+	if id != "typedreq1234" || app == nil || app.Binary != "/usr/bin/systemctl" || app.ExpiresAt != "120s" {
+		t.Fatalf("unexpected direct map match: id=%q app=%+v", id, app)
+	}
+
+	nestedID, nestedApp := DetectSudoApprovalValue([]any{
+		map[string]any{
+			"type": "content",
+			"content": map[string]any{
+				"type": "text",
+				"text": "pending nested998877 https://sudo.example.com/r/nested998877\n",
+			},
+		},
+	})
+	if nestedID != "nested998877" || nestedApp == nil || nestedApp.URL != "https://sudo.example.com/r/nested998877" {
+		t.Fatalf("unexpected nested content match: id=%q app=%+v", nestedID, nestedApp)
+	}
+}
+
+type blockingProgressSink struct {
+	mu       sync.Mutex
+	started  chan struct{}
+	release  chan struct{}
+	payloads []ProgressDraftPayload
+}
+
+func (b *blockingProgressSink) UpsertProgress(_ context.Context, payload ProgressDraftPayload) error {
+	b.mu.Lock()
+	first := len(b.payloads) == 0
+	b.payloads = append(b.payloads, payload)
+	b.mu.Unlock()
+	if first {
+		close(b.started)
+		<-b.release
+	}
+	return nil
+}
+
+func TestProgressTrackerCoalescesLatestSnapshot(t *testing.T) {
+	sink := &blockingProgressSink{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	tracker := NewProgressTracker(context.Background(), sink, ProgressTrackerConfig{
+		RFCMessageID:  "<msg-coalesce@example.com>",
+		FlushInterval: 10 * time.Millisecond,
+	})
+	defer tracker.Close()
+
+	tracker.Start()
+	select {
+	case <-sink.started:
+	case <-time.After(time.Second):
+		t.Fatal("initial flush did not start")
+	}
+
+	// Emit a burst of steps while the first UpsertProgress is blocked.
+	for i := 1; i <= 5; i++ {
+		tracker.RecordToolCall(fmt.Sprintf("tc-%d", i), fmt.Sprintf("Step %d", i), "execute", "completed", "", "")
+	}
+	close(sink.release)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		sink.mu.Lock()
+		n := len(sink.payloads)
+		var last ProgressDraftPayload
+		if n > 0 {
+			last = sink.payloads[n-1]
+		}
+		sink.mu.Unlock()
+		if n >= 2 && len(last.Steps) == 5 && last.Steps[4].Text == "Step 5" {
+			if n != 2 {
+				t.Fatalf("expected burst coalesced into 2 total flushes, got %d", n)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	t.Fatalf("timed out waiting for coalesced flush; got %d payloads", len(sink.payloads))
+}

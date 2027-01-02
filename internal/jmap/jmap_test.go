@@ -597,6 +597,12 @@ func TestNewClientDefaultVerifyTLS(t *testing.T) {
 	if tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatalf("expected fail-safe TLS verification enabled by default")
 	}
+	if !tr.ForceAttemptHTTP2 {
+		t.Fatalf("expected ForceAttemptHTTP2 preserved from cloned http.DefaultTransport")
+	}
+	if tr.MaxIdleConnsPerHost != 32 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want 32", tr.MaxIdleConnsPerHost)
+	}
 
 	cInsecure := New(Config{ServerURL: "https://example.com", InsecureSkipVerify: true})
 	tr2 := cInsecure.httpClient.Transport.(*http.Transport)
@@ -696,4 +702,179 @@ func TestSetKeywordsReturnsErrors(t *testing.T) {
 			t.Fatal("expected error when ensureSession fails")
 		}
 	})
+}
+
+func TestSSESlowOnMessageNoReconnectAndUsesChangesOnReconnect(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		sseConns        int
+		queryCalls      int
+		changesCalls    int
+		changesSince    []string
+		secondConnReady = make(chan struct{})
+		dropFirst       = make(chan struct{})
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sse":
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "no flush", http.StatusInternalServerError)
+				return
+			}
+			mu.Lock()
+			sseConns++
+			connNum := sseConns
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+
+			if connNum == 1 {
+				_, _ = fmt.Fprintf(w, "event: state\ndata: {\"changed\":{\"acc-1\":{\"Email\":\"s2\"}}}\n\n")
+				flusher.Flush()
+				select {
+				case <-dropFirst:
+				case <-r.Context().Done():
+				}
+				return
+			}
+			close(secondConnReady)
+			<-r.Context().Done()
+
+		case "/api":
+			var req struct {
+				MethodCalls [][]any `json:"methodCalls"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var responses []any
+			for _, mc := range req.MethodCalls {
+				method, _ := mc[0].(string)
+				args, _ := mc[1].(map[string]any)
+				cid, _ := mc[2].(string)
+				switch method {
+				case "Email/query":
+					mu.Lock()
+					queryCalls++
+					mu.Unlock()
+					responses = append(responses, []any{"Email/query", map[string]any{"ids": []string{}, "total": 0}, cid})
+				case "Email/changes":
+					since, _ := args["sinceState"].(string)
+					mu.Lock()
+					changesCalls++
+					changesSince = append(changesSince, since)
+					mu.Unlock()
+					responses = append(responses, []any{"Email/changes", map[string]any{
+						"oldState":       since,
+						"newState":       "s2",
+						"hasMoreChanges": false,
+						"created":        []string{"m1"},
+						"updated":        []string{},
+					}, cid})
+				case "Email/get":
+					props, _ := args["properties"].([]any)
+					if len(props) > 2 {
+						// Full fetch for m1.
+						responses = append(responses, []any{"Email/get", map[string]any{
+							"state": "s2",
+							"list": []any{
+								map[string]any{
+									"id":         "m1",
+									"threadId":   "t1",
+									"mailboxIds": map[string]any{"inbox": true},
+									"keywords":   map[string]any{},
+									"from":       []any{map[string]any{"email": "alice@example.com"}},
+									"subject":    "Slow msg",
+									"receivedAt": "2026-01-01T00:00:00Z",
+								},
+							},
+						}, cid})
+					} else {
+						responses = append(responses, []any{"Email/get", map[string]any{"state": "s2", "list": []any{}}, cid})
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"methodResponses": responses})
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{
+		ServerURL:      srv.URL,
+		Username:       "u",
+		Password:       "p",
+		SSEPingSeconds: 1, // idleTimeout = 2s
+		ReconnectBase:  20 * time.Millisecond,
+		ReconnectMax:   50 * time.Millisecond,
+	})
+	initState := "s1"
+	c.mu.Lock()
+	c.session = &Session{
+		AccountID:       "acc-1",
+		APIURL:          srv.URL + "/api",
+		EventSourceURL:  srv.URL + "/sse?ping={ping}",
+		MailboxesByRole: map[string]string{"inbox": "inbox"},
+	}
+	c.lastEmailState = &initState
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotMsg := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Start(ctx, func(_ context.Context, msg InboundMessage) error {
+			// Sleep longer than idleTimeout (2s) to prove idleTimer is paused during processing.
+			time.Sleep(2200 * time.Millisecond)
+			select {
+			case gotMsg <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+	}()
+
+	select {
+	case <-gotMsg:
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for slow onMessage")
+	}
+
+	// Verify the slow handler did NOT trigger an idle reconnect.
+	mu.Lock()
+	connsAfterSlow := sseConns
+	mu.Unlock()
+	if connsAfterSlow != 1 {
+		t.Fatalf("expected 1 SSE connection during slow onMessage, got %d", connsAfterSlow)
+	}
+
+	// Now drop the first SSE connection and verify reconnect uses Email/changes instead of Email/query.
+	close(dropFirst)
+	select {
+	case <-secondConnReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SSE reconnect")
+	}
+
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if queryCalls != 0 {
+		t.Fatalf("expected 0 Email/query (CatchUp) calls on reconnect with lastEmailState, got %d", queryCalls)
+	}
+	if changesCalls < 2 {
+		t.Fatalf("expected Email/changes called on both initial event and reconnect, got %d (since=%v)", changesCalls, changesSince)
+	}
+	if changesSince[len(changesSince)-1] != "s2" {
+		t.Fatalf("expected reconnect Email/changes sinceState=s2, got %v", changesSince)
+	}
 }
