@@ -342,12 +342,20 @@ class KernelClient(BaseKernel):
             self._kill_proc_group(proc, signal.SIGKILL)
             secs = f"{timeout:g}" if isinstance(timeout, (int, float)) else "?"
             nxt = min(max(float(timeout) * 3, 60.0), MAX_TIMEOUT_S) if isinstance(timeout, (int, float)) else 600.0
-            hint = (
-                f"[hint] Cell timed out after {secs}s and was killed. Decide: re-call with a larger "
-                f"timeout (timeout={nxt:g}) if the work just needs longer, split it into smaller cells, "
-                "or run long commands via bash(..., timeout=...) (use wait_job(pid) only if blocking; never poll). "
-                "Set timeout upfront for known long builds/tests/installs.\n"
-            )
+            if self._headless:
+                hint = (
+                    f"[hint] Cell timed out after {secs}s and was killed. Decide: re-call with a larger "
+                    f"timeout (timeout={nxt:g}) if the work just needs longer, split it into smaller cells, "
+                    "or run long commands via spawn(..., timeout=...) (await wait_job(pid) if needed; never poll). "
+                    "Set timeout upfront for known long builds/tests/installs.\n"
+                )
+            else:
+                hint = (
+                    f"[hint] Cell timed out after {secs}s and was killed. For long commands (builds, full test suites, "
+                    "installs, gh run watch, deploys), use spawn(..., timeout=600) and end your turn "
+                    "([bash-done] wakes you; never poll; use await wait_job(pid) only if blocking). "
+                    f"For long pure-Python work, split it or raise cell timeout (timeout={nxt:g}).\n"
+                )
             return {
                 "type": "exec_result",
                 "id": cell_id,
@@ -465,6 +473,7 @@ class KernelClient(BaseKernel):
         self,
         *,
         headless: bool | None = None,
+        channel: bool | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
         scratch_dir: Path | None = None,
         session_id: str | None = None,
@@ -479,11 +488,12 @@ class KernelClient(BaseKernel):
                 self._configure_cron_persist(self._session_id)
             self._bash_manager.configure(
                 headless=headless,
+                channel=channel,
                 inline_wait_s=inline_wait_s,
                 session_id=session_id,
             )
         else:
-            self._bash_manager.configure(headless=headless, inline_wait_s=inline_wait_s)
+            self._bash_manager.configure(headless=headless, channel=channel, inline_wait_s=inline_wait_s)
 
     async def _exec_cell_on_io_loop(self, cell_id: str, code: str, timeout: float | None) -> CellResult:
         self._bash_manager.begin_cell(cell_id)

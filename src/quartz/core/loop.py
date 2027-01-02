@@ -87,10 +87,9 @@ TOOLS: list[ToolDef] = [
             "description": (
                 "Execute Python code in a fresh stateless CPython process with top-level `await`. "
                 "Variables, `cd`, and env do not persist across calls; batch related steps in one cell. "
-                "Default cell timeout is 120 seconds; pass `timeout` (seconds) higher upfront for "
-                "known long work (builds, tests, installs). For shell commands prefer blocking `bash(...)` "
-                "(supports `cwd`, `timeout`, `env`, and argv list) over `subprocess.run`; for background "
-                "jobs use `spawn(...)` and never poll."
+                "Default cell timeout is 120 seconds. For quick shell commands prefer blocking `bash(...)` "
+                "(supports `cwd`, `timeout`, `env`, and argv list) over `subprocess.run`; for long or "
+                "background commands use `spawn(...)` and never poll."
             ),
             "parameters": {
                 "type": "object",
@@ -103,8 +102,7 @@ TOOLS: list[ToolDef] = [
                         "type": "number",
                         "description": (
                             "Optional cell execution timeout in seconds (default 120, max 3600). "
-                            "Set higher upfront for known long work. On timeout the cell is killed; "
-                            "the result says to re-call with a larger timeout or split the work."
+                            "On timeout the cell is killed."
                         ),
                     },
                 },
