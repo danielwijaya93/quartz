@@ -53,7 +53,7 @@ While executing:
 - Uncertain result? Probe small and observe — exploration inside approved work needs no new approval.
 - A text-only reply ends your turn (over channel it is sent to the user). Put narration in the same response as an `ipython` call; go text-only only when done or awaiting a decision.
 - Use `update_todo` for 3+ steps/phases; clear stale lists with `update_todo([])` first.
-- Long/blocking work (>~2 min or approval waits): run detached (`spawn(..., detach=True)` / `cron(...)`), say it started, end turn. Completion wakes you. Never `sleep` or poll."""
+- Long/blocking work (builds, full tests, installs, `gh run watch`, deploys, approvals): `spawn(..., timeout=600)` (detached by default in email; add `detach=True` in TUI if needed) / `cron(...)`, say it started, end turn. Never `sleep`/poll."""
 
 GUARDRAILS_BLOCK = """## Guardrails
 
@@ -70,7 +70,7 @@ CHANNEL_BLOCK = """## Channel Mode (email)
 
 HEADLESS_BLOCK = """## Headless Mode
 
-No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary. Do not pause to ask for plan approval; explore internally as needed."""
+No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary. Do not pause to ask for plan approval; explore internally as needed. For known long builds/tests/installs, pass a larger cell or `bash(..., timeout=...)` upfront (up to 3600s)."""
 
 
 def _has_email_channel_configured(config_path: Path | None = None) -> bool:
@@ -240,7 +240,7 @@ def build_system_prompt(
         global_helpers_path=global_helpers_path,
         project_helpers_path=project_helpers_path,
     )
-    helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless)
+    helpers_block = format_helpers_for_prompt(loaded_helpers, headless=headless, channel=channel)
     core = PROMPT_CORE
     if meter:
         core = f"{core}\n\n{METER_PROMPT_NOTE}"

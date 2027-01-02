@@ -230,17 +230,26 @@ def load_helpers(
     return loaded
 
 
-def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) -> str:
+def format_helpers_for_prompt(
+    loaded: LoadedHelpers,
+    *,
+    headless: bool = False,
+    channel: bool = False,
+) -> str:
     """Assemble the ## REPL Functions markdown block for system prompt."""
     if headless:
+        bash_sig = "`bash(command, cwd=None, timeout=120, env=None)`"
+        bash_to_note = "Timeout 120s (raise for long builds/tests); stops foreground only"
+        spawn_detach_default = "False"
         spawn_wait = (
             "Un-awaited `spawn()` jobs drain at cell end (up to 120s, then stay running for `await wait_job(pid)`); "
             "for >120s waits raise both timeouts. `detach=True` survives exit."
         )
     else:
-        spawn_wait = (
-            "Un-awaited `spawn()` jobs wake you (`[bash-done]`, never poll/sleep); `detach=True` survives exit."
-        )
+        bash_sig = "`bash(command, cwd=None, timeout=30, env=None)`"
+        bash_to_note = "Default 30s, max 120s (long -> `spawn()`); stops foreground only"
+        spawn_detach_default = "True" if channel else "False"
+        spawn_wait = f"Un-awaited `spawn()` jobs wake you (`[bash-done]`, never poll/sleep); `detach={spawn_detach_default}` default (`True` survives exit)."
     lines = [
         "## REPL Functions",
         "Explore first (read-only; before editing)",
@@ -254,11 +263,9 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
         "- `edit(path, edits=[(old, new), ...])`: unique, non-overlapping, atomic; batch per file, short matches. Read first; returns unified diff.",
         "- `write(path, content)`: new/whole file only; small patch → `edit()`. Confirms chars written.",
         "Run, wait, schedule",
-        "- `bash(command, cwd=None, timeout=120, env=None)`: **blocking** shell command (`str`/argv list; fresh shell, prefer over `subprocess.run`). "
-        "Returns `BashResult(.exit_code, .output, .duration, .timed_out, .pid)` directly (no `await`); e.g. `print(bash('git status').output)`. "
-        "Timeout 120s stops foreground only (`nohup CMD > /tmp/name.log 2>&1 &` keeps running). "
-        "Output >24k chars keeps 1/3 head + 2/3 tail and saves full file.",
-        "- `spawn(command, cwd=None, timeout=120, env=None, detach=False)`: background job handle `.pid/.running/.tail(n)/.output()/.kill()`; "
+        f"- {bash_sig}: **blocking** shell (`str`/argv, fresh shell, prefer over `subprocess.run`); returns `BashResult(.exit_code/.output/.duration/.timed_out/.pid)` (no `await`), e.g. `print(bash('git status').output)`. "
+        f"{bash_to_note} (`nohup CMD >/tmp/name.log 2>&1 &` survives). >24k chars: 1/3 head + 2/3 tail + file.",
+        f"- `spawn(command, cwd=None, timeout=600, env=None, detach={spawn_detach_default})`: background job (builds, full tests, installs, deploys); `.pid/.running/.tail(n)/.output()/.kill()`; "
         "`bash_jobs()`, `job_output(pid)`, `await wait_job(pid, timeout=None)`, `kill_job(pid, sig=15, grace=5.0)`. "
         f"{spawn_wait} Workers via `spawn('... quartz -p ...')`, never `Popen`.",
         "- `gather(*coros)`: independent async calls only.",
@@ -279,8 +286,8 @@ def format_helpers_for_prompt(loaded: LoadedHelpers, *, headless: bool = False) 
             "- Session history: `list_sessions(limit=20, offset=0, cwd=None)`, `search_history(query, limit=10)`, `read_session(session_id, limit=40, offset=0)`.",
             "- `update_todo(todos)`: checklist at 3+ steps (`pending|in_progress|completed`, or `[]`).",
             "- `scratch()`: temp files. `now(tz=None)`: time-sensitive answers.",
-            "- Cells: `os/sys/json/re/asyncio/time/shutil/Path` pre-injected; stdlib roots (`pathlib`, `glob`, `datetime`, `urllib`, `subprocess`) + `httpx2`/`yaml` auto-import on first dotted use — never import in cells. `.py` files DO import explicitly. "
-            "For HTTP in cells use `httpx2` instead of urllib — less boilerplate/output tokens and better performance (sync: `httpx2.get(url, timeout=30).json()`).",
+            "- Cells: `os/sys/json/re/asyncio/time/shutil/Path` pre-injected; stdlib (`pathlib`/`glob`/`datetime`/`urllib`/`subprocess`) + `httpx2`/`yaml` auto-import — never import in cells (`.py` files DO import explicitly). "
+            "HTTP: `httpx2` instead of urllib (`httpx2.get(url, timeout=30).json()`).",
         ]
     )
     custom_helpers = [info for info in loaded.infos.values() if info.source in ("global", "project")]

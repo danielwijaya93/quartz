@@ -11,9 +11,10 @@ from typing import Any
 
 from quartz.kernel.bash_jobs import BashResult, RemoteBashHandle
 from quartz.kernel.host_channel import current_cell_id
-from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S
 
 __all__ = ["JobOps"]
+
+_UNSET: Any = object()
 
 
 def _coerce_command(command: str | Sequence[str]) -> str:
@@ -28,32 +29,51 @@ class JobOps:
     def __init__(self, *, channel: Any) -> None:
         self._channel = channel
 
-    def start_bash(
+    def _start_raw(
         self,
         command: str | Sequence[str],
+        *,
         cwd: str | os.PathLike[str] | None = None,
-        timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
+        timeout: float | object | None = _UNSET,
         env: Mapping[str, str] | None = None,
-        detach: bool = False,
-    ) -> RemoteBashHandle:
+        detach: bool | None = None,
+        blocking: bool = False,
+    ) -> dict[str, Any]:
         cmd_str = _coerce_command(command)
         target_cwd = os.fspath(cwd) if cwd is not None else os.getcwd()
         if cwd is not None and not os.path.isdir(target_cwd):
             raise FileNotFoundError(f"Working directory does not exist: {target_cwd}")
         params: dict[str, Any] = {
             "command": cmd_str,
-            "timeout": timeout,
             "cell_id": current_cell_id(),
             "cwd": target_cwd,
+            "blocking": blocking,
         }
+        if timeout is _UNSET:
+            params["timeout_unset"] = True
+        else:
+            params["timeout"] = timeout
+            params["timeout_unset"] = False
         if env:
             params["extra_env"] = {str(k): str(v) for k, v in env.items()}
-        if detach:
-            params["detach"] = True
+        if detach is not None:
+            params["detach"] = bool(detach)
         info = self._channel.rpc_sync("bash.start", params, 30.0)
+        info.setdefault("command", cmd_str)
+        return info
+
+    def start_bash(
+        self,
+        command: str | Sequence[str],
+        cwd: str | os.PathLike[str] | None = None,
+        timeout: float | object | None = _UNSET,
+        env: Mapping[str, str] | None = None,
+        detach: bool | None = None,
+    ) -> RemoteBashHandle:
+        info = self._start_raw(command, cwd=cwd, timeout=timeout, env=env, detach=detach, blocking=False)
         return RemoteBashHandle(
             pid=int(info["pid"]),
-            command=str(info.get("command", cmd_str)),
+            command=str(info["command"]),
             rpc_sync=self._channel.rpc_sync,
             rpc_async=self._channel.rpc,
         )
@@ -62,19 +82,21 @@ class JobOps:
         self,
         command: str | Sequence[str],
         cwd: str | os.PathLike[str] | None = None,
-        timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
+        timeout: float | object | None = _UNSET,
         env: Mapping[str, str] | None = None,
     ) -> BashResult:
         """Blocking shell command returning ``BashResult`` directly (no ``await``)."""
-        handle = self.start_bash(command, cwd=cwd, timeout=timeout, env=env, detach=False)
-        wait_timeout = (float(timeout) + 30.0) if timeout is not None else None
-        res = self._channel.rpc_sync("bash.wait", {"pid": handle.pid}, wait_timeout)
+        info = self._start_raw(command, cwd=cwd, timeout=timeout, env=env, detach=False, blocking=True)
+        pid = int(info["pid"])
+        eff_timeout = info.get("timeout")
+        wait_timeout = (float(eff_timeout) + 30.0) if eff_timeout is not None else None
+        res = self._channel.rpc_sync("bash.wait", {"pid": pid}, wait_timeout)
         return BashResult(
             exit_code=int(res.get("exit_code", -1)),
             output=str(res.get("output", "")),
             duration=float(res.get("duration", 0.0)),
             timed_out=bool(res.get("timed_out", False)),
-            pid=handle.pid,
+            pid=pid,
         )
 
     def bash_jobs(self) -> list[dict[str, Any]]:

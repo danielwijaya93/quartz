@@ -170,13 +170,16 @@ class HostRpcHandler:
         if method == "bash.start":
             raw_env = params.get("extra_env")
             extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, Mapping) else None
+            raw_detach = params.get("detach")
             return bm.start_bash(
                 str(params.get("command", "")),
                 timeout=params.get("timeout", DEFAULT_BASH_TIMEOUT_S),
+                timeout_unset=bool(params.get("timeout_unset", False)),
+                blocking=bool(params.get("blocking", False)),
                 cell_id=params.get("cell_id"),
                 cwd=params.get("cwd"),
                 extra_env=extra_env,
-                detach=bool(params.get("detach", False)),
+                detach=None if raw_detach is None else bool(raw_detach),
             )
         if method == "bash.wait":
             return await bm.wait_job(int(params["pid"]))

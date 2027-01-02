@@ -265,6 +265,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         if options.channel:
             kernel.configure(
                 headless=options.headless,
+                channel=True,
                 inline_wait_s=settings.headless_inline_wait_s,
                 scratch_dir=scratch_dir,
                 session_id=active_session.id,
@@ -272,6 +273,7 @@ def build_runtime(options: BootstrapOptions) -> tuple[AgentRuntime, bool]:
         else:
             kernel.configure(
                 headless=options.headless,
+                channel=False,
                 inline_wait_s=settings.headless_inline_wait_s,
                 scratch_dir=scratch_dir,
                 env_session_id=active_session.id,

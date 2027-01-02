@@ -757,6 +757,79 @@ async def test_bash_handle_timeout_keeps_background_daemon_alive(tmp_path: Path)
             os.kill(dpid, signal.SIGKILL)
 
 
+async def test_interactive_bash_cap_and_timeout_hint_vs_headless(tmp_path: Path) -> None:
+    from quartz.kernel.types import (
+        DEFAULT_BASH_TIMEOUT_S,
+        DEFAULT_SPAWN_TIMEOUT_S,
+        INTERACTIVE_BASH_DEFAULT_TIMEOUT_S,
+    )
+
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.start()
+    try:
+        # Interactive mode: timeout > 120 and timeout=None are rejected with spawn() guidance.
+        r_big = await kernel.exec_cell("bash('echo hi', timeout=300)")
+        assert not r_big.ok and "ValueError" in r_big.stderr and "spawn(" in r_big.stderr
+
+        r_none = await kernel.exec_cell("bash('echo hi', timeout=None)")
+        assert not r_none.ok and "ValueError" in r_none.stderr and "spawn(" in r_none.stderr
+
+        # Interactive timeout appends spawn() hint to BashResult.output.
+        r_to = await kernel.exec_cell("res = bash('sleep 5', timeout=0.2); print(res.timed_out, res.output)")
+        assert r_to.ok, r_to.stderr
+        assert "True" in r_to.stdout and "spawn(cmd, timeout=600)" in r_to.stdout
+
+        # Defaults via manager resolver.
+        bm = kernel._bash_manager
+        assert bm._resolve_timeout(None, blocking=True, timeout_unset=True) == INTERACTIVE_BASH_DEFAULT_TIMEOUT_S
+        assert bm._resolve_timeout(None, blocking=False, timeout_unset=True) == DEFAULT_SPAWN_TIMEOUT_S
+
+        # Headless mode: bash() allows >120s and defaults to 120s.
+        kernel.configure(headless=True)
+        assert bm._resolve_timeout(None, blocking=True, timeout_unset=True) == DEFAULT_BASH_TIMEOUT_S
+        r_hl = await kernel.exec_cell("res = bash('echo headless_ok', timeout=300); print(res.output.strip())")
+        assert r_hl.ok and "headless_ok" in r_hl.stdout
+    finally:
+        await kernel.aclose()
+
+
+async def test_channel_mode_spawn_defaults_to_detached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QUARTZ_BG_JOBS_DIR", str(tmp_path / "bgjobs"))
+    kernel = KernelClient(cwd=tmp_path)
+    kernel.configure(headless=False, channel=True, session_id="chan-test-1")
+    await kernel.astart()
+    try:
+        # In channel mode, spawn() without detach= defaults to detach=True.
+        r = await kernel.exec_cell("h = spawn('echo CHAN_DET'); print(h.pid)")
+        assert r.ok, r.stderr
+        pid = int(r.stdout.strip().splitlines()[-1])
+        res = await kernel.exec_cell(
+            f"out = await wait_job({pid}, timeout=15); print(out.exit_code, out.output.strip())"
+        )
+        assert res.ok and "0 CHAN_DET" in res.stdout
+        assert (tmp_path / "bgjobs").exists() and any((tmp_path / "bgjobs").iterdir())
+    finally:
+        await kernel.aclose()
+
+
+def test_prompt_reflects_interactive_channel_and_headless_bash_spawn_defaults(tmp_path: Path) -> None:
+    from quartz.core.prompt import build_system_prompt
+
+    tui = build_system_prompt(tmp_path, headless=False, channel=False)
+    chan = build_system_prompt(tmp_path, headless=False, channel=True)
+    hl = build_system_prompt(tmp_path, headless=True, channel=False)
+
+    assert "bash(command, cwd=None, timeout=30, env=None)" in tui
+    assert "max 120s" in tui
+    assert "spawn(command, cwd=None, timeout=600, env=None, detach=False)" in tui
+
+    assert "spawn(command, cwd=None, timeout=600, env=None, detach=True)" in chan
+
+    assert "bash(command, cwd=None, timeout=120, env=None)" in hl
+    assert "up to 3600s" in hl
+    assert "spawn(command, cwd=None, timeout=600, env=None, detach=False)" in hl
+
+
 # --- from test_actions.py ---
 
 

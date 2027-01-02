@@ -16,7 +16,14 @@ from quartz.kernel.bash_jobs import MAX_OUTPUT_CHARS, BashHandle, BashResult
 from quartz.kernel.detached_jobs import DetachedJobRegistry
 from quartz.kernel.detached_watcher import DetachedJobWatchers
 from quartz.kernel.helpers._shared import _truncate
-from quartz.kernel.types import DEFAULT_BASH_TIMEOUT_S, DEFAULT_INLINE_WAIT_S, INLINE_WAIT_UNSET
+from quartz.kernel.types import (
+    DEFAULT_BASH_TIMEOUT_S,
+    DEFAULT_INLINE_WAIT_S,
+    DEFAULT_SPAWN_TIMEOUT_S,
+    INLINE_WAIT_UNSET,
+    INTERACTIVE_BASH_DEFAULT_TIMEOUT_S,
+    INTERACTIVE_BASH_MAX_TIMEOUT_S,
+)
 
 __all__ = [
     "DEFAULT_INLINE_WAIT_S",
@@ -63,7 +70,9 @@ class HostBashManager:
         self._finished: OrderedDict[int, BashHandle] = OrderedDict()
         self._active_cell_ids: set[str] = set()
         self._pending_done_for_cell: dict[str, list[BashHandle]] = {}
+        self._blocking_pids: set[int] = set()
         self.headless = False
+        self.channel = False
         self.inline_wait_s: float | None = DEFAULT_INLINE_WAIT_S
         # Adopt detached jobs from earlier sessions; errors must never block construction.
         if adopt_detached:
@@ -74,11 +83,14 @@ class HostBashManager:
         self,
         *,
         headless: bool | None = None,
+        channel: bool | None = None,
         inline_wait_s: float | object | None = INLINE_WAIT_UNSET,
         session_id: str | object | None = _SESSION_ID_UNSET,
     ) -> None:
         if headless is not None:
             self.headless = bool(headless)
+        if channel is not None:
+            self.channel = bool(channel)
         if inline_wait_s is not INLINE_WAIT_UNSET:
             self.inline_wait_s = None if inline_wait_s is None else max(0.0, float(cast(float, inline_wait_s)))
         if session_id is not _SESSION_ID_UNSET:
@@ -227,22 +239,47 @@ class HostBashManager:
             pass
         return self._cwd
 
+    def _resolve_timeout(
+        self,
+        timeout: float | None,
+        *,
+        blocking: bool,
+        timeout_unset: bool,
+    ) -> float | None:
+        if blocking:
+            if self.headless:
+                return DEFAULT_BASH_TIMEOUT_S if timeout_unset else timeout
+            if timeout_unset:
+                return INTERACTIVE_BASH_DEFAULT_TIMEOUT_S
+            if timeout is None or float(timeout) > INTERACTIVE_BASH_MAX_TIMEOUT_S:
+                raise ValueError(
+                    f"Interactive bash() is capped at {INTERACTIVE_BASH_MAX_TIMEOUT_S:g}s so turns stay responsive. "
+                    "For long commands (builds, full test suites, installs, gh run watch, deploys), "
+                    "use spawn(cmd, timeout=600) and end your turn — [bash-done] wakes you."
+                )
+            return float(timeout)
+        return DEFAULT_SPAWN_TIMEOUT_S if timeout_unset else timeout
+
     def start_bash(
         self,
         command: str,
         *,
         timeout: float | None = DEFAULT_BASH_TIMEOUT_S,
+        timeout_unset: bool = False,
+        blocking: bool = False,
         cell_id: str | None = None,
         cwd: str | Path | None = None,
         is_worker: bool = False,
         extra_env: dict[str, str] | None = None,
-        detach: bool = False,
+        detach: bool | None = False,
     ) -> dict[str, Any]:
         run_cwd = self._resolve_bash_cwd(cwd)
-        if detach:
+        eff_timeout = self._resolve_timeout(timeout, blocking=blocking, timeout_unset=timeout_unset)
+        eff_detach = False if blocking else (self.channel if detach is None else bool(detach))
+        if eff_detach:
             info = self._detached.start(
                 command,
-                timeout=timeout,
+                timeout=eff_timeout,
                 cwd=run_cwd,
                 extra_env=extra_env,
                 session_id=self.session_id,
@@ -250,6 +287,7 @@ class HostBashManager:
             det = self._detached.find(int(info["pid"]), session_id=self.session_id)
             if det is not None:
                 self._detached_watchers.watch(det[0], det[1])
+            info["timeout"] = eff_timeout
             return info
         worker_flag = is_worker or is_worker_command(command)
         env_updates = dict(extra_env or {})
@@ -260,7 +298,7 @@ class HostBashManager:
             env = {**env, **env_updates}
         handle = BashHandle(
             command=command,
-            timeout=timeout,
+            timeout=eff_timeout,
             started_cell_id=cell_id,
             on_done_callback=self._on_bash_done,
             argv=argv,
@@ -269,7 +307,9 @@ class HostBashManager:
             is_worker=worker_flag,
         )
         self._running[handle.pid] = handle
-        return {"pid": handle.pid, "command": handle.command}
+        if blocking:
+            self._blocking_pids.add(handle.pid)
+        return {"pid": handle.pid, "command": handle.command, "timeout": eff_timeout}
 
     async def wait_job(self, pid: int) -> dict[str, Any]:
         handle, det = self._resolve_job(pid)
@@ -282,10 +322,20 @@ class HostBashManager:
                 return res_dict
             raise KeyError(f"Unknown bash job pid: {pid}")
         res: BashResult = await handle
+        was_blocking = handle.pid in self._blocking_pids
+        self._blocking_pids.discard(handle.pid)
+        output = res.output
+        if was_blocking and res.timed_out and not self.headless:
+            secs = f"{handle._timeout:g}s" if handle._timeout is not None else "timeout"
+            hint = (
+                f"[hint] Interactive bash() timed out after {secs} (foreground stopped). "
+                "For long work, use spawn(cmd, timeout=600) and end your turn — [bash-done] wakes you.\n"
+            )
+            output = f"{output}\n{hint}" if output and not output.endswith("\n") else f"{output}{hint}"
         return {
             "pid": handle.pid,
             "exit_code": res.exit_code,
-            "output": res.output,
+            "output": output,
             "duration": res.duration,
             "timed_out": res.timed_out,
             "dropped_lines": handle.dropped_lines,

@@ -8,7 +8,10 @@ __all__ = [
     "DEFAULT_BASH_TIMEOUT_S",
     "DEFAULT_CELL_TIMEOUT_S",
     "DEFAULT_INLINE_WAIT_S",
+    "DEFAULT_SPAWN_TIMEOUT_S",
     "INLINE_WAIT_UNSET",
+    "INTERACTIVE_BASH_DEFAULT_TIMEOUT_S",
+    "INTERACTIVE_BASH_MAX_TIMEOUT_S",
     "MAX_TIMEOUT_S",
     "BashJobInfo",
     "HelperListResult",
@@ -20,6 +23,9 @@ __all__ = [
 DEFAULT_INLINE_WAIT_S = 120.0
 DEFAULT_CELL_TIMEOUT_S = 120.0
 DEFAULT_BASH_TIMEOUT_S = 120.0
+INTERACTIVE_BASH_DEFAULT_TIMEOUT_S = 30.0
+INTERACTIVE_BASH_MAX_TIMEOUT_S = 120.0
+DEFAULT_SPAWN_TIMEOUT_S = 600.0
 MAX_TIMEOUT_S = 3600.0
 INLINE_WAIT_UNSET: Any = object()
 
@@ -63,8 +69,10 @@ class HostRpcParams(TypedDict, total=False):
     limit: int
     command: str
     timeout: float | None
+    timeout_unset: bool
+    blocking: bool
     cell_id: str | None
-    detach: bool
+    detach: bool | None
     pid: int
     n: int
     sig: int
