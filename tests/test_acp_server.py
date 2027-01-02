@@ -67,6 +67,32 @@ def test_acp_turn_view_forwards_attach_file_meta() -> None:
     assert "_meta" not in emitted[-1][1]
 
 
+def test_acp_turn_view_emits_plan_update() -> None:
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    view = _AcpTurnView("sess-1", lambda sid, upd: emitted.append((sid, upd)))
+    view.on_todo(
+        [
+            {"text": "First step", "status": "completed"},
+            {"text": "Second step", "status": "active"},
+            {"text": "Third step", "status": "pending"},
+            {"text": "  ", "status": "pending"},
+        ]
+    )
+    assert emitted == [
+        (
+            "sess-1",
+            {
+                "sessionUpdate": "plan",
+                "entries": [
+                    {"content": "First step", "status": "completed", "priority": "medium"},
+                    {"content": "Second step", "status": "in_progress", "priority": "medium"},
+                    {"content": "Third step", "status": "pending", "priority": "medium"},
+                ],
+            },
+        )
+    ]
+
+
 def test_acp_server_lifecycle_and_streaming(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sent: list[dict[str, Any]] = []
     created_opts: list[BootstrapOptions] = []
