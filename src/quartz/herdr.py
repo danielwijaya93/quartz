@@ -53,6 +53,10 @@ _OSC7501_VALID_KINDS = frozenset({"permission", "question", "auth"})
 _OSC7577_TOKEN_ENV = "OSC7577_TOKEN"
 _PR_SET_NAME = 15
 
+#: Shared lock serializing writes to the interactive terminal stream so OSC
+#: 7501/7577 updates cannot interleave mid-synchronized ANSI frame.
+TERMINAL_WRITE_LOCK = threading.RLock()
+
 #: ``argv``, ``timeout`` -> stdout when the command succeeded, else ``None``.
 Runner = Callable[[Sequence[str], float], str | None]
 
@@ -202,8 +206,9 @@ def _write_osc(seq: str, stream: TextIO | None) -> bool:
     if stream is None:
         return False
     try:
-        stream.write(seq)
-        stream.flush()
+        with TERMINAL_WRITE_LOCK:
+            stream.write(seq)
+            stream.flush()
         return True
     except Exception:
         return False

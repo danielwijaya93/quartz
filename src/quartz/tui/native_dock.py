@@ -12,6 +12,7 @@ import inspect
 import logging
 import sys
 import threading
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from quartz.tui.dock_turn import DockHost
 
 _ESC_TIMEOUT_S = 0.03
+_FRAME_INTERVAL_S = 0.008
 
 
 class NativeDock(DockInputFlowMixin):
@@ -120,6 +122,9 @@ class NativeDock(DockInputFlowMixin):
         self._modal_stack: list[NativeModal] = []
         self._tasks: set[asyncio.Task[Any]] = set()
         self._paint_scheduled = False
+        self._paint_timer: asyncio.TimerHandle | None = None
+        self._last_paint_ts = 0.0
+        self._cached_dims: tuple[int, int] | None = None
         self._esc_timer: asyncio.TimerHandle | None = None
         self._exiting = False
 
@@ -150,12 +155,20 @@ class NativeDock(DockInputFlowMixin):
     def theme(self) -> str:
         return self._theme_name
 
-    def _terminal_dims(self) -> tuple[int, int]:
+    def _refresh_terminal_dims(self) -> tuple[int, int]:
         try:
             cols, rows = self._size_fn()
-            return max(20, int(cols)), max(10, int(rows))
+            dims = (max(20, int(cols)), max(10, int(rows)))
         except Exception:
-            return 80, 24
+            dims = (80, 24)
+        self._cached_dims = dims
+        return dims
+
+    def _terminal_dims(self) -> tuple[int, int]:
+        cached = self._cached_dims
+        if cached is not None and self._loop is not None:
+            return cached
+        return self._refresh_terminal_dims()
 
     terminal_width = property(lambda self: self._terminal_dims()[0])
     terminal_height = property(lambda self: self._terminal_dims()[1])
@@ -184,6 +197,7 @@ class NativeDock(DockInputFlowMixin):
         self._exiting = False
 
         self._terminal.enter(self._loop, on_bytes=self._on_stdin_bytes, on_resize=self._on_resize)
+        self._refresh_terminal_dims()
         bg_task: asyncio.Task[Any] | None = None
         tick_task: asyncio.Task[Any] | None = None
         clean_exit = False
@@ -211,6 +225,10 @@ class NativeDock(DockInputFlowMixin):
             if self._esc_timer is not None:
                 self._esc_timer.cancel()
                 self._esc_timer = None
+            if self._paint_timer is not None:
+                self._paint_timer.cancel()
+                self._paint_timer = None
+            self._paint_scheduled = False
             self._completion_debouncer.cancel()
             tasks_to_cancel = [t for t in (bg_task, tick_task, *list(self._tasks)) if t is not None]
             for task in tasks_to_cancel:
@@ -233,6 +251,7 @@ class NativeDock(DockInputFlowMixin):
             else:
                 cancel_pending_auto_name()
             self._loop = None
+            self._cached_dims = None
 
     def exit(self, result: Any = None, return_code: int = 0, message: Any = None) -> None:
         del result, return_code, message
@@ -473,14 +492,18 @@ class NativeDock(DockInputFlowMixin):
         return list(frame.lines), frame.cursor
 
     def _paint_now(self, *, force: bool = False) -> None:
+        if self._paint_timer is not None:
+            self._paint_timer.cancel()
+            self._paint_timer = None
         self._paint_scheduled = False
         if self._exiting:
             return
         width, height = self._terminal_dims()
         lines, cursor = self.render_frame(width=width, height=height)
         self._renderer.paint(lines, cursor, width=width, height=height, force=force)
+        self._last_paint_ts = time.monotonic()
 
-    def _schedule_paint(self) -> None:
+    def _schedule_paint(self, *, immediate: bool = False) -> None:
         if self._exiting:
             return
         if self._loop is None or self._loop.is_closed():
@@ -489,9 +512,19 @@ class NativeDock(DockInputFlowMixin):
             with contextlib.suppress(RuntimeError):
                 self._loop.call_soon_threadsafe(self._schedule_paint)
             return
-        if not self._paint_scheduled:
-            self._paint_scheduled = True
+        if self._paint_scheduled:
+            if immediate and self._paint_timer is not None:
+                self._paint_timer.cancel()
+                self._paint_timer = None
+                self._loop.call_soon(self._paint_now)
+            return
+        self._paint_scheduled = True
+        elapsed = time.monotonic() - self._last_paint_ts
+        if immediate or elapsed >= _FRAME_INTERVAL_S:
             self._loop.call_soon(self._paint_now)
+        else:
+            delay = max(0.001, _FRAME_INTERVAL_S - elapsed)
+            self._paint_timer = self._loop.call_later(delay, self._paint_now)
 
     def emit_renderable(self, *objects: Any, leading_newline: bool = False, **kwargs: Any) -> None:
         """Render Rich object(s) offscreen and queue them for real scrollback."""
@@ -686,7 +719,7 @@ class NativeDock(DockInputFlowMixin):
         return _active_printer()
 
     def _on_resize(self) -> None:
-        width, height = self._terminal_dims()
+        width, height = self._refresh_terminal_dims()
         rebuilt = self._renderer.rebuild_scrollback(width)
         if not rebuilt and self._renderer.cursor_row >= height:
             rebuilt = self._renderer.rebuild_scrollback(width, force=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import threading
 from collections import deque
@@ -11,10 +12,12 @@ from dataclasses import dataclass
 from typing import Any, TextIO
 
 from rich.cells import cell_len
+from rich.color import ColorSystem
 from rich.console import Console
 from rich.style import Style
 from rich.text import Text
 
+from quartz.herdr import TERMINAL_WRITE_LOCK
 from quartz.tui.palette import active_palette, rich_theme
 
 _MAX_SCROLLBACK_ENTRIES = 500
@@ -95,6 +98,115 @@ def _clip_cells(text: str, max_cells: int) -> str:
         out.append(cluster)
         used += w
     return "".join(out)
+
+
+_DIM_STYLE = Style(dim=True)
+
+
+@functools.lru_cache(maxsize=64)
+def _resolve_style(style: str | Style) -> Style:
+    return Style.parse(style) if isinstance(style, str) else style
+
+
+@functools.lru_cache(maxsize=64)
+def _sgr_wrap_codes(style: Style) -> tuple[str, str]:
+    if not style:
+        return "", ""
+    rendered = style.render("\x00", color_system=ColorSystem.TRUECOLOR)
+    if "\x00" not in rendered:
+        return "", ""
+    prefix, suffix = rendered.split("\x00", 1)
+    return prefix, suffix
+
+
+def _ansi_span(text: str, style: str | Style | None = None) -> str:
+    if not text:
+        return ""
+    if style is None:
+        return text
+    resolved = _resolve_style(style) if isinstance(style, str) else style
+    prefix, suffix = _sgr_wrap_codes(resolved)
+    return f"{prefix}{text}{suffix}" if prefix else text
+
+
+def _text_to_ansi_lines(renderable: Text, width: int) -> list[str]:
+    """Fast direct ANSI conversion for single-line Rich ``Text`` chrome."""
+    plain = renderable.plain
+    if not plain:
+        return []
+    if "\n" in plain or "\t" in plain or "\r" in plain:
+        return render_rich_lines(renderable, width)
+    w = max(1, width)
+    plain_w = len(plain) if (plain.isascii() and plain.isprintable()) else cell_len(plain)
+    if plain_w > w:
+        return render_rich_lines(renderable, width)
+    base_style = _resolve_style(renderable.style) if renderable.style else None
+    spans = renderable.spans
+    if not spans:
+        return [_ansi_span(plain, base_style)]
+    parts: list[str] = []
+    cursor = 0
+    for span in spans:
+        start = max(0, span.start)
+        end = min(len(plain), span.end)
+        if end <= start:
+            continue
+        if start < cursor:
+            # Overlapping spans: delegate to Rich for exact style composition.
+            return render_rich_lines(renderable, width)
+        if start > cursor:
+            parts.append(_ansi_span(plain[cursor:start], base_style))
+        span_style = _resolve_style(span.style)
+        combined = (base_style + span_style) if base_style is not None else span_style
+        parts.append(_ansi_span(plain[start:end], combined))
+        cursor = end
+    if cursor < len(plain):
+        parts.append(_ansi_span(plain[cursor:], base_style))
+    return ["".join(parts)]
+
+
+def format_divider_ansi(width: int) -> str:
+    """Fast ANSI horizontal rule matching ``format_divider_text(width=width)``."""
+    return _ansi_span("─" * max(1, width), _DIM_STYLE)
+
+
+def format_completion_rows_ansi(completions: list[Any], selected: int | None, width: int) -> list[str]:
+    """Render up to 8 completion rows directly to ANSI strings."""
+    if not completions:
+        return []
+    max_rows = min(8, len(completions))
+    idx = -1 if selected is None else selected
+    if idx < 0:
+        start = 0
+    else:
+        half = max_rows // 2
+        start = max(0, min(idx - half, len(completions) - max_rows))
+    end = min(len(completions), start + max_rows)
+    available = max(1, width)
+    sel_style = Style(reverse=True) + active_palette().accent
+    out: list[str] = []
+    for i in range(start, end):
+        comp = completions[i]
+        is_sel = i == idx
+        label = comp.display or comp.value
+        meta = comp.meta
+        line = f"  {label}"
+        line_w = len(line) if (line.isascii() and line.isprintable()) else cell_len(line)
+        if meta:
+            room = available - line_w - 2
+            if room > 3:
+                meta_w = len(meta) if (meta.isascii() and meta.isprintable()) else cell_len(meta)
+                trimmed = meta if meta_w <= room else _clip_cells(meta, room - 1) + "…"
+                line = f"{line}  {trimmed}"
+                line_w = len(line) if (line.isascii() and line.isprintable()) else cell_len(line)
+        if line_w > available:
+            line = _clip_cells(line, max(0, available - 1)) + "…"
+        elif is_sel and line_w < available:
+            line = line + " " * (available - line_w)
+        out.append(_ansi_span(line, sel_style) if is_sel else line)
+    if end < len(completions):
+        out.append(_ansi_span(f"   ↓ {len(completions) - end} more", _DIM_STYLE))
+    return out
 
 
 def render_rich_lines(renderable: Any, width: int) -> list[str]:
@@ -452,33 +564,41 @@ def compose_dock_frame(state: DockFrameState) -> DockFrame:
     lines: list[str] = []
     if state.progress is not None:
         lines.extend(render_rich_lines(state.progress, width))
-    lines.extend(render_rich_lines(state.divider_top, width))
+    lines.extend(_text_to_ansi_lines(state.divider_top, width))
 
     prompt_prefix = "❯ "
-    ed = state.editor.render(max(1, width - len(prompt_prefix)), max_height=8)
-    editor_top = len(lines)
     pal = active_palette()
-    for idx, row_text in enumerate(ed.lines):
-        row = Text()
-        row.append(prompt_prefix if idx == 0 else "  ", style=pal.accent if idx == 0 else "")
-        row.append_text(row_text)
-        rendered = render_rich_lines(row, width)
-        lines.append(rendered[0] if rendered else "")
+    accent_prefix = _ansi_span(prompt_prefix, pal.accent)
+    render_plain = getattr(state.editor, "render_plain", None)
+    editor_top = len(lines)
+    if callable(render_plain):
+        plain_rows, ed_cursor, is_placeholder = render_plain(max(1, width - len(prompt_prefix)), max_height=8)
+        for idx, row_str in enumerate(plain_rows):
+            prefix = accent_prefix if idx == 0 else "  "
+            body = _ansi_span(row_str, _DIM_STYLE) if is_placeholder else row_str
+            lines.append(f"{prefix}{body}")
+    else:
+        ed = state.editor.render(max(1, width - len(prompt_prefix)), max_height=8)
+        ed_cursor = ed.cursor
+        for idx, row_text in enumerate(ed.lines):
+            prefix = accent_prefix if idx == 0 else "  "
+            row_lines = _text_to_ansi_lines(row_text, max(1, width - len(prompt_prefix)))
+            lines.append(f"{prefix}{row_lines[0]}" if row_lines else prefix)
     editor_rows = len(lines) - editor_top
-    cursor = (editor_top + ed.cursor[0], len(prompt_prefix) + ed.cursor[1])
+    cursor = (editor_top + ed_cursor[0], len(prompt_prefix) + ed_cursor[1])
 
-    completions_renderable = state.completions
-    if completions_renderable is None and state.completion_items:
-        completions_renderable = format_completion_rows(list(state.completion_items), state.completion_selected, width)
-    if completions_renderable is not None:
-        lines.extend(render_rich_lines(completions_renderable, width))
-    lines.extend(render_rich_lines(format_divider_text(width=width), width))
+    if state.completions is not None:
+        lines.extend(render_rich_lines(state.completions, width))
+    elif state.completion_items:
+        lines.extend(format_completion_rows_ansi(list(state.completion_items), state.completion_selected, width))
+    divider_ansi = format_divider_ansi(width)
+    lines.append(divider_ansi)
     if state.bg_jobs:
         bg_renderable = build_bg_jobs_renderable(state.bg_jobs, width)
         if bg_renderable is not None:
             lines.extend(render_rich_lines(bg_renderable, width))
-            lines.extend(render_rich_lines(format_divider_text(width=width), width))
-    lines.extend(render_rich_lines(state.banner, width))
+            lines.append(divider_ansi)
+    lines.extend(_text_to_ansi_lines(state.banner, width))
 
     window: CommandOutputWindow | None = None
     if state.command_output:
@@ -779,6 +899,6 @@ class InlineRenderer:
     def _write(self, data: str) -> None:
         if not data:
             return
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError), TERMINAL_WRITE_LOCK:
             self._stream.write(data)
             self._stream.flush()

@@ -97,12 +97,15 @@ def build_artifact_link(
 
 
 def _write_osc7501(seq: str, stream: TextIO | None = None) -> bool:
+    from quartz.herdr import TERMINAL_WRITE_LOCK
+
     target = stream if stream is not None else (sys.__stdout__ if sys.__stdout__ is not None else sys.stdout)
     try:
         if target is None or (stream is None and not target.isatty()):
             return False
-        target.write(seq)
-        target.flush()
+        with TERMINAL_WRITE_LOCK:
+            target.write(seq)
+            target.flush()
     except Exception:
         return False
     return True

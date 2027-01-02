@@ -79,15 +79,7 @@ class DockInputFlowMixin:
     # ------------------------------------------------------------------
 
     def _text_before_cursor(self) -> str:
-        text = self.input.text
-        row, col = self.input.cursor_location
-        lines = text.split("\n")
-        if row <= 0:
-            return lines[0][:col] if lines else ""
-        before = "\n".join(lines[:row])
-        if row < len(lines):
-            before += "\n" + lines[row][:col]
-        return before
+        return self.input.text_before_cursor()
 
     def _refresh_completions(self, *, immediate: bool = False) -> None:
         if self.modal_open or self._completions.is_suppressed():
