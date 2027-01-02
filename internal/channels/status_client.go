@@ -47,6 +47,8 @@ type ProgressDraftPayload struct {
 	StatusLine   string            `json:"status_line,omitempty"`
 	Status       string            `json:"status,omitempty"`
 	Steps        []ProgressStep    `json:"steps,omitempty"`
+	Todos        []ProgressStep    `json:"todos,omitempty"`
+	StartedAt    string            `json:"started_at,omitempty"`
 	Approval     *ProgressApproval `json:"approval,omitempty"`
 }
 

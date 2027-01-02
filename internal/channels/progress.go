@@ -18,6 +18,7 @@ const (
 	defaultProgressFlushInterval = 1500 * time.Millisecond
 	defaultSudoPollInterval      = 2 * time.Second
 	maxVisibleProgressSteps      = 12
+	maxPlanEntries               = 50
 	maxStepTextRunes             = 120
 )
 
@@ -61,6 +62,8 @@ type ProgressTracker struct {
 
 	mu            sync.Mutex
 	steps         []trackedToolStep
+	todos         []ProgressStep
+	startedAt     time.Time
 	stepIndex     map[string]int
 	statusLine    string
 	approval      *ProgressApproval
@@ -134,6 +137,7 @@ func NewProgressTracker(turnCtx context.Context, sink ProgressSink, cfg Progress
 		sudoStatusFn:    statusFn,
 		sudoListPending: listPendingFn,
 		stepIndex:       make(map[string]int),
+		startedAt:       time.Now(),
 		statusLine:      "Working…",
 		seenSudoIDs:     make(map[string]bool),
 		resolvedSudo:    make(map[string]bool),
@@ -292,6 +296,10 @@ func (t *ProgressTracker) HandleACPUpdate(update map[string]any) {
 		return
 	}
 	kind, _ := update["sessionUpdate"].(string)
+	if kind == "plan" {
+		t.recordPlan(update)
+		return
+	}
 	if kind != "tool_call" && kind != "tool_call_update" {
 		return
 	}
@@ -303,6 +311,47 @@ func (t *ProgressTracker) HandleACPUpdate(update map[string]any) {
 	outputVal := firstPresentField(update, "rawOutput", "content")
 
 	t.recordToolCall(toolID, title, toolKind, status, inputVal, outputVal)
+}
+
+// recordPlan stores the agent's plan from a standard ACP `plan` session update
+// (full-list snapshot: entries carry content + pending/in_progress/completed
+// status). An empty entries list clears the plan. Agents that never emit
+// `plan` (e.g. Antigravity today) simply leave todos empty and the card
+// falls back to the tool-call activity steps.
+func (t *ProgressTracker) recordPlan(update map[string]any) {
+	entries, _ := update["entries"].([]any)
+	todos := make([]ProgressStep, 0, len(entries))
+	for _, raw := range entries {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		text := formatStepText(extractString(m, "content", "text"), "")
+		if text == "" {
+			continue
+		}
+		state := "pending"
+		switch strings.ToLower(strings.TrimSpace(extractString(m, "status"))) {
+		case "completed":
+			state = "done"
+		case "in_progress", "active", "running":
+			state = "active"
+		case "failed", "error":
+			state = "error"
+		}
+		todos = append(todos, ProgressStep{State: state, Text: text})
+		if len(todos) >= maxPlanEntries {
+			break
+		}
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
+	t.todos = todos
+	t.scheduleFlushLocked(false)
 }
 
 // RecordToolCall records or updates an individual tool-call step and inspects
@@ -672,6 +721,16 @@ func (t *ProgressTracker) buildPayloadLocked() ProgressDraftPayload {
 		}
 	}
 
+	var todos []ProgressStep
+	if len(t.todos) > 0 {
+		todos = make([]ProgressStep, len(t.todos))
+		copy(todos, t.todos)
+	}
+	startedAt := ""
+	if !t.startedAt.IsZero() {
+		startedAt = t.startedAt.Format(time.RFC3339)
+	}
+
 	var appCopy *ProgressApproval
 	if t.approval != nil {
 		cp := *t.approval
@@ -685,6 +744,8 @@ func (t *ProgressTracker) buildPayloadLocked() ProgressDraftPayload {
 		StatusLine:   t.statusLine,
 		Status:       status,
 		Steps:        steps,
+		Todos:        todos,
+		StartedAt:    startedAt,
 		Approval:     appCopy,
 	}
 }

@@ -197,6 +197,53 @@ func TestProgressTrackerStreamsStepsAndCapsWindow(t *testing.T) {
 	}
 }
 
+func TestProgressTrackerPlanUpdateAddedToPayload(t *testing.T) {
+	sink := newFakeProgressSink()
+	tracker := NewProgressTracker(context.Background(), sink, ProgressTrackerConfig{
+		RFCMessageID:  "<msg-plan@example.com>",
+		AgentName:     "Agy",
+		AgentEmail:    "agy@example.com",
+		FlushInterval: 40 * time.Millisecond,
+	})
+	defer tracker.Close()
+
+	tracker.Start()
+	tracker.HandleACPUpdate(map[string]any{
+		"sessionUpdate": "plan",
+		"entries": []any{
+			map[string]any{"content": "Step one", "status": "completed"},
+			map[string]any{"content": "Step two", "status": "in_progress"},
+			map[string]any{"content": "Step three", "status": "pending"},
+			map[string]any{"content": "", "status": "pending"},
+		},
+	})
+
+	final := waitForPayload(t, sink, time.Second, func(p ProgressDraftPayload) bool {
+		return len(p.Todos) == 3
+	})
+	wantStates := []string{"done", "active", "pending"}
+	for i, want := range wantStates {
+		if final.Todos[i].State != want {
+			t.Fatalf("Todos[%d].State = %q, want %q (todo: %+v)", i, final.Todos[i].State, want, final.Todos[i])
+		}
+	}
+	if final.Todos[1].Text != "Step two" {
+		t.Fatalf("unexpected active todo text: %+v", final.Todos[1])
+	}
+	if _, err := time.Parse(time.RFC3339, final.StartedAt); err != nil {
+		t.Fatalf("StartedAt %q is not RFC3339: %v", final.StartedAt, err)
+	}
+
+	// An empty plan snapshot clears the todos.
+	tracker.HandleACPUpdate(map[string]any{
+		"sessionUpdate": "plan",
+		"entries":       []any{},
+	})
+	waitForPayload(t, sink, time.Second, func(p ProgressDraftPayload) bool {
+		return len(p.Todos) == 0 && p.StartedAt != ""
+	})
+}
+
 func TestProgressTrackerRoutesAsyncSudoApprovalAndClearsOnCompletion(t *testing.T) {
 	sink := newFakeProgressSink()
 	var approved atomic.Bool

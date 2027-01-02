@@ -180,6 +180,21 @@ class _AcpTurnView(TurnView):
             update["_meta"] = {"quartzAttachments": attachments}
         self._emit(self._session_id, update)
 
+    def on_todo(self, todos: list[dict[str, str]]) -> None:
+        # Standard ACP plan update (full-list snapshot) so any ACP client
+        # (email progress card, Zed, ...) can render the agent's plan.
+        status_map = {"completed": "completed", "active": "in_progress", "pending": "pending"}
+        entries = [
+            {
+                "content": item.get("text", ""),
+                "status": status_map.get(item.get("status", ""), "pending"),
+                "priority": "medium",
+            }
+            for item in todos
+            if item.get("text", "").strip()
+        ]
+        self._emit(self._session_id, {"sessionUpdate": "plan", "entries": entries})
+
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     """Atomically write *payload* as JSON to *path* using a unique temp file."""
