@@ -1616,7 +1616,7 @@ func (c *Client) SendNewThread(ctx context.Context, msg OutboundMessage) (Outbou
 	return OutboundSent{ThreadID: threadID, MessageID: createdID}, nil
 }
 
-// SetKeywords best-effort patches JMAP keywords on messageID (true to add, nil to remove).
+// SetKeywords patches JMAP keywords on messageID (true to add, nil to remove).
 func (c *Client) SetKeywords(ctx context.Context, messageID string, keywords map[string]*bool) error {
 	if messageID == "" || len(keywords) == 0 {
 		return nil
@@ -1631,9 +1631,9 @@ func (c *Client) SetKeywords(ctx context.Context, messageID string, keywords map
 	}
 	session, err := c.ensureSession(ctx)
 	if err != nil {
-		return nil
+		return err
 	}
-	_, _ = c.jmapCall(ctx, session, []any{
+	resp, err := c.jmapCall(ctx, session, []any{
 		[]any{
 			"Email/set",
 			map[string]any{
@@ -1643,6 +1643,19 @@ func (c *Client) SetKeywords(ctx context.Context, messageID string, keywords map
 			"kw",
 		},
 	}, nil)
+	if err != nil {
+		return err
+	}
+	name, res, err := findMethodResponse(resp, "kw")
+	if err != nil {
+		return err
+	}
+	if name == "error" {
+		return fmt.Errorf("JMAP Email/set keywords failed for %s: %v", messageID, res)
+	}
+	if truthy(res["notUpdated"]) {
+		return fmt.Errorf("JMAP Email/set keywords notUpdated for %s: %v", messageID, res["notUpdated"])
+	}
 	return nil
 }
 
